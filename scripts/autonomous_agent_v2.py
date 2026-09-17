@@ -97,7 +97,13 @@ def maybe_push(repo_dir: Path):
         ["git", "commit", "-m", f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]"],
         cwd=repo_dir,
     )
+    # Configurar URL con token temporalmente para push
+    import os
+    token = os.environ.get("GITHUB_TOKEN", "REDACTED")
+    run(["git", "remote", "set-url", "origin", f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
     result = run(["git", "push"], cwd=repo_dir)
+    # Restaurar URL sin token
+    run(["git", "remote", "set-url", "origin", "https://github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
     if result.returncode == 0:
         print("  Push OK")
     else:
