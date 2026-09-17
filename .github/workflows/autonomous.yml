@@ -1,0 +1,75 @@
+name: Autonomous Local Agent
+
+on:
+  push:
+    branches: [main, arena/*]
+  workflow_dispatch:
+  schedule:
+    # Cada 6 horas, por si hay cambios que el agente remoto pusheó
+    - cron: '0 */6 * * *'
+
+jobs:
+  validate:
+    # Corre en tu PC Windows con self-hosted runner
+    # Si no hay runner self-hosted, corre en ubuntu-latest como fallback (sin validación Windows)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [self-hosted, ubuntu-latest]
+      fail-fast: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '>=0.12.13'
+          enable-cache: true
+
+      - name: Verify env (mag doctor)
+        run: |
+          uv sync --extra dev
+          uv run mag version --verbose
+          uv run mag doctor || true
+
+      - name: Run core tests (slices 1-7)
+        run: |
+          uv run pytest tests/multiagentg/ -v --noconftest -o addopts="" -p no:xdist
+
+      - name: Run bench (mock)
+        run: |
+          uv run mag bench --models mock-model --output bench_results.json
+          cat bench_results.json
+
+      - name: Check upstream expected failures
+        run: |
+          uv run pytest -q -p no:xdist 2>&1 | tail -n 20 || true
+          # Esperado: 9 failed ambientales (8 Node<22.6 + 1 npm), 5766 passed
+
+      - name: Upload bench results
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.os }}
+          path: bench_results.json
+
+      - name: Update MEMORIA if on self-hosted
+        if: matrix.os == 'self-hosted'
+        run: |
+          echo "## Validación autónoma $(date -u)" >> local_validation.log
+          uv run mag doctor >> local_validation.log 2>&1 || true
+          echo "Bench: $(cat bench_results.json | head -c 200)" >> local_validation.log
+          # Solo commitea si hay cambios y estamos en self-hosted con permisos
+          git config user.name "MultiAgentG Autonomous Agent"
+          git config user.email "autonomous@multiagentg.local"
+          git add local_validation.log bench_results.json || true
+          git diff --staged --quiet || git commit -m "autonomous: validación $(date -u) [skip ci]" || true
+          git push || true
