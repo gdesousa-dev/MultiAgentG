@@ -210,9 +210,3 @@ if (authToken) {
 } else {
   setStatus(false, 'Desconectado — token requerido');
 }
-
-// Cerrar procesos al cerrar la página
-window.addEventListener('beforeunload', () => {
-  // Enviar solicitud para borrar archivo de control
-  navigator.sendBeacon('/admin/api/shutdown');
-});
