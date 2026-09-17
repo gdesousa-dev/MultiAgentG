@@ -200,6 +200,14 @@ def create_app(config: ServerConfig | None = None, store: SqliteStore | None = N
             await st.delete(session_id)
         return {"id": session_id, "status": "deleting"}
 
+    @app.post("/admin/api/shutdown")
+    async def shutdown(_: None = Depends(require_secure)):
+        # Borrar archivo de control para detener el script de inicio
+        control_file = Path.cwd() / ".running"
+        if control_file.exists():
+            control_file.unlink()
+        return {"status": "shutdown_initiated"}
+
     return app
 
 
