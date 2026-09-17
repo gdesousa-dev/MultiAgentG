@@ -24,6 +24,8 @@ siguen funcionando y detectan cada regresión mientras se desmonta.
 
 El plan completo está en `docs/SLICES.md`.
 
+depender de clones externos. Qué copiar de cada uno y con qué licencia está en
+
 ---
 
 ## Instalación

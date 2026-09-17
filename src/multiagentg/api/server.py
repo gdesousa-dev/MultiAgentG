@@ -87,22 +87,28 @@ def create_app(config: ServerConfig | None = None, store: SqliteStore | None = N
     cfg = config or ServerConfig()
     st = store
 
+    from fastapi.responses import FileResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
-    from fastapi.responses import FileResponse
+
+    from multiagentg.ui import build_hint, is_built, ui_dir
 
     app = FastAPI(title="MultiAgentG", version="6.2.39")
 
-    # Servir archivos estáticos
-    static_dir = Path(__file__).parent.parent.parent / "ui" / "static"
-    if static_dir.exists():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    # Interfaz: Agent Canvas vendido (vendor/agent-canvas/build). El slice 7
+    # (HTML plano) se descartó; si no hay build, se dice cómo construirlo en vez
+    # de servir una interfaz a medias.
+    if is_built():
+        app.mount("/static", StaticFiles(directory=str(ui_dir())), name="static")
 
     @app.get("/")
     async def serve_index():
-        index_file = static_dir / "index.html"
-        if index_file.exists():
+        index_file = ui_dir() / "index.html"
+        if index_file.is_file():
             return FileResponse(index_file)
-        return {"error": "index.html not found"}
+        return JSONResponse(
+            status_code=503,
+            content={"error": "interfaz no construida", "hint": build_hint()},
+        )
 
     # Dependency to check security
     async def require_secure(request: Request):

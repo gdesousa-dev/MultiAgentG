@@ -1,0 +1,84 @@
+"""La interfaz es Agent Canvas (vendida), no la del slice 7.
+
+El 2026-09-17 se descartó la UI propia (HTML + JS plano, 278 líneas) y se adoptó
+la de AgentServer. Estos tests fijan esa decisión: si alguien vuelve a meter una
+interfaz a mano en `src/multiagentg/ui/static`, esto falla.
+
+No requieren Node ni el build: comprueban la resolución de rutas, el contrato del
+servidor cuando no hay build, y que el generador del vendor está en su sitio.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from multiagentg import ui
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_slice7_ui_is_gone():
+    """Descartada de verdad: ni ficheros ni carpeta static."""
+    assert not (REPO / "src" / "multiagentg" / "ui" / "static").exists()
+    leftovers = list((REPO / "src" / "multiagentg" / "ui").glob("*.js")) + list(
+        (REPO / "src" / "multiagentg" / "ui").glob("*.html")
+    )
+    assert leftovers == [], "la UI propia del slice 7 debería estar borrada"
+
+
+def test_vendor_generator_exists():
+    assert (REPO / "scripts" / "absorb_agent_canvas.py").is_file()
+
+
+def test_ui_dir_points_into_the_vendored_build():
+    assert ui.ui_dir() == ui.vendored_dir() / ui.BUILD_SUBDIR
+    assert ui.vendored_dir().name == "agent-canvas"
+
+
+def test_env_override_wins(monkeypatch, tmp_path):
+    monkeypatch.setenv(ui.ENV_UI_DIR, str(tmp_path))
+    assert ui.vendored_dir() == tmp_path
+    assert ui.ui_dir() == tmp_path / "build"
+
+
+def test_is_built_follows_index_html(monkeypatch, tmp_path):
+    monkeypatch.setenv(ui.ENV_UI_DIR, str(tmp_path))
+    assert ui.is_built() is False
+    (tmp_path / "build").mkdir()
+    assert ui.is_built() is False, "un build/ vacío no es un build servible"
+    (tmp_path / "build" / "index.html").write_text("<html></html>")
+    assert ui.is_built() is True
+
+
+def test_build_hint_gives_exact_commands():
+    hint = ui.build_hint()
+    for fragment in ("npm ci", "npm run build", "vendor/agent-canvas"):
+        assert fragment in hint
+
+
+def test_commands_are_documented_in_one_place():
+    assert ui.BUILD_COMMANDS[0] == "cd vendor/agent-canvas"
+    assert "npm ci" in ui.BUILD_COMMANDS
+
+
+def test_server_returns_503_with_hint_when_not_built(monkeypatch, tmp_path):
+    """Sin build no se sirve una interfaz a medias: se explica cómo construirla."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from multiagentg.api.server import ServerConfig, create_app
+
+    monkeypatch.setenv(ui.ENV_UI_DIR, str(tmp_path))
+    app = create_app(ServerConfig(host="127.0.0.1", port=8083, auth_token="t" * 32))
+    if app is None:  # pragma: no cover - sin fastapi no hay app
+        pytest.skip("sin fastapi")
+    client = TestClient(app)
+    response = client.get("/")
+    assert response.status_code == 503
+    assert "npm run build" in response.json()["hint"]
+
+
+def test_no_static_ui_is_mentioned_in_the_server():
+    server = (REPO / "src" / "multiagentg" / "api" / "server.py").read_text()
+    assert 'ui" / "static"' not in server
+    assert "from multiagentg.ui import" in server

@@ -64,7 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     components_parser.add_argument("--modules", action="store_true", help="Mapa hueco → fichero concreto.")
     components_parser.add_argument("--gaps", action="store_true", help="Resumen por hueco (fetch, edicion, permisos…).")
-    components_parser.add_argument("--status", action="store_true", help="Estado de los clones locales vs commit pinneado.")
+    components_parser.add_argument("--status", action="store_true", help="Estado de los árboles vs manifiesto/commit.")
+    components_parser.add_argument(
+        "--import",
+        dest="do_import",
+        action="store_true",
+        help="Copiar los árboles completos a componentes/ (versionado) con su manifiesto.",
+    )
+    components_parser.add_argument(
+        "--with-assets",
+        action="store_true",
+        help="No omitir binarios grandes al importar (vídeos, zips, gifs).",
+    )
     components_parser.add_argument("--plan", action="store_true", help="Imprimir los comandos de clonado (no ejecuta nada).")
     components_parser.add_argument("--fetch", action="store_true", help="Clonar los componentes que falten (descarga red).")
     components_parser.add_argument("--NOTICES", action="store_true", help="Bloques listos para NOTICES.md.")
@@ -210,11 +221,31 @@ def _run_components(args: argparse.Namespace, stream) -> int:
         return 0
 
     if args.fetch:
-        stream.write(f"Clonando componentes en {root} (puede tardar)...\n")
+        cache = catalog.clone_cache_dir(root)
+        stream.write(f"Clonando componentes en {cache} (caché, ignorada por git)...\n")
         statuses = catalog.fetch(root)
         for status in statuses:
             stream.write(status.render() + "\n")
+        stream.write("\nAhora: mag components --import  (copia los árboles a componentes/)\n")
         return catalog.exit_code(statuses)
+
+    if args.do_import:
+        cache = catalog.clone_cache_dir(root)
+        if not cache.is_dir():
+            stream.write(f"No hay caché de clones en {cache}. Ejecuta antes: mag components --fetch\n")
+            return 1
+        stream.write(f"Importando árboles completos a {root}...\n")
+        reports = catalog.import_all(cache, root, with_assets=args.with_assets)
+        for report in reports:
+            stream.write(report.render() + "\n")
+        total_files = sum(r.copied for r in reports)
+        total_mb = sum(r.total_bytes for r in reports) / 1e6
+        skipped = sum(r.skipped for r in reports)
+        stream.write(f"\n{total_files} ficheros, {total_mb:.1f} MB dentro del repo")
+        if skipped:
+            stream.write(f" ({skipped} assets grandes omitidos; lista en componentes/*.skipped.txt)")
+        stream.write("\nManifiestos: componentes/<repo>.sha256\n")
+        return 0
 
     if args.modules:
         current = None
