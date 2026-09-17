@@ -16,3 +16,4 @@ llama_cache
 /test-results/
 .vscode
 .componentes
+vendor/
