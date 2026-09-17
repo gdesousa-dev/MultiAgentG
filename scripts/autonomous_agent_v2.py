@@ -194,12 +194,12 @@ def git_pull(repo_dir: Path):
 
 def read_instructions(repo_dir: Path) -> Optional[str]:
     """Application Layer: Leer instrucciones"""
-    instructions_file = repo_dir / "INSTRUCCIONES.md"
+    instructions_file = repo_dir / "data" / "INSTRUCCIONES.md"
     if not instructions_file.exists():
         return None
 
     content = instructions_file.read_text()
-    print(f"=== Instrucciones leídas de INSTRUCCIONES.md ===")
+    print(f"=== Instrucciones leídas de data/INSTRUCCIONES.md ===")
     print(content[:500])
     return content
 
@@ -236,7 +236,7 @@ def log_to_chat(message: str, chat_log: Path):
 def maybe_push(repo_dir: Path):
     """Infrastructure Layer: Push si hay cambios"""
     print("\n=== git push si hay cambios ===")
-    run(["git", "add", "CHAT.md"], cwd=repo_dir)
+    run(["git", "add", "data/CHAT.md"], cwd=repo_dir)
     status = run(["git", "status", "--porcelain"], cwd=repo_dir).stdout.strip()
     if not status:
         print("  Sin cambios para pushear")
@@ -277,7 +277,7 @@ def main():
         print(f"Error: {repo_dir} no es un repo git", file=sys.stderr)
         sys.exit(1)
 
-    chat_log = repo_dir / "CHAT.md"
+    chat_log = repo_dir / "data" / "CHAT.md"
 
     print("=== MultiAgentG v2 - Arquitectura por Capas ===")
     print("Capas: Presentation → Application → Domain → Infrastructure")
