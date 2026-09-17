@@ -9,7 +9,7 @@ Write-Host "Iniciando aplicación embebida..." -ForegroundColor Green
 
 # Iniciar todo en el mismo proceso
 Write-Host "Iniciando servidor UI..." -ForegroundColor Green
-$serverProcess = Start-Process python -ArgumentList "-m", "uvicorn", "multiagentg.api.server:app", "--host", "127.0.0.1", "--port", "8082" -PassThru -WindowStyle Hidden
+$serverProcess = Start-Process python -ArgumentList "-m", "uv", "run", "mag", "server" -PassThru -WindowStyle Hidden
 
 Write-Host "Iniciando agente autónomo..." -ForegroundColor Green
 $agentProcess = Start-Process python -ArgumentList "scripts/autonomous_agent_v2.py", "--loop", "--interval", "120", "--test-dir", "D:\test-web" -PassThru -WindowStyle Hidden
