@@ -1,4 +1,4 @@
-# autonomous_agent.ps1 — Wrapper PowerShell para autonomous_agent.py
+# autonomous_agent.ps1 - Wrapper PowerShell para autonomous_agent.py
 # Uso:
 #   .\scripts\autonomous_agent.ps1                # una vez
 #   .\scripts\autonomous_agent.ps1 -Loop           # loop 30 min
@@ -40,7 +40,7 @@ $repoPath = (Resolve-Path $Repo).Path
 Write-Host "Repo: $repoPath" -ForegroundColor Green
 
 if ($Loop) {
-    Write-Host "Modo loop cada $Interval s — Ctrl+C para parar" -ForegroundColor Cyan
+    Write-Host "Modo loop cada $Interval s - Ctrl+C para parar" -ForegroundColor Cyan
     & uv run python scripts/autonomous_agent.py --repo $repoPath --loop --interval $Interval
 } else {
     & uv run python scripts/autonomous_agent.py --repo $repoPath --once
