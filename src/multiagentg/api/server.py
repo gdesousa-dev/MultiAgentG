@@ -87,7 +87,14 @@ def create_app(config: ServerConfig | None = None, store: SqliteStore | None = N
     cfg = config or ServerConfig()
     st = store
 
+    from fastapi.staticfiles import StaticFiles
+
     app = FastAPI(title="MultiAgentG", version="6.2.39")
+
+    # Servir archivos estáticos
+    static_dir = Path(__file__).parent.parent.parent / "ui" / "static"
+    if static_dir.exists():
+        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 
     # Dependency to check security
     async def require_secure(request: Request):
