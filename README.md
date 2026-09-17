@@ -31,7 +31,7 @@ El plan completo está en `docs/SLICES.md`.
 Requiere **Python 3.14** y `uv`.
 
 ```bash
-git clone https://github.com/CHANGEME/MultiAgentG.git
+git clone https://github.com/gdesousarya-lang/MultiAgentG.git
 cd MultiAgentG
 uv sync
 ```
@@ -89,8 +89,9 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 ## Deuda conocida
 
   ficheros**. Pendiente; no se hace a ciegas.
-- **`REPO_ARCHIVE_URL`** en `scripts/install.sh` apunta a `CHANGEME`. Hay que
-  poner tu usuario real.
+- **`REPO_ARCHIVE_URL`** apunta a `gdesousarya-lang/MultiAgentG`. Verificar que
+  coincide con la visibilidad real del repo (el archive zip solo funciona si es
+  público, o con autenticación).
 - **El instalador** (`curl | sh`, 92.614 bytes de bash + PowerShell) se
   sustituye en el slice 5.
 

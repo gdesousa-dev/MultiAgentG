@@ -64,6 +64,11 @@ voice_local = [
     "librosa>=1.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/gdesousarya-lang/MultiAgentG"
+Issues = "https://github.com/gdesousarya-lang/MultiAgentG/issues"
+Upstream = "https://github.com/Alishahryar1/legacy"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/legacy", "src/multiagentg"]
 
