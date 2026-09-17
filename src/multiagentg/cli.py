@@ -24,48 +24,97 @@ def build_parser() -> argparse.ArgumentParser:
 
     # version
     version_parser = subparsers.add_parser("version", help="Mostrar versión y entorno.")
-    version_parser.add_argument("--verbose", action="store_true", help="Incluir intérprete, sistema y arquitectura.")
+    version_parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Incluir intérprete, sistema y arquitectura.",
+    )
 
     # doctor
-    doctor_parser = subparsers.add_parser("doctor", help="Comprobar el entorno sin modificar nada.")
-    doctor_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT, help=f"Puerto a comprobar (por defecto {doctor.DEFAULT_PORT}).")
-    doctor_parser.add_argument("--host", default="127.0.0.1", help="Interfaz a comprobar. MultiAgentG nunca usa 0.0.0.0 por defecto.")
+    doctor_parser = subparsers.add_parser(
+        "doctor", help="Comprobar el entorno sin modificar nada."
+    )
+    doctor_parser.add_argument(
+        "--port",
+        type=int,
+        default=doctor.DEFAULT_PORT,
+        help=f"Puerto a comprobar (por defecto {doctor.DEFAULT_PORT}).",
+    )
+    doctor_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Interfaz a comprobar. MultiAgentG nunca usa 0.0.0.0 por defecto.",
+    )
 
     # server (slice 3)
-    server_parser = subparsers.add_parser("server", help="Arrancar servidor API local (127.0.0.1 + auth).")
-    server_parser.add_argument("--host", default="127.0.0.1", help="Host (por defecto 127.0.0.1, 0.0.0.0 prohibido por defecto).")
+    server_parser = subparsers.add_parser(
+        "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
+    )
+    server_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host (por defecto 127.0.0.1, 0.0.0.0 prohibido por defecto).",
+    )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
 
     # install-agent / uninstall (slice 5)
-    ia_parser = subparsers.add_parser("install-agent", help="Instalar un agente de código bajo demanda.")
-    ia_parser.add_argument("name", help="Nombre del agente (claude, codex, aider, opencode, etc.)")
+    ia_parser = subparsers.add_parser(
+        "install-agent", help="Instalar un agente de código bajo demanda."
+    )
+    ia_parser.add_argument(
+        "name", help="Nombre del agente (claude, codex, aider, opencode, etc.)"
+    )
     ia_parser.add_argument("--dry-run", action="store_true")
 
-    un_parser = subparsers.add_parser("uninstall", help="Desinstalar MultiAgentG y limpiar estado.")
-    un_parser.add_argument("--purge", action="store_true", help="Borrar también sesiones y datos.")
+    un_parser = subparsers.add_parser(
+        "uninstall", help="Desinstalar MultiAgentG y limpiar estado."
+    )
+    un_parser.add_argument(
+        "--purge", action="store_true", help="Borrar también sesiones y datos."
+    )
     un_parser.add_argument("--dry-run", action="store_true")
 
     # bench (slice 6)
-    bench_parser = subparsers.add_parser("bench", help="Medir inteligencia de modelos (30 tareas).")
-    bench_parser.add_argument("--models", nargs="+", default=["mock-model"], help="Modelos a medir")
+    bench_parser = subparsers.add_parser(
+        "bench", help="Medir inteligencia de modelos (30 tareas)."
+    )
+    bench_parser.add_argument(
+        "--models", nargs="+", default=["mock-model"], help="Modelos a medir"
+    )
     bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
 
     # ladder / health (slice 4 helpers)
-    ladder_parser = subparsers.add_parser("ladder", help="Mostrar escalera de modelos por bandas.")
-    ladder_parser.add_argument("--band", choices=["S", "A", "B", "C", "all"], default="all")
+    ladder_parser = subparsers.add_parser(
+        "ladder", help="Mostrar escalera de modelos por bandas."
+    )
+    ladder_parser.add_argument(
+        "--band", choices=["S", "A", "B", "C", "all"], default="all"
+    )
 
-    health_parser = subparsers.add_parser("health", help="Mostrar estado de salud de proveedores.")
-    health_parser.add_argument("--purge-expired", action="store_true", help="Purgar entradas expiradas")
+    health_parser = subparsers.add_parser(
+        "health", help="Mostrar estado de salud de proveedores."
+    )
+    health_parser.add_argument(
+        "--purge-expired", action="store_true", help="Purgar entradas expiradas"
+    )
 
     # modules — la escultura: cortes atómicos sobre los árboles de componentes/
     chips_parser = subparsers.add_parser(
-        "modules", help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación."
+        "modules",
+        help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación.",
     )
-    chips_parser.add_argument("--next", action="store_true", help="Orden de trabajo del siguiente module.")
-    chips_parser.add_argument("--show", metavar="ID", default=None, help="Detalle de un module concreto.")
     chips_parser.add_argument(
-        "--list", dest="list_all", action="store_true", help="Todos los modules con su presupuesto."
+        "--next", action="store_true", help="Orden de trabajo del siguiente module."
+    )
+    chips_parser.add_argument(
+        "--show", metavar="ID", default=None, help="Detalle de un module concreto."
+    )
+    chips_parser.add_argument(
+        "--list",
+        dest="list_all",
+        action="store_true",
+        help="Todos los modules con su presupuesto.",
     )
     chips_parser.add_argument(
         "--verify",
@@ -73,14 +122,30 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Comprueba un module: evidencia + que lo copiado no importe openhands.*",
     )
+    chips_parser.add_argument(
+        "--unidades",
+        metavar="ID",
+        default=None,
+        help="Detalle unidad por unidad: qué se leyó, qué se decidió y qué se talló.",
+    )
 
     # components — catálogo de código OSS reutilizable, con commit pinneado
     components_parser = subparsers.add_parser(
         "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
     )
-    components_parser.add_argument("--modules", action="store_true", help="Mapa hueco → fichero concreto.")
-    components_parser.add_argument("--gaps", action="store_true", help="Resumen por hueco (fetch, edicion, permisos…).")
-    components_parser.add_argument("--status", action="store_true", help="Estado de los árboles vs manifiesto/commit.")
+    components_parser.add_argument(
+        "--modules", action="store_true", help="Mapa hueco → fichero concreto."
+    )
+    components_parser.add_argument(
+        "--gaps",
+        action="store_true",
+        help="Resumen por hueco (fetch, edicion, permisos…).",
+    )
+    components_parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Estado de los árboles vs manifiesto/commit.",
+    )
     components_parser.add_argument(
         "--import",
         dest="do_import",
@@ -92,10 +157,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="No omitir binarios grandes al importar (vídeos, zips, gifs).",
     )
-    components_parser.add_argument("--plan", action="store_true", help="Imprimir los comandos de clonado (no ejecuta nada).")
-    components_parser.add_argument("--fetch", action="store_true", help="Clonar los componentes que falten (descarga red).")
-    components_parser.add_argument("--NOTICES", action="store_true", help="Bloques listos para NOTICES.md.")
-    components_parser.add_argument("--root", type=Path, default=None, help="Directorio de clones (por defecto .componentes).")
+    components_parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Imprimir los comandos de clonado (no ejecuta nada).",
+    )
+    components_parser.add_argument(
+        "--fetch",
+        action="store_true",
+        help="Clonar los componentes que falten (descarga red).",
+    )
+    components_parser.add_argument(
+        "--NOTICES", action="store_true", help="Bloques listos para NOTICES.md."
+    )
+    components_parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="Directorio de clones (por defecto .componentes).",
+    )
 
     return parser
 
@@ -127,8 +207,12 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         return 1
 
     if not HAS_FASTAPI:
-        stream.write("FastAPI no disponible en este entorno (Python 3.11 sin deps). Servidor requiere Python 3.14 + fastapi[standard].\n")
-        stream.write(f"Config validada: host={cfg.host} port={cfg.port} token={cfg.auth_token[:8]}...\n")
+        stream.write(
+            "FastAPI no disponible en este entorno (Python 3.11 sin deps). Servidor requiere Python 3.14 + fastapi[standard].\n"
+        )
+        stream.write(
+            f"Config validada: host={cfg.host} port={cfg.port} token={cfg.auth_token[:8]}...\n"
+        )
         stream.write("Modo simulado: no se arranca servidor real.\n")
         return 0
 
@@ -146,7 +230,9 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         store = asyncio.run(_start_store())
         app = create_app(cfg, store)
 
-        stream.write(f"MultiAgentG server en http://{cfg.host}:{cfg.port} (auth activa)\n")
+        stream.write(
+            f"MultiAgentG server en http://{cfg.host}:{cfg.port} (auth activa)\n"
+        )
         uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
         return 0
     except Exception as e:
@@ -180,7 +266,9 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
     async def _bench():
         results = await run_bench(args.models, output_path=args.output)
         for r in results:
-            stream.write(f"{r.model_ref}: score={r.total_score:.2f} band={r.band} tasks={len(r.task_results)}\n")
+            stream.write(
+                f"{r.model_ref}: score={r.total_score:.2f} band={r.band} tasks={len(r.task_results)}\n"
+            )
         stream.write(f"Resultados guardados en {args.output}\n")
 
     asyncio.run(_bench())
@@ -212,7 +300,13 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     now = int(time.time() * 1000)
     health_list = [
         ProviderHealth("groq", "llama-3.3-70b", HealthState.OK, last_seen_at=now),
-        ProviderHealth("deepseek", "deepseek-chat", HealthState.COOLING, reset_at=now + 60_000, fails=1),
+        ProviderHealth(
+            "deepseek",
+            "deepseek-chat",
+            HealthState.COOLING,
+            reset_at=now + 60_000,
+            fails=1,
+        ),
     ]
 
     if args.purge_expired:
@@ -221,7 +315,9 @@ def _run_health(args: argparse.Namespace, stream) -> int:
 
     for h in health_list:
         status = "available" if h.is_available(now) else "unavailable"
-        stream.write(f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n")
+        stream.write(
+            f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n"
+        )
     return 0
 
 
@@ -229,18 +325,27 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
     """La escultura: estado derivado de evidencia, nunca declarado."""
     from multiagentg import modules as ledger
 
+    if args.unidades:
+        module = ledger.get(args.unidades)
+        stream.write(ledger.render_units(module) + "\n")
+        return 0
+
     if args.verify:
         module = ledger.get(args.verify)
         present, missing = ledger.evidence(module)
         stream.write(f"module {module.label} — {module.title}\n")
-        stream.write(f"  evidencia presente : {len(present)}/{len(module.targets)} ficheros\n")
+        stream.write(
+            f"  evidencia presente : {len(present)}/{len(module.targets)} ficheros\n"
+        )
         for path in present:
             stream.write(f"    [ok] {path}\n")
         for path in missing:
             stream.write(f"    [--] {path}\n")
         offenders = ledger.leftover_vendored_imports(module)
         if offenders:
-            stream.write(f"  enlazado al vendor : {len(offenders)} imports de openhands.*\n")
+            stream.write(
+                f"  enlazado al vendor : {len(offenders)} imports de openhands.*\n"
+            )
             for offender in offenders[:10]:
                 stream.write(f"    [!] {offender}\n")
         else:
@@ -269,7 +374,9 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
     if args.list_all:
         for module in ledger.modules:
             deps = ", ".join(module.deps_new) if module.deps_new else "—"
-            stream.write(f"{module.id:<6}{module.loc:>7} líneas  {module.kind.value:<8} {module.title}\n")
+            stream.write(
+                f"{module.id:<6}{module.loc:>7} líneas  {module.kind.value:<8} {module.title}\n"
+            )
             stream.write(f"{'':<6}{'':>7}          deps nuevas: {deps}\n")
         return 0
 
@@ -300,7 +407,9 @@ def _run_components(args: argparse.Namespace, stream) -> int:
     if args.do_import:
         cache = catalog.clone_cache_dir(root)
         if not cache.is_dir():
-            stream.write(f"No hay caché de clones en {cache}. Ejecuta antes: mag components --fetch\n")
+            stream.write(
+                f"No hay caché de clones en {cache}. Ejecuta antes: mag components --fetch\n"
+            )
             return 1
         stream.write(f"Importando árboles completos a {root}...\n")
         reports = catalog.import_all(cache, root, with_assets=args.with_assets)
@@ -311,7 +420,9 @@ def _run_components(args: argparse.Namespace, stream) -> int:
         skipped = sum(r.skipped for r in reports)
         stream.write(f"\n{total_files} ficheros, {total_mb:.1f} MB dentro del repo")
         if skipped:
-            stream.write(f" ({skipped} assets grandes omitidos; lista en componentes/*.skipped.txt)")
+            stream.write(
+                f" ({skipped} assets grandes omitidos; lista en componentes/*.skipped.txt)"
+            )
         stream.write("\nManifiestos: componentes/<repo>.sha256\n")
         return 0
 
@@ -321,7 +432,9 @@ def _run_components(args: argparse.Namespace, stream) -> int:
             if module.gap is not current:
                 current = module.gap
                 stream.write(f"\n[{current.value}]\n")
-            stream.write(f"  {module.verdict.value:<11} {module.loc:>6}  {module.component_id}/{module.path}\n")
+            stream.write(
+                f"  {module.verdict.value:<11} {module.loc:>6}  {module.component_id}/{module.path}\n"
+            )
             stream.write(f"  {'':<11} {'':>6}  → {module.note}\n")
         stream.write(f"\nTotal mapeado: {sum(m.loc for m in catalog.MODULES)} líneas. ")
         stream.write(f"Módulos marcados 'copiar': {catalog.copy_budget()} líneas.\n")
@@ -331,7 +444,9 @@ def _run_components(args: argparse.Namespace, stream) -> int:
         for gap in catalog.Gap:
             modules = catalog.modules_for(gap)
             loc = sum(m.loc for m in modules)
-            stream.write(f"{gap.value:<10} {len(modules):>2} ficheros  {loc:>6} líneas\n")
+            stream.write(
+                f"{gap.value:<10} {len(modules):>2} ficheros  {loc:>6} líneas\n"
+            )
         return 0
 
     if args.NOTICES:
@@ -346,7 +461,9 @@ def _run_components(args: argparse.Namespace, stream) -> int:
         return catalog.exit_code(statuses)
 
     # Por defecto: la tabla de componentes.
-    stream.write(f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n")
+    stream.write(
+        f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n"
+    )
     stream.write("-" * 110 + "\n")
     for component in catalog.components:
         tests = str(component.tests_loc) if component.tests_loc else "n/d"
@@ -354,9 +471,13 @@ def _run_components(args: argparse.Namespace, stream) -> int:
             f"{component.id:<18} {component.short_license:<12} {component.prod_loc:>7} "
             f"{tests:>8} {component.verdict.value:<11} {component.repo}@{component.short_commit}\n"
         )
-    stream.write("\nLíneas medidas con wc -l sobre el clon del commit pinneado (2026-09-17).\n")
+    stream.write(
+        "\nLíneas medidas con wc -l sobre el clon del commit pinneado (2026-09-17).\n"
+    )
     stream.write("GPL-3.0 ! = copyleft: solo lectura, no se copia código.\n")
-    stream.write(f"Raíz de clones: {root}  (mag components --plan | --fetch | --status | --modules)\n")
+    stream.write(
+        f"Raíz de clones: {root}  (mag components --plan | --fetch | --status | --modules)\n"
+    )
     stream.write("Detalle y veredictos: docs/componentes.md\n")
     return 0
 

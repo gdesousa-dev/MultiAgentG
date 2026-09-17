@@ -13,6 +13,7 @@ en dos frentes:
 from __future__ import annotations
 
 import ast
+import json
 import os
 import shutil
 import subprocess
@@ -282,7 +283,13 @@ def test_the_files_carry_their_provenance():
 
 
 def test_the_cut_can_be_repeated():
-    """El corte es un script, no un rato de copiar y pegar."""
+    """El corte es un procedimiento, no un rato de copiar y pegar.
+
+    `scripts/tool` decide unidad por unidad y `scripts/tool` escribe una,
+    la verifica y la commitea. Aquí se comprueba que lo que hay en disco es
+    exactamente lo que dice ese plan: si alguien edita un fichero cortado a mano,
+    esto lo dice.
+    """
     ruff = os.environ.get("RUFF") or shutil.which("ruff")
     if not ruff:
         pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
@@ -293,9 +300,41 @@ def test_the_cut_can_be_repeated():
         text=True,
         check=False,
         cwd=str(REPO),
-        env={**os.environ, "RUFF": ruff},
+        env={
+            **os.environ,
+            "RUFF": ruff,
+            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
+        },
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_every_line_came_from_a_reviewed_decision():
+    """Ninguna línea entra sin decisión escrita: 53 unidades, cada una con la suya."""
+    plan_path = REPO / "analisis" / "C2.json"
+    if not plan_path.is_file():
+        pytest.skip("falta analisis/C2.json: ejecuta scripts/tool C2")
+
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
+
+    assert len(unidades) >= 50
+    for unit in unidades:
+        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
+        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
+        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
+        assert unit["lineas"] > 0
+
+    # Y lo descartado también está decidido, no olvidado.
+    descartes = [d for m in plan["modulos"] for d in m["descartadas"]]
+    assert len(descartes) >= 10
+    assert all(d["motivo"] for d in descartes)
+
+    # El estado dice cuántas se tallaron: todas.
+    estado = json.loads(
+        (REPO / "analisis" / "C2.estado.json").read_text(encoding="utf-8")
+    )
+    assert len(estado["hechas"]) == len(unidades)
 
 
 def test_the_ledger_sees_the_chip_as_done():
