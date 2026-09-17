@@ -1,0 +1,300 @@
+# ============================================================================
+# ladder.example.toml — escalera de failover por inteligencia
+# ============================================================================
+#
+# CÓMO SE USA ESTE FICHERO
+# -----------------------
+# El orden de failover NO se teclea a mano. Se deriva de `band` + `score`:
+#
+#   1. Se filtran los modelos con health.state == "ok"
+#   2. Se agrupan por banda (S > A > B > C)
+#   3. Dentro de cada banda se ordena por `score` descendente
+#   4. Se agota la banda entera antes de bajar a la siguiente
+#
+# PROVENANCE — LEE ESTO ANTES DE CONFIAR EN NADA
+# ----------------------------------------------
+# Cada entrada lleva `source`:
+#
+#   "bench"    medido con `agent bench`. Es el único valor fiable.
+#   "vendor"   declarado por el fabricante (contexto, tools). Fiable para
+#              capacidades, NO para inteligencia.
+#   "manual"   opinión humana. Tratar como hipótesis.
+#   "unknown"  modelo posterior al conocimiento del autor de este fichero.
+#              NO SE DEBE USAR EN PRODUCCIÓN hasta pasar por `agent bench`.
+#
+# En el momento de escribir esto (2026-09-17) NINGUNA entrada es "bench".
+# Todo lo de abajo es punto de partida, no dato.
+#
+#   agent bench --models all --suite coding
+#
+# reescribe `score` y `band` con `source = "bench"`.
+# ============================================================================
+
+[failover]
+# Cuántos proveedores puede tocar UNA petición antes de rendirse.
+# legacy no limita esto; su propio README avisa de que una petición fallida
+# "puede alcanzar y consumir uso de más de un proveedor antes de tener éxito".
+max_attempts_per_request = 3
+
+# Dónde se permite el salto de modelo. Ver sección C.5 del plan.
+# "turn_boundary" = seguro para un agente que ejecuta en disco.
+# "midstream"     = lo que hace legacy; correcto para chat, arriesgado aquí.
+hop_policy = "turn_boundary"
+
+# Al bajar de banda, avisar en la sesión (no solo en el log).
+notify_on_band_drop = true
+
+# No volver a un proveedor recién recuperado a mitad de sesión.
+# Evita flapping: cambiar de modelo cada 5 min es peor que una banda inferior estable.
+sticky_until_session_end = true
+
+# Parada dura de gasto. NULL = sin límite (no recomendado).
+daily_budget_eur = 10.0
+
+[health]
+# Segundos de espera por defecto si el proveedor no manda Retry-After.
+rate_limit_default_cooldown_s = 60
+# Si el proveedor no dice cuándo se repone la cuota, asumir reset diario.
+quota_default_cooldown_h = 24
+# Fallos UPSTREAM consecutivos antes de marcar "cooling".
+upstream_fail_threshold = 3
+upstream_cooldown_s = 300
+
+
+# ============================================================================
+# BANDA S — frontera. Tool calling fiable en agentes multi-paso.
+# ============================================================================
+
+[[model]]
+ref = "anthropic/claude-opus-4"
+band = "S"
+score = null            # pendiente de medir
+source = "manual"
+context_window = 200_000
+supports_tools = true
+notes = "Referencia de tool calling agentic. Verificar ID vigente."
+
+[[model]]
+ref = "anthropic/claude-sonnet-4-5"
+band = "S"
+score = null
+source = "manual"
+context_window = 200_000
+supports_tools = true
+notes = "Mejor relación calidad/precio de la banda S."
+
+[[model]]
+ref = "openai/gpt-5"
+band = "S"
+score = null
+source = "manual"
+context_window = 272_000
+supports_tools = true
+notes = "Verificar disponibilidad vía API estándar o solo ChatGPT."
+
+[[model]]
+ref = "google/gemini-2.5-pro"
+band = "S"
+score = null
+source = "manual"
+context_window = 1_000_000
+supports_tools = true
+notes = "Contexto enorme. Útil como destino de CONTEXT_OVERFLOW, no solo de failover."
+
+
+# ============================================================================
+# BANDA A — muy capable, más barato. Donde vas a pasar la mayor parte del tiempo.
+# ============================================================================
+
+[[model]]
+ref = "deepseek/deepseek-chat"
+band = "A"
+score = null
+source = "manual"
+context_window = 64_000
+supports_tools = true
+notes = "Proveedor de primera parte, tarifa publicada. Muy sólido en código."
+
+[[model]]
+ref = "xai/grok-4"
+band = "A"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+notes = "Verificar ID vigente en api.x.ai."
+
+[[model]]
+ref = "kimi/kimi-k2"
+band = "A"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+notes = "Buen tool calling declarado; hay que confirmarlo con el bench."
+
+[[model]]
+ref = "huggingface/Qwen/Qwen3-Coder-480B-A35B-Instruct"
+band = "A"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+notes = "Especializado en código. Pesado: comprobar latencia real."
+
+[[model]]
+ref = "minimax/MiniMax-M2"
+band = "A"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+
+
+# ============================================================================
+# BANDA B — correctos, más baratos, tool calling menos fiable.
+# ============================================================================
+
+[[model]]
+ref = "groq/llama-3.3-70b-versatile"
+band = "B"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+notes = "Rapidísimo. Tool calling correcto pero menos robusto en cadenas largas."
+
+[[model]]
+ref = "together/meta-llama/Llama-3.3-70B-Instruct"
+band = "B"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+
+[[model]]
+ref = "cerebras/gpt-oss-120b"
+band = "B"
+score = null
+source = "manual"
+context_window = 128_000
+supports_tools = true
+
+[[model]]
+ref = "siliconflow/Qwen/Qwen3-32B"
+band = "B"
+score = null
+source = "manual"
+context_window = 32_000
+supports_tools = true
+notes = "Contexto corto: no usar como destino de CONTEXT_OVERFLOW."
+
+
+# ============================================================================
+# BANDA C — últimos de la fila. Modelos locales pequeños.
+# Útiles solo para tareas triviales o como red de seguridad sin coste.
+# ============================================================================
+
+[[model]]
+ref = "ollama/qwen2.5-coder:7b"
+band = "C"
+score = null
+source = "manual"
+context_window = 32_000
+supports_tools = true
+notes = "Local, gratis, privado. Tool calling frágil: solo emergencias."
+
+[[model]]
+ref = "lmstudio/qwen2.5-coder-14b"
+band = "C"
+score = null
+source = "manual"
+context_window = 32_000
+supports_tools = true
+
+
+# ============================================================================
+# SIN MEDIR — modelos del catálogo de legacy que NO puedo clasificar con honradez.
+# Son posteriores a mi conocimiento. `score = null` + `source = "unknown"`.
+# El router los EXCLUYE hasta que `agent bench` les dé un valor.
+# ============================================================================
+
+[[model]]
+ref = "nvidia_nim/nvidia/nemotron-3-super-120b-a12b"
+band = "unmeasured"
+score = null
+source = "unknown"
+notes = "Modelo por defecto de legacy. Además el proveedor está descartado (ver B.3)."
+
+[[model]]
+ref = "zai/glm-5.2"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "deepseek/deepseek-v4-pro"
+band = "unmeasured"
+score = null
+source = "unknown"
+notes = "El proveedor sí está incluido; el modelo concreto hay que medirlo."
+
+[[model]]
+ref = "kimi/kimi-k3"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "google/gemini-3.5-pro"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "vercel/openai/gpt-5.5"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "anthropic/claude-fable-5"
+band = "unmeasured"
+score = null
+source = "unknown"
+notes = "Aparece como alias de cliente en el código de legacy."
+
+[[model]]
+ref = "poolside/poolside/laguna-s-2.1"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "minimax/MiniMax-M3"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+[[model]]
+ref = "mistral/devstral-small-latest"
+band = "unmeasured"
+score = null
+source = "unknown"
+
+
+# ============================================================================
+# Rutas especiales — NO siguen la escalera.
+# ============================================================================
+
+[overflow]
+# CONTEXT_OVERFLOW no es un failover normal: el siguiente modelo más tonto
+# probablemente tenga MENOS contexto, no más. Se salta por tamaño de ventana.
+strategy = "largest_context_first"
+min_context_window = 200_000
+
+[local_only]
+# Si el proyecto está marcado como sensible, restringir a locales.
+# Nada sale de la máquina; la escalera se recorta a banda C.
+enabled = false
+allow_refs = ["ollama/", "lmstudio/", "llamacpp/"]
