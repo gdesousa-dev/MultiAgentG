@@ -67,8 +67,8 @@ def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
             test_dir.mkdir(parents=True, exist_ok=True)
             html_file = test_dir / "prueba-autonoma.html"
             html_file.write_text("<h1>Prueba autónoma OK</h1>")
-            chat.write(f"✅ Creado: {html_file}\n")
-            print(f"✅ Creado: {html_file}")
+            chat.write(f"[OK] Creado: {html_file}\n")
+            print(f"[OK] Creado: {html_file}")
 
         # Ejecutar más instrucciones según el formato
         # Aquí se puede agregar lógica para diferentes tipos de tareas
@@ -91,8 +91,8 @@ def maybe_push(repo_dir: Path):
         print("  Sin cambios para pushear")
         return
 
-    run(["git", "config", "user.name", "MultiAgentG"], cwd=repo_dir)
-    run(["git", "config", "user.email", "84420789+gdesousa-dev@users.noreply.github.com"], cwd=repo_dir)
+    run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
+    run(["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"], cwd=repo_dir)
     run(
         ["git", "commit", "-m", f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]"],
         cwd=repo_dir,

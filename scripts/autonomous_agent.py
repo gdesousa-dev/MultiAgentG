@@ -95,8 +95,8 @@ def maybe_push(repo_dir: Path):
         print("  Sin cambios para pushear")
         return
 
-    run(["git", "config", "user.name", "MultiAgentG"], cwd=repo_dir)
-    run(["git", "config", "user.email", "84420789+gdesousa-dev@users.noreply.github.com"], cwd=repo_dir)
+    run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
+    run(["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"], cwd=repo_dir)
     run(
         ["git", "commit", "-m", f"autonomous: validación {datetime.now(timezone.utc).isoformat()} [skip ci]"],
         cwd=repo_dir,
