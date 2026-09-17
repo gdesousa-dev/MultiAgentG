@@ -1,28 +1,25 @@
-/* MultiAgentG UI — vanilla JS, no build step, no CDN, offline capable */
+/* MultiAgentG UI — Devin Local style */
 
-let currentSessionId = null;
-let eventSource = null;
-let cursor = 0;
 let authToken = localStorage.getItem('mag_token') || '';
+let currentFolder = 'D:\\MultiAgentG';
+let currentFile = null;
 
 const els = {
   status: document.getElementById('status'),
   btnConnect: document.getElementById('btn-connect'),
-  sessionsList: document.getElementById('sessions-list'),
-  btnNewSession: document.getElementById('btn-new-session'),
-  sessionTitle: document.getElementById('session-title'),
-  sessionCwd: document.getElementById('session-cwd'),
-  sessionModel: document.getElementById('session-model'),
-  sessionMode: document.getElementById('session-mode'),
-  itemsContainer: document.getElementById('items-container'),
+  folderPath: document.getElementById('folder-path'),
+  btnOpenFolder: document.getElementById('btn-open-folder'),
+  fileTree: document.getElementById('file-tree'),
+  editorTabs: document.getElementById('editor-tabs'),
+  codeEditor: document.getElementById('code-editor'),
+  chatMessages: document.getElementById('chat-messages'),
   turnInput: document.getElementById('turn-input'),
   btnSend: document.getElementById('btn-send'),
-  btnStop: document.getElementById('btn-stop'),
-  promptsContainer: document.getElementById('prompts-container'),
+  workingDir: document.getElementById('working-dir'),
 };
 
 function apiUrl(path) {
-  return path; // Same origin, served by same process
+  return path;
 }
 
 function headers() {
@@ -34,6 +31,64 @@ function headers() {
 function setStatus(connected, text) {
   els.status.textContent = text || (connected ? 'Conectado' : 'Desconectado');
   els.status.className = connected ? 'connected' : 'disconnected';
+}
+
+async function loadFiles(folder) {
+  try {
+    const res = await apiFetch('/admin/api/files', {
+      method: 'POST',
+      body: JSON.stringify({ folder: folder || currentFolder }),
+    });
+    const data = await res.json();
+    renderFileTree(data.files || []);
+    currentFolder = folder || currentFolder;
+    els.workingDir.textContent = `Directorio: ${currentFolder}`;
+  } catch (e) {
+    setStatus(false, `Error: ${e.message}`);
+    console.error(e);
+  }
+}
+
+function renderFileTree(files) {
+  els.fileTree.innerHTML = '';
+  files.forEach(file => {
+    const div = document.createElement('div');
+    div.className = file.type === 'folder' ? 'folder' : 'file';
+    div.textContent = file.name;
+    div.onclick = () => openFile(file);
+    els.fileTree.appendChild(div);
+  });
+}
+
+async function openFile(file) {
+  if (file.type === 'folder') {
+    await loadFiles(file.path);
+    return;
+  }
+
+  try {
+    const res = await apiFetch('/admin/api/file', {
+      method: 'POST',
+      body: JSON.stringify({ path: file.path }),
+    });
+    const data = await res.json();
+    els.codeEditor.value = data.content;
+    currentFile = file.path;
+    addEditorTab(file.name);
+  } catch (e) {
+    console.error('Error loading file:', e);
+  }
+}
+
+function addEditorTab(filename) {
+  const tab = document.createElement('div');
+  tab.className = 'tab active';
+  tab.textContent = filename;
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+  };
+  els.editorTabs.appendChild(tab);
 }
 
 async function apiFetch(path, opts = {}) {
@@ -51,162 +106,93 @@ async function apiFetch(path, opts = {}) {
   return res;
 }
 
-async function loadSessions() {
+async function saveFile() {
+  if (!currentFile) return;
   try {
-    const res = await apiFetch('/admin/api/code/sessions');
-    const data = await res.json();
-    renderSessions(data.sessions || []);
-    setStatus(true, `Conectado — ${data.sessions?.length || 0} sesiones`);
-  } catch (e) {
-    setStatus(false, `Error: ${e.message}`);
-    console.error(e);
-  }
-}
-
-function renderSessions(sessions) {
-  els.sessionsList.innerHTML = '';
-  sessions.forEach(s => {
-    const li = document.createElement('li');
-    li.textContent = `${s.title} — ${s.cwd}`;
-    li.dataset.id = s.id;
-    if (s.id === currentSessionId) li.classList.add('active');
-    li.onclick = () => selectSession(s.id);
-    els.sessionsList.appendChild(li);
-  });
-}
-
-async function selectSession(id) {
-  currentSessionId = id;
-  document.querySelectorAll('#sessions-list li').forEach(li => {
-    li.classList.toggle('active', li.dataset.id === id);
-  });
-  try {
-    const res = await apiFetch(`/admin/api/code/sessions/${id}`);
-    const session = await res.json();
-    els.sessionTitle.textContent = session.title;
-    els.sessionCwd.textContent = session.cwd;
-    els.sessionModel.textContent = session.model;
-    els.sessionMode.textContent = session.mode;
-
-    const itemsRes = await apiFetch(`/admin/api/code/sessions/${id}/items`);
-    const itemsData = await itemsRes.json();
-    renderItems(itemsData.items || []);
-
-    connectEvents();
-  } catch (e) {
-    console.error(e);
-    els.sessionTitle.textContent = `Error: ${e.message}`;
-  }
-}
-
-function renderItems(items) {
-  els.itemsContainer.innerHTML = '';
-  items.forEach(item => {
-    const div = document.createElement('div');
-    div.className = `item ${item.kind} ${item.complete ? 'complete' : ''}`;
-    div.innerHTML = `
-      <div class="title">${escapeHtml(item.title || item.kind)} #${item.sequence}</div>
-      <div class="text">${escapeHtml(item.text || '')}</div>
-    `;
-    els.itemsContainer.appendChild(div);
-  });
-  els.itemsContainer.scrollTop = els.itemsContainer.scrollHeight;
-}
-
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-async function createSession() {
-  const cwd = prompt('Carpeta para la sesión:', '.');
-  if (!cwd) return;
-  try {
-    const res = await apiFetch('/admin/api/code/sessions', {
-      method: 'POST',
-      body: JSON.stringify({ cwd, model: 'claude-sonnet-4-5' }),
+    await apiFetch('/admin/api/file', {
+      method: 'PUT',
+      body: JSON.stringify({
+        path: currentFile,
+        content: els.codeEditor.value,
+      }),
     });
-    const session = await res.json();
-    await loadSessions();
-    await selectSession(session.id);
+    addChatMessage('Sistema', 'Archivo guardado exitosamente');
   } catch (e) {
-    alert(`Error creando sesión: ${e.message}`);
+    addChatMessage('Error', `No se pudo guardar: ${e.message}`);
   }
 }
 
-async function sendTurn() {
-  if (!currentSessionId) {
-    alert('Selecciona una sesión primero');
-    return;
-  }
-  const text = els.turnInput.value.trim();
-  if (!text) return;
+function addChatMessage(sender, message) {
+  const div = document.createElement('div');
+  div.className = 'chat-message';
+  div.innerHTML = `<strong>${sender}:</strong> ${message}`;
+  els.chatMessages.appendChild(div);
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
+async function sendToArena() {
+  const message = els.turnInput.value.trim();
+  if (!message) return;
   els.turnInput.value = '';
+
+  addChatMessage('Tú', message);
+
   try {
-    await apiFetch(`/admin/api/code/sessions/${currentSessionId}/turns`, {
+    await apiFetch('/admin/api/instruction', {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        message: message,
+        folder: currentFolder,
+      }),
     });
-    // Items will arrive via SSE
+    addChatMessage('Arena', 'Instrucción enviada al cerebro remoto');
   } catch (e) {
-    alert(`Error enviando turno: ${e.message}`);
+    addChatMessage('Error', `No se pudo enviar: ${e.message}`);
   }
 }
 
-async function stopSession() {
-  if (!currentSessionId) return;
-  try {
-    await apiFetch(`/admin/api/code/sessions/${currentSessionId}/stop`, { method: 'POST' });
-  } catch (e) {
-    console.error(e);
+// Event bindings
+els.btnConnect.onclick = () => {
+  const token = prompt('Token de autenticación:');
+  if (token) {
+    authToken = token;
+    localStorage.setItem('mag_token', token);
+    loadFiles();
   }
-}
+};
 
-function connectEvents() {
-  if (eventSource) eventSource.close();
-  // SSE with auth token as query param fallback (EventSource doesn't support headers)
-  const url = `/admin/api/code/events?token=${encodeURIComponent(authToken)}&cursor=${cursor}`;
-  eventSource = new EventSource(url);
+els.btnOpenFolder.onclick = () => {
+  const folder = prompt('Carpeta de trabajo:', currentFolder);
+  if (folder) {
+    loadFiles(folder);
+  }
+};
 
-  eventSource.onmessage = (e) => {
-    try {
-      const data = JSON.parse(e.data);
-      cursor = data.cursor || cursor;
-      // Handle session updates, item updates, etc.
-      if (data.type === 'session.updated' || data.type === 'run.updated') {
-        loadSessions();
-        if (currentSessionId) selectSession(currentSessionId);
-      }
-    } catch (err) {
-      console.error('SSE parse error', err);
-    }
-  };
-
-  eventSource.onerror = () => {
-    setStatus(false, 'SSE desconectado — reintentando...');
-    setTimeout(() => {
-      if (currentSessionId) connectEvents();
-    }, 2000);
-  };
-
-  eventSource.onopen = () => {
-    setStatus(true, 'Conectado — SSE activo');
-  };
-}
-
-// Bindings
-els.btnConnect.onclick = loadSessions;
-els.btnNewSession.onclick = createSession;
-els.btnSend.onclick = sendTurn;
-els.btnStop.onclick = stopSession;
-els.turnInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-    sendTurn();
+els.folderPath.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    loadFiles(els.folderPath.value);
   }
 });
 
-// Auto-connect on load if token exists
+els.btnSend.onclick = sendToArena;
+els.turnInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendToArena();
+  }
+});
+
+// Guardar archivo con Ctrl+S
+els.codeEditor.addEventListener('keydown', (e) => {
+  if (e.key === 's' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    saveFile();
+  }
+});
+
+// Cargar archivos al inicio
 if (authToken) {
-  loadSessions();
+  loadFiles();
 } else {
-  setStatus(false, 'Desconectado — token requerido');
+  setStatus(false, 'Conecta con token para usar el sistema');
 }

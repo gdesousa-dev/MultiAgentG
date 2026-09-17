@@ -13,6 +13,7 @@ import asyncio
 import json
 import secrets
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeAlias
 
@@ -199,6 +200,59 @@ def create_app(config: ServerConfig | None = None, store: SqliteStore | None = N
         if st:
             await st.delete(session_id)
         return {"id": session_id, "status": "deleting"}
+
+    @app.post("/admin/api/files")
+    async def list_files(request: Request, _: None = Depends(require_secure)):
+        body = await request.json()
+        folder = body.get("folder", str(Path.cwd()))
+        folder_path = Path(folder)
+
+        if not folder_path.exists():
+            return {"files": []}
+
+        files = []
+        for item in folder_path.iterdir():
+            files.append({
+                "name": item.name,
+                "path": str(item),
+                "type": "folder" if item.is_dir() else "file"
+            })
+
+        return {"files": sorted(files, key=lambda x: (x["type"] == "file", x["name"]))}
+
+    @app.post("/admin/api/file")
+    async def get_file(request: Request, _: None = Depends(require_secure)):
+        body = await request.json()
+        file_path = Path(body.get("path"))
+
+        if not file_path.exists():
+            raise HTTPException(status_code=404, detail="File not found")
+
+        content = file_path.read_text(encoding="utf-8", errors="replace")
+        return {"content": content, "path": str(file_path)}
+
+    @app.put("/admin/api/file")
+    async def save_file(request: Request, _: None = Depends(require_secure)):
+        body = await request.json()
+        file_path = Path(body.get("path"))
+        content = body.get("content", "")
+
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+
+        return {"status": "saved", "path": str(file_path)}
+
+    @app.post("/admin/api/instruction")
+    async def send_instruction(request: Request, _: None = Depends(require_secure)):
+        body = await request.json()
+        message = body.get("message", "")
+        folder = body.get("folder", str(Path.cwd()))
+
+        # Guardar instrucción en INSTRUCCIONES.md
+        instructions_file = Path(folder) / "INSTRUCCIONES.md"
+        instructions_file.write_text(f"# Instrucción {datetime.now().isoformat()}\n\n{message}\n")
+
+        return {"status": "instruction_saved", "message": message}
 
     return app
 
