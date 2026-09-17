@@ -88,13 +88,21 @@ def create_app(config: ServerConfig | None = None, store: SqliteStore | None = N
     st = store
 
     from fastapi.staticfiles import StaticFiles
+    from fastapi.responses import FileResponse
 
     app = FastAPI(title="MultiAgentG", version="6.2.39")
 
     # Servir archivos estáticos
     static_dir = Path(__file__).parent.parent.parent / "ui" / "static"
     if static_dir.exists():
-        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.get("/")
+    async def serve_index():
+        index_file = static_dir / "index.html"
+        if index_file.exists():
+            return FileResponse(index_file)
+        return {"error": "index.html not found"}
 
     # Dependency to check security
     async def require_secure(request: Request):
