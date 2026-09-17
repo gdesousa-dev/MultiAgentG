@@ -58,6 +58,18 @@ def build_parser() -> argparse.ArgumentParser:
     health_parser = subparsers.add_parser("health", help="Mostrar estado de salud de proveedores.")
     health_parser.add_argument("--purge-expired", action="store_true", help="Purgar entradas expiradas")
 
+    # components — catálogo de código OSS reutilizable, con commit pinneado
+    components_parser = subparsers.add_parser(
+        "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
+    )
+    components_parser.add_argument("--modules", action="store_true", help="Mapa hueco → fichero concreto.")
+    components_parser.add_argument("--gaps", action="store_true", help="Resumen por hueco (fetch, edicion, permisos…).")
+    components_parser.add_argument("--status", action="store_true", help="Estado de los clones locales vs commit pinneado.")
+    components_parser.add_argument("--plan", action="store_true", help="Imprimir los comandos de clonado (no ejecuta nada).")
+    components_parser.add_argument("--fetch", action="store_true", help="Clonar los componentes que falten (descarga red).")
+    components_parser.add_argument("--NOTICES", action="store_true", help="Bloques listos para NOTICES.md.")
+    components_parser.add_argument("--root", type=Path, default=None, help="Directorio de clones (por defecto .componentes).")
+
     return parser
 
 
@@ -149,7 +161,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
-    from multiagentg.ladder import Band, SEED_RANKINGS, sort_by_intelligence
+    from multiagentg.ladder import SEED_RANKINGS, sort_by_intelligence
 
     rankings = list(SEED_RANKINGS)
     if args.band != "all":
@@ -165,10 +177,10 @@ def _run_ladder(args: argparse.Namespace, stream) -> int:
 
 
 def _run_health(args: argparse.Namespace, stream) -> int:
-    from multiagentg.ladder import HealthState, ProviderHealth, purge_expired
-
     # Demo health list
     import time
+
+    from multiagentg.ladder import HealthState, ProviderHealth, purge_expired
 
     now = int(time.time() * 1000)
     health_list = [
@@ -183,6 +195,70 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     for h in health_list:
         status = "available" if h.is_available(now) else "unavailable"
         stream.write(f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n")
+    return 0
+
+
+def _run_components(args: argparse.Namespace, stream) -> int:
+    """Imprime el catálogo de componentes. Solo `--fetch` toca la red."""
+    from multiagentg import components as catalog
+
+    root = catalog.components_root(args.root)
+
+    if args.plan:
+        for line in catalog.user_commands(root):
+            stream.write(line + "\n")
+        return 0
+
+    if args.fetch:
+        stream.write(f"Clonando componentes en {root} (puede tardar)...\n")
+        statuses = catalog.fetch(root)
+        for status in statuses:
+            stream.write(status.render() + "\n")
+        return catalog.exit_code(statuses)
+
+    if args.modules:
+        current = None
+        for module in catalog.MODULES:
+            if module.gap is not current:
+                current = module.gap
+                stream.write(f"\n[{current.value}]\n")
+            stream.write(f"  {module.verdict.value:<11} {module.loc:>6}  {module.component_id}/{module.path}\n")
+            stream.write(f"  {'':<11} {'':>6}  → {module.note}\n")
+        stream.write(f"\nTotal mapeado: {sum(m.loc for m in catalog.MODULES)} líneas. ")
+        stream.write(f"Módulos marcados 'copiar': {catalog.copy_budget()} líneas.\n")
+        return 0
+
+    if args.gaps:
+        for gap in catalog.Gap:
+            modules = catalog.modules_for(gap)
+            loc = sum(m.loc for m in modules)
+            stream.write(f"{gap.value:<10} {len(modules):>2} ficheros  {loc:>6} líneas\n")
+        return 0
+
+    if args.NOTICES:
+        for component in catalog.components:
+            stream.write(catalog.NOTICES_block(component) + "\n")
+        return 0
+
+    if args.status:
+        statuses = catalog.checkout_status(root)
+        for status in statuses:
+            stream.write(status.render() + "\n")
+        return catalog.exit_code(statuses)
+
+    # Por defecto: la tabla de componentes.
+    stream.write(f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n")
+    stream.write("-" * 110 + "\n")
+    for component in catalog.components:
+        tests = str(component.tests_loc) if component.tests_loc else "n/d"
+        stream.write(
+            f"{component.id:<18} {component.short_license:<12} {component.prod_loc:>7} "
+            f"{tests:>8} {component.verdict.value:<11} {component.repo}@{component.short_commit}\n"
+        )
+    stream.write("\nLíneas medidas con wc -l sobre el clon del commit pinneado (2026-09-17).\n")
+    stream.write("GPL-3.0 ! = copyleft: solo lectura, no se copia código.\n")
+    stream.write(f"Raíz de clones: {root}  (mag components --plan | --fetch | --status | --modules)\n")
+    stream.write("Detalle y veredictos: docs/componentes.md\n")
     return 0
 
 
@@ -207,6 +283,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ladder(args, sys.stdout)
     if args.command == "health":
         return _run_health(args, sys.stdout)
+    if args.command == "components":
+        return _run_components(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
