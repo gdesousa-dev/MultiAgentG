@@ -9,20 +9,16 @@ transmite lo que hace en tiempo real y **te pide permiso antes de actuar**.
 
 ## Estado actual
 
-Este repositorio es un **fork completo de
-(1.086 commits de historial preservados), sobre el que se está construyendo
-MultiAgentG por slices.
+Este repositorio sigue una **arquitectura por capas estándar** (Presentation → Application → Domain → Infrastructure).
 
-Conviven dos paquetes:
+Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
 
-| Paquete | Qué es | Destino |
-|---|---|---|
-| `multiagentg` | El agente de ejecución local. Código nuevo. | Crece con cada slice. |
+- Presentación ✅
+- Application ✅ (parcial)
+- Domain ✅
+- Infrastructure ✅
 
-**Por qué se hizo así:** copiar el proyecto entero y borrar después es más
-siguen funcionando y detectan cada regresión mientras se desmonta.
-
-El plan completo está en `docs/SLICES.md`.
+Plan completo de migración en `docs/plans/PLAN_CAPAS.md`.
 
 ---
 
@@ -73,27 +69,42 @@ uv run ty check src
 
 ## Diseño
 
-Tres decisiones que definen el proyecto:
+Arquitectura por capas estándar de la industria:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                   Presentation Layer                        │
+│  (UI Web + Electron Desktop + CLI Entry Points)              │
+├─────────────────────────────────────────────────────────────┤
+│                    Application Layer                         │
+│  (Business Logic, Session Management, Task Orchestration)   │
+├─────────────────────────────────────────────────────────────┤
+│                      Domain Layer                            │
+│  (Core Models, Contracts, Failures, Harness Protocols)     │
+├─────────────────────────────────────────────────────────────┤
+│                 Infrastructure Layer                           │
+│  (API Server, Security, Storage, Process Management)        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+**Tres decisiones que definen el proyecto:**
 
 **1. Ejecuta, no conversa.** El núcleo son 4 conceptos: sesión (una carpeta),
 turno (una petición), evento (lo que el agente emite) y pregunta (cuando pide
 permiso).
 
-**2. Seguro por defecto.** El servidor nuevo escucha en `127.0.0.1` con
-autenticación siempre activa. El heredado escucha en `0.0.0.0` sin auth por
-defecto — es un defecto conocido y se corrige en el slice 3.
+**2. Seguro por defecto.** El servidor escucha en `127.0.0.1` con
+autenticación siempre activa.
 
 **3. La inteligencia se mide, no se opina.** El orden de respaldo entre modelos
 saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Deuda conocida
 
-  ficheros**. Pendiente; no se hace a ciegas.
+  ficheros**. Pendiente de migración según plan en `docs/plans/PLAN_CAPAS.md`.
 - **`REPO_ARCHIVE_URL`** apunta a `gdesousarya-lang/MultiAgentG`. Verificar que
-  coincide con la visibilidad real del repo (el archive zip solo funciona si es
-  público, o con autenticación).
-- **El instalador** (`curl | sh`, 92.614 bytes de bash + PowerShell) se
-  sustituye en el slice 5.
+  coincide con la visibilidad real del repo.
+- **Electron Desktop** está en desarrollo, ver [`electron/`](electron/) para estado actual.
 
 ## Origen y licencia
 

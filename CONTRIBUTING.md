@@ -1,11 +1,12 @@
-# Contributing
+# Contributing to MultiAgentG
 
+Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architecture** (Presentation → Application → Domain → Infrastructure).
 
 ## Before Opening A Pull Request
 
-- Open an issue before proposing README changes.
-- Do not open Docker integration pull requests.
-- For bugs, include every model mapping, the active model when the failure occurred, the complete error, and reproducible steps.
+- Open an issue before proposing significant changes.
+- Follow the layered architecture principles documented in [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
+- For bugs, include the relevant layer, complete error, and reproducible steps.
 - Add focused tests for behavior changes and relevant edge cases.
 
 ## Development Setup
@@ -13,7 +14,10 @@
 Install [uv](https://docs.astral.sh/uv/) and Python 3.14, then run directly from the checkout:
 
 ```bash
-uv python install 3.14.0
+git clone https://github.com/gdesousarya-lang/MultiAgentG.git
+cd MultiAgentG
+uv sync
+uv run mag server
 ```
 
 Use `uv run` for Python commands. Do not run the project with a global Python interpreter.
@@ -23,14 +27,10 @@ Use `uv run` for Python commands. Do not run the project with a global Python in
 Run the complete local CI sequence before opening a pull request:
 
 ```bash
-./scripts/ci.sh
+uv run pytest
+uv run ruff check .
+uv run ty check src
 ```
-
-```powershell
-.\scripts\ci.ps1
-```
-
-Useful iteration flags are `--only`, `--skip`, and `--dry-run` on macOS/Linux, or `-Only`, `-Skip`, and `-DryRun` in PowerShell.
 
 Individual repair and test commands:
 
@@ -41,13 +41,20 @@ uv run ty check
 uv run pytest -v --tb=short
 ```
 
-GitHub CI runs Ruff in check-only mode and also bans `# type: ignore`, `# ty: ignore`, and legacy annotation workarounds. Fix underlying typing and import-boundary problems instead of suppressing them.
+## Layered Architecture Guidelines
+
+- **Presentation Layer:** UI Web, Electron Desktop, CLI - Keep dependencies minimal
+- **Application Layer:** Business logic, session management - Test without infrastructure
+- **Domain Layer:** Core models, contracts - Pure logic, no infrastructure dependencies
+- **Infrastructure Layer:** API, storage, processes - Technical implementation only
+
+See [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md) for detailed guidelines.
 
 ## Project Standards
 
 - Target Python 3.14 and rely on native lazy annotations; do not add `from __future__ import annotations`.
 - Python 3.14 supports multiple exception types without parentheses, such as `except TypeError, ValueError:`.
-- Keep provider-specific configuration in the provider that owns it.
+- Keep layer dependencies clear: upper layers depend on lower layers, never the reverse.
 - Remove dead compatibility code when completing migrations unless preserving a published interface is explicitly required.
 
 ## Versioning
