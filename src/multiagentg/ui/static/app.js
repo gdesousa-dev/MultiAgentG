@@ -1,8 +1,9 @@
-/* MultiAgentG UI — Devin Local style */
+/* MultiAgentG UI — Devin Local style (Electron) */
 
 let authToken = localStorage.getItem('mag_token') || '';
 let currentFolder = 'D:\\MultiAgentG';
 let currentFile = null;
+const isElectron = typeof window !== 'undefined' && window.electronAPI;
 
 const els = {
   status: document.getElementById('status'),
@@ -35,12 +36,19 @@ function setStatus(connected, text) {
 
 async function loadFiles(folder) {
   try {
-    const res = await apiFetch('/admin/api/files', {
-      method: 'POST',
-      body: JSON.stringify({ folder: folder || currentFolder }),
-    });
-    const data = await res.json();
-    renderFileTree(data.files || []);
+    let files;
+    if (isElectron) {
+      const result = await window.electronAPI.listFiles(folder || currentFolder);
+      files = result.files;
+    } else {
+      const res = await apiFetch('/admin/api/files', {
+        method: 'POST',
+        body: JSON.stringify({ folder: folder || currentFolder }),
+      });
+      const data = await res.json();
+      files = data.files;
+    }
+    renderFileTree(files || []);
     currentFolder = folder || currentFolder;
     els.workingDir.textContent = `Directorio: ${currentFolder}`;
   } catch (e) {
@@ -67,12 +75,19 @@ async function openFile(file) {
   }
 
   try {
-    const res = await apiFetch('/admin/api/file', {
-      method: 'POST',
-      body: JSON.stringify({ path: file.path }),
-    });
-    const data = await res.json();
-    els.codeEditor.value = data.content;
+    let content;
+    if (isElectron) {
+      const result = await window.electronAPI.readFile(file.path);
+      content = result.content;
+    } else {
+      const res = await apiFetch('/admin/api/file', {
+        method: 'POST',
+        body: JSON.stringify({ path: file.path }),
+      });
+      const data = await res.json();
+      content = data.content;
+    }
+    els.codeEditor.value = content;
     currentFile = file.path;
     addEditorTab(file.name);
   } catch (e) {
@@ -109,13 +124,17 @@ async function apiFetch(path, opts = {}) {
 async function saveFile() {
   if (!currentFile) return;
   try {
-    await apiFetch('/admin/api/file', {
-      method: 'PUT',
-      body: JSON.stringify({
-        path: currentFile,
-        content: els.codeEditor.value,
-      }),
-    });
+    if (isElectron) {
+      await window.electronAPI.saveFile(currentFile, els.codeEditor.value);
+    } else {
+      await apiFetch('/admin/api/file', {
+        method: 'PUT',
+        body: JSON.stringify({
+          path: currentFile,
+          content: els.codeEditor.value,
+        }),
+      });
+    }
     addChatMessage('Sistema', 'Archivo guardado exitosamente');
   } catch (e) {
     addChatMessage('Error', `No se pudo guardar: ${e.message}`);
@@ -138,13 +157,17 @@ async function sendToArena() {
   addChatMessage('Tú', message);
 
   try {
-    await apiFetch('/admin/api/instruction', {
-      method: 'POST',
-      body: JSON.stringify({
-        message: message,
-        folder: currentFolder,
-      }),
-    });
+    if (isElectron) {
+      await window.electronAPI.sendInstruction(message, currentFolder);
+    } else {
+      await apiFetch('/admin/api/instruction', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: message,
+          folder: currentFolder,
+        }),
+      });
+    }
     addChatMessage('Arena', 'Instrucción enviada al cerebro remoto');
   } catch (e) {
     addChatMessage('Error', `No se pudo enviar: ${e.message}`);
