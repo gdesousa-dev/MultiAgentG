@@ -58,6 +58,22 @@ def build_parser() -> argparse.ArgumentParser:
     health_parser = subparsers.add_parser("health", help="Mostrar estado de salud de proveedores.")
     health_parser.add_argument("--purge-expired", action="store_true", help="Purgar entradas expiradas")
 
+    # modules — la escultura: cortes atómicos sobre los árboles de componentes/
+    chips_parser = subparsers.add_parser(
+        "modules", help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación."
+    )
+    chips_parser.add_argument("--next", action="store_true", help="Orden de trabajo del siguiente module.")
+    chips_parser.add_argument("--show", metavar="ID", default=None, help="Detalle de un module concreto.")
+    chips_parser.add_argument(
+        "--list", dest="list_all", action="store_true", help="Todos los modules con su presupuesto."
+    )
+    chips_parser.add_argument(
+        "--verify",
+        metavar="ID",
+        default=None,
+        help="Comprueba un module: evidencia + que lo copiado no importe openhands.*",
+    )
+
     # components — catálogo de código OSS reutilizable, con commit pinneado
     components_parser = subparsers.add_parser(
         "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
@@ -209,6 +225,58 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+def _run_chips(args: argparse.Namespace, stream) -> int:
+    """La escultura: estado derivado de evidencia, nunca declarado."""
+    from multiagentg import modules as ledger
+
+    if args.verify:
+        module = ledger.get(args.verify)
+        present, missing = ledger.evidence(module)
+        stream.write(f"module {module.label} — {module.title}\n")
+        stream.write(f"  evidencia presente : {len(present)}/{len(module.targets)} ficheros\n")
+        for path in present:
+            stream.write(f"    [ok] {path}\n")
+        for path in missing:
+            stream.write(f"    [--] {path}\n")
+        offenders = ledger.leftover_vendored_imports(module)
+        if offenders:
+            stream.write(f"  enlazado al vendor : {len(offenders)} imports de openhands.*\n")
+            for offender in offenders[:10]:
+                stream.write(f"    [!] {offender}\n")
+        else:
+            stream.write("  enlazado al vendor : ninguno (sobre verdad)\n")
+        stream.write(f"  origen medido      : {ledger.source_loc(module)} líneas\n")
+        return 0 if not missing and not offenders else 1
+
+    if args.show:
+        module = ledger.get(args.show)
+        state = ledger.state(module, {c.id: ledger.state(c, {}) for c in ledger.modules})
+        stream.write(ledger.render_work_order(module, state) + "\n")
+        return 0
+
+    if args.next:
+        upcoming = ledger.next_chip()
+        if upcoming is None:
+            stream.write("No queda ningún module: las piedras están terminadas.\n")
+            return 0
+        module, state = upcoming
+        stream.write(ledger.render_work_order(module, state) + "\n")
+        stream.write(
+            "\nRegla: este module, entero y solo este, en **un commit** con su test.\n"
+        )
+        return 0
+
+    if args.list_all:
+        for module in ledger.modules:
+            deps = ", ".join(module.deps_new) if module.deps_new else "—"
+            stream.write(f"{module.id:<6}{module.loc:>7} líneas  {module.kind.value:<8} {module.title}\n")
+            stream.write(f"{'':<6}{'':>7}          deps nuevas: {deps}\n")
+        return 0
+
+    stream.write(ledger.render_status() + "\n")
+    return 0
+
+
 def _run_components(args: argparse.Namespace, stream) -> int:
     """Imprime el catálogo de componentes. Solo `--fetch` toca la red."""
     from multiagentg import components as catalog
@@ -314,6 +382,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ladder(args, sys.stdout)
     if args.command == "health":
         return _run_health(args, sys.stdout)
+    if args.command == "modules":
+        return _run_chips(args, sys.stdout)
     if args.command == "components":
         return _run_components(args, sys.stdout)
 
