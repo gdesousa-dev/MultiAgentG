@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MultiAgentG — Agente Local</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>MultiAgentG</h1>
+  <span id="status">Desconectado</span>
+  <button id="btn-connect">Conectar</button>
+</header>
+
+<main>
+  <section id="sessions-panel">
+    <h2>Sesiones</h2>
+    <button id="btn-new-session">Nueva sesión</button>
+    <ul id="sessions-list"></ul>
+  </section>
+
+  <section id="detail-panel">
+    <h2 id="session-title">Selecciona una sesión</h2>
+    <div id="session-meta">
+      <span id="session-cwd"></span>
+      <span id="session-model"></span>
+      <span id="session-mode"></span>
+    </div>
+
+    <div id="items-container"></div>
+
+    <div id="input-area">
+      <textarea id="turn-input" placeholder="Escribe una instrucción... (ej: arregla el test que falla)"></textarea>
+      <button id="btn-send">Enviar turno</button>
+      <button id="btn-stop">Parar</button>
+    </div>
+
+    <div id="prompts-container"></div>
+  </section>
+</main>
+
+<footer>
+  <span>MultiAgentG v6.2.39 — Cerebro remoto + ejecutor local</span>
+  <span>Seguro por defecto: 127.0.0.1 + auth siempre activa</span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

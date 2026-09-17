@@ -1,0 +1,33 @@
+/* MultiAgentG UI — plain CSS, no build step, no CDN */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f0f0f; color: #e0e0e0; line-height: 1.5; }
+header { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 1rem; background: #1a1a1a; border-bottom: 1px solid #333; }
+header h1 { font-size: 1.2rem; }
+#status { margin-left: auto; font-size: 0.85rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: #333; }
+#status.connected { background: #0a4; }
+#status.disconnected { background: #a22; }
+button { padding: 0.4rem 0.8rem; border: 1px solid #444; background: #222; color: #e0e0e0; border-radius: 4px; cursor: pointer; }
+button:hover { background: #333; }
+main { display: grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 90px); }
+#sessions-panel { border-right: 1px solid #333; padding: 1rem; background: #151515; }
+#sessions-list { list-style: none; margin-top: 0.5rem; }
+#sessions-list li { padding: 0.5rem; border: 1px solid #333; margin-bottom: 0.25rem; border-radius: 4px; cursor: pointer; }
+#sessions-list li:hover { background: #222; }
+#sessions-list li.active { background: #2a2a2a; border-color: #0a4; }
+#detail-panel { padding: 1rem; display: flex; flex-direction: column; }
+#session-meta { font-size: 0.8rem; color: #999; display: flex; gap: 1rem; margin: 0.5rem 0; }
+#items-container { flex: 1; overflow-y: auto; border: 1px solid #333; border-radius: 4px; padding: 0.5rem; background: #111; margin: 0.5rem 0; min-height: 200px; }
+.item { padding: 0.5rem; margin-bottom: 0.5rem; border-radius: 4px; }
+.item.user { background: #1a2a3a; border-left: 3px solid #4af; }
+.item.assistant { background: #1a1a1a; border-left: 3px solid #0a4; }
+.item.tool { background: #2a1a1a; border-left: 3px solid #fa4; font-family: monospace; font-size: 0.85rem; }
+.item .title { font-weight: bold; font-size: 0.85rem; color: #aaa; }
+.item .text { white-space: pre-wrap; margin-top: 0.25rem; }
+.item .complete { opacity: 0.7; }
+#input-area { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
+#turn-input { flex: 1; min-height: 60px; padding: 0.5rem; background: #222; border: 1px solid #444; color: #e0e0e0; border-radius: 4px; resize: vertical; }
+#prompts-container { margin-top: 0.5rem; }
+.prompt { background: #2a2a1a; border: 1px solid #fa4; border-radius: 4px; padding: 0.75rem; margin-bottom: 0.5rem; }
+.prompt .form { font-size: 0.9rem; }
+.prompt button { margin-top: 0.5rem; }
+footer { padding: 0.5rem 1rem; background: #1a1a1a; border-top: 1px solid #333; font-size: 0.75rem; color: #888; display: flex; justify-content: space-between; }
