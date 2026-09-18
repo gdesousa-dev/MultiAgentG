@@ -104,12 +104,13 @@ La lección se queda escrita: un paso en gris o un `|| true` no son «aquí no h
 que ver», son un sitio donde un fallo se esconde. Y un run que no aparece como
 `completed` no está validando nada.
 
-## Pendiente: llevar el arreglo a `main`
+## El arreglo del workflow, en `main` desde el 2026-09-18
 
-El arreglo del workflow nació en `arena/01a0afeb-multiagentg` y está cherry-pickeado
-en `arena/01a0b3da-multiagentg` (con `-x`, o sea: las dos ramas lo llevan), pero
-**`main` sigue con el fichero roto**, y todo lo que nace de ella lo hereda: por eso los mismos
-tests en gris y el mismo run colgado reaparecen en ramas nuevas. Son **dos líneas**:
+Nació en `arena/01a0afeb-multiagentg`, se cherry-pickeó con `-x` a
+`arena/01a0b3da-multiagentg` y entró en `main` al fusionar el PR #8 (merge
+`fe19f6f9`). Mientras no estaba, **todo lo que nacía de `main` lo heredaba roto**:
+los mismos tests en gris y el mismo run colgado en cada rama nueva. Son **dos
+líneas**:
 
 ```diff
 -        os: [self-hosted, ubuntu-latest]
@@ -119,22 +120,24 @@ tests en gris y el mismo run colgado reaparecen en ramas nuevas. Son **dos líne
 ```
 
 La primera quita el run colgado (la pata del PC solo entra si `SELF_HOSTED_RUNNER`
-vale `true`); la segunda, los tests en gris. Comprobado: el parche aplica limpio sobre
-el `main` de hoy con `git apply` y el YAML resultante es válido (9 pasos).
+vale `true`); la segunda, los tests en gris. Comprobado en su momento: el parche aplicaba limpio sobre
+el `main` de entonces con `git apply` y el YAML resultante era válido (9 pasos).
 
-Con esas dos líneas el run **termina**, que es justo lo que no hacía nunca; si aparece
-algo más, se verá en claro en lugar de quedarse colgado. Y si se quiere el fichero
+Con esas dos líneas el run **termina**, que es justo lo que no hacía nunca: verificado
+sobre `main` tras el merge —`validate (ubuntu-latest)` en verde en 4m38s sobre el tip
+del PR— y, si aparece algo más, se verá en claro en lugar de quedarse colgado. Y si se quiere el fichero
 entero —con los otros dos arreglos: `mag doctor` sin `|| true` y el `addopts` del paso
 heredado— está en las dos ramas de sesión.
 
-Orden al mergear: sobre `main` pesan **cuatro** cosas, y las cuatro van en el mismo
-PR —[#8](https://github.com/gdesousarya-lang/MultiAgentG/pull/8), abierto desde
-`arena/01a0b3da-multiagentg`—: el `uv sync --extra dev`, la pata `self-hosted`, el
-Mientras eso no esté dentro, cualquier rama que nazca de `main` sale roja pase lo que
-pase con sus commits, y no hay forma de saber si lo que falla es el código o la
-fontanería. Con ese merge, la matriz `quality` vuelve a ser información: sobre el tip
-del PR pasan el gate de supresiones, `ruff format`, `ruff check` y `pytest`; `ty` da
-ocho diagnósticos reales, y los ocho tienen su arreglo en la misma rama.
+Las **cuatro** cosas que lo explican entero, todas dentro del
+[#8](https://github.com/gdesousarya-lang/MultiAgentG/pull/8): el `uv sync --extra dev`
+(no es un extra, es un dependency-group), la pata `self-hosted` encolada para siempre,
+las cuatro, la última era la que tapaba a las demás: mataba los cinco jobs de la matriz
+`quality` en su primer paso, así que durante toda la vida del repo **ni `ruff`, ni `ty`
+ni `pytest` habían corrido en GitHub**. Con ellas dentro, la matriz vuelve a ser
+información: siete de siete en verde sobre `82970ded`, y los ocho diagnósticos que `ty`
+sacó en cuanto pudo correr tienen su arreglo en la misma rama (el de `find_similar_lines`
+entró por la receta, con `analisis/C5.json` regenerado).
 
 ### La línea de base de `pytest` en CI (medida, no supuesta)
 
