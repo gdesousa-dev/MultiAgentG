@@ -16,7 +16,7 @@ import argparse
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -205,14 +205,14 @@ def read_instructions(repo_dir: Path) -> Optional[str]:
 
 
 def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
-    """Application Layer: Ejecutar instrucciones usando arquitectura por capas"""
-    print(f"\n=== Ejecutando instrucciones (Arquitectura por Capas) ===")
+    """Ejecuta las instrucciones de Arena"""
+    print("\n=== Ejecutando instrucciones ===")
     print(f"Directorio de prueba: {test_dir}")
 
     executor = TaskExecutor(test_dir)
 
     with open(chat_log, "a", encoding="utf-8") as chat:
-        chat.write(f"\n\n## Ejecución {datetime.now(timezone.utc).isoformat()}\n")
+        chat.write(f"\n\n## Ejecución {datetime.now(UTC).isoformat()}\n")
         chat.write(f"Instrucciones:\n{instructions}\n")
 
         # Ejecutar instrucciones
@@ -224,13 +224,13 @@ def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
                 chat.write(f"[{result['layer']}] {line}: {result['message']}\n")
                 print(f"  [{result['layer']}] {result['message']}")
 
-        chat.write(f"\nEstado: Completado\n")
+        chat.write("\nEstado: Completado\n")
 
 
 def log_to_chat(message: str, chat_log: Path):
     """Presentation Layer: Registrar en chat"""
     with open(chat_log, "a", encoding="utf-8") as chat:
-        chat.write(f"{datetime.now(timezone.utc).isoformat()}: {message}\n")
+        chat.write(f"{datetime.now(UTC).isoformat()}: {message}\n")
 
 
 def maybe_push(repo_dir: Path):
@@ -243,18 +243,45 @@ def maybe_push(repo_dir: Path):
         return
 
     run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
-    run(["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"], cwd=repo_dir)
     run(
-        ["git", "commit", "-m", f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]"],
+        ["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"],
+        cwd=repo_dir,
+    )
+    run(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"autonomous v2: ejecución {datetime.now(UTC).isoformat()} [skip ci]",
+        ],
         cwd=repo_dir,
     )
     # Configurar URL con token temporalmente para push
     import os
+
     token = os.environ.get("GITHUB_TOKEN", "REDACTED")
-    run(["git", "remote", "set-url", "origin", f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git",
+        ],
+        cwd=repo_dir,
+    )
     result = run(["git", "push"], cwd=repo_dir)
     # Restaurar URL sin token
-    run(["git", "remote", "set-url", "origin", "https://github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/gdesousarya-lang/MultiAgentG.git",
+        ],
+        cwd=repo_dir,
+    )
     if result.returncode == 0:
         print("  Push OK")
     else:
@@ -262,11 +289,23 @@ def maybe_push(repo_dir: Path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Agente autónomo local MultiAgentG v2 (Arquitectura por Capas)")
-    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG")
-    parser.add_argument("--test-dir", type=Path, default=Path("D:\\test-web"), help="Directorio de pruebas")
+    parser = argparse.ArgumentParser(description="Agente autónomo local MultiAgentG v2")
+    parser.add_argument(
+        "--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG"
+    )
+    parser.add_argument(
+        "--test-dir",
+        type=Path,
+        default=Path("D:\\test-web"),
+        help="Directorio de pruebas",
+    )
     parser.add_argument("--loop", action="store_true", help="Ejecutar en loop infinito")
-    parser.add_argument("--interval", type=int, default=120, help="Segundos entre ciclos (default 120=2min)")
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=120,
+        help="Segundos entre ciclos (default 120=2min)",
+    )
     parser.add_argument("--once", action="store_true", help="Una sola ejecución")
 
     args = parser.parse_args()

@@ -15,3 +15,12 @@ llama_cache
 .smoke-results
 /test-results/
 .vscode
+.componentes-cache/
+vendor/
+
+# componentes/ es la cantera completa y versionada (ver componentes/README.md): lo que
+# sus manifiestos *.sha256 registran tiene que estar en git. Dentro de esos
+# árboles no valen los patrones de aquí ni los suyos propios (traían
+# .gitignore que ignoraban ficheros reales: test fixtures, .serena/,
+# .cursor/, trajectories/... 38 ficheros que se quedaron fuera).
+!componentes/**

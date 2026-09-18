@@ -7,12 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.core.models import HarnessEvent
-from multiagentg.runner import (
+from multiagentg.domain.models import HarnessEvent
+from multiagentg.infrastructure.runner import (
     InterprocessFileLock,
     SpawnConfig,
     kill_pid_tree_best_effort,
-    register_pid,
     spawn_process,
     spawn_sync_for_test,
     terminate_process,

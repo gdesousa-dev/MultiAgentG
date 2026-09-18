@@ -53,6 +53,9 @@ See [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md) for detailed gu
 ## Project Standards
 
 - Target Python 3.14 and rely on native lazy annotations; do not add `from __future__ import annotations`.
+- The Python floor is declared once and repeated the same way in `pyproject.toml`
+  (`requires-python`), `.python-version`, CI, `ruff.target-version` and
+  `doctor.MIN_PYTHON`; `tests/multiagentg/test_doctor.py` fails if they disagree.
 - Python 3.14 supports multiple exception types without parentheses, such as `except TypeError, ValueError:`.
 - Keep layer dependencies clear: upper layers depend on lower layers, never the reverse.
 - Remove dead compatibility code when completing migrations unless preserving a published interface is explicitly required.
@@ -60,3 +63,36 @@ See [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md) for detailed gu
 ## Versioning
 
 Changes to runtime code, packaging, dependencies, or install/CI scripts require a semantic version bump in `pyproject.toml` and a matching `uv lock` update in the same commit. Documentation, tests, smoke coverage, and repository configuration do not require a version bump by themselves.
+
+## Capas
+
+El código vive en cuatro capas y las dependencias **solo apuntan hacia abajo**:
+`domain` < `application` < `infrastructure` < `presentation`.
+
+- `domain` no toca disco, red, procesos ni reloj.
+- `application` orquesta y decide; pide el trabajo sucio a `infrastructure`.
+- `infrastructure` habla con el mundo y es la única capa que se puede mockear.
+- `presentation` traduce; no tiene reglas de negocio.
+  `presentation` y los tests, nadie más.
+
+Dos reglas más que se comprueban igual (`mag capas --check`, R1..R6):
+
+- **el núcleo no toca el borde**: `domain` y `application` no importan procesos,
+  red, disco persistente, servidores ni SDKs de servicios. Eso entra por un
+  **puerto** (`Protocol` junto a quien lo consume; adaptador en `infrastructure`), y
+  el puerto se declara en `layers.PORTS` cuando tiene su adaptador de verdad.
+- **sin ciclos** entre componentes: un cruce dentro de una capa es normal (el
+  dominio usa sus modelos, el CLI arma su interfaz); un ciclo no.
+
+y lo que se talla tiene que correr en los dos (`docs/ENTORNO-Y-PRUEBAS.md`).
+
+Antes de subir un cambio:
+
+```bash
+uv run mag capas --check
+uv run pytest tests/multiagentg/test_capas.py -q
+```
+
+Si tu cambio necesita importar hacia arriba, **no lo hagas**: pasa el dato por
+parámetro (así se resolvió el servidor que servía la interfaz, ver
+`docs/ARCHITECTURE_LAYERS.md` §6).
