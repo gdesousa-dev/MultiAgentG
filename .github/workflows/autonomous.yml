@@ -11,13 +11,18 @@ on:
 jobs:
   validate:
     name: validate (${{ matrix.os }})
-    # Corre en tu PC Windows con self-hosted runner
-    # Si no hay runner self-hosted, corre en ubuntu-latest como fallback (sin validación Windows)
+    # Dos patas: ubuntu-latest (GitHub) y self-hosted (tu PC).
+    #
+    # La pata self-hosted solo se encola si el runner de tu PC está dado de alta.
+    # Antes se encolaba siempre: con el PC apagado el trabajo se quedaba EN COLA
+    # para siempre, el run no terminaba nunca y todos los pasos siguientes
+    # aparecían como saltados. Para reactivarla: Settings → Secrets and variables
+    # → Actions → Variables → SELF_HOSTED_RUNNER = true.
     runs-on: ${{ matrix.os }}
     strategy:
-      matrix:
-        os: [self-hosted, ubuntu-latest]
       fail-fast: false
+      matrix:
+        os: ${{ fromJSON(vars.SELF_HOSTED_RUNNER == 'true' && '["self-hosted", "ubuntu-latest"]' || '["ubuntu-latest"]') }}
 
     steps:
       - name: Checkout
