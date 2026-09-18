@@ -213,6 +213,9 @@ No comprueba estilo de imports ni nombres: eso es de `ruff`.
 > 3.14—, y eso no lo delataba nada hasta correr `mag doctor` en un intérprete
 > intermedio.
 >
+> Los números de qué corre en cada entorno (y por qué el árbol heredado no se
+> puede ni leer en 3.11): `docs/ENTORNO-Y-PRUEBAS.md`.
+>
 > por gusto: el taller donde se corta y se verifica cada unidad corre en un
 > intérprete antiguo, así que lo cortado tiene que poder importarse y probarse ahí
 > mismo. En la práctica son dos cosas: nada de `type X = …` / `def f[T]` (PEP 695)

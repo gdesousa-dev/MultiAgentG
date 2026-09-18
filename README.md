@@ -78,6 +78,8 @@ uv run pytest tests/multiagentg/test_capas.py -q
 ```
 
 Detalle y decisiones: [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
+Qué corre en cada entorno y por qué hay tests que se saltan o no pueden
+leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 
 `mag doctor` comprueba el entorno y **no modifica nada**:
 

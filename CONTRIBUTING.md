@@ -77,6 +77,8 @@ Dos reglas más que se comprueban igual (`mag capas --check`, R1..R6):
 - **sin ciclos** entre componentes: un cruce dentro de una capa es normal (el
   dominio usa sus modelos, el CLI arma su interfaz); un ciclo no.
 
+y lo que se talla tiene que correr en los dos (`docs/ENTORNO-Y-PRUEBAS.md`).
+
 Antes de subir un cambio:
 
 ```bash
