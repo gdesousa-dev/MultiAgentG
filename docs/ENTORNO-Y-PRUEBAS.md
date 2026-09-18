@@ -17,7 +17,7 @@ código, y **no ven lo mismo**:
 ## Lo que se midió en el taller (3.11)
 
 ```
-tests/multiagentg      238 passed, 0 skipped            ← nuestro código: verde
+tests/multiagentg      259 passed, 0 skipped            ← nuestro código: verde
 tests/ (todo el repo)  441 passed, 79 failed, 140 skipped, 278 errors
 ```
 
