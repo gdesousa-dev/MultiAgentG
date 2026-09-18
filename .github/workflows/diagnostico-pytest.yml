@@ -54,9 +54,17 @@ jobs:
 
       - name: Correr la suite y resumirla
         run: |
+          # Ojo aqui, que es el fallo que dejo el job inutil dos veces: el shell
+          # por defecto de un paso es `bash --noprofile --norc -eo pipefail`, o sea
+          # que `-e` ESTA encendido y un `pytest` con codigo 1 mataba el paso en su
+          # primera linea, antes de resumir nada (de ahi que no saliera ni la
+          # anotacion ni el comentario). Se apaga para la corrida y se vuelve a
+          # encender despues.
           set -uo pipefail
+          set +e
           uv run pytest -q --tb=no > /tmp/pytest.out 2>&1
           status=$?
+          set -e
           echo "pytest devolvió $status"
           grep -E '^(FAILED|ERROR) ' /tmp/pytest.out > /tmp/fails.txt || true
           {
