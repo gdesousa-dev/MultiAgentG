@@ -136,6 +136,24 @@ fontanería. Con ese merge, la matriz `quality` vuelve a ser información: sobre
 del PR pasan el gate de supresiones, `ruff format`, `ruff check` y `pytest`; `ty` da
 ocho diagnósticos reales, y los ocho tienen su arreglo en la misma rama.
 
+### La línea de base de `pytest` en CI (medida, no supuesta)
+
+Hasta el 2026-09-18 nadie había visto un resultado completo de `pytest` en este repo:
+el `uv.lock` desactualizado mataba el job antes de arrancar. El primero que corrió
+(`3m10s`, commit `fa271fe3`) dio **6097 passed, 3 failed, 126 skipped**, y los tres
+fallos eran del propio repo, no de la herencia:
+
+- `test_ci_sh_is_tracked_executable`: `scripts/ci.sh` estaba versionado en **100644**,
+  sin el bit de ejecución que el test exige.
+- `test_ci_sh_suppression_only_does_not_require_uv` y su gemelo en `ci.ps1`: los dos
+  `ci.*` tienen su **propia copia** del barrido de supresiones y les faltaban las dos
+
+Las tres cosas están corregidas en la misma rama. La nota de servicio es esta: **el
+gate de supresiones vive en tres sitios** (`.github/workflows/tests.yml`,
+`scripts/ci.sh`, `scripts/ci.ps1`) y hay que mantenerlos alineados a mano. Los
+`126 skipped` son de la suite heredada en el entorno de CI (marcas propias de
+mide sobre `tests/multiagentg`.
+
 ## La regla para lo que se talla
 
 porque el taller es donde se verifica cada unidad antes de commitearla. En la
