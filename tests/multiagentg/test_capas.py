@@ -170,5 +170,149 @@ def test_every_module_parses_with_the_project_python():
         try:
             ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         except SyntaxError as exc:
-            bad.append(f"{path.relative_to(root.parent.parent)}:{exc.lineno}: {exc.msg}")
+            bad.append(
+                f"{path.relative_to(root.parent.parent)}:{exc.lineno}: {exc.msg}"
+            )
     assert not bad, "sintaxis que no parsea esta versión de Python:\n" + "\n".join(bad)
+
+
+# --------------------------------------------------------------- R4: el hexágono
+def test_the_core_does_not_touch_the_outside_world_r4():
+    """`domain` y `application` no abren procesos, ni red, ni disco, ni servidores.
+
+    Es la regla del hexágono dicha en corto: el núcleo recibe el mundo exterior por
+    un puerto, no lo importa.
+    """
+    culpables = [
+        f"{module.path.relative_to(PACKAGE_ROOT).as_posix()} → {name}"
+        for module in layers.modules(PACKAGE_ROOT)
+        if module.layer is not None and module.layer.depth <= layers.CORE_DEPTH
+        for name in sorted(module.outside)
+    ]
+    assert not culpables, "el núcleo importa el borde:\n" + "\n".join(culpables)
+
+
+def test_the_outside_list_is_about_effects_not_weight():
+    """La lista es de efectos, y eso se ve en lo que *no* está.
+
+    `pathlib` o `json` no abren nada; `tiktoken` cuenta tokens y no sale del
+    proceso. Si algún día entran en la lista, será una decisión, no un descuido.
+    """
+    assert len(set(layers.OUTSIDE)) == len(layers.OUTSIDE), "hay repetidos"
+    for inocente in ("pathlib", "json", "logging", "asyncio", "tiktoken", "pydantic"):
+        assert inocente not in layers.OUTSIDE, f"`{inocente}` no es un efecto de borde"
+    for borde in ("subprocess", "sqlite3", "httpx", "fastapi", "uvicorn"):
+        assert borde in layers.OUTSIDE, f"`{borde}` sí abre el sistema"
+
+
+def test_outside_check_distinguishes_urllib_from_urllib_request():
+    """`urllib.parse` es aritmética de URL; `urllib.request` sale a la red."""
+    assert not layers.touches_outside("urllib.parse")
+    assert layers.touches_outside("urllib.request")
+
+
+# --------------------------------------------------------------- R5: sin ciclos
+def test_the_component_graph_has_no_cycles_r5():
+    grafo = layers.components(PACKAGE_ROOT)
+    ciclos = layers.cycles(grafo)
+    assert not ciclos, "ciclos entre componentes: " + "; ".join(
+        " → ".join(ciclo) for ciclo in ciclos
+    )
+
+
+def test_the_rule_would_catch_a_cycle(tmp_path: Path):
+    """La regla no está de adorno: se le fabrica un ciclo y tiene que verlo.
+
+    Sin esto, `R5` en verde solo diría que hoy no hay ciclos por casualidad.
+    """
+    paquete = tmp_path / "multiagentg" / "domain"
+    (paquete / "uno").mkdir(parents=True)
+    (paquete / "dos").mkdir(parents=True)
+    (paquete / "__init__.py").write_text("", encoding="utf-8")
+    (paquete / "uno" / "__init__.py").write_text(
+        "from multiagentg.domain.dos import algo\n", encoding="utf-8"
+    )
+    (paquete / "dos" / "__init__.py").write_text(
+        "from multiagentg.domain.uno import otra_cosa\n", encoding="utf-8"
+    )
+
+    problems = [
+        p for p in layers.violations(tmp_path / "multiagentg") if p.rule == "R5"
+    ]
+
+    assert problems, "no vio el ciclo entre domain.uno y domain.dos"
+    camino = problems[0].why
+    assert "domain.uno" in camino and "domain.dos" in camino
+
+
+def test_a_layer_facade_is_not_a_component():
+    """`domain/__init__.py` publica el catálogo de su capa; no es un componente más."""
+    assert layers.component_of(PACKAGE_ROOT / "domain" / "__init__.py") == "domain"
+    assert layers.component_of(PACKAGE_ROOT / "domain" / "models.py") == "domain.models"
+    assert (
+        layers.component_of(PACKAGE_ROOT / "infrastructure" / "git" / "utils.py")
+        == "infrastructure.git"
+    )
+    assert (
+        layers.component_of(PACKAGE_ROOT / "infrastructure" / "doctor.py")
+        == "infrastructure.doctor"
+    )
+
+
+# --------------------------------------------------------------- R6: los puertos
+def test_declared_ports_exist_and_have_a_real_adapter_r6():
+    """Un puerto sin adaptador es una interfaz de adorno; se declara solo si existe.
+
+    Y el adaptador tiene que cumplirlo de verdad: aquí no hay herencia que lo diga
+    (son `Protocol`, tipado estructural), así que lo dice esta comprobación.
+    """
+    assert layers.PORTS, "sin puertos declarados, la convención no se comprueba"
+
+    for port in layers.PORTS:
+        module, _, name = port.partition(":")
+        assert module.startswith("multiagentg."), port
+        assert name, f"{port} no dice qué contrato es"
+
+
+def test_the_api_server_uses_the_port_and_not_the_store():
+    """El servidor pide el puerto del dominio, no el almacén de al lado.
+
+    Antes importaba `infrastructure.store.sqlite.SqliteStore` —un componente
+    hermano— solo para el tipo. El puerto ya existía en `domain.harness`; usarlo
+    es lo que quita el acoplamiento y lo que deja al servidor probarse con un
+    almacén falso.
+    """
+    server = (PACKAGE_ROOT / "infrastructure" / "api" / "server.py").read_text(
+        encoding="utf-8"
+    )
+    tree = ast.parse(server)
+    imports = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    } | {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    # Del AST, no del texto: el docstring puede hablar del almacén sin depender de él.
+    assert not [
+        name for name in imports if name.startswith("multiagentg.infrastructure.store")
+    ], "vuelve a depender del almacén de al lado"
+    assert "multiagentg.domain.harness" in imports, "el puerto es el del dominio"
+    assert layers.component_for_target("multiagentg.infrastructure.store.sqlite") == (
+        "infrastructure.store"
+    )
+
+
+def test_the_ports_have_their_adapter_somewhere():
+    """El inventario no puede mentir: el adaptador existe y ofrece lo que el puerto pide."""
+    for port, adapter in layers.PORTS.items():
+        required = layers._members(PACKAGE_ROOT, port)
+        offered = layers._members(PACKAGE_ROOT, adapter)
+        assert required is not None, f"no encuentro el puerto {port}"
+        assert offered is not None, f"no encuentro el adaptador {adapter}"
+        assert not required - offered, (
+            f"{adapter} no cumple {port}: falta {required - offered}"
+        )

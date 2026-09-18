@@ -65,6 +65,15 @@ El código vive en cuatro capas y las dependencias **solo apuntan hacia abajo**:
 - `presentation` traduce; no tiene reglas de negocio.
   `presentation` y los tests, nadie más.
 
+Dos reglas más que se comprueban igual (`mag capas --check`, R1..R6):
+
+- **el núcleo no toca el borde**: `domain` y `application` no importan procesos,
+  red, disco persistente, servidores ni SDKs de servicios. Eso entra por un
+  **puerto** (`Protocol` junto a quien lo consume; adaptador en `infrastructure`), y
+  el puerto se declara en `layers.PORTS` cuando tiene su adaptador de verdad.
+- **sin ciclos** entre componentes: un cruce dentro de una capa es normal (el
+  dominio usa sus modelos, el CLI arma su interfaz); un ciclo no.
+
 Antes de subir un cambio:
 
 ```bash

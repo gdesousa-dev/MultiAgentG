@@ -62,10 +62,19 @@ src/multiagentg/
 ├── presentation/    cli · ui
 ```
 
-Se comprueba, no se dibuja:
+Seis reglas, y se comprueban, no se dibujan (R1 capa declarada · R2 nada sube de
+capa · R3 solo presentación importa el tooling · **R4 el núcleo no toca el borde**
+· R5 el grafo de componentes no tiene ciclos · R6 los puertos declarados tienen
+adaptador). R4 es la regla del hexágono en corto: `domain` y `application` no
+importan `subprocess`, `socket`, `sqlite3`, `httpx`, `fastapi` ni `uvicorn`; lo que
+toca el sistema vive en `infrastructure`.
 
 ```bash
-uv run mag capas --check                          # exit 1 si un import sube de capa
+uv run mag capas              # mapa, violaciones y el porqué
+uv run mag capas --grafo      # el grafo horizontal: componentes y sus cruces
+uv run mag capas --puertos    # puertos declarados y quién los implementa
+uv run mag capas --check      # exit 1 si se rompe alguna regla (R1..R6)
+uv run pytest tests/multiagentg/test_capas.py -q
 ```
 
 Detalle y decisiones: [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).

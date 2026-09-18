@@ -17,9 +17,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
-from multiagentg.infrastructure.api.security import SecurityError, check_request_security
+from multiagentg.domain.harness import CodeStore
 from multiagentg.domain.models import CodeSession
-from multiagentg.infrastructure.store.sqlite import SqliteStore
+from multiagentg.infrastructure.api.security import (
+    SecurityError,
+    check_request_security,
+)
 
 JsonObject: TypeAlias = dict[str, Any]
 
@@ -89,14 +92,17 @@ class UISource(Protocol):
 
 def create_app(
     config: ServerConfig | None = None,
-    store: SqliteStore | None = None,
+    store: CodeStore | None = None,
     ui: UISource | None = None,
 ):
     """Create FastAPI app with 10 routes + SSE + security.
 
     Args:
         config: configuración del servidor.
-        store: almacén ya arrancado.
+        store: almacén ya arrancado. Es el **puerto** `CodeStore` (declarado en
+            `domain.harness`), no la implementación: quien lo construye es
+            `presentation/cli.py`, y así este módulo no depende de
+            `infrastructure.store` ni de sqlite.
         ui: quién sirve la interfaz (normalmente `multiagentg.presentation.ui`).
             Si no se pasa, `/` responde 503 con las instrucciones genéricas de
             construcción. La inversión es deliberada: infraestructura **recibe**

@@ -33,12 +33,45 @@ está mal es el código — y `mag capas` lo dice.
 > superior. La profundidad es: `domain` (0) < `application` (1) <
 > `infrastructure` (2) < `presentation` (3).
 
-Tres reglas cortas que salen de esa:
+Seis reglas cortas que salen de esa. Todas se comprueban sobre el AST:
 
 | | Regla | Por qué |
 |---|---|---|
 | **R1** | Todo módulo de `src/multiagentg/` está en una capa declarada (o es tooling, declarado) | un módulo sin capa es un módulo sin sitio: nadie sabe qué puede importar |
 | **R2** | Ningún import sube de capa | es lo que hace que las capas sean capas y no cajones |
+| **R4** | `domain` y `application` no importan el mundo exterior | es la regla del hexágono, en corto: el núcleo recibe el borde por un puerto. Lo que convierte "esto es dominio" en algo que se puede probar sin levantar nada |
+| **R6** | Los puertos declarados existen y su adaptador los cumple | un inventario que no se comprueba se convierte en una mentira con formato de tabla |
+
+### ¿Y hexagonal?
+
+Es la pregunta razonable, y la respuesta está en las reglas de arriba, no en un
+`ports/` y un `adapters/` por todas partes.
+
+Hexagonal, despojado del vocabulario, es **una** regla: el núcleo no conoce el
+mundo exterior. **R4 la comprueba**, y hoy `domain` y `application` no importan ni
+`subprocess`, ni `socket`, ni `sqlite3`, ni `httpx`, ni `fastapi`, ni `uvicorn`, ni
+`filelock`: cero. Todo lo que toca el sistema está en `infrastructure` (15 imports)
+y `presentation` (1). Es hexagonal en lo que importa, con nombres de capas.
+
+Lo que hexagonal **sí** añade, y aquí está adoptado:
+
+- **Los puertos viven junto a quien los consume**, no en una carpeta común. Un
+  puerto es un `Protocol` en el paquete que lo necesita (`CodeStore` en
+  `domain/harness.py`; `UISource` en `infrastructure/api/server.py`).
+- **El adaptador vive en `infrastructure`** (o en `presentation`, si es la
+  interfaz). `SqliteStore` implementa `CodeStore`; `presentation/ui` implementa
+  `UISource`.
+- **Un puerto entra en `PORTS` cuando tiene adaptador**, no antes. Declararlo sin
+  implementación es una interfaz de adorno, y este repositorio prefiere no tener
+  interfaces a tenerlas vacías. `mag capas --puertos` enseña el inventario y R6 lo
+  comprueba (método a método: son `Protocol`, y Python no diría nada si el
+  adaptador se dejara uno).
+
+Lo que hexagonal **no** resuelve, y por eso no se migra a su estructura formal:
+las dependencias **horizontales**. Da igual cómo llames a las carpetas si
+`infrastructure/api` puede llamar a `infrastructure/store` y `presentation/cli`
+puede llamar a las dos: a un millón de líneas eso es una malla, con o sin
+hexágonos. De eso van R5 (§3) y el grafo de componentes.
 
 congelado, y se retira en la fase 5 (ver `plans/PLAN_CAPAS.md`).
 
@@ -60,7 +93,7 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 
 ## 2. Mapa real (lo que hay hoy)
 
-| Capa | Paquete | Ficheros | Qué hace | Importa de |
+| Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
 | **domain** | `src/multiagentg/domain/` | 5 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types` | nada del proyecto |
 | **application** | `src/multiagentg/application/` | 5 | `bench` (medir), `ladder` (health + ranking + failover), `installer` | domain |
@@ -84,6 +117,39 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 
 | Fuera | Qué es | Regla |
 |---|---|---|
+
+### Dentro de una capa: componentes y cruces
+
+Una capa **no es una unidad**: dentro hay componentes (un paquete, o un módulo
+suelto: `infrastructure.git`, `infrastructure.doctor`, `domain.models`). Lo que
+pasa entre ellos es la parte que en un proyecto grande se enreda sola, así que se
+mira en vez de prohibirse:
+
+```bash
+uv run mag capas --grafo    # cada componente, con quién habla y quién lo usa
+```
+
+Hoy hay **7 cruces dentro de una misma capa**, y ninguno es un problema:
+
+| Cruce | Qué es |
+|---|---|
+| `domain.harness` → `domain.models`, `domain.json_types` | el dominio usa sus propios modelos: es un grafo, no un cajón |
+| `domain.models` → `domain.json_types` | un tipo compartido |
+| `infrastructure.installer` → `infrastructure.doctor` | instalar y verificar el entorno son la misma preocupación; la flecha va en un sentido |
+| `presentation.cli` → `presentation.ui` | el CLI arma el servidor con la interfaz: es la raíz de composición |
+
+Prohibirlos («ningún paquete habla con su hermano») suena ordenado y es ruido: un
+dominio *es* un conjunto de módulos que se usan entre sí, y el CLI tiene que armar
+las piezas de su capa. **Lo que sí rompe un proyecto es un ciclo**: dos
+componentes que se necesitan mutuamente no se pueden entender, ni probar, ni
+sustituir por separado. Eso es R5, y se comprueba con un recorrido del grafo
+(`mag capas --check` sale con 1 y dice el camino completo del ciclo).
+
+Un ejemplo de lo que sí conviene arreglar, y se arregló: `infrastructure.api`
+importaba `infrastructure.store.sqlite.SqliteStore` —un hermano— solo para el
+tipo del parámetro. El puerto **ya existía** en el dominio (`CodeStore`), así que
+el servidor ahora pide el puerto: menos acoplamiento, y se puede probar con un
+almacén falso sin levantar sqlite.
 
 ---
 
@@ -117,17 +183,33 @@ especulación.
 ## 5. Cómo se comprueba
 
 ```bash
-uv run mag capas           # mapa + violaciones (humano)
-uv run pytest tests/multiagentg/test_capas.py -q     # la regla, en CI
+uv run mag capas             # mapa + violaciones (humano)
+uv run mag capas --grafo     # el grafo horizontal: componentes y sus cruces
+uv run mag capas --puertos   # inventario de puertos y adaptadores
+uv run mag capas --check     # exit 1 si se rompe algo (esto es lo que corre CI)
+uv run pytest tests/multiagentg/test_capas.py -q     # lo mismo, en la suite
 ```
 
-El test comprueba, sobre el AST de cada fichero:
+El test comprueba, sobre el AST de cada fichero (el checker no importa el
+producto: lo lee):
 
 1. que todo módulo pertenece a una capa declarada (R1),
 2. que ningún import sube de capa (R2),
 3. que solo `presentation` importa `tooling` (R3),
+4. que `domain` y `application` no importan el borde (R4),
+5. que el grafo de componentes no tiene ciclos (R5) — con un test que **fabrica**
+   un ciclo en un árbol de mentira y comprueba que se ve, porque una regla que
+   solo puede estar en verde no se sabe si funciona,
+6. que cada puerto declarado tiene su adaptador y no le falta ningún método (R6),
+8. que todo el paquete parsea con el Python del proyecto (nada de sintaxis de una
+   versión futura: ver el aviso de abajo).
 
 No comprueba estilo de imports ni nombres: eso es de `ruff`.
+
+> **Aviso de `pyproject.toml`:** `requires-python` dice `>=3.14` y el
+> `doctor.MIN_PYTHON` del propio repositorio dice 3.12. Mientras no se decidan, el
+> comprueba que todo parsea en esta versión: `ruff format` con objetivo 3.14
+> reescribe `except (A, B):` a `except A, B:`, que 3.12 no lee.
 
 ---
 
@@ -153,10 +235,15 @@ vez que infraestructura necesite algo de arriba: **se pasa, no se importa**.
 
 ## 7. Lo que esta arquitectura no es
 
-- **No es hexagonal completa**: no hay `ports/` y `adapters/` por todas partes.
-  Se añadirán puertos cuando haya **dos implementaciones reales** de algo (por
-  ejemplo, dos almacenes), no antes. Una interfaz con una sola implementación es
-  una carpeta con un nombre bonito.
+- **No es hexagonal completa**: no hay `ports/` y `adapters/` por todas partes, ni
+  se migra a esa estructura formal. La regla de hexagonal se cumple (R4) y sus
+  puertos se usan donde hay algo que sustituir (§1, "¿Y hexagonal?"), pero un
+  fichero de interfaces con una implementación cada una es una carpeta con un
+  nombre bonito.
+  **Deuda declarada:** `domain/harness.py` tiene tres contratos sin adaptador
+  todavía (`HarnessFactory`, `HarnessConnection`, `CodeApplicationPort`). Son el
+  contrato del slice 1 y su adaptador llega con C11 (el agent-server). Por eso no
+  están en `PORTS`: en cuanto lo tengan, entran y R6 empieza a vigilarlos.
 - **No es una reescritura**: el código que ya funcionaba se movió, no se
   reescribió. Los tests de los slices siguen pasando sin cambiar una aserción.
 - **No prohíbe que `tooling` sepa de todo**: al revés, es su trabajo. Lo que

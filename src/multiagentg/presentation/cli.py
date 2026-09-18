@@ -135,7 +135,17 @@ def build_parser() -> argparse.ArgumentParser:
         "capas", help="Arquitectura por capas: mapa real y regla de dependencias."
     )
     layers_parser.add_argument(
-        "--check", action="store_true", help="Exit 1 si algún import sube de capa."
+        "--check", action="store_true", help="Exit 1 si se rompe alguna regla (R1..R6)."
+    )
+    layers_parser.add_argument(
+        "--grafo",
+        action="store_true",
+        help="El grafo horizontal: cada componente y con quién habla.",
+    )
+    layers_parser.add_argument(
+        "--puertos",
+        action="store_true",
+        help="Inventario de puertos: qué contrato y quién lo implementa.",
     )
 
     # components — catálogo de código OSS reutilizable, con commit pinneado
@@ -341,11 +351,17 @@ def _run_health(args: argparse.Namespace, stream) -> int:
 
 
 def _run_layers(args: argparse.Namespace, stream) -> int:
-    """El mapa de capas y, si se pide, la comprobación de la regla."""
+    """El mapa de capas, el grafo horizontal, los puertos y la comprobación."""
     from multiagentg.tooling import layers
 
     if args.check:
         return layers.check()
+    if args.grafo:
+        stream.write(layers.render_graph() + "\n")
+        return 0
+    if args.puertos:
+        stream.write(layers.render_ports() + "\n")
+        return 0
     stream.write(layers.render_map() + "\n\n" + layers.render_violations() + "\n")
     return 0
 
