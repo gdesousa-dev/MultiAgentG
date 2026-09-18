@@ -35,7 +35,10 @@ que un intérprete 3.11 no sabe leer**, y están casi todos en el árbol heredad
 Los **140 saltados** son por diseño y están condicionados al entorno, no
 escondidos: `skipif(os.name == "nt")` / `skipif(sys.platform != "win32")` (locks,
 permisos POSIX, DPI de Windows), y `skipif(not DISCORD_AVAILABLE)` cuando la
-dependencia opcional no está. **En `tests/multiagentg` no hay ni un skip.**
+dependencia opcional no está. **En `tests/multiagentg` no hay ni un skip**, con una
+salvedad que conviene saber: 3 pruebas comprueban el corte pasándolo por el
+formateador y se saltan si `ruff` no está en el PATH del taller (por eso el comando de
+abajo pasa `RUFF=`). El resto de dependencias opcionales no saltan: se declaran.
 
 Los **79 fallos** son del árbol heredado y hay que juzgarlos en 3.14 (aquí se
 ejecutan con un intérprete que no es el suyo): 27 en `tests/messaging`, 20 en
@@ -104,8 +107,9 @@ que pasa aquí pasa allí.
 ## Cómo correr las pruebas en el taller
 
 ```bash
-# nuestra suite: lo que se toca y se talla (debe estar verde, sin skips)
-PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
+# nuestra suite: lo que se toca y se talla (debe estar verde y sin skips)
+# RUFF= hace falta: 3 pruebas pasan el corte por el formateador y sin él se saltan.
+RUFF=<ruta>/ruff PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
 
 # las puertas del CI, con las versiones que fija el lock
 ruff format --check .          # 822 ficheros
