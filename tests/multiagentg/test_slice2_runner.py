@@ -12,7 +12,6 @@ from multiagentg.infrastructure.runner import (
     InterprocessFileLock,
     SpawnConfig,
     kill_pid_tree_best_effort,
-    register_pid,
     spawn_process,
     spawn_sync_for_test,
     terminate_process,

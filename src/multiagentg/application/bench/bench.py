@@ -72,29 +72,29 @@ def get_suite() -> list[BenchTask]:
     tasks = []
 
     # Tool calling (10)
-    for i in range(10):
-        tasks.append(
-            BenchTask(
-                id=f"tool-{i + 1}",
-                category=TaskCategory.TOOL_CALLING,
-                description=f"Tool calling test {i + 1} — JSON Schema adherence",
-                prompt=f"Call the tool get_weather with location='Madrid' and unit='celsius'. Test {i + 1}",
-                expected_tools=("get_weather",),
-                expected_output_contains=("Madrid", "celsius"),
-            )
+    tasks.extend(
+        BenchTask(
+            id=f"tool-{i + 1}",
+            category=TaskCategory.TOOL_CALLING,
+            description=f"Tool calling test {i + 1} — JSON Schema adherence",
+            prompt=f"Call the tool get_weather with location='Madrid' and unit='celsius'. Test {i + 1}",
+            expected_tools=("get_weather",),
+            expected_output_contains=("Madrid", "celsius"),
         )
+        for i in range(10)
+    )
 
     # Multi-file edit (6)
-    for i in range(6):
-        tasks.append(
-            BenchTask(
-                id=f"edit-{i + 1}",
-                category=TaskCategory.MULTI_FILE_EDIT,
-                description=f"Multi-file edit {i + 1} — correct diff",
-                prompt=f"Edit file{i + 1}.py to add function foo() that returns {i + 1}, without rewriting other files",
-                expected_output_contains=(f"def foo", f"return {i + 1}"),
-            )
+    tasks.extend(
+        BenchTask(
+            id=f"edit-{i + 1}",
+            category=TaskCategory.MULTI_FILE_EDIT,
+            description=f"Multi-file edit {i + 1} — correct diff",
+            prompt=f"Edit file{i + 1}.py to add function foo() that returns {i + 1}, without rewriting other files",
+            expected_output_contains=("def foo", f"return {i + 1}"),
         )
+        for i in range(6)
+    )
 
     # Long-context retrieval (5)
     for i in range(5):
@@ -134,28 +134,28 @@ def get_suite() -> list[BenchTask]:
             expected_output_contains=('"a": 1', '"b": 2'),
         )
     )
-    for i in range(3, 6):
-        tasks.append(
-            BenchTask(
-                id=f"instr-{i}",
-                category=TaskCategory.INSTRUCTION_FOLLOWING,
-                description=f"Instruction following {i}",
-                prompt=f"Follow instruction exactly: output the number {i * 10} and nothing else",
-                expected_output_contains=(str(i * 10),),
-            )
+    tasks.extend(
+        BenchTask(
+            id=f"instr-{i}",
+            category=TaskCategory.INSTRUCTION_FOLLOWING,
+            description=f"Instruction following {i}",
+            prompt=f"Follow instruction exactly: output the number {i * 10} and nothing else",
+            expected_output_contains=(str(i * 10),),
         )
+        for i in range(3, 6)
+    )
 
     # Reasoning (4)
-    for i in range(4):
-        tasks.append(
-            BenchTask(
-                id=f"reason-{i + 1}",
-                category=TaskCategory.REASONING,
-                description=f"Reasoning with trap {i + 1}",
-                prompt=f"If all bloops are razzies and some razzies are lazzies, is it true that some bloops are lazzies? Explain step by step. Test {i + 1}",
-                expected_output_contains=("not necessarily", "some", "bloop"),
-            )
+    tasks.extend(
+        BenchTask(
+            id=f"reason-{i + 1}",
+            category=TaskCategory.REASONING,
+            description=f"Reasoning with trap {i + 1}",
+            prompt=f"If all bloops are razzies and some razzies are lazzies, is it true that some bloops are lazzies? Explain step by step. Test {i + 1}",
+            expected_output_contains=("not necessarily", "some", "bloop"),
         )
+        for i in range(4)
+    )
 
     assert len(tasks) == 30
     return tasks

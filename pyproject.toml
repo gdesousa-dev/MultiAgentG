@@ -121,6 +121,18 @@ ignore = [
     "E501",  # line too long — enforced by the formatter instead
     "B008",  # FastAPI Depends() in argument defaults is intentional
     "RUF006",  # fire-and-forget tasks intentionally not awaited
+    # Bloqueadas por el intérprete de desarrollo, no por gusto. El objetivo real
+    # es 3.14 (donde las tres son válidas), pero el taller local corre 3.11 y no
+    # puede ni parsear la sintaxis PEP 695 que piden UP040 (`type X = ...`) y
+    # UP047 (función genérica con parámetros de tipo). UP037 es peor: su arreglo
+    # (quitar comillas) solo es seguro con anotaciones diferidas (PEP 649, 3.14);
+    # en 3.11 una auto-referencia como `def __enter__(self) -> InterprocessFileLock`
+    # revienta con NameError al importar. Verificado a mano: el import falla.
+    # Cuando haya un intérprete >=3.12 en el entorno, quitar estas tres líneas es
+    # la primera tarea.
+    "UP037",  # quotes in annotations — needs PEP 649 semantics to be safe
+    "UP040",  # `type X = ...` — needs the 3.12 parser
+    "UP047",  # `def f[T](...)` — needs the 3.12 parser
 ]
 
 [tool.ruff.lint.isort]
@@ -154,6 +166,12 @@ markers = [
     "xdist_group(name): group smoke provider items under pytest-xdist --dist=loadgroup",
 ]
 
+[tool.ty.src]
+# La cantera queda fuera del analizador por el mismo motivo que de ruff: es
+# código ajeno pinneado por commit y verificado con manifiestos sha256 (y aquí
+# suponen 6.354 de los 6.383 diagnósticos del repo). Nuestro código se analiza.
+exclude = ["componentes", "vendor"]
+
 [tool.ty.environment]
 python-version = "3.14"
 
@@ -167,4 +185,9 @@ allowed-unresolved-imports = [
     "riva.client",
     "pystray",
     "PIL",
+    # Sintéticos: los tests los crean en disco (o añaden `scripts/` al
+    # sys.path) dentro de la propia prueba, así que no existen para el
+    # analizador estático. Ver tests/multiagentg/test_lazy_root.py.
+    "fakesdk",
+    "absorb_openhands",
 ]

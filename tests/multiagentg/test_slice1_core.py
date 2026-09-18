@@ -211,7 +211,7 @@ async def test_sqlite_revision_conflict_detection():
             text="test2",
             complete=True,
         )
-        updated2, admitted2 = await store.admit_run(
+        _updated2, admitted2 = await store.admit_run(
             fresh, run2, item2, expected_revision=fresh.revision
         )
         assert admitted2.ordinal == 2

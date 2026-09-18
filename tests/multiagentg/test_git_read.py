@@ -20,7 +20,6 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.tooling import modules
 from multiagentg.infrastructure.git import (
     GitChangeStatus,
     GitCommandError,
@@ -44,6 +43,7 @@ from multiagentg.infrastructure.git.redact import (
     redact_url_credentials_in_text,
     redact_url_params,
 )
+from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"

@@ -10,7 +10,6 @@ Principles from PLAN-instalador-y-failover.md §A:
 import shutil
 import sys
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TypeAlias
 
 JsonObject: TypeAlias = dict[str, object]
@@ -62,7 +61,7 @@ def install_agent(name: str, dry_run: bool = False) -> InstallResult:
         return InstallResult(
             success=True,
             message=f"[dry-run] Instalaría {name}",
-            hint=f"Ejecuta sin --dry-run para instalar",
+            hint="Ejecuta sin --dry-run para instalar",
         )
 
     # Real install would be here — for now, give instructions
@@ -110,7 +109,7 @@ def uninstall(purge: bool = False, dry_run: bool = False) -> InstallResult:
 
 def verify_installation() -> dict[str, object]:
     """Verify installation — used by mag doctor and CI."""
-    from multiagentg.infrastructure.doctor import run_all, exit_code
+    from multiagentg.infrastructure.doctor import exit_code, run_all
 
     checks = run_all()
     return {

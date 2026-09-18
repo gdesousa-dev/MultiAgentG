@@ -14,13 +14,14 @@ from multiagentg.application.ladder.health import (
     success_to_health_update,
 )
 from multiagentg.application.ladder.ranking import (
+    SEED_RANKINGS,
     Band,
     ModelRanking,
-    SEED_RANKINGS,
     sort_by_intelligence,
 )
 
 __all__ = [
+    "SEED_RANKINGS",
     "Band",
     "FailoverDecision",
     "HealthState",
@@ -28,7 +29,6 @@ __all__ = [
     "Ladder",
     "ModelRanking",
     "ProviderHealth",
-    "SEED_RANKINGS",
     "TurnPhase",
     "failure_to_health_update",
     "purge_expired",

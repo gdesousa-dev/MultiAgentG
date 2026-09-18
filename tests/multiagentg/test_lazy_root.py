@@ -40,8 +40,8 @@ ORIGINAL = (
 def _patch_module(name: str):
     """Carga el parche real como módulo, sin tocar el SDK."""
     spec = importlib.util.spec_from_file_location(name, PATCH)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
@@ -190,10 +190,15 @@ def test_public_surface_matches_the_original():
     original = ast.parse(ORIGINAL.read_text(encoding="utf-8"))
     original_all: set[str] = set()
     for node in original.body:
-        if isinstance(node, ast.Assign):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.List):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "__all__":
-                    original_all = {elt.value for elt in node.value.elts}
+                    original_all = {
+                        elt.value
+                        for elt in node.value.elts
+                        if isinstance(elt, ast.Constant)
+                        if isinstance(elt.value, str)
+                    }
 
     assert original_all, "no se pudo leer el __all__ del original"
     module = _patch_module("patch_under_test")

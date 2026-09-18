@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeAlias
 
-from multiagentg.domain.failures import FailureKind
-from multiagentg.application.ladder.health import HealthState, ProviderHealth
+from multiagentg.application.ladder.health import ProviderHealth
 from multiagentg.application.ladder.ranking import (
     Band,
     ModelRanking,
     sort_by_intelligence,
 )
+from multiagentg.domain.failures import FailureKind
 
 JsonObject: TypeAlias = dict[str, object]
 

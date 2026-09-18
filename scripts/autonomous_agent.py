@@ -18,7 +18,7 @@ import argparse
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -51,9 +51,7 @@ def git_pull(repo_dir: Path):
 def run_validation(repo_dir: Path, log_path: Path):
     print("\n=== Validación local ===")
     with open(log_path, "a", encoding="utf-8") as log:
-        log.write(
-            f"\n\n## Validación autónoma {datetime.now(timezone.utc).isoformat()}\n"
-        )
+        log.write(f"\n\n## Validación autónoma {datetime.now(UTC).isoformat()}\n")
         log.write(f"Repo: {repo_dir}\n")
 
         # mag version
@@ -133,7 +131,7 @@ def maybe_push(repo_dir: Path):
             "git",
             "commit",
             "-m",
-            f"autonomous: validación {datetime.now(timezone.utc).isoformat()} [skip ci]",
+            f"autonomous: validación {datetime.now(UTC).isoformat()} [skip ci]",
         ],
         cwd=repo_dir,
     )

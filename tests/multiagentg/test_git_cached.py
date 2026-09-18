@@ -185,7 +185,9 @@ def test_el_helper_de_git_se_puede_injectar(tmp_path: Path):
             dest: Path,
             depth: int | None = 1,
             branch: str | None = None,
+            timeout: int = 120,
         ) -> None:
+            del timeout
             llamadas.append((url, depth, branch))
             dest.mkdir(parents=True)
 

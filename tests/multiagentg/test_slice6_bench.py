@@ -69,7 +69,6 @@ def test_bench_measures_not_opinates():
     suite = BenchSuite()
     # Seed rankings have source=manual or unmeasured, bench has source=bench
     # This ensures we don't confuse opinionated ranking with measured
-    import asyncio
 
     result = asyncio.run(suite.run_all("test-model"))
     assert result.source == "bench"

@@ -1,7 +1,5 @@
 """Slice 5 — Instalador firmado multiplataforma."""
 
-import pytest
-
 from multiagentg.infrastructure.installer import detect_agents, install_agent, uninstall
 
 

@@ -13,7 +13,7 @@ import argparse
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -48,18 +48,18 @@ def read_instructions(repo_dir: Path):
         return None
 
     content = instructions_file.read_text()
-    print(f"=== Instrucciones leídas de INSTRUCCIONES.md ===")
+    print("=== Instrucciones leídas de INSTRUCCIONES.md ===")
     print(content[:500])
     return content
 
 
 def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
     """Ejecuta las instrucciones de Arena"""
-    print(f"\n=== Ejecutando instrucciones ===")
+    print("\n=== Ejecutando instrucciones ===")
     print(f"Directorio de prueba: {test_dir}")
 
     with open(chat_log, "a", encoding="utf-8") as chat:
-        chat.write(f"\n\n## Ejecución {datetime.now(timezone.utc).isoformat()}\n")
+        chat.write(f"\n\n## Ejecución {datetime.now(UTC).isoformat()}\n")
         chat.write(f"Instrucciones:\n{instructions}\n")
 
         # Ejemplo: crear archivo HTML de prueba
@@ -73,13 +73,13 @@ def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
         # Ejecutar más instrucciones según el formato
         # Aquí se puede agregar lógica para diferentes tipos de tareas
 
-        chat.write(f"\nEstado: Completado\n")
+        chat.write("\nEstado: Completado\n")
 
 
 def log_to_chat(message: str, chat_log: Path):
     """Registra mensaje en CHAT.md"""
     with open(chat_log, "a", encoding="utf-8") as chat:
-        chat.write(f"{datetime.now(timezone.utc).isoformat()}: {message}\n")
+        chat.write(f"{datetime.now(UTC).isoformat()}: {message}\n")
 
 
 def maybe_push(repo_dir: Path):
@@ -101,7 +101,7 @@ def maybe_push(repo_dir: Path):
             "git",
             "commit",
             "-m",
-            f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]",
+            f"autonomous v2: ejecución {datetime.now(UTC).isoformat()} [skip ci]",
         ],
         cwd=repo_dir,
     )

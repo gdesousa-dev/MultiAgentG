@@ -57,14 +57,12 @@ class ServerConfig:
 # Try to create FastAPI app if available
 try:
     from fastapi import Depends, FastAPI, HTTPException, Request
-    from fastapi.responses import JSONResponse
     from sse_starlette.sse import EventSourceResponse
 
     HAS_FASTAPI = True
 except ImportError:
     try:
         from fastapi import Depends, FastAPI, HTTPException, Request
-        from fastapi.responses import JSONResponse
 
         # Fallback SSE implementation if sse_starlette not available
         from starlette.responses import StreamingResponse
@@ -110,7 +108,9 @@ def create_app(
 
     Returns None if FastAPI not available (for testing in minimal env).
     """
-    if not HAS_FASTAPI:
+    # `HAS_FASTAPI` es la señal para quien llama; se comprueba además el nombre
+    # para que el analizador de tipos estreche `FastAPI` a la clase y no a None.
+    if not HAS_FASTAPI or FastAPI is None:
         return None
 
     cfg = config or ServerConfig()
@@ -165,7 +165,7 @@ def create_app(
                 cfg.auth_token,
             )
         except SecurityError as e:
-            raise HTTPException(status_code=e.status_code, detail=e.detail)
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
     @app.get("/health")
     async def health():
@@ -223,7 +223,7 @@ def create_app(
                 sess = await st.get_session(session_id)
                 return sess.model_dump()
             except Exception as e:
-                raise HTTPException(status_code=404, detail=str(e))
+                raise HTTPException(status_code=404, detail=str(e)) from e
         raise HTTPException(status_code=404, detail="Session not found")
 
     @app.get("/admin/api/code/sessions/{session_id}/items")
@@ -275,15 +275,14 @@ def create_app(
         if not folder_path.exists():
             return {"files": []}
 
-        files = []
-        for item in folder_path.iterdir():
-            files.append(
-                {
-                    "name": item.name,
-                    "path": str(item),
-                    "type": "folder" if item.is_dir() else "file",
-                }
-            )
+        files = [
+            {
+                "name": item.name,
+                "path": str(item),
+                "type": "folder" if item.is_dir() else "file",
+            }
+            for item in folder_path.iterdir()
+        ]
 
         return {"files": sorted(files, key=lambda x: (x["type"] == "file", x["name"]))}
 

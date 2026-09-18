@@ -2,12 +2,8 @@
 
 import time
 
-import pytest
-
-from multiagentg.domain.failures import FailureKind
 from multiagentg.application.ladder import (
     Band,
-    FailoverDecision,
     HealthState,
     HopPolicy,
     Ladder,
@@ -18,6 +14,7 @@ from multiagentg.application.ladder import (
     purge_expired,
     success_to_health_update,
 )
+from multiagentg.domain.failures import FailureKind
 
 
 def test_health_state_transitions():
