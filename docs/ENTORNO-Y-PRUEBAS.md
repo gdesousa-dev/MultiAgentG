@@ -74,6 +74,36 @@ ty check                       # 0 diagnósticos (necesita las deps del lock a l
 mag capas --check
 ```
 
+## El venv del taller, reconstruido (medido el 2026-09-18)
+
+El sandbox se puede reconstruir entre turnos y `/tmp` se va con él (`HANDOFF.md`
+§4.8), así que la receta mínima va aquí en vez de descubrirse a pulso:
+
+```bash
+python3 -m venv /tmp/venv
+/tmp/venv/bin/pip install pytest ruff filelock pydantic pytest-asyncio anyio fastapi httpx
+/tmp/venv/bin/pip install "starlette==0.52.1"   # la que fija uv.lock
+PATH=/tmp/venv/bin:$PATH PYTHONPATH=/tmp/venv/lib/python3.11/site-packages:src \
+  python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
+```
+
+Qué pasa si falta cada pieza (todo comprobado el 2026-09-18): sin `filelock` y
+`pydantic`, cinco módulos de tests no se colectan; sin `anyio`, tampoco
+`test_slice1_core`; sin `pytest-asyncio`, la marca `asyncio` es un aviso que el
+`filterwarnings` convierte en error; y sin `fastapi`, `test_ui_vendored` se
+**salta**, que es peor que fallar porque la puerta dice «sin skips». Con
+`starlette` al último (1.6.0) ese mismo test falla por un
+`StarletteDeprecationWarning` que el lock no tiene: la versión fijada es
+`0.52.1`, y el lock manda.
+
+El `PATH` con el venv no es decoración: cuatro tests del corte buscan `ruff` en
+el `PATH` y, si no lo ven, se saltan. Con la receta entera, **280 passed,
+
+Deriva de versiones: `pip` instaló `ruff 0.16.8` y el lock fija `0.16.7`. Con el
+0.16.8, `ruff format --check .` marca `scripts/autonomous_agent_v2.py` —un
+fichero que no se ha tocado— y CI, con la versión del lock, no. Antes de
+imputarle un formato a un fichero ajeno al cambio, mirar `uv.lock`.
+
 Si algún día el taller tiene 3.14, la diferencia entre los dos entornos desaparece y
 este documento se reduce a una línea. Mientras no la tenga, aquí queda dicho qué
 significa cada número.
