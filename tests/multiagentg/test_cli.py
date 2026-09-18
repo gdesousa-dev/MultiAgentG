@@ -1,6 +1,5 @@
 """Tests for the ``mag`` command-line interface."""
 
-
 import socket
 import sys
 

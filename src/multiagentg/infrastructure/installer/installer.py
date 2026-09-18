@@ -15,7 +15,18 @@ from typing import TypeAlias
 
 JsonObject: TypeAlias = dict[str, object]
 
-KNOWN_AGENTS = ("claude", "codex", "aider", "opencode", "cline", "hermes", "dsh", "grok", "copilot", "aider")
+KNOWN_AGENTS = (
+    "claude",
+    "codex",
+    "aider",
+    "opencode",
+    "cline",
+    "hermes",
+    "dsh",
+    "grok",
+    "copilot",
+    "aider",
+)
 
 
 @dataclass

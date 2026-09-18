@@ -92,18 +92,45 @@ def maybe_push(repo_dir: Path):
         return
 
     run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
-    run(["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"], cwd=repo_dir)
     run(
-        ["git", "commit", "-m", f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]"],
+        ["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"],
+        cwd=repo_dir,
+    )
+    run(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"autonomous v2: ejecución {datetime.now(timezone.utc).isoformat()} [skip ci]",
+        ],
         cwd=repo_dir,
     )
     # Configurar URL con token temporalmente para push
     import os
+
     token = os.environ.get("GITHUB_TOKEN", "REDACTED")
-    run(["git", "remote", "set-url", "origin", f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git",
+        ],
+        cwd=repo_dir,
+    )
     result = run(["git", "push"], cwd=repo_dir)
     # Restaurar URL sin token
-    run(["git", "remote", "set-url", "origin", "https://github.com/gdesousarya-lang/MultiAgentG.git"], cwd=repo_dir)
+    run(
+        [
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/gdesousarya-lang/MultiAgentG.git",
+        ],
+        cwd=repo_dir,
+    )
     if result.returncode == 0:
         print("  Push OK")
     else:
@@ -112,10 +139,22 @@ def maybe_push(repo_dir: Path):
 
 def main():
     parser = argparse.ArgumentParser(description="Agente autónomo local MultiAgentG v2")
-    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG")
-    parser.add_argument("--test-dir", type=Path, default=Path("D:\\test-web"), help="Directorio de pruebas")
+    parser.add_argument(
+        "--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG"
+    )
+    parser.add_argument(
+        "--test-dir",
+        type=Path,
+        default=Path("D:\\test-web"),
+        help="Directorio de pruebas",
+    )
     parser.add_argument("--loop", action="store_true", help="Ejecutar en loop infinito")
-    parser.add_argument("--interval", type=int, default=120, help="Segundos entre ciclos (default 120=2min)")
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=120,
+        help="Segundos entre ciclos (default 120=2min)",
+    )
     parser.add_argument("--once", action="store_true", help="Una sola ejecución")
 
     args = parser.parse_args()

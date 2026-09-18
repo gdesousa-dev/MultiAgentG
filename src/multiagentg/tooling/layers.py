@@ -172,7 +172,9 @@ def component_of(path: Path, root: Path | None = None) -> str:
     if len(parts) >= 3:
         return f"{parts[0]}.{parts[1]}"
     if Path(parts[-1]).stem == "__init__":
-        return parts[0]  # la fachada de la capa: publica su catálogo, no es un componente
+        return parts[
+            0
+        ]  # la fachada de la capa: publica su catálogo, no es un componente
     return f"{parts[0]}.{Path(parts[-1]).stem}"
 
 
@@ -282,7 +284,7 @@ def modules(root: Path | None = None) -> tuple[Module, ...]:
             continue
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):  # pragma: no cover - ruido de entorno
+        except (SyntaxError, UnicodeDecodeError):  # fmt: skip  # pragma: no cover - ruido de entorno
             continue
         name = package_of(path, root)
         targets = imported_modules(tree, module_name(path, root))
@@ -373,7 +375,7 @@ def _members(root: Path, dotted: str) -> set[str] | None:
         return None
     try:
         tree = ast.parse(file.read_text(encoding="utf-8"))
-    except (SyntaxError, UnicodeDecodeError):  # pragma: no cover - ruido de entorno
+    except (SyntaxError, UnicodeDecodeError):  # fmt: skip  # pragma: no cover - ruido de entorno
         return None
     if not name:
         return {

@@ -1,6 +1,5 @@
 """Tests for the environment self-check."""
 
-
 import os
 import socket
 import sys
@@ -137,7 +136,9 @@ def test_render_includes_the_hint_only_when_present() -> None:
     bare = doctor.Check("x", doctor.Status.OK, "detalle").render()
     assert "->" not in bare
 
-    hinted = doctor.Check("x", doctor.Status.FAIL, "detalle", hint="arregla esto").render()
+    hinted = doctor.Check(
+        "x", doctor.Status.FAIL, "detalle", hint="arregla esto"
+    ).render()
     assert "arregla esto" in hinted
 
 

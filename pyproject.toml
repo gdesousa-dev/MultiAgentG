@@ -98,6 +98,11 @@ dev = [
 [tool.ruff]
 target-version = "py314"
 line-length = 88
+# La cantera queda fuera de ruff, y no por comodidad: `componentes/` es código ajeno
+# pinneado por commit y verificado con manifiestos sha256, y `vendor/` se genera a
+# partir de él. Reformatearlos rompería los manifiestos, que son la prueba de que
+# el material está intacto. Nuestro código y nuestros tests sí se comprueban.
+extend-exclude = ["componentes", "vendor"]
 
 [tool.ruff.lint]
 select = [

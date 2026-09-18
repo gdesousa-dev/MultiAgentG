@@ -15,7 +15,11 @@ from typing import TypeAlias
 
 from multiagentg.domain.failures import FailureKind
 from multiagentg.application.ladder.health import HealthState, ProviderHealth
-from multiagentg.application.ladder.ranking import Band, ModelRanking, sort_by_intelligence
+from multiagentg.application.ladder.ranking import (
+    Band,
+    ModelRanking,
+    sort_by_intelligence,
+)
 
 JsonObject: TypeAlias = dict[str, object]
 
@@ -99,24 +103,39 @@ class Ladder:
         # CONTEXT_OVERFLOW should hop by context size, not intelligence
         if failure_kind == FailureKind.CONTEXT_WINDOW_EXCEEDED:
             # Find model with larger context window
-            failed = next((r for r in self.rankings if r.model_ref == failed_model_ref), None)
-            failed_ctx = failed.context_window if failed and failed.context_window else 0
+            failed = next(
+                (r for r in self.rankings if r.model_ref == failed_model_ref), None
+            )
+            failed_ctx = (
+                failed.context_window if failed and failed.context_window else 0
+            )
             available = self.available_models(now_ms)
-            larger = [r for r in available if (r.context_window or 0) > failed_ctx and r.model_ref != failed_model_ref]
+            larger = [
+                r
+                for r in available
+                if (r.context_window or 0) > failed_ctx
+                and r.model_ref != failed_model_ref
+            ]
             if larger:
                 # Sort by context size desc
-                larger_sorted = sorted(larger, key=lambda r: r.context_window or 0, reverse=True)
+                larger_sorted = sorted(
+                    larger, key=lambda r: r.context_window or 0, reverse=True
+                )
                 return FailoverDecision(
                     should_hop=True,
                     next_model=larger_sorted[0].model_ref,
                     reason=f"context overflow, hopping to larger context {larger_sorted[0].context_window}",
                 )
             return FailoverDecision(
-                should_hop=False, next_model=None, reason="no larger context model available"
+                should_hop=False,
+                next_model=None,
+                reason="no larger context model available",
             )
 
         # Normal failover: find failed model's band
-        failed_ranking = next((r for r in self.rankings if r.model_ref == failed_model_ref), None)
+        failed_ranking = next(
+            (r for r in self.rankings if r.model_ref == failed_model_ref), None
+        )
         failed_band = failed_ranking.band if failed_ranking else Band.B
 
         available = self.available_models(now_ms)
@@ -170,7 +189,9 @@ class Ladder:
             is_band_drop=True,
         )
 
-    def should_return_to_recovered(self, current_model_ref: str, recovered_model_ref: str) -> bool:
+    def should_return_to_recovered(
+        self, current_model_ref: str, recovered_model_ref: str
+    ) -> bool:
         """No flapping: don't return mid-session, only at session start."""
         # Always return False mid-session — only allow at session boundary
         # Caller should check this at session start, not mid-turn

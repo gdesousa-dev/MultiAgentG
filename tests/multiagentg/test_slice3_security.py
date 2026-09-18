@@ -2,7 +2,12 @@
 
 import pytest
 
-from multiagentg.infrastructure.api.security import SecurityError, check_request_security, require_bearer_auth, require_loopback_admin
+from multiagentg.infrastructure.api.security import (
+    SecurityError,
+    check_request_security,
+    require_bearer_auth,
+    require_loopback_admin,
+)
 from multiagentg.infrastructure.api.server import MinimalServer, ServerConfig
 
 
@@ -33,7 +38,9 @@ def test_loopback_check_rejects_non_loopback_host_header():
 
 def test_loopback_check_rejects_non_loopback_origin():
     with pytest.raises(SecurityError) as exc:
-        require_loopback_admin("127.0.0.1", "127.0.0.1:8082", "http://192.168.1.50:8082")
+        require_loopback_admin(
+            "127.0.0.1", "127.0.0.1:8082", "http://192.168.1.50:8082"
+        )
     assert exc.value.status_code == 403
 
 
@@ -73,7 +80,9 @@ def test_bearer_auth_requires_token():
 def test_combined_security_check():
     token = "secret-123"
     # All OK → no exception
-    check_request_security("127.0.0.1", "127.0.0.1:8082", None, f"Bearer {token}", token)
+    check_request_security(
+        "127.0.0.1", "127.0.0.1:8082", None, f"Bearer {token}", token
+    )
 
     # Loopback fails first → 403 even if auth would also fail
     with pytest.raises(SecurityError) as exc:
@@ -91,11 +100,15 @@ def test_minimal_server_security():
     server = MinimalServer(config)
 
     # 200 OK
-    code, _ = server.check_security("127.0.0.1", "127.0.0.1:8082", None, "Bearer my-token")
+    code, _ = server.check_security(
+        "127.0.0.1", "127.0.0.1:8082", None, "Bearer my-token"
+    )
     assert code == 200
 
     # 403 with non-loopback Host
-    code, msg = server.check_security("127.0.0.1", "192.168.1.50:8082", None, "Bearer my-token")
+    code, msg = server.check_security(
+        "127.0.0.1", "192.168.1.50:8082", None, "Bearer my-token"
+    )
     assert code == 403
     assert "local-only" in msg
 

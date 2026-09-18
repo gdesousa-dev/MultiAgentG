@@ -19,10 +19,12 @@ REPO = Path(__file__).resolve().parents[2]
 
 def test_slice7_ui_is_gone():
     """Descartada de verdad: ni ficheros ni carpeta static."""
-    assert not (REPO / "src" / "multiagentg" / "presentation" / "ui" / "static").exists()
-    leftovers = list((REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.js")) + list(
-        (REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.html")
-    )
+    assert not (
+        REPO / "src" / "multiagentg" / "presentation" / "ui" / "static"
+    ).exists()
+    leftovers = list(
+        (REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.js")
+    ) + list((REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.html"))
     assert leftovers == [], "la UI propia del slice 7 debería estar borrada"
 
 
@@ -86,8 +88,12 @@ def test_the_server_does_not_import_the_interface_it_serves():
     `create_app(..., ui=...)` la recibe (ver docs/ARCHITECTURE_LAYERS.md §6), y
     sin ella responde 503 con las órdenes de construcción.
     """
-    server = (REPO / "src" / "multiagentg" / "infrastructure" / "api" / "server.py").read_text()
+    server = (
+        REPO / "src" / "multiagentg" / "infrastructure" / "api" / "server.py"
+    ).read_text()
     assert 'ui" / "static"' not in server
-    assert "from multiagentg.presentation" not in server, "el servidor no puede importar presentación"
+    assert "from multiagentg.presentation" not in server, (
+        "el servidor no puede importar presentación"
+    )
     assert "def create_app(" in server
     assert "ui: UISource | None = None" in server

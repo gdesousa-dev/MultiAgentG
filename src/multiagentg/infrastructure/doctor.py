@@ -5,7 +5,6 @@ with testable Python. ``doctor`` reports; it never repairs anything unless the
 caller explicitly asks.
 """
 
-
 import os
 import shutil
 import socket

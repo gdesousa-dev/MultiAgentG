@@ -51,7 +51,9 @@ def git_pull(repo_dir: Path):
 def run_validation(repo_dir: Path, log_path: Path):
     print("\n=== Validación local ===")
     with open(log_path, "a", encoding="utf-8") as log:
-        log.write(f"\n\n## Validación autónoma {datetime.now(timezone.utc).isoformat()}\n")
+        log.write(
+            f"\n\n## Validación autónoma {datetime.now(timezone.utc).isoformat()}\n"
+        )
         log.write(f"Repo: {repo_dir}\n")
 
         # mag version
@@ -60,23 +62,49 @@ def run_validation(repo_dir: Path, log_path: Path):
 
         # mag doctor
         result = run(["uv", "run", "mag", "doctor"], cwd=repo_dir)
-        log.write(f"\n### mag doctor (exit {result.returncode})\n{result.stdout}\n{result.stderr}\n")
+        log.write(
+            f"\n### mag doctor (exit {result.returncode})\n{result.stdout}\n{result.stderr}\n"
+        )
 
         # pytest slices
         result = run(
-            ["uv", "run", "pytest", "tests/multiagentg/", "-v", "--noconftest", "-o", "addopts=", "-p", "no:xdist"],
+            [
+                "uv",
+                "run",
+                "pytest",
+                "tests/multiagentg/",
+                "-v",
+                "--noconftest",
+                "-o",
+                "addopts=",
+                "-p",
+                "no:xdist",
+            ],
             cwd=repo_dir,
         )
-        log.write(f"\n### pytest multiagentg (exit {result.returncode})\n{result.stdout[-5000:]}\n{result.stderr[-2000:]}\n")
+        log.write(
+            f"\n### pytest multiagentg (exit {result.returncode})\n{result.stdout[-5000:]}\n{result.stderr[-2000:]}\n"
+        )
 
         # bench
         result = run(
-            ["uv", "run", "mag", "bench", "--models", "mock-model", "--output", "bench_results.json"],
+            [
+                "uv",
+                "run",
+                "mag",
+                "bench",
+                "--models",
+                "mock-model",
+                "--output",
+                "bench_results.json",
+            ],
             cwd=repo_dir,
         )
         log.write(f"\n### mag bench\n{result.stdout}\n{result.stderr}\n")
         if (repo_dir / "bench_results.json").exists():
-            log.write(f"bench_results.json: {(repo_dir / 'bench_results.json').read_text()[:1000]}\n")
+            log.write(
+                f"bench_results.json: {(repo_dir / 'bench_results.json').read_text()[:1000]}\n"
+            )
 
         # Check MEMORIA for instructions
         memoria = repo_dir / "MEMORIA.md"
@@ -96,9 +124,17 @@ def maybe_push(repo_dir: Path):
         return
 
     run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
-    run(["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"], cwd=repo_dir)
     run(
-        ["git", "commit", "-m", f"autonomous: validación {datetime.now(timezone.utc).isoformat()} [skip ci]"],
+        ["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"],
+        cwd=repo_dir,
+    )
+    run(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"autonomous: validación {datetime.now(timezone.utc).isoformat()} [skip ci]",
+        ],
         cwd=repo_dir,
     )
     result = run(["git", "push"], cwd=repo_dir)
@@ -110,10 +146,21 @@ def maybe_push(repo_dir: Path):
 
 def main():
     parser = argparse.ArgumentParser(description="Agente autónomo local MultiAgentG")
-    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG")
-    parser.add_argument("--loop", action="store_true", help="Ejecutar en loop infinito cada 30 min")
-    parser.add_argument("--interval", type=int, default=1800, help="Segundos entre ciclos en modo loop (default 1800=30min)")
-    parser.add_argument("--once", action="store_true", help="Una sola ejecución (default)")
+    parser.add_argument(
+        "--repo", type=Path, default=Path.cwd(), help="Path al repo MultiAgentG"
+    )
+    parser.add_argument(
+        "--loop", action="store_true", help="Ejecutar en loop infinito cada 30 min"
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=1800,
+        help="Segundos entre ciclos en modo loop (default 1800=30min)",
+    )
+    parser.add_argument(
+        "--once", action="store_true", help="Una sola ejecución (default)"
+    )
 
     args = parser.parse_args()
     repo_dir = args.repo.resolve()

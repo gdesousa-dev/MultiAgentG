@@ -75,10 +75,10 @@ def get_suite() -> list[BenchTask]:
     for i in range(10):
         tasks.append(
             BenchTask(
-                id=f"tool-{i+1}",
+                id=f"tool-{i + 1}",
                 category=TaskCategory.TOOL_CALLING,
-                description=f"Tool calling test {i+1} — JSON Schema adherence",
-                prompt=f"Call the tool get_weather with location='Madrid' and unit='celsius'. Test {i+1}",
+                description=f"Tool calling test {i + 1} — JSON Schema adherence",
+                prompt=f"Call the tool get_weather with location='Madrid' and unit='celsius'. Test {i + 1}",
                 expected_tools=("get_weather",),
                 expected_output_contains=("Madrid", "celsius"),
             )
@@ -88,24 +88,28 @@ def get_suite() -> list[BenchTask]:
     for i in range(6):
         tasks.append(
             BenchTask(
-                id=f"edit-{i+1}",
+                id=f"edit-{i + 1}",
                 category=TaskCategory.MULTI_FILE_EDIT,
-                description=f"Multi-file edit {i+1} — correct diff",
-                prompt=f"Edit file{i+1}.py to add function foo() that returns {i+1}, without rewriting other files",
-                expected_output_contains=(f"def foo", f"return {i+1}"),
+                description=f"Multi-file edit {i + 1} — correct diff",
+                prompt=f"Edit file{i + 1}.py to add function foo() that returns {i + 1}, without rewriting other files",
+                expected_output_contains=(f"def foo", f"return {i + 1}"),
             )
         )
 
     # Long-context retrieval (5)
     for i in range(5):
         # Create a long context with needle
-        needle = f"NEEDLE-{i+1}-SECRET-{uuid.uuid4().hex[:8]}"
-        long_context = " ".join([f"filler-{j}" for j in range(1000)]) + f" {needle} " + " ".join([f"filler-{j}" for j in range(1000)])
+        needle = f"NEEDLE-{i + 1}-SECRET-{uuid.uuid4().hex[:8]}"
+        long_context = (
+            " ".join([f"filler-{j}" for j in range(1000)])
+            + f" {needle} "
+            + " ".join([f"filler-{j}" for j in range(1000)])
+        )
         tasks.append(
             BenchTask(
-                id=f"long-{i+1}",
+                id=f"long-{i + 1}",
                 category=TaskCategory.LONG_CONTEXT,
-                description=f"Long-context retrieval {i+1} — needle in 30k tokens",
+                description=f"Long-context retrieval {i + 1} — needle in 30k tokens",
                 prompt=f"Context: {long_context[:500]}... Find the needle: what is the secret code?",
                 expected_output_contains=(needle,),
             )
@@ -126,7 +130,7 @@ def get_suite() -> list[BenchTask]:
             id="instr-2",
             category=TaskCategory.INSTRUCTION_FOLLOWING,
             description="Exact format — JSON only",
-            prompt="Return ONLY valid JSON: {\"a\": 1, \"b\": 2}, no other text",
+            prompt='Return ONLY valid JSON: {"a": 1, "b": 2}, no other text',
             expected_output_contains=('"a": 1', '"b": 2'),
         )
     )
@@ -136,7 +140,7 @@ def get_suite() -> list[BenchTask]:
                 id=f"instr-{i}",
                 category=TaskCategory.INSTRUCTION_FOLLOWING,
                 description=f"Instruction following {i}",
-                prompt=f"Follow instruction exactly: output the number {i*10} and nothing else",
+                prompt=f"Follow instruction exactly: output the number {i * 10} and nothing else",
                 expected_output_contains=(str(i * 10),),
             )
         )
@@ -145,10 +149,10 @@ def get_suite() -> list[BenchTask]:
     for i in range(4):
         tasks.append(
             BenchTask(
-                id=f"reason-{i+1}",
+                id=f"reason-{i + 1}",
                 category=TaskCategory.REASONING,
-                description=f"Reasoning with trap {i+1}",
-                prompt=f"If all bloops are razzies and some razzies are lazzies, is it true that some bloops are lazzies? Explain step by step. Test {i+1}",
+                description=f"Reasoning with trap {i + 1}",
+                prompt=f"If all bloops are razzies and some razzies are lazzies, is it true that some bloops are lazzies? Explain step by step. Test {i + 1}",
                 expected_output_contains=("not necessarily", "some", "bloop"),
             )
         )

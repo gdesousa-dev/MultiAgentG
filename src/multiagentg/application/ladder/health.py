@@ -78,7 +78,9 @@ def failure_to_health_update(
         )
 
     if failure_kind == FailureKind.QUOTA_EXHAUSTED:
-        reset = now + (retry_after_ms if retry_after_ms is not None else 24 * 60 * 60 * 1000)
+        reset = now + (
+            retry_after_ms if retry_after_ms is not None else 24 * 60 * 60 * 1000
+        )
         return ProviderHealth(
             provider_id=health.provider_id,
             model_id=health.model_id,
@@ -162,7 +164,9 @@ def success_to_health_update(
     )
 
 
-def purge_expired(health_list: list[ProviderHealth], now_ms_val: int | None = None) -> list[ProviderHealth]:
+def purge_expired(
+    health_list: list[ProviderHealth], now_ms_val: int | None = None
+) -> list[ProviderHealth]:
     """Purge expired cooling/exhausted entries — makes auto-recovery work."""
     now = now_ms_val if now_ms_val is not None else int(time.time() * 1000)
     result = []

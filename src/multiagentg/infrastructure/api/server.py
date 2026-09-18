@@ -277,11 +277,13 @@ def create_app(
 
         files = []
         for item in folder_path.iterdir():
-            files.append({
-                "name": item.name,
-                "path": str(item),
-                "type": "folder" if item.is_dir() else "file"
-            })
+            files.append(
+                {
+                    "name": item.name,
+                    "path": str(item),
+                    "type": "folder" if item.is_dir() else "file",
+                }
+            )
 
         return {"files": sorted(files, key=lambda x: (x["type"] == "file", x["name"]))}
 
@@ -315,7 +317,9 @@ def create_app(
 
         # Guardar instrucción en INSTRUCCIONES.md
         instructions_file = Path(folder) / "INSTRUCCIONES.md"
-        instructions_file.write_text(f"# Instrucción {datetime.now().isoformat()}\n\n{message}\n")
+        instructions_file.write_text(
+            f"# Instrucción {datetime.now().isoformat()}\n\n{message}\n"
+        )
 
         return {"status": "instruction_saved", "message": message}
 
@@ -339,7 +343,11 @@ class MinimalServer:
         """Returns (status_code, message) — 200 if OK, 403/401 otherwise."""
         try:
             check_request_security(
-                client_host, host_header, origin_header, auth_header, self.config.auth_token
+                client_host,
+                host_header,
+                origin_header,
+                auth_header,
+                self.config.auth_token,
             )
             return 200, "OK"
         except SecurityError as e:

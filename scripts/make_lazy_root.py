@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -208,6 +211,26 @@ def render_patch(root: Path | str | None = None) -> str:
     return "\n".join(lines)
 
 
+def polish(text: str) -> str:
+    """Pasa el parche por `ruff format` para que salga con la forma del repositorio.
+
+    `patches/openhands/sdk/__init__.py` es un fichero versionado y comprobado por CI
+    (`ruff format --check`), así que se genera ya formateado: la plantilla se escribe
+    para leerse, no para adivinar el estilo del formateador. Si ruff no está, se
+    escribe tal cual — y el `--check` de CI lo dirá, que es justo su trabajo.
+    """
+    ruff = os.environ.get("RUFF") or shutil.which("ruff")
+    if not ruff:
+        return text
+    result = subprocess.run(
+        [ruff, "format", "--quiet", "--stdin-filename", str(TARGET), "-"],
+        input=text,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout or text
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -219,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        rendered = render_patch(args.root)
+        rendered = polish(render_patch(args.root))
     except FileNotFoundError as error:
         print(f"[fail] {error}")
         return 1

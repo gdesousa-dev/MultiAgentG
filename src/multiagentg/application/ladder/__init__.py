@@ -1,6 +1,11 @@
 """Ladder package — health, ranking, failover by bands."""
 
-from multiagentg.application.ladder.failover import FailoverDecision, HopPolicy, Ladder, TurnPhase
+from multiagentg.application.ladder.failover import (
+    FailoverDecision,
+    HopPolicy,
+    Ladder,
+    TurnPhase,
+)
 from multiagentg.application.ladder.health import (
     HealthState,
     ProviderHealth,
@@ -8,7 +13,12 @@ from multiagentg.application.ladder.health import (
     purge_expired,
     success_to_health_update,
 )
-from multiagentg.application.ladder.ranking import Band, ModelRanking, SEED_RANKINGS, sort_by_intelligence
+from multiagentg.application.ladder.ranking import (
+    Band,
+    ModelRanking,
+    SEED_RANKINGS,
+    sort_by_intelligence,
+)
 
 __all__ = [
     "Band",
