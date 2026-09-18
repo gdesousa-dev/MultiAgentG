@@ -1,0 +1,77 @@
+# Job ONE-SHOT para ver qué falla en `pytest` sin poder leer el log.
+#
+# Por qué existe: del job `pytest` de la matriz `quality` solo se ve la
+# anotación «Process completed with exit code 1». El log entero y los artefactos
+# cuelgan de `productionresultssa*.blob.core.windows.net`, y este sandbox no los
+# lee (`gh run view --log` y `gh run download`, EOF en ambos). Y la pregunta que
+# hay que responder para poder mergear es quirúrgica: ¿fallan los tests del
+# creado (`tests/multiagentg`) o la suite heredada de `legacy`?
+#
+# El canal es el que sí funciona: una anotación de error con el resumen en
+# gzip+base64. Se borra en cuanto conteste.
+name: Diagnostico pytest
+
+on:
+  # `workflow_dispatch` solo existe en la rama por defecto, y este job nace para
+  # mirar una rama que aún no está ahí: el disparo real es el del PR, filtrado
+  # por ruta para que solo corra mientras este fichero exista.
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/diagnostico-pytest.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: uv run pytest (resumen por anotaciones)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI_UV_VERSION: "0.12.13"
+      UV_CACHE_DIR: /tmp/.uv-cache
+      UV_PYTHON_INSTALL_DIR: /tmp/uv-python
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: ${{ env.CI_UV_VERSION }}
+
+      - name: Sync
+        run: uv sync --group dev --locked
+
+      - name: Correr la suite y resumirla
+        run: |
+          set -uo pipefail
+          uv run pytest -q --tb=no > /tmp/pytest.out 2>&1
+          status=$?
+          echo "pytest devolvió $status"
+          grep -E '^(FAILED|ERROR) ' /tmp/pytest.out > /tmp/fails.txt || true
+          {
+            echo "== salida de pytest: $status =="
+            echo "== resumen por fichero =="
+            sed -E 's/^(FAILED|ERROR) ([^:]+).*/\2/' /tmp/fails.txt | sort | uniq -c | sort -rn
+            echo "== conteo por capa =="
+            sed -E 's/^(FAILED|ERROR) ([^/]+\/[^/]+).*/\2/' /tmp/fails.txt | sort | uniq -c | sort -rn
+            echo "== lo nuestro: tests/multiagentg =="
+            grep -E '^(FAILED|ERROR) tests/multiagentg' /tmp/fails.txt || echo "(ninguno)"
+            echo "== ultimas lineas =="
+            tail -n 6 /tmp/pytest.out
+          } > /tmp/resumen.txt
+          echo "resumen: $(wc -c < /tmp/resumen.txt) bytes"
+          B64=$(gzip -9nc /tmp/resumen.txt | base64 -w0)
+          echo "payload: ${#B64} caracteres"
+          rm -f /tmp/part.*
+          split -b 30000 <(printf '%s' "$B64") /tmp/part.
+          i=0
+          for f in /tmp/part.*; do
+            printf '::error::PYTESTDIAG-%d-%s\n' "$i" "$(cat "$f")"
+            i=$((i + 1))
+          done
+          exit 1
