@@ -14,6 +14,12 @@ name: Regen uv.lock
 
 on:
   workflow_dispatch:
+  # `workflow_dispatch` slo funciona desde la rama por defecto, y este job
+  # nacio para arreglar una rama que aun no esta ahi: el disparo real es el
+  # del PR, filtrado por ruta para que solo corra mientras este fichero exista.
+  pull_request:
+    paths:
+      - .github/workflows/regen-lock.yml
 
 permissions:
   contents: read
