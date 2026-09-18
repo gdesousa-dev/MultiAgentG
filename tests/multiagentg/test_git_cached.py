@@ -77,7 +77,7 @@ def test_primer_clonado_trae_el_repositorio_a_la_cache(origen: Path, tmp_path: P
     assert (cache / ".git").is_dir()
     assert (cache / "pieza.txt").read_text(encoding="utf-8") == "entera\n"
     assert _head(cache) == _head(origen)
-    assert [c.message for c in get_git_commits(cache)] == ["primero: la piedra"]
+    assert [c.subject for c in get_git_commits(cache).commits] == ["primero: la piedra"]
 
 
 def test_segundo_clonado_reutiliza_la_cache(origen: Path, tmp_path: Path):
@@ -148,7 +148,8 @@ def test_dos_procesos_a_la_vez_no_se_pisan(origen: Path, tmp_path: Path):
     cache = tmp_path / "cache" / "pieza"
     guion = (
         "import sys; from pathlib import Path; "
-        "from multiagentg.infrastructure.git import try_cached_clone_or_update as trae; "
+        "from multiagentg.infrastructure.git.cached_repo import "
+        "try_cached_clone_or_update as trae; "
         "destino = Path(sys.argv[1]); "
         "print('ok' if trae(Path(sys.argv[2]).as_uri(), destino) == destino else 'nada')"
     )
@@ -238,10 +239,9 @@ def test_la_dependencia_nueva_esta_declarada():
     c3 = next(module for module in modules.modules if module.id == "C3")
     assert c3.deps_new == ("filelock",)
 
-    cabecera = "\n".join(
-        (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8").splitlines()[:14]
-    )
-    assert "filelock" in cabecera, "el fichero copiado no dice qué dependencia estrena"
+    # Y el módulo copiado la usa de verdad (el lock entre procesos es suyo).
+    copiado = (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8")
+    assert "from filelock import FileLock, Timeout" in copiado
 
 
 def test_the_cut_can_be_repeated():
