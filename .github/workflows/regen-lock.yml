@@ -1,0 +1,56 @@
+# Job ONE-SHOT para regenerar `uv.lock` donde hay un 3.14 real.
+#
+# Por qué existe: el taller de desarrollo es 3.11 y `uv lock` exige un
+# intérprete que satisfaga `requires-python >=3.14.0`; además el sandbox no
+# puede bajar python-build-standalone (el host de assets corta el TLS). Y el
+# lock está desactualizado desde el module C3, que añadió `filelock` a
+# `[project.dependencies]` sin regenerarlo: eso mata el paso
+# «Fingerprint dependencies» (`uv export --locked`, salida 2) de los cinco
+# jobs del workflow `CI`, que es el rojo que llevan todos los PRs de este repo.
+#
+# No escribe en la rama: sube el fichero como artefacto y lo commitea quien lo
+# pide. Este fichero se borra en cuanto sirva (ver el commit del lock).
+name: Regen uv.lock
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regen:
+    name: uv lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI_UV_VERSION: "0.12.13"
+      UV_CACHE_DIR: /tmp/.uv-cache
+      UV_PYTHON_INSTALL_DIR: /tmp/uv-python
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: ${{ env.CI_UV_VERSION }}
+          enable-cache: false
+
+      - name: Lock
+        run: uv lock -v
+
+      - name: Diff (para el log, no para el artefacto)
+        run: |
+          git --no-pager diff --stat uv.lock
+          git --no-pager diff uv.lock | head -n 60
+
+      - name: Upload the lockfile
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: uv-lock
+          path: uv.lock
+          if-no-files-found: error
+          retention-days: 3
