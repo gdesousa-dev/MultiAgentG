@@ -135,6 +135,18 @@ def test_la_pista_cuando_no_encuentra_el_bloque():
     assert find_similar_lines("zzz qqq www\n", "uno\ndos\n") == ""
 
 
+def test_la_pista_sin_umbral_no_se_estrella_contra_la_nada():
+    """`threshold=0` no asegura un hueco: sin solape nunca hay candidado.
+
+    La guarda es `best_ratio < threshold`, y `best_ratio` arranca en 0: con umbral
+    0 la comparación es `0 < 0`, falsa, y el código seguía a indexar `best_match`,
+    que sigue siendo `None` porque el bucle no lo escribio nunca. `ty` en CI lo
+    senalo (not-subscriptable) y tenia razon: era un `TypeError` en espera.
+    """
+    assert find_similar_lines("aaa\nbbb\n", "ccc\nddd\n", threshold=0) == ""
+    assert find_similar_lines("aaa\nbbb\n", "ccc\nddd\n", threshold=-1) == ""
+
+
 def test_difflib_puro_cero_dependencias_nuevas():
     """Criterio de aceptación: el motor solo usa la biblioteca estándar."""
     tree = ast.parse(REPLACE_MODULE.read_text(encoding="utf-8"))
