@@ -74,13 +74,19 @@ def test_unknown_no_es_un_grado_de_riesgo():
     """Comparar UNKNOWN es un error del programa, no un «sí» o un «no»."""
     for otro in SecurityRisk:
         with pytest.raises(ValueError):
-            SecurityRisk.UNKNOWN.is_riskier(otro)
+            assert SecurityRisk.UNKNOWN.is_riskier(otro)
         with pytest.raises(ValueError):
-            otro.is_riskier(SecurityRisk.UNKNOWN)
+            assert otro.is_riskier(SecurityRisk.UNKNOWN)
+        # Las cuatro comparaciones de orden, por los dos lados: el componente las
+        # definió todas y las cuatro tienen que rechazar UNKNOWN.
         with pytest.raises(ValueError):
-            SecurityRisk.UNKNOWN < otro
+            assert otro < SecurityRisk.UNKNOWN
         with pytest.raises(ValueError):
-            otro > SecurityRisk.UNKNOWN
+            assert otro > SecurityRisk.UNKNOWN
+        with pytest.raises(ValueError):
+            assert otro <= SecurityRisk.UNKNOWN
+        with pytest.raises(ValueError):
+            assert otro >= SecurityRisk.UNKNOWN
 
 
 def test_comparar_con_texto_no_decide_el_domino():
@@ -115,15 +121,18 @@ def test_el_umbral_es_reflejo():
     """Con umbral HIGH, HIGH pregunta; MEDIUM no. Con umbral MEDIUM, MEDIUM pregunta."""
     assert ConfirmRisky().should_confirm(SecurityRisk.HIGH) is True
     assert ConfirmRisky().should_confirm(SecurityRisk.MEDIUM) is False
-    assert ConfirmRisky(threshold=SecurityRisk.MEDIUM).should_confirm(
-        SecurityRisk.MEDIUM
-    ) is True
-    assert ConfirmRisky(threshold=SecurityRisk.MEDIUM).should_confirm(
-        SecurityRisk.LOW
-    ) is False
-    assert ConfirmRisky(threshold=SecurityRisk.LOW).should_confirm(
-        SecurityRisk.LOW
-    ) is True
+    assert (
+        ConfirmRisky(threshold=SecurityRisk.MEDIUM).should_confirm(SecurityRisk.MEDIUM)
+        is True
+    )
+    assert (
+        ConfirmRisky(threshold=SecurityRisk.MEDIUM).should_confirm(SecurityRisk.LOW)
+        is False
+    )
+    assert (
+        ConfirmRisky(threshold=SecurityRisk.LOW).should_confirm(SecurityRisk.LOW)
+        is True
+    )
 
 
 def test_unknown_es_conservador_por_defecto():
@@ -178,6 +187,10 @@ def test_el_corte_no_estrena_dependencias():
                 if node.level:
                     continue  # relativo: nuestro, ni sistema ni terceros
                 roots.add((node.module or "").split(".")[0])
+        # `multiagentg` no es una dependencia: policy.py importa a su propio
+        # paquete por ruta absoluta (así se hace en el repo, sin anotaciones
+        # perezosas de por medio).
+        roots.discard("multiagentg")
         fuera = sorted(
             r for r in roots if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
         )
@@ -215,7 +228,8 @@ def test_importing_the_package_does_not_touch_the_vendor():
             "-c",
             "import sys, multiagentg.domain.risk as r; "
             "mods = {m.split('.')[0] for m in sys.modules}; "
-            "print(sorted(mods & {'openhands', 'rich', 'aider'}), len(r.__all__))",
+            "print(sorted(mods & {'openhands', 'rich', 'aider'}), "
+            "len(r.__all__), sep='|')",
         ],
         capture_output=True,
         text=True,
@@ -226,18 +240,20 @@ def test_importing_the_package_does_not_touch_the_vendor():
             "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
         },
     )
-    carga, _, nombres = probe.stdout.strip().partition("]")
-    assert carga.rstrip() == "[]", f"el paquete arrastra: {probe.stdout.strip()}"
-    assert nombres.strip() == "5", f"la puerta reexporta {nombres.strip()}, no 5"
+    arrastra, _, reexporta = probe.stdout.strip().partition("|")
+    assert arrastra == "[]", f"el paquete arrastra: {probe.stdout.strip()}"
+    assert reexporta == "5", f"la puerta reexporta {reexporta.strip()}, no 5"
 
 
 def test_the_files_carry_their_provenance():
     """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
     for module in (RISK_MODULE, POLICY_MODULE):
         head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "componentes/openhands-sdk/" in head, f"{module.name} no dice de dónde viene"
+        assert "componentes/openhands-sdk/" in head, (
+            f"{module.name} no dice de dónde viene"
+        )
         assert "MIT" in head and "NOTICES.md" in head
-        assert "  C6" in head, f"{module.name} no dice qué module lo cortó"
+        assert "module    : C6" in head, f"{module.name} no dice qué module lo cortó"
     # La puerta es nuestra: firma sin componente y remite a los dos módulos cortados.
     door = (RISK_PACKAGE / "__init__.py").read_text(encoding="utf-8").split("\n\n")[0]
     assert "nuestra" in door and "NOTICES.md" in door
