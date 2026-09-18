@@ -57,7 +57,12 @@ jobs:
           - id: ruff-check
             run: uv run ruff check
           - id: ty
-            run: uv run ty check
+            # `--output-format github` no cambia el gate, solo el modo de
+            # contarlo: cada diagnóstico sale como anotación del check-run, que
+            # es lo único que este sandbox puede leer (los logs y los
+            # artefactos cuelgan de un bucket de Azure inaccesible, y la
+            # anotación por defecto solo dice «exit code 1»).
+            run: uv run ty check --output-format github
           - id: pytest
             run: uv run pytest -v --tb=short
           - id: playwright
