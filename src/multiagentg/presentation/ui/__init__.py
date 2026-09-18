@@ -10,8 +10,6 @@ nada: construir requiere Node >= 24 y ese paso es del usuario, no del arranque
 del servidor.
 """
 
-from __future__ import annotations
-
 import os
 from pathlib import Path
 

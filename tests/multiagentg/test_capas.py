@@ -12,8 +12,6 @@ Se comprueban cuatro cosas:
 - y que los destinos que anuncia cada module caen de verdad en su capa.
 """
 
-from __future__ import annotations
-
 import ast
 from pathlib import Path
 

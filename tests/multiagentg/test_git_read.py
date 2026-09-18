@@ -10,8 +10,6 @@ en dos frentes:
    está copiado: está enlazado) y que se pueda rehacer desde `scripts/tool`.
 """
 
-from __future__ import annotations
-
 import ast
 import json
 import os

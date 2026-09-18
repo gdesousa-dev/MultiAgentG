@@ -14,8 +14,6 @@ en dos frentes:
    escrita.
 """
 
-from __future__ import annotations
-
 import ast
 import json
 import os

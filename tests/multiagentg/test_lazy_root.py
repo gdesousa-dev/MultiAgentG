@@ -139,7 +139,7 @@ def test_asking_for_a_name_imports_only_that_module(synthetic_package):
     import fakesdk
 
     assert "fakesdk.light" not in sys.modules
-    assert fakesdk.page_iterator == 1  # type: ignore[attr-defined]  # vía __getattr__
+    assert fakesdk.page_iterator == 1  # vía __getattr__
     assert "fakesdk.light" in sys.modules
     assert "fakesdk.heavy" not in sys.modules, (
         "resolver un nombre ligero no debe importar el pesado"
@@ -177,7 +177,7 @@ def test_subpackages_are_resolved_as_modules(synthetic_package):
     (synthetic_package / "security").mkdir()
     (synthetic_package / "security" / "__init__.py").write_text("MARCA = 'security'\n")
 
-    module = fakesdk.security  # type: ignore[attr-defined]
+    module = fakesdk.security
     assert module.MARCA == "security"
 
 
@@ -193,7 +193,7 @@ def test_public_surface_matches_the_original():
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "__all__":
-                    original_all = {elt.value for elt in node.value.elts}  # type: ignore[attr-defined]
+                    original_all = {elt.value for elt in node.value.elts}
 
     assert original_all, "no se pudo leer el __all__ del original"
     module = _patch_module("patch_under_test")

@@ -16,8 +16,6 @@ el test de equivalencia dice qué cambió.
 Requiere los árboles en `componentes/` (`python3 scripts/import_components.py`).
 """
 
-from __future__ import annotations
-
 import argparse
 import ast
 import os
@@ -68,7 +66,7 @@ def parse_original(text: str) -> tuple[dict[str, str], set[str]]:
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "__all__":
-                    exported = {elt.value for elt in node.value.elts}  # type: ignore[attr-defined]
+                    exported = {elt.value for elt in node.value.elts}
     return mapping, exported
 
 
@@ -143,8 +141,8 @@ def render_patch(root: Path | str | None = None) -> str:
         lines.append(f"ATENCIÓN: sin resolver tras el parseo: {', '.join(missing)}")
     lines.append('"""')
     lines.append("")
-    lines.append("from __future__ import annotations")
-    lines.append("")
+    # Sin el import del futuro: el proyecto apunta a 3.14, donde las anotaciones ya
+    # son perezosas (PEP 649), y su CI prohíbe nombrarlo (el grep busca la cadena).
     lines.append("from importlib import import_module")
     lines.append("from importlib.metadata import PackageNotFoundError, version")
     lines.append("from typing import Any")

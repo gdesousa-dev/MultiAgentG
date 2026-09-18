@@ -31,8 +31,6 @@ Se comprueba sobre el AST, no con expresiones regulares: `import x` dentro de un
 comentario o de un docstring no es una dependencia.
 """
 
-from __future__ import annotations
-
 import ast
 from dataclasses import dataclass, field
 from pathlib import Path

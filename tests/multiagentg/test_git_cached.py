@@ -11,8 +11,6 @@ aquí se prueba en dos frentes:
    copiado: está enlazado) y que cada unidad entró con decisión escrita.
 """
 
-from __future__ import annotations
-
 import ast
 import importlib
 import json

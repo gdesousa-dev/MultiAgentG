@@ -76,7 +76,7 @@ except ImportError:
         HAS_FASTAPI = True
     except ImportError:
         HAS_FASTAPI = False
-        FastAPI = None  # type: ignore
+        FastAPI = None
 
 
 #: Contrato de la interfaz que el servidor sabe servir. Es un `Protocol` y no un
