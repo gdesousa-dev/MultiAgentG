@@ -73,8 +73,10 @@ except ImportError:
 
         HAS_FASTAPI = True
     except ImportError:
+        # No se reasigna `FastAPI` a None: el nombre queda sin definir y la propia
+        # bandera es la señal. Reasignarlo hacía que el comprobador viera
+        # `FastAPI | None` donde el código solo usa la clase cuando la hay.
         HAS_FASTAPI = False
-        FastAPI = None
 
 
 #: Contrato de la interfaz que el servidor sabe servir. Es un `Protocol` y no un

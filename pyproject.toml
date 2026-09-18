@@ -185,6 +185,10 @@ allowed-unresolved-imports = [
     "riva.client",
     "pystray",
     "PIL",
+    # SSE opcional: el servidor lo prefiere y, si no está, se queda con su
+    # respaldo (`StreamingResponse` de starlette). No está en las dependencias
+    # porque no hace falta para nada más.
+    "sse_starlette.sse",
     # Sintéticos: los tests los crean en disco (o añaden `scripts/` al
     # sys.path) dentro de la propia prueba, así que no existen para el
     # analizador estático. Ver tests/multiagentg/test_lazy_root.py.
