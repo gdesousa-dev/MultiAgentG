@@ -176,9 +176,16 @@ def render_patch(root: Path | str | None = None) -> str:
     lines.append(
         "#: real, no del mapa de nombres: `git` y `security` no exportan API pública."
     )
-    lines.append("_SUBPACKAGES = frozenset({")
-    lines.extend(f'    "{name}",' for name in subpackages)
-    lines.append("})")
+    # La forma exacta que deja el formateador del repositorio (con la coma final
+    # dentro del conjunto, la llamada exterior también se abre). Se escribe así para
+    # que el fichero generado sea canónico **sin depender de que haya un ruff en el
+    # PATH**: antes se generaba la forma corta y se pasaba por `ruff format`, y eso
+    # hacía que `--check` (y el test que lo usa) fallaran en un entorno sin ruff.
+    lines.append("_SUBPACKAGES = frozenset(")
+    lines.append("    {")
+    lines.extend(f'        "{name}",' for name in subpackages)
+    lines.append("    }")
+    lines.append(")")
     lines.append("")
     lines.append("__all__ = [")
     lines.extend(
