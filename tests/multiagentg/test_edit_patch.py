@@ -224,21 +224,28 @@ def test_mover_un_fichero(taller: Path):
 
 
 def test_el_final_del_fichero(taller: Path):
-    """`*** End of File`: el trozo se busca pegando al final, no en cualquier sitio."""
-    (taller / "repe.txt").write_text("cabecera\npepe\ncola\npepe\n", encoding="utf-8")
+    """`*** End of File`: el trozo se busca contra el final del fichero.
 
-    apply_patch(
+    El final de un fichero que acaba en salto de línea es una línea vacía, y esa
+    línea cuenta como contexto: así el trozo engancha pegado al final. Un
+    `End of File` que no cuadra en ninguna parte se dice con su nombre.
+    """
+    (taller / "final.txt").write_text("pepe\ncola\n", encoding="utf-8")
+
+    _, fuzz, _ = apply_patch(
         _patch(
-            "*** Update File: repe.txt",
+            "*** Update File: final.txt",
             "@@",
-            " pepe",
-            "-cola",
+            " cola",
+            "+extra",
+            " ",
             "*** End of File",
         ),
         taller,
     )
 
-    assert (taller / "repe.txt").read_text(encoding="utf-8") == "cabecera\npepe\n"
+    assert fuzz == 0
+    assert (taller / "final.txt").read_text(encoding="utf-8") == "pepe\ncola\nextra\n"
 
     with pytest.raises(DiffError, match="Invalid EOF Context"):
         apply_patch(
