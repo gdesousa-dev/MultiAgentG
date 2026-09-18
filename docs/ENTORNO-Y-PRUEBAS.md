@@ -75,6 +75,20 @@ y los dos invisibles.
    la variable `SELF_HOSTED_RUNNER` vale `true` (Settings → Secrets and variables →
    Actions → Variables); por defecto corre solo `ubuntu-latest` y el run termina.
 
+3. **El `uv.lock` desactualizado.** Reparados los dos, los cinco jobs de la matriz
+   `quality` seguían cayendo en 10–13 s, y ya no por lo que parecía: todos morían en
+   el paso **«Fingerprint dependencies»**, que corre `uv export --locked` y sale con
+   **código 2** antes de que `ruff`, `ty` o `pytest` lleguen a empezar. La causa es
+   volvió a pasar `uv lock`. El lock es un fichero *generado*: **`pyproject.toml` y
+   `uv.lock` son dos ficheros, no uno**. El delta, de dos líneas.
+
+Y una cosa del *entorno*, no del repo: los logs y los artefactos de Actions cuelgan de
+`productionresultssa*.blob.core.windows.net`, que este sandbox no puede leer (corta el
+TLS o da EOF), así que `gh run view --log` y `gh run download` no sirven. Lo que sí se
+ve por API son las **anotaciones** del check-run, y por eso el paso de `ty` lleva
+`--output-format github`: cada diagnóstico, una anotación con su fichero y su línea.
+El gate no cambia —el código de salida es el mismo—, solo deja de ser opaco.
+
 De paso: `mag doctor` ya no va con `|| true` (si el entorno está mal, se ve) y el paso
 de la suite heredada limpia `addopts`, porque con `-p no:xdist` y el `-n auto` de
 `pyproject` pytest salía con **código 4** («unrecognized arguments») y el paso parecía
@@ -113,12 +127,14 @@ algo más, se verá en claro en lugar de quedarse colgado. Y si se quiere el fic
 entero —con los otros dos arreglos: `mag doctor` sin `|| true` y el `addopts` del paso
 heredado— está en las dos ramas de sesión.
 
-Orden al mergear, ahora con dos deuda más encima de la mesa: **`main` tampoco pasa
-`ruff check` ni `ruff format --check`** (los 20 avisos y los dos ficheros del apartado
-de abajo), así que un PR desde `main` sale rojo pase lo que pase con los actions. La
-deuda de formato está liquidada en `arena/01a0b3da-multiagentg`: el primer merge que se
-haga hacia `main` debería ser el que traiga esas dos cosas, y el otro se rebasea
-después.
+Orden al mergear: sobre `main` pesan **cuatro** cosas, y las cuatro van en el mismo
+PR —[#8](https://github.com/gdesousarya-lang/MultiAgentG/pull/8), abierto desde
+`arena/01a0b3da-multiagentg`—: el `uv sync --extra dev`, la pata `self-hosted`, el
+Mientras eso no esté dentro, cualquier rama que nazca de `main` sale roja pase lo que
+pase con sus commits, y no hay forma de saber si lo que falla es el código o la
+fontanería. Con ese merge, la matriz `quality` vuelve a ser información: sobre el tip
+del PR pasan el gate de supresiones, `ruff format`, `ruff check` y `pytest`; `ty` da
+ocho diagnósticos reales, y los ocho tienen su arreglo en la misma rama.
 
 ## La regla para lo que se talla
 

@@ -19,14 +19,15 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-# El bloque que aqui habia intentaba importar `SessionManager`, `Session` y
-# `SqliteStore` «por capas» con un `except ImportError` de migracion. Ninguno de
-# los tres nombres existia (`src/multiagentg/application/session.py` no existe,
-# `domain/models.py` no define `Session`), ninguno se usaba mas abajo, y el
-# `except` los dejaba en `None` con un aviso en stderr. `ty` en CI lo pillo
-# (unresolved-import x2): era importacion muerta. El bucle trabaja con
-# `subprocess`; si alguen quiere el arbol por capas de verdad, se importa cuando
-# exista, no se simula.
+# El bloque que había aquí intentaba importar `SessionManager`, `Session` y
+# `SqliteStore` «por capas» con un `except ImportError` de migración. Ninguno de
+# los tres nombres existía (`src/multiagentg/application/session.py` no existe,
+# `domain/models.py` no define `Session`), ninguno se usaba más abajo, y el
+# `except` los dejaba en `None` con un aviso en stderr. `ty` en CI lo pilló: dos
+# `unresolved-import` sobre importación muerta. El bucle trabaja con `subprocess`;
+# si alguien quiere el árbol por capas de verdad, se importa cuando exista, no se
+# simula.
+
 
 def run(cmd, cwd=None, check=False):
     print(f"$ {' '.join(cmd)}")
