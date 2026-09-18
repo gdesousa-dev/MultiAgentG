@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from multiagentg.core.failures import FailureKind
-from multiagentg.ladder import (
+from multiagentg.domain.failures import FailureKind
+from multiagentg.application.ladder import (
     Band,
     FailoverDecision,
     HealthState,

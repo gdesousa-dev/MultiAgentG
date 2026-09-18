@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.bench import BenchSuite, get_suite, run_bench
-from multiagentg.bench.bench import TaskCategory
+from multiagentg.application.bench import BenchSuite, get_suite, run_bench
+from multiagentg.application.bench.bench import TaskCategory
 
 
 def test_suite_has_30_tasks():

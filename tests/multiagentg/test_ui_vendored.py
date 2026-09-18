@@ -12,16 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg import ui
+from multiagentg.presentation import ui
 
 REPO = Path(__file__).resolve().parents[2]
 
 
 def test_slice7_ui_is_gone():
     """Descartada de verdad: ni ficheros ni carpeta static."""
-    assert not (REPO / "src" / "multiagentg" / "ui" / "static").exists()
-    leftovers = list((REPO / "src" / "multiagentg" / "ui").glob("*.js")) + list(
-        (REPO / "src" / "multiagentg" / "ui").glob("*.html")
+    assert not (REPO / "src" / "multiagentg" / "presentation" / "ui" / "static").exists()
+    leftovers = list((REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.js")) + list(
+        (REPO / "src" / "multiagentg" / "presentation" / "ui").glob("*.html")
     )
     assert leftovers == [], "la UI propia del slice 7 debería estar borrada"
 
@@ -66,7 +66,7 @@ def test_server_returns_503_with_hint_when_not_built(monkeypatch, tmp_path):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    from multiagentg.api.server import ServerConfig, create_app
+    from multiagentg.infrastructure.api.server import ServerConfig, create_app
 
     monkeypatch.setenv(ui.ENV_UI_DIR, str(tmp_path))
     app = create_app(ServerConfig(host="127.0.0.1", port=8083, auth_token="t" * 32))
@@ -78,7 +78,16 @@ def test_server_returns_503_with_hint_when_not_built(monkeypatch, tmp_path):
     assert "npm run build" in response.json()["hint"]
 
 
-def test_no_static_ui_is_mentioned_in_the_server():
-    server = (REPO / "src" / "multiagentg" / "api" / "server.py").read_text()
+def test_the_server_does_not_import_the_interface_it_serves():
+    """La interfaz es presentación: el servidor la **recibe**, no la importa.
+
+    Con el movimiento a capas, el servidor montaba la interfaz importando
+    `multiagentg.ui`, que es presentación: un import hacia arriba. Ahora
+    `create_app(..., ui=...)` la recibe (ver docs/ARCHITECTURE_LAYERS.md §6), y
+    sin ella responde 503 con las órdenes de construcción.
+    """
+    server = (REPO / "src" / "multiagentg" / "infrastructure" / "api" / "server.py").read_text()
     assert 'ui" / "static"' not in server
-    assert "from multiagentg.ui import" in server
+    assert "from multiagentg.presentation" not in server, "el servidor no puede importar presentación"
+    assert "def create_app(" in server
+    assert "ui: UISource | None = None" in server

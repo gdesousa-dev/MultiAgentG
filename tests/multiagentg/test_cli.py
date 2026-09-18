@@ -5,7 +5,8 @@ import socket
 
 import pytest
 
-from multiagentg import __version__, cli
+from multiagentg import __version__
+from multiagentg.presentation import cli
 
 
 @pytest.fixture

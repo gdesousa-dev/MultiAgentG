@@ -2,8 +2,8 @@
 
 import pytest
 
-from multiagentg.api.security import SecurityError, check_request_security, require_bearer_auth, require_loopback_admin
-from multiagentg.api.server import MinimalServer, ServerConfig
+from multiagentg.infrastructure.api.security import SecurityError, check_request_security, require_bearer_auth, require_loopback_admin
+from multiagentg.infrastructure.api.server import MinimalServer, ServerConfig
 
 
 def test_loopback_check_allows_localhost():

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from multiagentg import doctor
+from multiagentg.infrastructure import doctor
 
 
 @pytest.fixture

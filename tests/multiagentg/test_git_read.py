@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg import modules
-from multiagentg.git import (
+from multiagentg.tooling import modules
+from multiagentg.infrastructure.git import (
     GitChangeStatus,
     GitCommandError,
     GitRepositoryError,
@@ -41,14 +41,14 @@ from multiagentg.git import (
     run_git_command,
     validate_git_repository,
 )
-from multiagentg.git.redact import (
+from multiagentg.infrastructure.git.redact import (
     redact_url_credentials,
     redact_url_credentials_in_text,
     redact_url_params,
 )
 
 REPO = Path(__file__).resolve().parents[2]
-GIT_PACKAGE = REPO / "src" / "multiagentg" / "git"
+GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -105,7 +105,7 @@ def test_diff_of_a_deleted_file_is_the_deletion(taller: Path):
     # `get_git_diff` trabaja sobre el fichero en disco, así que un borrado no es
     # su caso: el cambio se ve por `get_git_changes`, y aquí se comprueba que
     # preguntar por un fichero que ya no está falla claro y no devuelve basura.
-    from multiagentg.git import GitPathError
+    from multiagentg.infrastructure.git import GitPathError
 
     with pytest.raises(GitPathError):
         get_git_diff(taller / "otra.txt", ref="HEAD~1")
@@ -251,7 +251,7 @@ def test_importing_the_package_does_not_touch_the_vendor():
         [
             sys.executable,
             "-c",
-            "import sys, multiagentg.git; "
+            "import sys, multiagentg.infrastructure.git; "
             "print(any(m == 'openhands' or m.startswith('openhands.') for m in sys.modules))",
         ],
         capture_output=True,

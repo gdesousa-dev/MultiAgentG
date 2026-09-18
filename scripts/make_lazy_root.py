@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from multiagentg.components import directory_for, components_root, get
+from multiagentg.tooling.components import directory_for, components_root, get
 
 #: Nombre de componente y ruta del original que se sustituye.
 component_ID = "openhands-sdk"

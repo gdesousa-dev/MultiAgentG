@@ -207,7 +207,11 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
-    from multiagentg.infrastructure.api.server import HAS_FASTAPI, ServerConfig, create_app
+    from multiagentg.infrastructure.api.server import (
+        HAS_FASTAPI,
+        ServerConfig,
+        create_app,
+    )
 
     try:
         cfg = ServerConfig(host=args.host, port=args.port, data_dir=args.data_dir)
@@ -306,7 +310,11 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     # Demo health list
     import time
 
-    from multiagentg.application.ladder import HealthState, ProviderHealth, purge_expired
+    from multiagentg.application.ladder import (
+        HealthState,
+        ProviderHealth,
+        purge_expired,
+    )
 
     now = int(time.time() * 1000)
     health_list = [

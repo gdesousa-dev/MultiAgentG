@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mag = "multiagentg.cli:main"
+mag = "multiagentg.presentation.cli:main"
 legacy-server = "legacy.cli.entrypoints:serve"
 legacy-claude = "legacy.cli.launchers.claude:launch"
 legacy-codex = "legacy.cli.launchers.codex:launch"
