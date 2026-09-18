@@ -12,7 +12,7 @@ código, y **no ven lo mismo**:
 | | CI (GitHub Actions) | Taller (el sandbox donde se talla) |
 |---|---|---|
 | Intérprete | **3.14** (lo instala `uv` con `.python-version`) | el que traiga la imagen; hoy **3.11** |
-| Dependencias | `uv sync --extra dev` (todo el lock: ruff, ty, playwright…) | lo mínimo instalado a mano |
+| Dependencias | `uv sync --group dev` (todo el lock: ruff, ty, playwright…) | lo mínimo instalado a mano |
 
 ## Lo que se midió en el taller (3.11)
 
@@ -42,6 +42,46 @@ ejecutan con un intérprete que no es el suyo): 27 en `tests/messaging`, 20 en
 `tests/contracts/test_import_boundaries.py` —ese escáner usa `ast.parse` y tampoco
 puede leer la sintaxis 3.12—, 8+5 en `tests/cli`, etc.
 
+## Las dos capas de CI (y por qué parecía que los tests «se saltaban»)
+
+En GitHub hay **dos workflows**, y hacen cosas distintas:
+
+| Workflow | Cuándo corre | Qué corre |
+|---|---|---|
+| `CI` (`.github/workflows/tests.yml`) | **solo en pull request** | las puertas: prohibición de supresiones, `ruff format --check`, `ruff check`, `ty check`, `pytest` completo y `pytest e2e` (playwright) |
+| `Autonomous Local Agent` (`.github/workflows/autonomous.yml`) | en cada push a `main` o `arena/*`, cada 6 h y a mano | el árbol en 3.14: `mag doctor`, `tests/multiagentg`, `mag bench` y la suite heredada (informativa) |
+
+El 2026-09-18 apareció que **ningún run del segundo había terminado nunca** y que los
+tests salían *en gris* (saltados). No era pytest: eran dos fallos del propio workflow,
+y los dos invisibles.
+
+1. **`uv sync --extra dev`** era el primer paso. `dev` es un *dependency-group*
+   (PEP 735), **no** un extra: uv contesta
+   `Extra 'dev' is not defined in the 'optional-dependencies' table` y sale con
+   **código 2**. Al morir el primer paso, todos los siguientes —tests incluidos—
+   salían como saltados. Medido con uv 0.12.16: `--extra dev` → 2, `--group dev` → 0.
+2. **La pata `self-hosted`** (el PC) se encolaba siempre. Con el PC apagado, el
+   trabajo se quedaba **en cola indefinidamente**: el run no terminaba, el estado
+   quedaba colgado y ni se podían leer los logs (*logs will be available when it is
+   complete*). Los últimos 50 runs no tenían conclusión. Ahora esa pata entra solo si
+   la variable `SELF_HOSTED_RUNNER` vale `true` (Settings → Secrets and variables →
+   Actions → Variables); por defecto corre solo `ubuntu-latest` y el run termina.
+
+De paso: `mag doctor` ya no va con `|| true` (si el entorno está mal, se ve) y el paso
+de la suite heredada limpia `addopts`, porque con `-p no:xdist` y el `-n auto` de
+`pyproject` pytest salía con **código 4** («unrecognized arguments») y el paso parecía
+hablar de tests cuando hablaba de la línea de órdenes.
+
+**La prueba de que el 3.14 real está verde** es el run
+[35331828306](https://github.com/gdesousarya-lang/MultiAgentG/actions/runs/35331828306)
+(2026-09-18, 5m26s): `Verify env (mag doctor)` ✓, `Run MultiAgentG tests` ✓,
+`Run bench (mock)` ✓, `Suite heredada` ✓. El único paso saltado a propósito es el de
+MEMORIA, que es de la pata `self-hosted`.
+
+La lección se queda escrita: un paso en gris o un `|| true` no son «aquí no hay nada
+que ver», son un sitio donde un fallo se esconde. Y un run que no aparece como
+`completed` no está validando nada.
+
 ## La regla para lo que se talla
 
 porque el taller es donde se verifica cada unidad antes de commitearla. En la
@@ -68,7 +108,7 @@ que pasa aquí pasa allí.
 PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
 
 # las puertas del CI, con las versiones que fija el lock
-ruff format --check .          # 820 ficheros
+ruff format --check .          # 822 ficheros
 ruff check .                   # 0 avisos
 ty check                       # 0 diagnósticos (necesita las deps del lock a la vista)
 mag capas --check
