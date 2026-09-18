@@ -53,3 +53,25 @@ GitHub CI runs Ruff in check-only mode and also bans `# type: ignore`, `# ty: ig
 ## Versioning
 
 Changes to runtime code, packaging, dependencies, or install/CI scripts require a semantic version bump in `pyproject.toml` and a matching `uv lock` update in the same commit. Documentation, tests, smoke coverage, and repository configuration do not require a version bump by themselves.
+
+## Capas
+
+El código vive en cuatro capas y las dependencias **solo apuntan hacia abajo**:
+`domain` < `application` < `infrastructure` < `presentation`.
+
+- `domain` no toca disco, red, procesos ni reloj.
+- `application` orquesta y decide; pide el trabajo sucio a `infrastructure`.
+- `infrastructure` habla con el mundo y es la única capa que se puede mockear.
+- `presentation` traduce; no tiene reglas de negocio.
+  `presentation` y los tests, nadie más.
+
+Antes de subir un cambio:
+
+```bash
+uv run mag capas --check
+uv run pytest tests/multiagentg/test_capas.py -q
+```
+
+Si tu cambio necesita importar hacia arriba, **no lo hagas**: pasa el dato por
+parámetro (así se resolvió el servidor que servía la interfaz, ver
+`docs/ARCHITECTURE_LAYERS.md` §6).
