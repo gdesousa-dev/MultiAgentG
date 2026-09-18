@@ -206,10 +206,20 @@ producto: lo lee):
 
 No comprueba estilo de imports ni nombres: eso es de `ruff`.
 
-> **Aviso de `pyproject.toml`:** `requires-python` dice `>=3.14` y el
-> `doctor.MIN_PYTHON` del propio repositorio dice 3.12. Mientras no se decidan, el
-> comprueba que todo parsea en esta versión: `ruff format` con objetivo 3.14
-> reescribe `except (A, B):` a `except A, B:`, que 3.12 no lee.
+> **La versión, decidida y comprobada.** El proyecto es **Python 3.14**: lo dicen
+> `requires-python`, `.python-version`, CI, el `target-version` de ruff y
+> `doctor.MIN_PYTHON`, y `tests/multiagentg/test_doctor.py` comprueba que los cinco
+> digan lo mismo. Antes no lo decían —el doctor decía 3.12 mientras el resto decía
+> 3.14—, y eso no lo delataba nada hasta correr `mag doctor` en un intérprete
+> intermedio.
+>
+> por gusto: el taller donde se corta y se verifica cada unidad corre en un
+> intérprete antiguo, así que lo cortado tiene que poder importarse y probarse ahí
+> mismo. En la práctica son dos cosas: nada de `type X = …` / `def f[T]` (PEP 695)
+> y nada de `except A, B:` (PEP 758). Donde el formateador de 3.14 querría reescribir
+> un `except (A, B):`, el taller conserva el paréntesis y añade `# fmt: skip` —el
+> mecanismo del propio formateador para respetar una línea—, así que el fichero
+> queda canónico para CI **y** ejecutable en el taller. Eso lo hace `polish()` en
 
 ---
 

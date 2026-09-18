@@ -30,7 +30,13 @@ GLYPHS = {
     Status.SKIP: "[skip]",
 }
 
-MIN_PYTHON = (3, 12)
+#: Versión mínima del intérprete. Este es el número del doctor, pero no manda él:
+#: `pyproject.toml` (`requires-python`), `.python-version`, CI y el
+#: `target-version` de ruff dicen lo mismo, y `test_doctor.py` comprueba que los
+#: cinco coincidan. Ya se desviaron una vez (aquí decía 3.12 mientras el
+#: repositorio entero decía 3.14), y eso no lo delata nada hasta que alguien corre
+#: `mag doctor` en un intérprete intermedio.
+MIN_PYTHON = (3, 14)
 DEFAULT_PORT = 8082
 
 #: Coding agents MultiAgentG can drive. Presence is optional: the user installs
@@ -52,9 +58,15 @@ class Check:
         return f"{line}\n             -> {self.hint}" if self.hint else line
 
 
-def check_python() -> Check:
-    """Verify the interpreter meets ``MIN_PYTHON``."""
-    current = sys.version_info[:3]
+def check_python(current: tuple[int, ...] | None = None) -> Check:
+    """Verify the interpreter meets ``MIN_PYTHON``.
+
+    ``current`` se puede pasar para probar la regla sin depender del intérprete que
+    ejecute el test: es la única forma de que el caso "va bien" y el caso "va mal"
+    se prueben en cualquier entorno.
+    """
+    if current is None:
+        current = tuple(sys.version_info[:3])
     version = ".".join(map(str, current))
     if current >= MIN_PYTHON:
         return Check("python", Status.OK, f"Python {version}")

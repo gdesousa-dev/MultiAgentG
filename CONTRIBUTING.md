@@ -46,6 +46,9 @@ GitHub CI runs Ruff in check-only mode and also bans `# type: ignore`, `# ty: ig
 ## Project Standards
 
 - Target Python 3.14 and rely on native lazy annotations; do not add `from __future__ import annotations`.
+- The Python floor is declared once and repeated the same way in `pyproject.toml`
+  (`requires-python`), `.python-version`, CI, `ruff.target-version` and
+  `doctor.MIN_PYTHON`; `tests/multiagentg/test_doctor.py` fails if they disagree.
 - Python 3.14 supports multiple exception types without parentheses, such as `except TypeError, ValueError:`.
 - Keep provider-specific configuration in the provider that owns it.
 - Remove dead compatibility code when completing migrations unless preserving a published interface is explicitly required.

@@ -2,10 +2,12 @@
 
 
 import socket
+import sys
 
 import pytest
 
 from multiagentg import __version__
+from multiagentg.infrastructure import doctor
 from multiagentg.presentation import cli
 
 
@@ -29,11 +31,20 @@ def test_version_verbose_includes_the_interpreter(capsys) -> None:
     assert "arquitectura" in out
 
 
-def test_doctor_succeeds_on_a_clean_environment(capsys, free_port, tmp_path, monkeypatch) -> None:
+def test_doctor_on_a_clean_environment_follows_the_python_floor(
+    capsys, free_port, tmp_path, monkeypatch
+) -> None:
+    """En un entorno limpio, el código de salida lo decide el intérprete y nada más.
+
+    Con el intérprete del proyecto (3.14) sale 0 y el doctor dice `[ ok ] python`;
+    por debajo del mínimo sale 1 y lo dice. Lo que no puede pasar es que el doctor
+    mienta sobre el intérprete que está corriendo.
+    """
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
-    assert cli.main(["doctor", "--port", str(free_port)]) == 0
+    soportado = sys.version_info[:2] >= doctor.MIN_PYTHON
+    assert cli.main(["doctor", "--port", str(free_port)]) == (0 if soportado else 1)
     out = capsys.readouterr().out
-    assert "[ ok ] python" in out
+    assert ("[ ok ] python" in out) is soportado
     assert "comprobaciones" in out
 
 

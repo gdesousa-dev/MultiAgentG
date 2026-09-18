@@ -4,6 +4,8 @@
 import os
 import socket
 import sys
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -28,10 +30,31 @@ def busy_port() -> int:
 
 
 def test_check_python_passes_on_a_supported_interpreter() -> None:
-    result = doctor.check_python()
-    assert sys.version_info[:2] >= doctor.MIN_PYTHON
+    """La regla, probada con un intérprete que sí cumple.
+
+    Se le pasa la versión en vez de mirar la del entorno: así el caso "va bien" se
+    prueba igual en un 3.14 (el objetivo del proyecto) y en un 3.11 (este taller).
+    """
+    result = doctor.check_python((*doctor.MIN_PYTHON, 0))
     assert result.status is doctor.Status.OK
-    assert str(sys.version_info[0]) in result.detail
+    assert f"{doctor.MIN_PYTHON[0]}.{doctor.MIN_PYTHON[1]}" in result.detail
+
+
+def test_check_python_fails_on_an_older_interpreter() -> None:
+    """Y el caso "va mal", que es el que avisa al usuario de que actualice."""
+    viejo = (doctor.MIN_PYTHON[0], doctor.MIN_PYTHON[1] - 1, 0)
+    result = doctor.check_python(viejo)
+    assert result.status is doctor.Status.FAIL
+    assert ".".join(map(str, viejo)) in result.detail
+    assert ".".join(map(str, doctor.MIN_PYTHON)) in result.detail
+    assert result.hint, "un fallo sin salida no sirve de nada"
+
+
+def test_check_python_reports_this_interpreter_truthfully() -> None:
+    """Sin argumento mira el intérprete de verdad, y dice la verdad sobre él."""
+    soportado = sys.version_info[:2] >= doctor.MIN_PYTHON
+    result = doctor.check_python()
+    assert (result.status is doctor.Status.OK) is soportado
 
 
 def test_check_port_reports_a_free_port(free_port: int) -> None:
@@ -122,4 +145,37 @@ def test_run_all_returns_every_check_in_order(free_port: int, tmp_path) -> None:
     checks = doctor.run_all(port=free_port, state_dir=tmp_path)
     names = [c.name for c in checks]
     assert names == ["python", "puerto", "estado", "instancia", "agentes", "ollama"]
-    assert doctor.exit_code(checks) == 0
+    # El entorno está limpio; lo único que puede tumbar el código de salida es que
+    # el intérprete no llegue al mínimo, y eso se afirma en su caso y en el otro.
+    soportado = sys.version_info[:2] >= doctor.MIN_PYTHON
+    assert doctor.exit_code(checks) == (0 if soportado else 1)
+
+
+def test_the_python_floor_is_declared_once_and_repeated_the_same_way() -> None:
+    """Una sola versión, dicha igual en los cinco sitios que la dicen.
+
+    Ya pasó una vez: `requires-python` decía 3.14, `.python-version` decía 3.14, CI
+    decía 3.14 y `ruff` apuntaba a 3.14, pero `doctor.MIN_PYTHON` decía 3.12. Nada
+    lo delataba hasta que alguien corría `mag doctor` en un intérprete intermedio
+    (3.13), donde el doctor fallaba y `uv` no dejaba ni instalarlo.
+    """
+    repo = Path(__file__).resolve().parents[2]
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
+
+    def piso(texto: str) -> tuple[int, int]:
+        mayor, _, resto = texto.strip().lstrip(">= ").partition(".")
+        return int(mayor), int(resto.split(".")[0])
+
+    objetivo = pyproject["tool"]["ruff"]["target-version"]  # "py314"
+    digitos = objetivo.removeprefix("py")
+    declarado = {
+        "pyproject.toml": piso(pyproject["project"]["requires-python"]),
+        "uv.lock": piso(lock["requires-python"]),
+        ".python-version": piso((repo / ".python-version").read_text(encoding="utf-8")),
+        "tool.ruff.target-version": (int(digitos[0]), int(digitos[1:])),
+        "doctor.MIN_PYTHON": doctor.MIN_PYTHON,
+    }
+    assert len(set(declarado.values())) == 1, (
+        f"la versión de Python se dice de varias formas: {declarado}"
+    )
