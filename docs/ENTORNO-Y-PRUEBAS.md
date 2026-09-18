@@ -85,6 +85,28 @@ La lección se queda escrita: un paso en gris o un `|| true` no son «aquí no h
 que ver», son un sitio donde un fallo se esconde. Y un run que no aparece como
 `completed` no está validando nada.
 
+## Pendiente: llevar el arreglo a `main`
+
+El arreglo del workflow vive en la rama `arena/01a0afeb-multiagentg`, pero **`main`
+sigue con el fichero roto**, y todo lo que nace de ella lo hereda: por eso los mismos
+tests en gris y el mismo run colgado reaparecen en ramas nuevas. Son **dos líneas**:
+
+```diff
+-        os: [self-hosted, ubuntu-latest]
++        os: ${{ fromJSON(vars.SELF_HOSTED_RUNNER == 'true' && '["self-hosted", "ubuntu-latest"]' || '["ubuntu-latest"]') }}
+-          uv sync --extra dev
++          uv sync --group dev
+```
+
+La primera quita el run colgado (la pata del PC solo entra si `SELF_HOSTED_RUNNER`
+vale `true`); la segunda, los tests en gris. Comprobado: el parche aplica limpio sobre
+el `main` de hoy con `git apply` y el YAML resultante es válido (9 pasos).
+
+Con esas dos líneas el run **termina**, que es justo lo que no hacía nunca; si aparece
+algo más, se verá en claro en lugar de quedarse colgado. Y si se quiere el fichero
+entero —con los otros dos arreglos: `mag doctor` sin `|| true` y el `addopts` del paso
+heredado— está en esta rama, en `.github/workflows/autonomous.yml`.
+
 ## La regla para lo que se talla
 
 porque el taller es donde se verifica cada unidad antes de commitearla. En la
