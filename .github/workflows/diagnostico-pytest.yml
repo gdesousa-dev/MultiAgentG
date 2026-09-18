@@ -22,6 +22,12 @@ on:
 
 permissions:
   contents: read
+  # Unico permiso extra: el resumen sale como **comentario del PR**. Es el canal
+  # que si funciona —las anotaciones de check-run se comen los payloads grandes
+  # (con el diff del lock funciono: 488 caracteres; con este resumen, que
+  # ocupaba decenas de KB, la anotacion simplemente no llego) y los logs y los
+  # artefactos no bajan del bucket de Azure.
+  pull-requests: write
 
 jobs:
   pytest:
@@ -65,13 +71,23 @@ jobs:
             tail -n 6 /tmp/pytest.out
           } > /tmp/resumen.txt
           echo "resumen: $(wc -c < /tmp/resumen.txt) bytes"
-          B64=$(gzip -9nc /tmp/resumen.txt | base64 -w0)
-          echo "payload: ${#B64} caracteres"
-          rm -f /tmp/part.*
-          split -b 30000 <(printf '%s' "$B64") /tmp/part.
-          i=0
-          for f in /tmp/part.*; do
-            printf '::error::PYTESTDIAG-%d-%s\n' "$i" "$(cat "$f")"
-            i=$((i + 1))
-          done
-          exit 1
+          # Red de seguridad por si el comentario no sale: los numeros, en
+          # claro y en una anotacion corta.
+          head -c 1200 /tmp/resumen.txt | tr '\n' '|' | sed 's/^/RESUMEN::/'
+          # Sin `exit 1`: el paso del comentario tiene que correr, y aqui no hay
+          # gate que aprobar —esto es un diagnostico, no una puerta.
+
+      - name: Dejarlo como comentario del PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "**Diagnostico de \`pytest\` en CI** (job de un solo uso \`.github/workflows/diagnostico-pytest.yml\`, que se borra en cuanto conteste): la pregunta es si cae lo creado aqui o la suite heredada, y del job normal solo se veia «exit code 1»."
+            echo
+            echo '```'
+            tail -c 55000 /tmp/resumen.txt
+            echo '```'
+          } > /tmp/comentario.md
+          sleep 5
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUM/comments" -F body=@/tmp/comentario.md --jq .html_url
