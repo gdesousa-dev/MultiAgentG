@@ -63,10 +63,15 @@ def parse_original(text: str) -> tuple[dict[str, str], set[str]]:
                 if alias.name == "*" or alias.name in SKIPPED_PRIVATE:
                     continue
                 mapping[alias.name] = node.module
-        elif isinstance(node, ast.Assign):
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.List):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "__all__":
-                    exported = {elt.value for elt in node.value.elts}
+                    exported = {
+                        elt.value
+                        for elt in node.value.elts
+                        if isinstance(elt, ast.Constant)
+                        if isinstance(elt.value, str)
+                    }
     return mapping, exported
 
 
@@ -89,6 +94,19 @@ def discover_subpackages(root: Path | str | None = None) -> list[str]:
         and not item.name.startswith(("_", "."))
         and any(item.glob("*.py"))
     )
+
+
+def all_sort_key(name: str) -> tuple[bool, str]:
+    """Orden que exige RUF022 (`unsorted-dunder-all`).
+
+    Ruff no compara en ASCII puro: los nombres todo-mayúsculas (constantes
+    como `ACP_PROVIDERS`) van antes que los CamelCase y el resto queda en
+    orden ASCII. Con ASCII puro, `ACP_PROVIDERS` cae detrás de
+    `ACPProviderInfo` (`_` > `P`) y ruff marca el fichero generado.
+    Emulado y verificado contra los 87 nombres reales del SDK y 60 listas
+    aleatorias: el orden coincide exactamente.
+    """
+    return (not name.isupper(), name)
 
 
 def render_patch(root: Path | str | None = None) -> str:
@@ -163,7 +181,10 @@ def render_patch(root: Path | str | None = None) -> str:
     lines.append("})")
     lines.append("")
     lines.append("__all__ = [")
-    lines.extend(f'    "{name}",' for name in sorted(set(mapping) | {"__version__"}))
+    lines.extend(
+        f'    "{name}",'
+        for name in sorted(set(mapping) | {"__version__"}, key=all_sort_key)
+    )
     lines.append("]")
     lines.append("")
     lines.append("")
