@@ -68,3 +68,73 @@ def test_help_flag_is_handled_as_help_not_as_a_server() -> None:
     with pytest.raises(SystemExit) as excinfo:
         cli.main(["--help"])
     assert excinfo.value.code == 0
+
+
+def test_el_modulo_se_ejecuta() -> None:
+    """`python -m multiagentg.presentation.cli` tiene que hacer algo (P-001).
+
+    Sin guard `__main__`, `main()` estaba definido pero el intérprete no lo llamaba:
+    el comando salía con **éxito vacío** —exit 0 y cero bytes de salida—, que es peor
+    que un fallo porque se confunde con una puerta que pasó. Nadie lo notaba con el
+    `mag` instalado; lo notaba quien intentara correrlo sin instalar, que es justo
+    como se verifica en un taller sin entorno montado.
+    """
+    resultado = _correr_el_modulo("capas", "--check")
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert "capas: R1..R6" in resultado.stdout
+
+
+def test_el_codigo_de_salida_del_modulo_llega_al_shell() -> None:
+    """Un fallo no se aplanar a 0: el guard es `raise SystemExit(main())`.
+
+    Si el `-m` llamara a `main()` y tirara el entero, la puerta local sería
+    decorativa: `python -m ... && git commit` commitearía con las capas rotas.
+    """
+    resultado = _correr_el_modulo("comando-que-no-existe")
+    assert resultado.returncode == 2, resultado.stdout + resultado.stderr
+
+
+def test_la_version_de_pyproject_y_la_del_lock_no_se_separan() -> None:
+    """El `uv.lock` repite la versión del proyecto, y hay que mantenerlos juntos.
+
+    `CONTRIBUTING.md` («Versioning») pide bump en `pyproject.toml` **y** update del
+    lock en el mismo commit cuando se toca código de runtime. Lo comprueba CI con
+    `uv export --locked` en el paso «Fingerprint dependencies» — pero ese paso es
+    justo el que dejó muertos cinco jobs durante media vida del repo, así que la
+    comprobación no puede depender de que CI tenga a bien ejecutar nada. Aquí se
+    mira en local, leyendo los dos ficheros: si el lock dice otra cosa, el PR se
+    va a negro en once segundos y nadie sabe por qué.
+    """
+    import tomllib
+
+    raiz = REPO
+    pyproject = tomllib.loads((raiz / "pyproject.toml").read_text(encoding="utf-8"))
+    declarada = pyproject["project"]["version"]
+
+    lock = (raiz / "uv.lock").read_text(encoding="utf-8")
+    bloque = lock[lock.index('name = "multiagentg"') :]
+    encontrada = bloque.split("version = ", 1)[1].split("\n", 1)[0].strip().strip('"')
+
+    assert encontrada == declarada, (
+        f"`pyproject.toml` dice {declarada!r} y `uv.lock` {encontrada!r}: "
+        "actualiza el lock en el mismo commit (`uv lock`), o CI fallará en "
+        "«Fingerprint dependencies» antes de correr cualquier puerta."
+    )
+
+
+def test_la_version_del_paquete_no_es_la_del_componente() -> None:
+    """Hasta `6.2.39` el número era el de upstream; desde ahí, es nuestro.
+
+    No es un detalle cosmético: `NOTICES.md` registra «Versión de origen:
+    6.2.39», y si alguien «arregla» la versión del paquete volviendo a copiar la
+    del componente, el bump que pide CONTRIBUTING desaparece y se pierde la señal de
+    que el fork ya cambió código. Se comprueba el orden, no el número exacto.
+    """
+    import tomllib
+
+    declarada = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]["version"]
+    origen = (6, 2, 39)  # la versión congelada en NOTICES.md
+    actual = tuple(int(x) for x in declarada.split("."))
+    assert actual >= origen, f"{declarada} es anterior a la versión de origen {origen}"
