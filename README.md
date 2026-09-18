@@ -20,6 +20,8 @@ Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYE
 
 Plan completo de migración en `docs/plans/PLAN_CAPAS.md`.
 
+depender de clones externos. Qué copiar de cada uno y con qué licencia está en
+
 ---
 
 ## Instalación
@@ -39,7 +41,41 @@ La superficie nueva:
 ```bash
 uv run mag version --verbose
 uv run mag doctor
+uv run mag capas               # arquitectura por capas: mapa y regla de dependencias
 ```
+
+## Estructura por capas
+
+El código está en cuatro capas, y las dependencias **solo apuntan hacia abajo**:
+`domain` (modelos y reglas puras) → `application` (casos de uso) →
+`infrastructure` (disco, procesos, red) → `presentation` (CLI e interfaz).
+
+```
+src/multiagentg/
+├── domain/          models · harness · failures · json_types
+├── application/     bench · ladder
+├── infrastructure/  api · store · runner · git · installer · doctor
+├── presentation/    cli · ui
+```
+
+Seis reglas, y se comprueban, no se dibujan (R1 capa declarada · R2 nada sube de
+capa · R3 solo presentación importa el tooling · **R4 el núcleo no toca el borde**
+· R5 el grafo de componentes no tiene ciclos · R6 los puertos declarados tienen
+adaptador). R4 es la regla del hexágono en corto: `domain` y `application` no
+importan `subprocess`, `socket`, `sqlite3`, `httpx`, `fastapi` ni `uvicorn`; lo que
+toca el sistema vive en `infrastructure`.
+
+```bash
+uv run mag capas              # mapa, violaciones y el porqué
+uv run mag capas --grafo      # el grafo horizontal: componentes y sus cruces
+uv run mag capas --puertos    # puertos declarados y quién los implementa
+uv run mag capas --check      # exit 1 si se rompe alguna regla (R1..R6)
+uv run pytest tests/multiagentg/test_capas.py -q
+```
+
+Detalle y decisiones: [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
+Qué corre en cada entorno y por qué hay tests que se saltan o no pueden
+leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 
 `mag doctor` comprueba el entorno y **no modifica nada**:
 

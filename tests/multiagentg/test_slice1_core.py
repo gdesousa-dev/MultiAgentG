@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.core.failures import FailureKind
-from multiagentg.core.models import CodeItem, CodeRun, CodeSession
-from multiagentg.store.sqlite import SqliteStore
+from multiagentg.domain.failures import FailureKind
+from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
+from multiagentg.infrastructure.store.sqlite import SqliteStore
 
 
 @pytest.mark.asyncio
@@ -51,7 +51,9 @@ async def test_sqlite_round_trip_session_run_item():
         await store.start()
 
         # Create session
-        session = CodeSession(cwd="/tmp", model="claude-sonnet-4-5", title="Test session")
+        session = CodeSession(
+            cwd="/tmp", model="claude-sonnet-4-5", title="Test session"
+        )
         created = await store.create(session)
         assert created.id == session.id
         assert created.revision == 1
@@ -94,7 +96,9 @@ async def test_sqlite_round_trip_session_run_item():
 
         # Add more items to test cursor pagination
         # Need to save progress for additional items
-        run2 = admitted_run.model_copy(update={"status": "running", "submission_started": True})
+        run2 = admitted_run.model_copy(
+            update={"status": "running", "submission_started": True}
+        )
         item2 = CodeItem(
             session_id=session.id,
             sequence=2,
@@ -157,7 +161,12 @@ async def test_sqlite_revision_conflict_detection():
 
         run = CodeRun(session_id=session.id, text="test", model="test-model")
         item = CodeItem(
-            session_id=session.id, sequence=1, run_id=run.id, kind="user", text="test", complete=True
+            session_id=session.id,
+            sequence=1,
+            run_id=run.id,
+            kind="user",
+            text="test",
+            complete=True,
         )
 
         # First admit with correct revision should succeed
@@ -166,9 +175,14 @@ async def test_sqlite_revision_conflict_detection():
         # Second admit with stale revision should fail
         run2 = CodeRun(session_id=session.id, text="test2", model="test-model")
         item2 = CodeItem(
-            session_id=session.id, sequence=2, run_id=run2.id, kind="user", text="test2", complete=True
+            session_id=session.id,
+            sequence=2,
+            run_id=run2.id,
+            kind="user",
+            text="test2",
+            complete=True,
         )
-        from multiagentg.core.models import CodeConflictError
+        from multiagentg.domain.models import CodeConflictError
 
         with pytest.raises(CodeConflictError):
             await store.admit_run(created, run2, item2, expected_revision=1)
@@ -190,9 +204,16 @@ async def test_sqlite_revision_conflict_detection():
         fresh = await store.get_session(session.id)
         run2 = CodeRun(session_id=session.id, text="test2", model="test-model")
         item2 = CodeItem(
-            session_id=session.id, sequence=2, run_id=run2.id, kind="user", text="test2", complete=True
+            session_id=session.id,
+            sequence=2,
+            run_id=run2.id,
+            kind="user",
+            text="test2",
+            complete=True,
         )
-        updated2, admitted2 = await store.admit_run(fresh, run2, item2, expected_revision=fresh.revision)
+        _updated2, admitted2 = await store.admit_run(
+            fresh, run2, item2, expected_revision=fresh.revision
+        )
         assert admitted2.ordinal == 2
 
         await store.close()
@@ -201,7 +222,11 @@ async def test_sqlite_revision_conflict_detection():
 @pytest.mark.asyncio
 async def test_harness_protocols_exist():
     # Ensure protocols are importable and have expected methods
-    from multiagentg.core.harness import HarnessConnection, HarnessFactory, HarnessSelection
+    from multiagentg.domain.harness import (
+        HarnessConnection,
+        HarnessFactory,
+        HarnessSelection,
+    )
 
     # Check that they are Protocols (have expected attributes)
     assert hasattr(HarnessConnection, "__protocol_attrs__") or hasattr(
@@ -211,5 +236,9 @@ async def test_harness_protocols_exist():
     assert "create_thread" in HarnessConnection.__annotations__ or hasattr(
         HarnessConnection, "create_thread"
     )
-    assert "open" in HarnessSelection.__annotations__ or hasattr(HarnessSelection, "open")
-    assert "catalog" in HarnessFactory.__annotations__ or hasattr(HarnessFactory, "catalog")
+    assert "open" in HarnessSelection.__annotations__ or hasattr(
+        HarnessSelection, "open"
+    )
+    assert "catalog" in HarnessFactory.__annotations__ or hasattr(
+        HarnessFactory, "catalog"
+    )

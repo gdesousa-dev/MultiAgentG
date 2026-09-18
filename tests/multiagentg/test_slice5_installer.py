@@ -1,8 +1,6 @@
 """Slice 5 — Instalador firmado multiplataforma."""
 
-import pytest
-
-from multiagentg.installer import detect_agents, install_agent, uninstall
+from multiagentg.infrastructure.installer import detect_agents, install_agent, uninstall
 
 
 def test_detect_agents_returns_dict():
@@ -35,7 +33,7 @@ def test_installer_does_not_install_by_default():
     """Critical: installer must NOT install third-party CLIs by default."""
     # This test ensures the installer module doesn't have side effects on import
     # and that install_agent requires explicit call
-    import multiagentg.installer.installer as installer_module
+    import multiagentg.infrastructure.installer.installer as installer_module
 
     # Check that module doesn't call install on import
     # If it did, we'd see side effects — but we check that known function exists
