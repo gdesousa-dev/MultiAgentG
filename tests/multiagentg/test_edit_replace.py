@@ -204,7 +204,9 @@ def test_importing_the_package_does_not_touch_the_vendor():
 
 def test_the_files_carry_their_provenance():
     """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
-    head = "\n".join(REPLACE_MODULE.read_text(encoding="utf-8").splitlines()[:14])
+    # La cabecera es el primer párrafo (15 líneas: 8 notas de cambios); contar
+    # líneas a mano, como hacía C2 con 14, se queda corto cuando hay más notas.
+    head = REPLACE_MODULE.read_text(encoding="utf-8").split("\n\n")[0]
     assert "componentes/aider/" in head, "replace.py no dice de dónde viene"
     assert "Apache-2.0" in head
     assert "NOTICES.md" in head
