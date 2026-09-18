@@ -14,6 +14,7 @@ procedencia, repetible, decidido línea a línea y visto por el registro.
 """
 
 import ast
+import inspect
 import json
 import os
 import shutil
@@ -160,9 +161,23 @@ def test_preguntar_no_toca_nada():
 
 
 def test_la_base_es_un_contrato_no_un_valor():
-    """La base define la firma; no se puede usar como política concreta."""
-    with pytest.raises(TypeError):
-        ConfirmationPolicyBase()
+    """La base fija la firma y no es una política utilizable.
+
+    Que `ConfirmationPolicyBase()` reviente lo garantiza `ABCMeta` en tiempo de
+    ejecución, pero escribir esa llamada aquí es el error que el comprobador de
+    tipos señala —con razón—, y este repo no admite suprimir el aviso (lo vigila
+    un gate que busca la supresión en cualquier `.py`, comentarios incluidos: así
+    que ni nombrarla se puede). Se comprueba la causa, que es más fuerte que el
+    síntoma: la marca de abstracción, y que un hijo sin el método sigue abstracto.
+    """
+    assert inspect.isabstract(ConfirmationPolicyBase)
+
+    class SinMetodo(ConfirmationPolicyBase):
+        pass
+
+    assert inspect.isabstract(SinMetodo)
+    assert "should_confirm" in SinMetodo.__abstractmethods__
+
     for politica in (AlwaysConfirm(), NeverConfirm(), ConfirmRisky()):
         assert isinstance(politica, ConfirmationPolicyBase)
         assert callable(politica.should_confirm)

@@ -18,12 +18,12 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Dict, List, Optional
 
 # Importaciones por capas
 try:
-    from src.multiagentg.domain.models import Session, Run, Item
     from src.multiagentg.application.session import SessionManager
+
+    from src.multiagentg.domain.models import Session  # Item y Run no se usan aqui
     from src.multiagentg.infrastructure.store import SqliteStore
 except ImportError:
     # Fallback durante migración
@@ -50,48 +50,48 @@ class InstructionParser:
 
     def __init__(self):
         self.patterns = {
-            'create_file': r'Crea\s+(.+?)\s+con\s+(.+)',
-            'edit_file': r'Edita\s+(.+?)\s+(.+)',
-            'run_command': r'Ejecuta\s+(.+)',
-            'git_operation': r'Git\s+(pull|push|commit)\s+(.+)',
-            'test': r'Testea\s+(.+)',
+            "create_file": r"Crea\s+(.+?)\s+con\s+(.+)",
+            "edit_file": r"Edita\s+(.+?)\s+(.+)",
+            "run_command": r"Ejecuta\s+(.+)",
+            "git_operation": r"Git\s+(pull|push|commit)\s+(.+)",
+            "test": r"Testea\s+(.+)",
         }
 
-    def parse(self, instruction: str) -> Dict:
+    def parse(self, instruction: str) -> dict:
         """Parsea instrucción en estructura por capas"""
         result = {
-            'type': 'unknown',
-            'action': None,
-            'target': None,
-            'content': None,
-            'layer': 'unknown'
+            "type": "unknown",
+            "action": None,
+            "target": None,
+            "content": None,
+            "layer": "unknown",
         }
 
         # Detectar tipo de instrucción
-        if 'crea' in instruction.lower() and '.html' in instruction:
-            result['type'] = 'create_file'
-            result['layer'] = 'infrastructure'
+        if "crea" in instruction.lower() and ".html" in instruction:
+            result["type"] = "create_file"
+            result["layer"] = "infrastructure"
             # Extraer ruta y contenido
-            parts = instruction.split('con')
+            parts = instruction.split("con")
             if len(parts) >= 2:
-                result['target'] = parts[0].strip().replace('Crea', '').strip()
-                result['content'] = parts[1].strip()
+                result["target"] = parts[0].strip().replace("Crea", "").strip()
+                result["content"] = parts[1].strip()
 
-        elif 'edita' in instruction.lower():
-            result['type'] = 'edit_file'
-            result['layer'] = 'application'
+        elif "edita" in instruction.lower():
+            result["type"] = "edit_file"
+            result["layer"] = "application"
 
-        elif 'ejecuta' in instruction.lower():
-            result['type'] = 'run_command'
-            result['layer'] = 'infrastructure'
+        elif "ejecuta" in instruction.lower():
+            result["type"] = "run_command"
+            result["layer"] = "infrastructure"
 
-        elif 'git' in instruction.lower():
-            result['type'] = 'git_operation'
-            result['layer'] = 'infrastructure'
+        elif "git" in instruction.lower():
+            result["type"] = "git_operation"
+            result["layer"] = "infrastructure"
 
-        elif 'testea' in instruction.lower():
-            result['type'] = 'test'
-            result['layer'] = 'application'
+        elif "testea" in instruction.lower():
+            result["type"] = "test"
+            result["layer"] = "application"
 
         return result
 
@@ -103,79 +103,79 @@ class TaskExecutor:
         self.test_dir = test_dir
         self.parser = InstructionParser()
 
-    def execute(self, instruction: str) -> Dict:
+    def execute(self, instruction: str) -> dict:
         """Ejecuta instrucción según capa correspondiente"""
         parsed = self.parser.parse(instruction)
         print(f"  [parser] Tipo: {parsed['type']}, Capa: {parsed['layer']}")
 
-        result = {'success': False, 'message': '', 'layer': parsed['layer']}
+        result = {"success": False, "message": "", "layer": parsed["layer"]}
 
         try:
-            if parsed['type'] == 'create_file':
+            if parsed["type"] == "create_file":
                 result = self._create_file(parsed)
-            elif parsed['type'] == 'edit_file':
+            elif parsed["type"] == "edit_file":
                 result = self._edit_file(parsed)
-            elif parsed['type'] == 'run_command':
+            elif parsed["type"] == "run_command":
                 result = self._run_command(parsed)
-            elif parsed['type'] == 'git_operation':
+            elif parsed["type"] == "git_operation":
                 result = self._git_operation(parsed)
-            elif parsed['type'] == 'test':
+            elif parsed["type"] == "test":
                 result = self._run_test(parsed)
             else:
-                result['message'] = f"Instrucción no reconocida: {instruction}"
+                result["message"] = f"Instrucción no reconocida: {instruction}"
         except Exception as e:
-            result['message'] = f"Error ejecutando: {e}"
+            result["message"] = f"Error ejecutando: {e}"
 
         return result
 
-    def _create_file(self, parsed: Dict) -> Dict:
+    def _create_file(self, parsed: dict) -> dict:
         """Infrastructure Layer: Crear archivo"""
-        file_path = self.test_dir / parsed['target']
-        content = parsed['content'] or "<h1>Archivo creado</h1>"
+        file_path = self.test_dir / parsed["target"]
+        content = parsed["content"] or "<h1>Archivo creado</h1>"
 
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(content, encoding='utf-8')
+        file_path.write_text(content, encoding="utf-8")
 
         return {
-            'success': True,
-            'message': f"Archivo creado: {file_path}",
-            'layer': 'infrastructure'
+            "success": True,
+            "message": f"Archivo creado: {file_path}",
+            "layer": "infrastructure",
         }
 
-    def _edit_file(self, parsed: Dict) -> Dict:
+    def _edit_file(self, parsed: dict) -> dict:
         """Application Layer: Editar archivo"""
         # Implementación futura para edición de archivos
         return {
-            'success': False,
-            'message': 'Edición de archivos no implementada aún',
-            'layer': 'application'
+            "success": False,
+            "message": "Edición de archivos no implementada aún",
+            "layer": "application",
         }
 
-    def _run_command(self, parsed: Dict) -> Dict:
+    def _run_command(self, parsed: dict) -> dict:
         """Infrastructure Layer: Ejecutar comando"""
         # Implementación futura para ejecución de comandos
         return {
-            'success': False,
-            'message': 'Ejecución de comandos no implementada aún',
-            'layer': 'infrastructure'
+            "success": False,
+            "message": "Ejecución de comandos no implementada aún",
+            "layer": "infrastructure",
         }
 
-    def _git_operation(self, parsed: Dict) -> Dict:
+    def _git_operation(self, parsed: dict) -> dict:
         """Infrastructure Layer: Operaciones Git"""
         # Implementación futura para operaciones git
         return {
-            'success': False,
-            'message': 'Operaciones Git no implementadas aún',
-            'layer': 'infrastructure'
+            "success": False,
+            "message": "Operaciones Git no implementadas aún",
+            "layer": "infrastructure",
         }
 
-    def _run_test(self, parsed: Dict) -> Dict:
+    def _run_test(self, parsed: dict) -> dict:
         """Application Layer: Ejecutar tests"""
         # Implementación futura para ejecución de tests
         return {
-            'success': False,
-            'message': 'Ejecución de tests no implementada aún',
-            'layer': 'application'
+            "success": False,
+            "message": "Ejecución de tests no implementada aún",
+            "layer": "application",
         }
 
 
@@ -192,14 +192,14 @@ def git_pull(repo_dir: Path):
         run(["git", "pull", "origin", branch], cwd=repo_dir)
 
 
-def read_instructions(repo_dir: Path) -> Optional[str]:
+def read_instructions(repo_dir: Path) -> str | None:
     """Application Layer: Leer instrucciones"""
     instructions_file = repo_dir / "data" / "INSTRUCCIONES.md"
     if not instructions_file.exists():
         return None
 
     content = instructions_file.read_text()
-    print(f"=== Instrucciones leídas de data/INSTRUCCIONES.md ===")
+    print("=== Instrucciones leídas de data/INSTRUCCIONES.md ===")
     print(content[:500])
     return content
 
@@ -216,10 +216,10 @@ def execute_instructions(instructions: str, test_dir: Path, chat_log: Path):
         chat.write(f"Instrucciones:\n{instructions}\n")
 
         # Ejecutar instrucciones
-        lines = instructions.split('\n')
+        lines = instructions.split("\n")
         for line in lines:
             line = line.strip()
-            if line and not line.startswith('#'):
+            if line and not line.startswith("#"):
                 result = executor.execute(line)
                 chat.write(f"[{result['layer']}] {line}: {result['message']}\n")
                 print(f"  [{result['layer']}] {result['message']}")

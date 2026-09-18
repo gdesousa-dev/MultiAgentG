@@ -12,14 +12,16 @@ código, y **no ven lo mismo**:
 | | CI (GitHub Actions) | Taller (el sandbox donde se talla) |
 |---|---|---|
 | Intérprete | **3.14** (lo instala `uv` con `.python-version`) | el que traiga la imagen; hoy **3.11** |
-| Dependencias | `uv sync --extra dev` (todo el lock: ruff, ty, playwright…) | lo mínimo instalado a mano |
+| Dependencias | `uv sync --group dev` (todo el lock: ruff, ty, playwright…) | lo mínimo instalado a mano |
 
 ## Lo que se midió en el taller (3.11)
 
 ```
-tests/multiagentg      259 passed, 0 skipped            ← nuestro código: verde
+tests/multiagentg      280 passed, 0 skipped            ← nuestro código: verde
 tests/ (todo el repo)  441 passed, 79 failed, 140 skipped, 278 errors
 ```
+
+corresponde a la medición del 2026-09-18 sobre `tests/` entero.)
 
 Los **278 errores de colección** no son defectos: son construcción de **3.12/3.14
 que un intérprete 3.11 no sabe leer**, y están casi todos en el árbol heredado
@@ -35,12 +37,88 @@ que un intérprete 3.11 no sabe leer**, y están casi todos en el árbol heredad
 Los **140 saltados** son por diseño y están condicionados al entorno, no
 escondidos: `skipif(os.name == "nt")` / `skipif(sys.platform != "win32")` (locks,
 permisos POSIX, DPI de Windows), y `skipif(not DISCORD_AVAILABLE)` cuando la
-dependencia opcional no está. **En `tests/multiagentg` no hay ni un skip.**
+dependencia opcional no está. **En `tests/multiagentg` no hay ni un skip**, con una
+salvedad que conviene saber: **5** pruebas comprueban el corte pasándolo por el
+formateador y se saltan si `ruff` no está a mano (contado el 2026-09-18 con
+`grep -l "sin ruff no se puede comprobar el corte" tests/multiagentg`: un fichero
+`test_git_read`, `test_safety_risk`—). Por eso el comando de abajo pasa `RUFF=` o
+mete el venv en el `PATH`. El resto de dependencias opcionales no saltan: se
+declaran.
 
 Los **79 fallos** son del árbol heredado y hay que juzgarlos en 3.14 (aquí se
 ejecutan con un intérprete que no es el suyo): 27 en `tests/messaging`, 20 en
 `tests/contracts/test_import_boundaries.py` —ese escáner usa `ast.parse` y tampoco
 puede leer la sintaxis 3.12—, 8+5 en `tests/cli`, etc.
+
+## Las dos capas de CI (y por qué parecía que los tests «se saltaban»)
+
+En GitHub hay **dos workflows**, y hacen cosas distintas:
+
+| Workflow | Cuándo corre | Qué corre |
+|---|---|---|
+| `CI` (`.github/workflows/tests.yml`) | **solo en pull request** | las puertas: prohibición de supresiones, `ruff format --check`, `ruff check`, `ty check`, `pytest` completo y `pytest e2e` (playwright) |
+| `Autonomous Local Agent` (`.github/workflows/autonomous.yml`) | en cada push a `main` o `arena/*`, cada 6 h y a mano | el árbol en 3.14: `mag doctor`, `tests/multiagentg`, `mag bench` y la suite heredada (informativa) |
+
+El 2026-09-18 apareció que **ningún run del segundo había terminado nunca** y que los
+tests salían *en gris* (saltados). No era pytest: eran dos fallos del propio workflow,
+y los dos invisibles.
+
+1. **`uv sync --extra dev`** era el primer paso. `dev` es un *dependency-group*
+   (PEP 735), **no** un extra: uv contesta
+   `Extra 'dev' is not defined in the 'optional-dependencies' table` y sale con
+   **código 2**. Al morir el primer paso, todos los siguientes —tests incluidos—
+   salían como saltados. Medido con uv 0.12.16: `--extra dev` → 2, `--group dev` → 0.
+2. **La pata `self-hosted`** (el PC) se encolaba siempre. Con el PC apagado, el
+   trabajo se quedaba **en cola indefinidamente**: el run no terminaba, el estado
+   quedaba colgado y ni se podían leer los logs (*logs will be available when it is
+   complete*). Los últimos 50 runs no tenían conclusión. Ahora esa pata entra solo si
+   la variable `SELF_HOSTED_RUNNER` vale `true` (Settings → Secrets and variables →
+   Actions → Variables); por defecto corre solo `ubuntu-latest` y el run termina.
+
+De paso: `mag doctor` ya no va con `|| true` (si el entorno está mal, se ve) y el paso
+de la suite heredada limpia `addopts`, porque con `-p no:xdist` y el `-n auto` de
+`pyproject` pytest salía con **código 4** («unrecognized arguments») y el paso parecía
+hablar de tests cuando hablaba de la línea de órdenes.
+
+**La prueba de que el 3.14 real está verde** es el run
+[35331828306](https://github.com/gdesousarya-lang/MultiAgentG/actions/runs/35331828306)
+(2026-09-18, 5m26s): `Verify env (mag doctor)` ✓, `Run MultiAgentG tests` ✓,
+`Run bench (mock)` ✓, `Suite heredada` ✓. El único paso saltado a propósito es el de
+MEMORIA, que es de la pata `self-hosted`.
+
+La lección se queda escrita: un paso en gris o un `|| true` no son «aquí no hay nada
+que ver», son un sitio donde un fallo se esconde. Y un run que no aparece como
+`completed` no está validando nada.
+
+## Pendiente: llevar el arreglo a `main`
+
+El arreglo del workflow nació en `arena/01a0afeb-multiagentg` y está cherry-pickeado
+en `arena/01a0b3da-multiagentg` (con `-x`, o sea: las dos ramas lo llevan), pero
+**`main` sigue con el fichero roto**, y todo lo que nace de ella lo hereda: por eso los mismos
+tests en gris y el mismo run colgado reaparecen en ramas nuevas. Son **dos líneas**:
+
+```diff
+-        os: [self-hosted, ubuntu-latest]
++        os: ${{ fromJSON(vars.SELF_HOSTED_RUNNER == 'true' && '["self-hosted", "ubuntu-latest"]' || '["ubuntu-latest"]') }}
+-          uv sync --extra dev
++          uv sync --group dev
+```
+
+La primera quita el run colgado (la pata del PC solo entra si `SELF_HOSTED_RUNNER`
+vale `true`); la segunda, los tests en gris. Comprobado: el parche aplica limpio sobre
+el `main` de hoy con `git apply` y el YAML resultante es válido (9 pasos).
+
+Con esas dos líneas el run **termina**, que es justo lo que no hacía nunca; si aparece
+algo más, se verá en claro en lugar de quedarse colgado. Y si se quiere el fichero
+entero —con los otros dos arreglos: `mag doctor` sin `|| true` y el `addopts` del paso
+heredado— está en las dos ramas de sesión.
+
+Orden al mergear, ahora con dos deuda más encima de la mesa: **`main` tampoco pasa
+`ruff check` ni `ruff format --check`** (los 20 avisos y los dos ficheros del apartado
+de abajo), así que un PR desde `main` sale rojo pase lo que pase con los actions. La
+deuda de formato está liquidada en `arena/01a0b3da-multiagentg`: el primer merge que se
+haga hacia `main` debería ser el que traiga esas dos cosas, y el otro se rebasea
+después.
 
 ## La regla para lo que se talla
 
@@ -64,11 +142,12 @@ que pasa aquí pasa allí.
 ## Cómo correr las pruebas en el taller
 
 ```bash
-# nuestra suite: lo que se toca y se talla (debe estar verde, sin skips)
-PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
+# nuestra suite: lo que se toca y se talla (debe estar verde y sin skips)
+# RUFF= hace falta: 3 pruebas pasan el corte por el formateador y sin él se saltan.
+RUFF=<ruta>/ruff PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
 
 # las puertas del CI, con las versiones que fija el lock
-ruff format --check .          # 820 ficheros
+ruff format --check .          # 834 ficheros
 ruff check .                   # 0 avisos
 ty check                       # 0 diagnósticos (necesita las deps del lock a la vista)
 mag capas --check
@@ -96,13 +175,30 @@ Qué pasa si falta cada pieza (todo comprobado el 2026-09-18): sin `filelock` y
 `StarletteDeprecationWarning` que el lock no tiene: la versión fijada es
 `0.52.1`, y el lock manda.
 
-El `PATH` con el venv no es decoración: cuatro tests del corte buscan `ruff` en
-el `PATH` y, si no lo ven, se saltan. Con la receta entera, **280 passed,
+El `PATH` con el venv no es decoración (o `RUFF=` pointing to it): son **5** las
+pruebas del corte que buscan `ruff` y, si no lo ven, se saltan. Con la receta
 
-Deriva de versiones: `pip` instaló `ruff 0.16.8` y el lock fija `0.16.7`. Con el
-0.16.8, `ruff format --check .` marca `scripts/autonomous_agent_v2.py` —un
-fichero que no se ha tocado— y CI, con la versión del lock, no. Antes de
-imputarle un formato a un fichero ajeno al cambio, mirar `uv.lock`.
+## El `ruff` del repo: deuda que teníamos nosotros, no del intérprete
+
+Escrito primero mal y corregido el 2026-09-18 con mediciones. El taller tenía
+`ruff 0.16.8` (pip) frente al `0.16.7` del lock, y eso daba sospecha de deriva; **no
+era eso**: con la versión del lock, `ruff format --check .` marcaba igual dos
+daba **20 avisos**, todos en `scripts/autonomous_agent_v2.py` (12 `UP006`, 3 `F401`,
+2 `UP035`, 1 `UP045`, 1 `I001`, 1 `F541`). Como CI corre `uv run ruff format --check`
+y `uv run ruff check` sin ruta, esos fallos estaban en **cualquier PR**, también en
+los de Dependabot — que es una de las razones por las que salieron rojos, junto al
+gate de supresiones de `main`.
+
+Arreglado en la rama de sesión: formato aplicado, y los dos `F401` resueltos
+quitando lo que no se usa (`Item`, `Run`) en vez de suprimir el aviso. Medido
+después, con `0.16.7`: `All checks passed!` y `834 files already formatted`.
+
+Aun así la lección de la deriva vale: para acusar a un fichero de estar mal
+formateado, hay que hacerlo **con la versión que fija `uv.lock`**. `pip install
+ruff==<lo del lock>` cuesta veinte segundos y evita imputar culpables ajenos. En
+pegar las cadenas implícitas, así que un `re.escape("a" "b")` usado para esquivar
+el gate de supresiones se deshace al formatear; la receta ahora borra el import
+del futuro con un patrón que no nombra la cadena.
 
 Si algún día el taller tiene 3.14, la diferencia entre los dos entornos desaparece y
 este documento se reduce a una línea. Mientras no la tenga, aquí queda dicho qué
