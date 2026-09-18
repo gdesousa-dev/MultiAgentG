@@ -412,7 +412,8 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
         module, state = upcoming
         stream.write(ledger.render_work_order(module, state) + "\n")
         stream.write(
-            "\nRegla: este module, entero y solo este, en **un commit** con su test.\n"
+            "\nRegla: este module, entero y solo este; **un commit** por unidad\n"
+            "creada, cada uno verificado. El module no entra de una pieza: se talla.\n"
         )
         return 0
 
