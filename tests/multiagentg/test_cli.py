@@ -1,13 +1,36 @@
 """Tests for the ``mag`` command-line interface."""
 
+import os
 import socket
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from multiagentg import __version__
 from multiagentg.infrastructure import doctor
 from multiagentg.presentation import cli
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _correr_el_modulo(*args: str) -> subprocess.CompletedProcess[str]:
+    """Ejecuta el CLI **como módulo** (`python -m multiagentg.presentation.cli`).
+
+    Es la única forma de ver el defecto: el `mag` instalado pasa por
+    `[project.scripts]`, que sí llama a `main()`.
+    """
+    ya_este = [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x]
+    pythonpath = os.pathsep.join([str(REPO / "src"), *ya_este])
+    return subprocess.run(
+        [sys.executable, "-m", "multiagentg.presentation.cli", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=str(REPO),
+        env={**os.environ, "PYTHONPATH": pythonpath},
+    )
 
 
 @pytest.fixture

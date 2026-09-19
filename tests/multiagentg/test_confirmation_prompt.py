@@ -16,6 +16,7 @@ en la terminal y eso se quedó fuera del dominio al cerrar C6.
 """
 
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -174,7 +175,7 @@ def test_el_registro_de_capas_lo_acepta() -> None:
         text=True,
         check=False,
         cwd=str(REPO),
-        env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"},
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
     )
     assert resultado.returncode == 0, resultado.stdout + resultado.stderr
     assert "R1..R6" in resultado.stdout

@@ -108,10 +108,10 @@ def synthetic_package(tmp_path, monkeypatch):
     text = text.replace(
         '"page_iterator": "fakesdk.utils"', '"page_iterator": "fakesdk.light"'
     )
-    (root / "__init__.py").write_text(text)
-    (root / "light.py").write_text("page_iterator = 1\n")
+    (root / "__init__.py").write_text(text, encoding="utf-8")
+    (root / "light.py").write_text("page_iterator = 1\n", encoding="utf-8")
     (root / "heavy.py").write_text(
-        "raise RuntimeError('se ha importado el módulo pesado')\n"
+        "raise RuntimeError('se ha importado el módulo pesado')\n", encoding="utf-8"
     )
 
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -251,8 +251,8 @@ def test_generator_applies_the_patch(tmp_path):
     applied = absorb_openhands.apply_patches(
         dest, patch_dir=REPO / "patches" / "openhands"
     )
-    assert "sdk/__init__.py" in applied
-    assert "Raíz perezosa" in (dest / "sdk" / "__init__.py").read_text()
+    assert any(p.replace("\\", "/") == "sdk/__init__.py" for p in applied)
+    assert "Raíz perezosa" in (dest / "sdk" / "__init__.py").read_text(encoding="utf-8")
 
 
 def test_git_subpackage_is_supported_even_though_it_exports_no_api():
