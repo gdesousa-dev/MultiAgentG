@@ -24,3 +24,11 @@ vendor/
 # .gitignore que ignoraban ficheros reales: test fixtures, .serena/,
 # .cursor/, trajectories/... 38 ficheros que se quedaron fuera).
 !componentes/**
+
+*.gitcredentials
+*.rej
+*.patch
+*.lnk
+
+node_modules/
+package-lock.json
