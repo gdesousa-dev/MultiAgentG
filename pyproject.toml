@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.40"
+version = "6.2.41"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -66,8 +66,8 @@ voice_local = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/gdesousarya-lang/MultiAgentG"
-Issues = "https://github.com/gdesousarya-lang/MultiAgentG/issues"
+Homepage = "https://github.com/gdesousa-dev/MultiAgentG"
+Issues = "https://github.com/gdesousa-dev/MultiAgentG/issues"
 Upstream = "https://github.com/Alishahryar1/legacy"
 
 [tool.hatch.build.targets.wheel]

@@ -1178,7 +1178,7 @@ wheels = [
 
 [[package]]
 name = "multiagentg"
-version = "6.2.40"
+version = "6.2.41"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

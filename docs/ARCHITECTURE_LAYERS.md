@@ -11,19 +11,19 @@ está mal es el código — y `mag capas` lo dice.
 ## 1. Las cuatro capas
 
 ```
-┌───────────────────────────────────────────────────────────┐
-│  PRESENTATION   lo que ve el usuario                      │
-│  presentation/  cli.py · ui/                              │
-├───────────────────────────────────────────────────────────┤
-│  INFRASTRUCTURE el mundo exterior: disco, procesos, red   │
-│  infrastructure/ api/ · store/ · runner/ · git/ · doctor   │
-├───────────────────────────────────────────────────────────┤
-│  APPLICATION    casos de uso: orquestan y deciden         │
-│  application/   bench/ · ladder/ · installer/             │
-├───────────────────────────────────────────────────────────┤
-│  DOMAIN         modelos, contratos y reglas puras         │
-│  domain/        models · harness · failures · json_types  │
-└───────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│  PRESENTATION   lo que ve el usuario                                   │
+│  presentation/  cli.py · ui/                                           │
+├────────────────────────────────────────────────────────────────────────┤
+│  INFRASTRUCTURE el mundo exterior: disco, procesos, red                │
+│  infrastructure/ api/ · store/ · runner/ · git/ · installer/ · doctor  │
+├────────────────────────────────────────────────────────────────────────┤
+│  APPLICATION    casos de uso: orquestan y deciden                      │
+│  application/   bench/ · ladder/ · patching/ · confirmation            │
+├────────────────────────────────────────────────────────────────────────┤
+│  DOMAIN         modelos, contratos y reglas puras                      │
+│  domain/        models · harness · failures · json_types · risk/       │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### La regla (una sola, y se comprueba)
@@ -95,9 +95,14 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 
 | Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
-| **domain** | `src/multiagentg/domain/` | 5 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types` | nada del proyecto |
-| **application** | `src/multiagentg/application/` | 5 | `bench` (medir), `ladder` (health + ranking + failover), `installer` | domain |
-| **presentation** | `src/multiagentg/presentation/` | 2 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | domain, application, infrastructure, tooling |
+| **domain** | `src/multiagentg/domain/` | 8 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `risk` (escala y políticas de confirmación, C6) | nada del proyecto |
+| **application** | `src/multiagentg/application/` | 11 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `confirmation` (la puerta que pregunta antes de tocar) | domain |
+| **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | application, infrastructure, tooling |
+
+la tabla que no envejece es la que imprime el comando. `installer` está en
+`infrastructure/` y no en `application/` como decía el plan de fase 1: lanza
+procesos (`uv`, `pip`) y comprueba el entorno con `doctor`, y eso es hablar con
+el mundo, no decidir.
 
 ### Qué significa cada capa, en la práctica
 
@@ -231,7 +236,8 @@ No comprueba estilo de imports ni nombres: eso es de `ruff`.
 | Antes | Ahora | Por qué |
 |---|---|---|
 | `multiagentg/core/` | `multiagentg/domain/` | son modelos y contratos puros; "core" no dice nada |
-| `multiagentg/bench/`, `ladder/`, `installer/` | `multiagentg/application/` | son casos de uso, no dominio ni infraestructura |
+| `multiagentg/bench/`, `ladder/` | `multiagentg/application/` | son casos de uso, no dominio ni infraestructura |
+| `multiagentg/installer/` | `multiagentg/infrastructure/installer/` | el plan lo ponía en application, pero ejecuta `uv`/`pip` y depende de `doctor`: es mundo exterior |
 | `multiagentg/api/`, `store/`, `runner/` | `multiagentg/infrastructure/` | hablan con el mundo (HTTP, SQLite, procesos) |
 | `multiagentg/doctor.py` | `multiagentg/infrastructure/doctor.py` | diagnostica el entorno: sockets, PATH, locks |
 | `multiagentg/ui/` | `multiagentg/presentation/ui/` | resuelve dónde está el build de la interfaz |

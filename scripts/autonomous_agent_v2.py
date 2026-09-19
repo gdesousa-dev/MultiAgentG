@@ -238,9 +238,14 @@ def maybe_push(repo_dir: Path):
         print("  Sin cambios para pushear")
         return
 
-    run(["git", "config", "user.name", "gdesousarya-lang"], cwd=repo_dir)
+    run(["git", "config", "user.name", "gdesousa-dev"], cwd=repo_dir)
     run(
-        ["git", "config", "user.email", "gdesousarya-lang@users.noreply.github.com"],
+        [
+            "git",
+            "config",
+            "user.email",
+            "84420789+gdesousa-dev@users.noreply.github.com",
+        ],
         cwd=repo_dir,
     )
     run(
@@ -262,7 +267,7 @@ def maybe_push(repo_dir: Path):
             "remote",
             "set-url",
             "origin",
-            f"https://{token}@github.com/gdesousarya-lang/MultiAgentG.git",
+            f"https://{token}@github.com/gdesousa-dev/MultiAgentG.git",
         ],
         cwd=repo_dir,
     )
@@ -274,7 +279,7 @@ def maybe_push(repo_dir: Path):
             "remote",
             "set-url",
             "origin",
-            "https://github.com/gdesousarya-lang/MultiAgentG.git",
+            "https://github.com/gdesousa-dev/MultiAgentG.git",
         ],
         cwd=repo_dir,
     )

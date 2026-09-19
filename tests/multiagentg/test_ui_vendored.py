@@ -80,6 +80,37 @@ def test_server_returns_503_with_hint_when_not_built(monkeypatch, tmp_path):
     assert "npm run build" in response.json()["hint"]
 
 
+def test_health_anuncia_la_version_del_paquete_y_no_la_del_componente():
+    """`/health` y `FastAPI(version=…)` leen `multiagentg.__version__`.
+
+    Hasta hoy llevaban `"6.2.39"` escrito a mano: la versión de origen del
+    componente, congelada en `NOTICES.md`. El paquete ya tenía una única
+    fuente (`multiagentg/__init__.py` lee los metadatos de la distribución) y el
+    servidor era el único sitio que no la usaba, así que cada bump de
+    `pyproject.toml` dejaba a `/health` mintiendo. Se comprueba contra
+    `__version__` —sea la instalada o el `0+unknown` del taller— y, además, que
+    el literal viejo no vuelva a aparecer en el fichero.
+    """
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    import multiagentg
+    from multiagentg.infrastructure.api.server import ServerConfig, create_app
+
+    app = create_app(ServerConfig(host="127.0.0.1", port=8083, auth_token="t" * 32))
+    if app is None:  # pragma: no cover - sin fastapi no hay app
+        pytest.skip("sin fastapi")
+    assert app.version == multiagentg.__version__
+    response = TestClient(app).get("/health")
+    assert response.status_code == 200
+    assert response.json()["version"] == multiagentg.__version__
+
+    server = Path("src/multiagentg/infrastructure/api/server.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"6.2.' not in server, "la versión del servidor no se escribe a mano"
+
+
 def test_the_server_does_not_import_the_interface_it_serves():
     """La interfaz es presentación: el servidor la **recibe**, no la importa.
 

@@ -95,7 +95,7 @@ de la suite heredada limpia `addopts`, porque con `-p no:xdist` y el `-n auto` d
 hablar de tests cuando hablaba de la línea de órdenes.
 
 **La prueba de que el 3.14 real está verde** es el run
-[35331828306](https://github.com/gdesousarya-lang/MultiAgentG/actions/runs/35331828306)
+[35331828306](https://github.com/gdesousa-dev/MultiAgentG/actions/runs/35331828306)
 (2026-09-18, 5m26s): `Verify env (mag doctor)` ✓, `Run MultiAgentG tests` ✓,
 `Run bench (mock)` ✓, `Suite heredada` ✓. El único paso saltado a propósito es el de
 MEMORIA, que es de la pata `self-hosted`.
@@ -130,7 +130,7 @@ entero —con los otros dos arreglos: `mag doctor` sin `|| true` y el `addopts` 
 heredado— está en las dos ramas de sesión.
 
 Las **cuatro** cosas que lo explican entero, todas dentro del
-[#8](https://github.com/gdesousarya-lang/MultiAgentG/pull/8): el `uv sync --extra dev`
+[#8](https://github.com/gdesousa-dev/MultiAgentG/pull/8): el `uv sync --extra dev`
 (no es un extra, es un dependency-group), la pata `self-hosted` encolada para siempre,
 las cuatro, la última era la que tapaba a las demás: mataba los cinco jobs de la matriz
 `quality` en su primer paso, así que durante toda la vida del repo **ni `ruff`, ni `ty`

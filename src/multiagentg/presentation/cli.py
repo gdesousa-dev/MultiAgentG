@@ -193,7 +193,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--root",
         type=Path,
         default=None,
-        help="Directorio de clones (por defecto .componentes).",
+        help=(
+            "Raíz de los árboles de componentes (por defecto componentes/). "
+            "La caché de clones va al lado, en .componentes-cache/."
+        ),
     )
 
     return parser
