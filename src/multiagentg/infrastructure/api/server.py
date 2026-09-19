@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
+from multiagentg import __version__
 from multiagentg.domain.harness import CodeStore
 from multiagentg.domain.models import CodeSession
 from multiagentg.infrastructure.api.security import (
@@ -137,7 +138,7 @@ def create_app(
             )
         return ui.build_hint()
 
-    app = FastAPI(title="MultiAgentG", version="6.2.39")
+    app = FastAPI(title="MultiAgentG", version=__version__)
 
     # Interfaz: Agent Canvas vendido (vendor/agent-canvas/build). El slice 7
     # (HTML plano) se descartó; si no hay build, se dice cómo construirlo en vez
@@ -171,7 +172,7 @@ def create_app(
 
     @app.get("/health")
     async def health():
-        return {"status": "healthy", "version": "6.2.39"}
+        return {"status": "healthy", "version": __version__}
 
     @app.get("/admin/api/code/bootstrap")
     async def bootstrap(_: None = Depends(require_secure)):
