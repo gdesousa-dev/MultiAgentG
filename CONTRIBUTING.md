@@ -14,7 +14,7 @@ Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architec
 Install [uv](https://docs.astral.sh/uv/) and Python 3.14, then run directly from the checkout:
 
 ```bash
-git clone https://github.com/gdesousarya-lang/MultiAgentG.git
+git clone https://github.com/gdesousa-dev/MultiAgentG.git
 cd MultiAgentG
 uv sync
 uv run mag server

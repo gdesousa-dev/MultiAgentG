@@ -35,7 +35,7 @@ if [ ! -d ".git" ]; then
     if [ -d "MultiAgentG" ]; then
         cd MultiAgentG
     else
-        git clone https://github.com/gdesousarya-lang/MultiAgentG.git
+        git clone https://github.com/gdesousa-dev/MultiAgentG.git
         cd MultiAgentG
     fi
 fi

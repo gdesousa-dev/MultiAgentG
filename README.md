@@ -29,7 +29,7 @@ depender de clones externos. Qué copiar de cada uno y con qué licencia está e
 Requiere **Python 3.14** y `uv`.
 
 ```bash
-git clone https://github.com/gdesousarya-lang/MultiAgentG.git
+git clone https://github.com/gdesousa-dev/MultiAgentG.git
 cd MultiAgentG
 uv sync
 ```
@@ -138,8 +138,9 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 ## Deuda conocida
 
   ficheros**. Pendiente de migración según plan en `docs/plans/PLAN_CAPAS.md`.
-- **`REPO_ARCHIVE_URL`** apunta a `gdesousarya-lang/MultiAgentG`. Verificar que
-  coincide con la visibilidad real del repo.
+- **`REPO_ARCHIVE_URL`** apunta a `gdesousa-dev/MultiAgentG` (owner desde el
+  2026-09-19). El repo es privado: el instalador por `zip` solo funciona con
+  acceso al repositorio.
 - **Electron Desktop** está en desarrollo, ver [`electron/`](electron/) para estado actual.
 
 ## Origen y licencia

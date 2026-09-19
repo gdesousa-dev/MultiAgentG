@@ -65,7 +65,7 @@ if ($node) {
 Write-Host "`n[4/6] Repo MultiAgentG..." -ForegroundColor Green
 if (-not (Test-Path ".git")) {
     Write-Host "  No es un repo git - clonando..."
-    $repoUrl = "https://github.com/gdesousarya-lang/MultiAgentG.git"
+    $repoUrl = "https://github.com/gdesousa-dev/MultiAgentG.git"
     if (Test-Path "MultiAgentG") {
         Set-Location MultiAgentG
     } else {
