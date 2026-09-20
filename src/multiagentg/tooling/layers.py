@@ -132,6 +132,11 @@ PORTS: dict[str, str] = {
         "multiagentg.infrastructure.store.sqlite:SqliteStore"
     ),
     "multiagentg.infrastructure.api.server:UISource": "multiagentg.presentation.ui",
+    # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
+    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError` (C9).
+    "multiagentg.application.repomap.sources:TagCache": (
+        "multiagentg.infrastructure.repomap.cache:DiskTagCache"
+    ),
 }
 
 
