@@ -87,10 +87,16 @@ def test_each_chip_lands_in_its_layer(chip_id: str):
 
     # El destino declarado tiene que caer en la capa, y los objetivos del module con él.
     assert module.destination == f"src/multiagentg/{module.layer}/{module.package}"
+    for extra in module.also_lands_in:
+        # Un destino extra no se escribe a mano alzada: es el adaptador de un
+        # puerto y vive en otra capa porque ahí sí se puede tocar el mundo (R4).
+        partes = extra.split("/")
+        assert len(partes) == 4 and partes[:2] == ["src", "multiagentg"], extra
+        assert partes[2] in {layer.name for layer in layers.LAYERS}, extra
     for target in module.targets:
-        assert target.startswith(module.destination + "/"), (
-            f"{module.id}: {target} no está en {module.destination}"
-        )
+        assert any(
+            target.startswith(destination + "/") for destination in module.destinations
+        ), f"{module.id}: {target} no está en ninguno de {module.destinations}"
 
 
 def test_the_carved_git_package_is_infrastructure():

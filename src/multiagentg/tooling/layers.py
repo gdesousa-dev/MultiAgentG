@@ -96,6 +96,11 @@ OUTSIDE: tuple[str, ...] = (
     # disco que sobrevive al proceso, y locks entre procesos
     "sqlite3",
     "filelock",
+    # caché de disco con sqlite dentro: mismo efecto que `sqlite3`, dicho con el
+    # nombre de la biblioteca que lo esconde (C9: la caché de símbolos del mapa
+    # del repo entra por el puerto `TagCache` y su adaptador vive en
+    # `infrastructure`).
+    "diskcache",
     # red
     "httpx",
     "httpx2",
