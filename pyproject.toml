@@ -33,6 +33,26 @@ dependencies = [
     "Pillow>=12.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
     "github-copilot-sdk==1.0.13",
     "simplejson>=4.1.2",
+    # module C9 (contexto-repomap): símbolos por tree-sitter + PageRank bajo
+    # presupuesto de tokens. El pin exacto del paquete de gramáticas no es
+    # manía: a partir de 1.x descarga las gramáticas en runtime desde GitHub
+    # (medido el 2026-09-20: `DownloadError: Failed to fetch manifest`), y este
+    # proyecto exige que el mapa se haga sin red y de forma determinista. La
+    # 0.13.0 (el pin del propio aider) las trae dentro del wheel y es
+    # `cp310-abi3`, así que sirve también para el 3.14 de CI.
+    "grep-ast>=0.9.0",
+    "tree-sitter>=0.26.0",
+    "tree-sitter-language-pack==0.13.0",
+    "networkx>=3.6.1",
+    # El PageRank de `networkx` no tiene camino puro en Python: importa
+    # `numpy` y `scipy` (medido el 2026-09-20 con 3.4.2 y con 3.6.1). aider
+    # los declara por lo mismo: «the one networkx dependency that we need».
+    # Los dos estaban ya en el lock por el extra `voice_local`, así que el
+    # delta son los bordes; el coste real es de instalación (~158 MB).
+    "numpy>=2.3.5",
+    "scipy>=1.17.0",
+    "diskcache>=5.6.3",
+    "pygments>=2.21.0",
 ]
 
 [project.scripts]

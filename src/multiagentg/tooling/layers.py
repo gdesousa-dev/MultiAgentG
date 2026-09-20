@@ -96,6 +96,11 @@ OUTSIDE: tuple[str, ...] = (
     # disco que sobrevive al proceso, y locks entre procesos
     "sqlite3",
     "filelock",
+    # caché de disco con sqlite dentro: mismo efecto que `sqlite3`, dicho con el
+    # nombre de la biblioteca que lo esconde (C9: la caché de símbolos del mapa
+    # del repo entra por el puerto `TagCache` y su adaptador vive en
+    # `infrastructure`).
+    "diskcache",
     # red
     "httpx",
     "httpx2",
@@ -127,6 +132,11 @@ PORTS: dict[str, str] = {
         "multiagentg.infrastructure.store.sqlite:SqliteStore"
     ),
     "multiagentg.infrastructure.api.server:UISource": "multiagentg.presentation.ui",
+    # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
+    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError` (C9).
+    "multiagentg.application.repomap.sources:TagCache": (
+        "multiagentg.infrastructure.repomap.cache:DiskTagCache"
+    ),
 }
 
 
