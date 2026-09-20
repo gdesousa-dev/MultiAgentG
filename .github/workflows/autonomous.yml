@@ -49,13 +49,17 @@ jobs:
         # demás se saltaban: parecía que los tests se saltaban solos.
         # `mag doctor` va a propósito sin `|| true`: si el entorno está mal, se ve.
         run: |
-          uv sync --group dev
+          uv sync --locked --group dev
           uv run mag version --verbose
           uv run mag doctor
 
       - name: Run MultiAgentG tests
         run: |
-          uv run pytest tests/multiagentg/ -v --noconftest -o addopts="" -p no:xdist
+          uv run pytest tests/multiagentg/ -v --noconftest -o addopts="" -p no:xdist --junitxml=test-results/multiagentg.xml
+
+      - name: Publish pytest failures
+        if: failure()
+        run: uv run python scripts/pytest_annotations.py test-results/multiagentg.xml
 
       - name: Run bench (mock)
         run: |

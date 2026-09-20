@@ -15,6 +15,9 @@ env:
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -64,7 +67,7 @@ jobs:
             # anotación por defecto solo dice «exit code 1»).
             run: uv run ty check --output-format github
           - id: pytest
-            run: uv run pytest -v --tb=short
+            run: uv run pytest -v --tb=short --junitxml=test-results/pytest.xml
           - id: playwright
             run: >-
               uv run pytest e2e -v --tb=short
@@ -130,6 +133,10 @@ jobs:
 
       - name: Run
         run: ${{ matrix.run }}
+
+      - name: Publish pytest failures
+        if: failure() && matrix.id == 'pytest'
+        run: uv run python scripts/pytest_annotations.py test-results/pytest.xml
 
       - name: Upload Playwright failure artifacts
         if: failure() && matrix.id == 'playwright'
