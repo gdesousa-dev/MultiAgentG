@@ -1,6 +1,7 @@
 # MultiAgentG — Entorno y pruebas: qué corre dónde
 
-**Estado:** medido el 2026-09-18. Este documento existe porque la pregunta «¿por qué
+**Estado:** mediciones históricas del 2026-09-18; corrección post-merge del
+2026-09-20 al final. Este documento existe porque la pregunta «¿por qué
 hay tests que se saltan o que dan error?» tiene una respuesta concreta, y conviene
 tenerla escrita en vez de descubrirla cada vez.
 
@@ -56,7 +57,7 @@ En GitHub hay **dos workflows**, y hacen cosas distintas:
 
 | Workflow | Cuándo corre | Qué corre |
 |---|---|---|
-| `CI` (`.github/workflows/tests.yml`) | **solo en pull request** | las puertas: prohibición de supresiones, `ruff format --check`, `ruff check`, `ty check`, `pytest` completo y `pytest e2e` (playwright) |
+| `CI` (`.github/workflows/tests.yml`) | **pull request, push a main y ejecución manual** | las puertas: prohibición de supresiones, `ruff format --check`, `ruff check`, `ty check`, `pytest` completo y `pytest e2e` (playwright) |
 | `Autonomous Local Agent` (`.github/workflows/autonomous.yml`) | en cada push a `main` o `arena/*`, cada 6 h y a mano | el árbol en 3.14: `mag doctor`, `tests/multiagentg`, `mag bench` y la suite heredada (informativa) |
 
 El 2026-09-18 apareció que **ningún run del segundo había terminado nunca** y que los
@@ -173,8 +174,8 @@ práctica son dos cosas, y las dos están comprobadas por tests:
 
 Y una decisión que va en la misma dirección: **el import del futuro de anotaciones
 (`from __future__ import annotations`) no se usa**, porque el CI del repositorio lo
-prohíbe y porque en 3.14 sobra. Eso hace que el taller sea más estricto que CI: lo
-que pasa aquí pasa allí.
+prohíbe y porque en 3.14 sobra. Esto NO implica que lo que pasa aquí pase en CI: las diferencias de
+runtime y dependencias también cuentan (véase el fallo SQLite de C9 al final).
 
 ## Cómo correr las pruebas en el taller
 
@@ -240,3 +241,49 @@ del futuro con un patrón que no nombra la cadena.
 Si algún día el taller tiene 3.14, la diferencia entre los dos entornos desaparece y
 este documento se reduce a una línea. Mientras no la tenga, aquí queda dicho qué
 significa cada número.
+
+## 2026-09-20 — La regresión real de C9, fusionada con CI en rojo
+
+El PR #8 (`c2808bb`) se fusionó con `pytest` y la validación autónoma en rojo.
+No eran los nueve fallos históricos de Node/npm ni un desfase de `uv.lock`:
+los jobs instalaban bien y fallaban al ejecutar las pruebas. Las 346 pruebas
+locales en Python 3.11 no detectaban el defecto del runtime 3.14.
+
+Diagnóstico del PR #9, antes de corregirlo: runs `35536456431` (CI) y
+`35536454699` (autónomo), anotaciones de los jobs `106146254905` y
+`106146249526`. Ambos muestran `ResourceWarning: unclosed database` y
+`PytestUnraisableExceptionWarning` al finalizar conexiones SQLite. El GC las
+recogía durante pruebas posteriores (UI, proveedores, otras pruebas del mapa),
+por lo que el nombre de la prueba fallida no identificaba al responsable.
+
+Causa: `DiskTagCache` abría `diskcache.Cache` sin ofrecer cierre; sus usuarios
+solo creaban instancias. Corrección en la **receta** y el corte regenerado:
+`close()` y context manager, cierre explícito de todos los usuarios, y
+`recreate()` conserva el adaptador propietario de la conexión. Cuatro pruebas
+nuevas verifican la conexión SQLite real: cierre normal, cierre con excepción,
+cierre idempotente y recuperación sin perder el dueño; los datos persisten al
+reabrir. Las cuatro fallaban antes del arreglo. No se silencian warnings.
+
+Los logs de Azure y la descarga de Python 3.14 siguen inaccesibles por TLS
+(P-008). `scripts/pytest_annotations.py` convierte los fallos del JUnit a
+anotaciones legibles por la API, sin reemplazar el exit code original de pytest.
+Tiene cuatro pruebas propias. CI corre también tras cada merge a `main`, y el
+workflow autónomo instala con `uv sync --locked --group dev`.
+
+Medición local actual: **350 passed, 0 skipped** en `tests/multiagentg`;
+**132 passed, 109 skipped** al ejecutar juntos `test_installers.py`,
+`test_ci_scripts.py` y `test_pytest_annotations.py`. Los 109 saltos corresponden
+a Windows/PowerShell no disponibles aquí; no son pruebas de MultiAgentG.
+La pila web local requiere también `httpx2` (ya declarado en el proyecto):
+con Starlette 1.6 y solo `httpx`, su deprecación hace fallar dos tests de UI.
+No debe confundirse esa instalación incompleta con la fuga de CI.
+
+La validación también encontró un fallo intermitente del test de navegador
+`test_unavailable_feed_shows_reason_and_clears_it_on_recovery` (job
+`106146988047`). El fixture espera a HTTP, pero `ApplicationRuntime.start()`
+arranca `CodeService.start()` en segundo plano. El test inyectaba `_accepting
+= False` antes de terminar ese arranque; `_start()` podía sobrescribirlo con
+`True`, haciendo desaparecer el aviso. Ahora espera a `service.start()` antes
+de simular la caída. Se conserva la aserción del aviso, la deshabilitación y
+la recuperación; no se añaden sleeps, reintentos ni skips. El workflow temporal
+que recuperó el traceback desde el runner se eliminó dentro del mismo PR.

@@ -1,0 +1,62 @@
+"""Los fallos de CI deben poder leerse sin descargar sus logs de Azure."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "pytest_annotations.py"
+
+
+def _run(report: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), str(report)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_reports_failures_and_collection_errors(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text(
+        '<testsuites><testsuite><testcase classname="tests.test_demo" name="test_bad">'
+        '<failure message="short">AssertionError: actual != expected\nline 2</failure>'
+        '</testcase><testcase name="collection"><error message="ImportError" />'
+        '</testcase><testcase name="passed" /><testcase name="skipped">'
+        '<skipped message="platform" /></testcase></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    result = _run(report)
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == [
+        "::error title=tests.test_demo%3A%3Atest_bad::AssertionError: actual != expected%0Aline 2",
+        "::error title=collection::ImportError",
+    ]
+
+
+def test_escapes_workflow_commands(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text(
+        '<testsuite><testcase name="test[x,y:50%]">'
+        "<failure>50%\n::notice::not a command</failure></testcase></testsuite>",
+        encoding="utf-8",
+    )
+    result = _run(report)
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == [
+        "::error title=test[x%2Cy%3A50%25]::50%25%0A::notice::not a command"
+    ]
+
+
+def test_success_emits_no_errors(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text('<testsuite><testcase name="ok" /></testsuite>', encoding="utf-8")
+    result = _run(report)
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_missing_report_is_not_silently_successful(tmp_path: Path) -> None:
+    result = _run(tmp_path / "missing.xml")
+    assert result.returncode == 1
+    assert "::error::No se generó" in result.stdout
