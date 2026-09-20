@@ -73,6 +73,7 @@ jobs:
               uv run pytest e2e -v --tb=short
               --tracing=retain-on-failure --screenshot=only-on-failure
               --full-page-screenshot --output=test-results
+              --junitxml=test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -135,7 +136,7 @@ jobs:
         run: ${{ matrix.run }}
 
       - name: Publish pytest failures
-        if: failure() && matrix.id == 'pytest'
+        if: failure() && (matrix.id == 'pytest' || matrix.id == 'playwright')
         run: uv run python scripts/pytest_annotations.py test-results/pytest.xml
 
       - name: Upload Playwright failure artifacts
