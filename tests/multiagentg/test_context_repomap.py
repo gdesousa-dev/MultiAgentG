@@ -17,6 +17,7 @@ llevan ese margen escrito en vez de esconderlo.
 """
 
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -26,6 +27,14 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.application.repomap import (
+    RepoMap,
+    filter_important_files,
+    find_src_files,
+    get_scm_fname,
+    is_important,
+)
+from multiagentg.infrastructure.repomap import CACHE_DIR, DiskRepoIO, DiskTagCache
 from multiagentg.tooling import modules, layers
 
 module = "contexto-repomap"
@@ -73,27 +82,22 @@ class Tokens:
         return max(1, len(text) // 4)
 
 
-class Espia:
-    """Un `RepoIO` de verdad que además cuenta qué ficheros se leen."""
+class MapaEspia(RepoMap):
+    """Un `RepoMap` que cuenta los ficheros que parsea de verdad.
 
-    def __init__(self) -> None:
-        from multiagentg.infrastructure.repomap import DiskRepoIO
+    Contar lecturas no serviría: el mapa lee cada fichero dos veces por pasada
+    (una para sacar los símbolos con tree-sitter y otra para dibujar el árbol), y
+    lo que la caché de disco evita es el **parseo**, no la lectura. Medido: en la
+    segunda pasada las lecturas siguen ahí y los parseos son cero.
+    """
 
-        self.dentro = DiskRepoIO()
-        self.leidos: list[str] = []
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.parseados: list[str] = []
 
-    def read_text(self, path: str) -> str | None:
-        self.leidos.append(path)
-        return self.dentro.read_text(path)
-
-    def tool_output(self, message: str) -> None:
-        self.dentro.tool_output(message)
-
-    def tool_warning(self, message: str) -> None:
-        self.dentro.tool_warning(message)
-
-    def tool_error(self, message: str) -> None:
-        self.dentro.tool_error(message)
+    def get_tags_raw(self, fname, rel_fname):
+        self.parseados.append(fname)
+        return super().get_tags_raw(fname, rel_fname)
 
 
 class CacheRota:
@@ -173,17 +177,24 @@ def repo_grande(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _cache(root: Path) -> Path:
+    """Dónde poner la caché en las pruebas: fuera del repo que se mapea.
+
+    El adaptador la pone dentro del repo por defecto, como el componente. Aquí se
+    saca porque `find_src_files` recorre el disco y devolvería también
+    `cache.db`, que acabaría dentro del propio mapa.
+    """
+    return root.parent / f"{root.name}-cache"
+
+
 def _mapa(root: Path, presupuesto: int = 1024, chat=None, io=None, cache=None, **extra):
     """Un mapa del repo `root` con los adaptadores de verdad, salvo lo que se pase."""
-    from multiagentg.application.repomap import RepoMap, find_src_files
-    from multiagentg.infrastructure.repomap import DiskRepoIO, DiskTagCache
-
     mapa = RepoMap(
         map_tokens=presupuesto,
         root=str(root),
         main_model=Tokens(),
         io=io if io is not None else DiskRepoIO(),
-        tags_cache=cache if cache is not None else DiskTagCache(root),
+        tags_cache=cache if cache is not None else DiskTagCache(root, _cache(root)),
     )
     ficheros = find_src_files(str(root))
     return mapa.get_repo_map(list(chat or []), ficheros, **extra)
@@ -195,9 +206,11 @@ def _defs_en(mapa: str, prefijo: str) -> int:
 
 # ------------------------------------------------------------ comportamiento
 def test_encuentra_los_ficheros_fuente_del_repo(repo_pequeno: Path) -> None:
-    """El recorrido del disco es del componente y sigue siendo suyo."""
-    from multiagentg.application.repomap import find_src_files
+    """El recorrido del disco es del componente y sigue siendo suyo.
 
+    Ojo con el nombre, que engaña: el componente devuelve **todos** los ficheros del
+    árbol, no solo los de código. Ya decide el mapa qué se puede parsear.
+    """
     nombres = sorted(Path(f).name for f in find_src_files(str(repo_pequeno)))
     assert nombres == [
         "README.md",
@@ -215,8 +228,6 @@ def test_encuentra_los_ficheros_fuente_del_repo(repo_pequeno: Path) -> None:
 
 def test_el_mapa_cabe_en_el_presupuesto_de_tokens(repo_grande: Path) -> None:
     """Criterio del registro: 100.000 líneas mapeadas dentro del presupuesto."""
-    from multiagentg.application.repomap import find_src_files
-
     ficheros = find_src_files(str(repo_grande))
     assert len(ficheros) == GRANDE_FICHEROS
     lineas = sum(
@@ -240,39 +251,40 @@ def test_el_mapa_cabe_en_el_presupuesto_de_tokens(repo_grande: Path) -> None:
 
 def test_la_segunda_llamada_no_vuelve_a_parsear(repo_pequeno: Path) -> None:
     """Criterio del registro: la caché de disco evita volver a parsear."""
-    from multiagentg.application.repomap import RepoMap, find_src_files
-    from multiagentg.infrastructure.repomap import DiskTagCache
-
     ficheros = find_src_files(str(repo_pequeno))
-    primero = Espia()
-    uno = RepoMap(
+    primero = MapaEspia(
         map_tokens=1024,
         root=str(repo_pequeno),
         main_model=Tokens(),
-        io=primero,
-        tags_cache=DiskTagCache(repo_pequeno),
-    ).get_repo_map([], ficheros)
-    assert primero.leidos, "la primera pasada tiene que leer los ficheros"
+        io=DiskRepoIO(),
+        tags_cache=DiskTagCache(repo_pequeno, _cache(repo_pequeno)),
+    )
+    uno = primero.get_repo_map([], ficheros)
+    assert len(primero.parseados) == len(ficheros), "la primera pasada parsea todo"
 
     # Instancia nueva, caché nueva, mismo directorio: el parseo ya está pagado.
-    segundo = Espia()
-    dos = RepoMap(
+    segundo = MapaEspia(
         map_tokens=1024,
         root=str(repo_pequeno),
         main_model=Tokens(),
-        io=segundo,
-        tags_cache=DiskTagCache(repo_pequeno),
-    ).get_repo_map([], ficheros)
-    assert segundo.leidos == []
+        io=DiskRepoIO(),
+        tags_cache=DiskTagCache(repo_pequeno, _cache(repo_pequeno)),
+    )
+    dos = segundo.get_repo_map([], ficheros)
+    assert segundo.parseados == []
     assert dos == uno
 
 
-def test_la_cache_se_escribe_dentro_del_repo(repo_pequeno: Path) -> None:
-    """Sin decirle dónde, la caché vive en el repo: sobrevive a la sesión."""
-    from multiagentg.infrastructure.repomap import CACHE_DIR, DiskTagCache
-
+def test_la_cache_vive_donde_se_le_diga(repo_pequeno: Path) -> None:
+    """Por defecto dentro del repo, como el componente; y se puede sacar de ahí."""
     DiskTagCache(repo_pequeno)["x"] = 1
     assert (repo_pequeno / CACHE_DIR).is_dir()
+
+    fuera = repo_pequeno.parent / "otro-sitio"
+    otra = DiskTagCache(repo_pequeno, fuera)
+    otra["y"] = 2
+    assert (fuera / "cache.db").is_file()
+    assert otra["y"] == 2
 
 
 def test_el_mapa_es_determinista(repo_pequeno: Path) -> None:
@@ -281,6 +293,58 @@ def test_el_mapa_es_determinista(repo_pequeno: Path) -> None:
     dos = _mapa(repo_pequeno, 4096)
     assert uno is not None
     assert uno == dos
+
+
+def test_el_mapa_sale_igual_en_otro_proceso(repo_pequeno: Path) -> None:
+    """«Determinista» quiere decir también entre procesos, no solo en este.
+
+    El componente recorría conjuntos al montar el grafo (`idents`, `defines[ident]`,
+    `definers`, los ficheros sin etiquetas) y el orden de un conjunto de cadenas
+    depende de PYTHONHASHSEED. No cambia qué aristas tiene el grafo, pero sí el
+    orden en que `nx.pagerank` suma los pesos, y con miles de rangos casi
+    empatados eso cambia qué ficheros entran en el mapa: medido antes de
+    ordenar los recorridos, un repo de 500 ficheros daba tres mapas distintos
+    (mismo tamaño, distinto contenido) con tres semillas.
+    """
+    sonda = repo_pequeno.parent / "sonda.py"
+    sonda.write_text(
+        "import hashlib, pathlib, sys\n"
+        "from multiagentg.application.repomap import RepoMap, find_src_files\n"
+        "from multiagentg.infrastructure.repomap import DiskRepoIO, DiskTagCache\n"
+        "class Tokens:\n"
+        "    def token_count(self, text):\n"
+        "        return max(1, len(text) // 4)\n"
+        "root = pathlib.Path(sys.argv[1])\n"
+        "mapa = RepoMap(\n"
+        "    map_tokens=4096,\n"
+        "    root=str(root),\n"
+        "    main_model=Tokens(),\n"
+        "    io=DiskRepoIO(),\n"
+        "    tags_cache=DiskTagCache(root, root.parent / 'sonda-cache'),\n"
+        ").get_repo_map([], find_src_files(str(root)))\n"
+        "print(hashlib.sha256(mapa.encode()).hexdigest())\n",
+        encoding="utf-8",
+    )
+
+    def resumen(semilla: str) -> str:
+        resultado = subprocess.run(
+            [sys.executable, str(sonda), str(repo_pequeno)],
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=str(REPO),
+            env={
+                **os.environ,
+                "PYTHONHASHSEED": semilla,
+                "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
+            },
+        )
+        return resultado.stdout.strip()
+
+    assert resumen("1") == resumen("12345"), "el mapa cambia con la semilla del hash"
+    aqui = _mapa(repo_pequeno, 4096)
+    assert aqui is not None
+    assert resumen("1") == hashlib.sha256(aqui.encode()).hexdigest()
 
 
 def test_lo_muy_referenciado_sobrevive_al_corte(repo_pequeno: Path) -> None:
@@ -302,12 +366,30 @@ def test_los_ficheros_del_chat_no_salen_en_el_mapa(repo_pequeno: Path) -> None:
     assert "suelto.py" in mapa
 
 
-def test_los_ficheros_importantes_van_primero(repo_pequeno: Path) -> None:
-    """README y compañía abren el mapa, como en el componente."""
+def test_los_ficheros_que_explican_el_repo_se_reconocen() -> None:
+    """El trozo de `special.py`: qué ficheros importan aunque no tengan símbolos."""
+    importantes = filter_important_files(
+        ["README.md", "pyproject.toml", "motor.py", ".gitignore", "datos.csv"]
+    )
+    assert importantes == ["README.md", "pyproject.toml", ".gitignore"]
+    assert is_important("LICENSE")
+    assert not is_important("motor.py")
+
+
+def test_el_readme_sale_en_el_mapa_cuando_hay_sitio(repo_pequeno: Path) -> None:
+    """Con presupuesto de sobra el mapa incluye los ficheros sin símbolos.
+
+    Medido, porque el componente promete otra cosa: `filter_important_files` existe
+    para poner esos ficheros al principio de la lista y que sobrevivan al corte,
+    pero la rama nunca dispara —los ficheros sin símbolos ya van añadidos al
+    final de `ranked_tags`, así que el filtro los descarta por repetidos—. Con un
+    presupuesto que obliga a cortar, el README se cae como cualquier otro.
+    """
     mapa = _mapa(repo_pequeno, 4096)
     assert mapa is not None
     lineas = [ln for ln in mapa.splitlines() if ln and not ln.startswith(("│", "⋮"))]
-    assert lineas[0].startswith("README.md"), lineas[:2]
+    assert "README.md" in lineas
+    assert "suelto.py:" in lineas
 
 
 def test_un_presupuesto_cero_no_da_mapa(repo_pequeno: Path) -> None:
@@ -324,8 +406,6 @@ def test_si_la_cache_se_rompe_el_mapa_sigue_saliendo(repo_pequeno: Path) -> None
 
 def test_un_enlace_roto_no_tumba_el_mapa(repo_pequeno: Path) -> None:
     """El mapa recorre ficheros que nadie eligió: uno ilegible no lo para."""
-    from multiagentg.application.repomap import find_src_files
-
     os.symlink(repo_pequeno / "no_existe.py", repo_pequeno / "roto.py")
     ficheros = find_src_files(str(repo_pequeno))
     assert any(f.endswith("roto.py") for f in ficheros)
@@ -341,8 +421,6 @@ def test_las_consultas_de_tree_sitter_vienen_en_el_paquete() -> None:
     `tree-sitter-language-pack` desde 1.x baja los parsers en runtime, y el
     mapa tiene que salir sin red (HANDOFF §4.16).
     """
-    from multiagentg.application.repomap import get_scm_fname
-
     consultas = sorted(QUERIES.glob("*-tags.scm"))
     assert len(consultas) >= 20, f"solo hay {len(consultas)} consultas versionadas"
     python = get_scm_fname("python")
@@ -480,13 +558,24 @@ def test_cada_linea_viene_de_una_decision_revisada() -> None:
 
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-    assert len(plan["modulos"]) == 7
-    assert len(unidades) == 14
+    assert len(plan["modulos"]) == 8
     for unit in unidades:
         assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
         assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
         assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
         assert unit["lineas"] > 0
+
+    # El id es la clave del estado: si dos unidades lo comparten, la segunda se
+    # da por creada sin escribirse. Pasó de verdad con las dos puertas.
+    ids = [u["id"] for u in unidades]
+    assert len(set(ids)) == len(ids), f"ids repetidos: {ids}"
+
+    # 14 unidades de código y una de datos: las consultas de tree-sitter también
+    # se copian, se comprueban y se commitean como parte del corte.
+    assert len([u for u in unidades if u["tipo"] != "datos"]) == 14
+    datos = [u for u in unidades if u["tipo"] == "datos"]
+    assert len(datos) == 1
+    assert len(list(QUERIES.iterdir())) == 32
 
     # Lo que se dejó fuera también lleva su motivo: el plan dice por qué no está.
     fuera = [d for m in plan["modulos"] for d in m["descartadas"]]
