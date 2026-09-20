@@ -21,8 +21,10 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import NoReturn
 
@@ -190,15 +192,18 @@ def _cache(root: Path) -> Path:
 
 def _mapa(root: Path, presupuesto: int = 1024, chat=None, io=None, cache=None, **extra):
     """Un mapa del repo `root` con los adaptadores de verdad, salvo lo que se pase."""
-    mapa = RepoMap(
-        map_tokens=presupuesto,
-        root=str(root),
-        main_model=Tokens(),
-        io=io if io is not None else DiskRepoIO(),
-        tags_cache=cache if cache is not None else DiskTagCache(root, _cache(root)),
-    )
-    ficheros = find_src_files(str(root))
-    return mapa.get_repo_map(list(chat or []), ficheros, **extra)
+    with ExitStack() as recursos:
+        if cache is None:
+            cache = recursos.enter_context(DiskTagCache(root, _cache(root)))
+        mapa = RepoMap(
+            map_tokens=presupuesto,
+            root=str(root),
+            main_model=Tokens(),
+            io=io if io is not None else DiskRepoIO(),
+            tags_cache=cache,
+        )
+        ficheros = find_src_files(str(root))
+        return mapa.get_repo_map(list(chat or []), ficheros, **extra)
 
 
 def _defs_en(mapa: str, prefijo: str) -> int:
@@ -253,39 +258,93 @@ def test_el_mapa_cabe_en_el_presupuesto_de_tokens(repo_grande: Path) -> None:
 def test_la_segunda_llamada_no_vuelve_a_parsear(repo_pequeno: Path) -> None:
     """Criterio del registro: la caché de disco evita volver a parsear."""
     ficheros = find_src_files(str(repo_pequeno))
-    primero = MapaEspia(
-        map_tokens=1024,
-        root=str(repo_pequeno),
-        main_model=Tokens(),
-        io=DiskRepoIO(),
-        tags_cache=DiskTagCache(repo_pequeno, _cache(repo_pequeno)),
-    )
-    uno = primero.get_repo_map([], ficheros)
-    assert len(primero.parseados) == len(ficheros), "la primera pasada parsea todo"
+    with DiskTagCache(repo_pequeno, _cache(repo_pequeno)) as cache:
+        primero = MapaEspia(
+            map_tokens=1024,
+            root=str(repo_pequeno),
+            main_model=Tokens(),
+            io=DiskRepoIO(),
+            tags_cache=cache,
+        )
+        uno = primero.get_repo_map([], ficheros)
+        assert len(primero.parseados) == len(ficheros), "la primera pasada parsea todo"
 
     # Instancia nueva, caché nueva, mismo directorio: el parseo ya está pagado.
-    segundo = MapaEspia(
-        map_tokens=1024,
-        root=str(repo_pequeno),
-        main_model=Tokens(),
-        io=DiskRepoIO(),
-        tags_cache=DiskTagCache(repo_pequeno, _cache(repo_pequeno)),
-    )
-    dos = segundo.get_repo_map([], ficheros)
-    assert segundo.parseados == []
-    assert dos == uno
+    with DiskTagCache(repo_pequeno, _cache(repo_pequeno)) as cache:
+        segundo = MapaEspia(
+            map_tokens=1024,
+            root=str(repo_pequeno),
+            main_model=Tokens(),
+            io=DiskRepoIO(),
+            tags_cache=cache,
+        )
+        dos = segundo.get_repo_map([], ficheros)
+        assert segundo.parseados == []
+        assert dos == uno
 
 
 def test_la_cache_vive_donde_se_le_diga(repo_pequeno: Path) -> None:
     """Por defecto dentro del repo, como el componente; y se puede sacar de ahí."""
-    DiskTagCache(repo_pequeno)["x"] = 1
+    with DiskTagCache(repo_pequeno) as cache:
+        cache["x"] = 1
     assert (repo_pequeno / CACHE_DIR).is_dir()
 
     fuera = repo_pequeno.parent / "otro-sitio"
-    otra = DiskTagCache(repo_pequeno, fuera)
-    otra["y"] = 2
-    assert (fuera / "cache.db").is_file()
-    assert otra["y"] == 2
+    with DiskTagCache(repo_pequeno, fuera) as otra:
+        otra["y"] = 2
+        assert (fuera / "cache.db").is_file()
+        assert otra["y"] == 2
+
+
+@pytest.mark.parametrize("falla", [False, True])
+def test_la_cache_cierra_sqlite_al_salir_del_contexto(
+    tmp_path: Path, falla: bool
+) -> None:
+    """El cierre es real incluso al abortar el mapa, también medible en 3.11."""
+    cache = DiskTagCache(tmp_path)
+    conexion = cache._cache._con
+    try:
+        with cache:
+            cache["dato"] = 42
+            if falla:
+                raise ValueError("mapa abortado")
+    except ValueError as err:
+        assert falla
+        assert str(err) == "mapa abortado"
+    else:
+        assert not falla
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        conexion.execute("SELECT 1")
+
+    # Cerrar la conexión no borra la caché persistida.
+    with DiskTagCache(tmp_path) as reabierta:
+        assert reabierta["dato"] == 42
+
+
+def test_close_es_idempotente(tmp_path: Path) -> None:
+    cache = DiskTagCache(tmp_path)
+    conexion = cache._cache._con
+    cache.close()
+    cache.close()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        conexion.execute("SELECT 1")
+
+
+def test_recrear_no_pierde_el_dueno_de_la_conexion(tmp_path: Path) -> None:
+    """Recuperarse de una caché rota no deja una nueva conexión sin dueño."""
+    with DiskTagCache(tmp_path) as cache:
+        cache["viejo"] = 1
+        anterior = cache._cache._con
+        recuperada = cache.recreate()
+        assert recuperada is cache
+        assert recuperada.get("viejo") is None
+        assert len(recuperada) == 0
+        recuperada["nuevo"] = 2
+        actual = recuperada._cache._con
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            anterior.execute("SELECT 1")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        actual.execute("SELECT 1")
 
 
 def test_el_mapa_es_determinista(repo_pequeno: Path) -> None:
@@ -316,12 +375,13 @@ def test_el_mapa_sale_igual_en_otro_proceso(repo_pequeno: Path) -> None:
         "    def token_count(self, text):\n"
         "        return max(1, len(text) // 4)\n"
         "root = pathlib.Path(sys.argv[1])\n"
-        "mapa = RepoMap(\n"
+        "with DiskTagCache(root, root.parent / 'sonda-cache') as cache:\n"
+        "    mapa = RepoMap(\n"
         "    map_tokens=4096,\n"
         "    root=str(root),\n"
         "    main_model=Tokens(),\n"
         "    io=DiskRepoIO(),\n"
-        "    tags_cache=DiskTagCache(root, root.parent / 'sonda-cache'),\n"
+        "    tags_cache=cache,\n"
         ").get_repo_map([], find_src_files(str(root)))\n"
         "print(hashlib.sha256(mapa.encode()).hexdigest())\n",
         encoding="utf-8",

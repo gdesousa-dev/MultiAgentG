@@ -13,6 +13,7 @@ import logging
 import shutil
 import sqlite3
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from diskcache import Cache
@@ -40,6 +41,11 @@ class DiskTagCache:
     conocer: si la lista de ficheros sale de recorrer el disco en vez de salir de
     git, la propia caché aparece en el mapa. `cache_dir` existe para ponerla en
     otro sitio; el núcleo no se entera ni de una cosa ni de la otra.
+
+    Quien crea el adaptador es dueño de su conexión: debe usarlo con `with`
+    o llamar a `close()` en un `finally`. RepoMap solo recibe una caché prestada.
+    El cierre afecta al hilo actual, como en diskcache; cada hilo debe cerrar
+    las conexiones que abra.
     """
 
     def __init__(self, root: str | Path, cache_dir: str | Path | None = None) -> None:
@@ -49,6 +55,24 @@ class DiskTagCache:
             self._cache: Cache = Cache(self.path)
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
+
+    def close(self) -> None:
+        """Cierra la conexión del hilo actual sin borrar los datos persistidos."""
+        try:
+            self._cache.close()
+        except CACHE_ERRORS as err:
+            raise TagCacheError(str(err)) from err
+
+    def __enter__(self) -> "DiskTagCache":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
 
     def get(self, key: str) -> Any:
         """El valor de `key`, o None si no está."""
@@ -76,11 +100,16 @@ class DiskTagCache:
             raise TagCacheError(str(err)) from err
 
     def recreate(self) -> "DiskTagCache":
-        """Cierra, borra el directorio y abre una caché nueva en el mismo sitio."""
+        """Reinicia el almacenamiento sin cambiar el dueño de su ciclo de vida.
+
+        Devolver otro adaptador dejaría la nueva conexión fuera del `with` que
+        posee esta instancia: al recuperarse del error volvería a fugar sqlite.
+        """
         try:
             self._cache.close()
             if self.path.exists():
                 shutil.rmtree(self.path)
-            return DiskTagCache(self.root, self.path)
+            self._cache = Cache(self.path)
+            return self
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
