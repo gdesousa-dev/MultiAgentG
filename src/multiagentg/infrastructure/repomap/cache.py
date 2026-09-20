@@ -33,11 +33,18 @@ CACHE_ERRORS = (sqlite3.OperationalError, sqlite3.DatabaseError, OSError)
 
 
 class DiskTagCache:
-    """`TagCache` sobre `diskcache`: la clave es el fichero, el valor sus etiquetas."""
+    """`TagCache` sobre `diskcache`: la clave es el fichero, el valor sus etiquetas.
 
-    def __init__(self, root: str | Path) -> None:
+    Por defecto la caché vive dentro del repo que se mapea, como en el componente
+    (aider la pone en `.aider.tags.cache.v3/`). Eso tiene un efecto que conviene
+    conocer: si la lista de ficheros sale de recorrer el disco en vez de salir de
+    git, la propia caché aparece en el mapa. `cache_dir` existe para ponerla en
+    otro sitio; el núcleo no se entera ni de una cosa ni de la otra.
+    """
+
+    def __init__(self, root: str | Path, cache_dir: str | Path | None = None) -> None:
         self.root = Path(root)
-        self.path = self.root / CACHE_DIR
+        self.path = Path(cache_dir) if cache_dir is not None else self.root / CACHE_DIR
         try:
             self._cache: Cache = Cache(self.path)
         except CACHE_ERRORS as err:
@@ -74,6 +81,6 @@ class DiskTagCache:
             self._cache.close()
             if self.path.exists():
                 shutil.rmtree(self.path)
-            return DiskTagCache(self.root)
+            return DiskTagCache(self.root, self.path)
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
