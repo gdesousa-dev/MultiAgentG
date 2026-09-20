@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -103,7 +104,7 @@ class MapaEspia(RepoMap):
 class CacheRota:
     """Un `TagCache` que falla siempre: obliga a la política de recuperación."""
 
-    def _fallo(self) -> None:
+    def _fallo(self) -> NoReturn:
         from multiagentg.application.repomap import TagCacheError
 
         raise TagCacheError("el disco está lleno")
