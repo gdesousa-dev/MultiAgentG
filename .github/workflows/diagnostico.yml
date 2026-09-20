@@ -1,0 +1,28 @@
+name: Diagnóstico temporal del fallo de navegador
+on:
+  pull_request:
+    paths:
+      - .github/workflows/diagnostico.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publicar el traceback del job que falló
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api repos/gdesousa-dev/MultiAgentG/actions/jobs/106146988047/logs > "$RUNNER_TEMP/browser.log"
+          python3 - "$RUNNER_TEMP/browser.log" <<'PY'
+          import pathlib
+          import sys
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()[-220:]
+          for offset in range(0, len(lines), 15):
+              text = '\n'.join(lines[offset:offset + 15])
+              text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f'::notice title=Playwright previo {offset}::{text}')
+          PY
