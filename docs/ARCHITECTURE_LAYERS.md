@@ -100,7 +100,7 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 
 | Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
-| **domain** | `src/multiagentg/domain/` | 8 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `risk` (escala y políticas de confirmación, C6) | nada del proyecto |
+| **domain** | `src/multiagentg/domain/` | 12 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `risk` (escala y políticas de confirmación, C6), `commands` (clasificar comandos de shell sin ejecutarlos, C7) | nada del proyecto |
 | **application** | `src/multiagentg/application/` | 19 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `loops` (C8: detector de bucles, con su puerto `EventLog`), `repomap` (C9: mapa del repo, con sus puertos `RepoIO`, `TokenCounter` y `TagCache`), `confirmation` (la puerta que pregunta antes de tocar) | domain |
 | **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | application, infrastructure, tooling |
 
