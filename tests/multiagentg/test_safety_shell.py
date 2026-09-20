@@ -220,15 +220,22 @@ def test_la_expansion_es_opaca_y_la_asignacion_no():
 def test_vista_de_tuberias(source, complete, basenames):
     (pipeline,) = _pipelines(source)
     assert pipeline.complete is complete
-    assert _basenames(source) == basenames
+    # Los basenames de la tubería son los de SUS comandos: el subshell no se
+    # desenvuelve (por eso complete=False), aunque el recorrido del programa
+    # sí baja a él y lo ve.
+    assert tuple(command_basename(command) for command in pipeline.commands) == (
+        basenames
+    )
 
 
 def test_el_nombre_opaco_no_da_basename():
-    """Un verbo que solo se sabe ejecutando (`$(prog)`) no se resuelve."""
-    (command,) = _commands('"$(prog)" -x')
-    assert command.name is not None
-    assert command.name.opaque is True
-    assert command_basename(command) is None
+    """Un verbo que solo se sabe ejecutando no se resuelve: basename None.
+
+    (`$(echo rm) -rf /`, el caso que fija el componente: el nombre exterior es
+    opaco y el comando interior sí aparece en el recorrido del programa —
+    por eso el clasificador puede ver un `rm` dentro de una sustitución.)
+    """
+    assert _basenames("$(echo rm) -rf /") == (None, "echo")
 
 
 def test_view_rechaza_un_arbol_que_no_es_del_texto():
@@ -413,12 +420,12 @@ def test_no_imports_of_the_vendored_tree_left():
 def test_el_corte_no_estrena_dependencias():
     """Solo la estándar, `tree_sitter` (y su pack) y el propio proyecto."""
     for module in (SHELL_MODULE, VIEWS_MODULE, CLASSIFY_MODULE):
-        roots = set(_import_roots(module))
+        # `multiagentg.*` y la estándar por raíz de paquete: importar al
+        # hermano `commands.shell` no es pedir una dependencia.
+        roots = {root.split(".")[0] for root in _import_roots(module)}
         roots.discard("multiagentg")
         fuera = sorted(
-            r
-            for r in roots
-            if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
+            r for r in roots if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
         )
         assert not fuera, f"{module.name} pide lo que el module no estrena: {fuera}"
 
@@ -454,7 +461,9 @@ def test_the_files_carry_their_provenance():
     """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
     for module in (SHELL_MODULE, VIEWS_MODULE):
         head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "componentes/openhands-sdk/" in head, f"{module.name} no dice de dónde viene"
+        assert "componentes/openhands-sdk/" in head, (
+            f"{module.name} no dice de dónde viene"
+        )
         assert "MIT" in head and "NOTICES.md" in head
         assert "module    : C7" in head, f"{module.name} no dice qué module lo cortó"
     # El clasificador y la puerta son nuestros: firman sin componente.
@@ -504,7 +513,7 @@ def test_every_line_came_from_a_reviewed_decision():
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     unidades = [u for m in plan["modulos"] for u in m["unidades"]]
 
-    assert len(unidades) == 31
+    assert len(unidades) == 30  # 31 del componente menos el `__all__`, descartado
     for unit in unidades:
         assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
         assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
