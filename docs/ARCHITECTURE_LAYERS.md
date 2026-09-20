@@ -19,7 +19,7 @@ está mal es el código — y `mag capas` lo dice.
 │  infrastructure/ api/ · store/ · runner/ · git/ · installer/ · doctor  │
 ├────────────────────────────────────────────────────────────────────────┤
 │  APPLICATION    casos de uso: orquestan y deciden                      │
-│  application/   bench/ · ladder/ · patching/ · confirmation            │
+│  application/   bench/ · ladder/ · patching/ · loops/ · confirmation   │
 ├────────────────────────────────────────────────────────────────────────┤
 │  DOMAIN         modelos, contratos y reglas puras                      │
 │  domain/        models · harness · failures · json_types · risk/       │
@@ -96,7 +96,7 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 | Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
 | **domain** | `src/multiagentg/domain/` | 8 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `risk` (escala y políticas de confirmación, C6) | nada del proyecto |
-| **application** | `src/multiagentg/application/` | 11 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `confirmation` (la puerta que pregunta antes de tocar) | domain |
+| **application** | `src/multiagentg/application/` | 15 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `loops` (C8: detector de bucles, con su puerto `EventLog`), `confirmation` (la puerta que pregunta antes de tocar) | domain |
 | **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | application, infrastructure, tooling |
 
 la tabla que no envejece es la que imprime el comando. `installer` está en
