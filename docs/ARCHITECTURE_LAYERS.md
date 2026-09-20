@@ -61,6 +61,11 @@ Lo que hexagonal **sí** añade, y aquí está adoptado:
 - **El adaptador vive en `infrastructure`** (o en `presentation`, si es la
   interfaz). `SqliteStore` implementa `CodeStore`; `presentation/ui` implementa
   `UISource`.
+- **Los puertos los puede pedir también `application`**, y entonces su adaptador
+  cae en `infrastructure`: `RepoIO`, `TokenCounter` y `TagCache` viven en
+  `application/repomap/sources.py` y los adaptadores (`DiskRepoIO`,
+  `DiskTagCache`) en `infrastructure/repomap/`. Es la dirección correcta del
+  hexágono —el borde depende del núcleo, no al revés— y R6 los vigila igual.
 - **Un puerto entra en `PORTS` cuando tiene adaptador**, no antes. Declararlo sin
   implementación es una interfaz de adorno, y este repositorio prefiere no tener
   interfaces a tenerlas vacías. `mag capas --puertos` enseña el inventario y R6 lo
@@ -96,7 +101,7 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 | Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
 | **domain** | `src/multiagentg/domain/` | 8 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `risk` (escala y políticas de confirmación, C6) | nada del proyecto |
-| **application** | `src/multiagentg/application/` | 15 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `loops` (C8: detector de bucles, con su puerto `EventLog`), `confirmation` (la puerta que pregunta antes de tocar) | domain |
+| **application** | `src/multiagentg/application/` | 19 | `bench` (medir), `ladder` (health + ranking + failover), `patching` (C4 + C5: aplicar parches y reemplazo difuso), `loops` (C8: detector de bucles, con su puerto `EventLog`), `repomap` (C9: mapa del repo, con sus puertos `RepoIO`, `TokenCounter` y `TagCache`), `confirmation` (la puerta que pregunta antes de tocar) | domain |
 | **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | application, infrastructure, tooling |
 
 la tabla que no envejece es la que imprime el comando. `installer` está en
