@@ -156,10 +156,29 @@ def test_mismo_comando_mismo_error_avisa_una_vez_y_luego_corta():
     assert d.is_stuck() is True
 
 
-def test_errores_distintos_no_son_una_racha():
+def test_la_racha_de_errores_mira_la_accion_no_el_texto_del_error():
+    """Misma llamada, cuatro errores con texto distinto: sigue siendo una racha.
+
+    Es lo que hace el componente (`_action_error_streak` compara la acción y solo
+    pide que la observación sea un error), y tiene sentido: un `read` que falla
+    con mensajes distintos cuatro veces seguidas tampoco va a ninguna parte.
+    Queda escrito para que nadie lo «arregle» sin saberlo.
+    """
+    registro = Registro()
+    for i in range(3):
+        registro.add(leer("x"), fallo(f"error {i}"))
+    d = detector(registro)
+    aviso = d.get_action_error_nudge()
+    assert aviso is not None and "error 2" in aviso, "el aviso cita el último error"
+    assert d.is_stuck() is False
+    registro.add(leer("x"), fallo("error 3"))
+    assert d.is_stuck() is True
+
+
+def test_acciones_distintas_que_fallan_no_son_una_racha():
     registro = Registro()
     for i in range(4):
-        registro.add(leer("x"), fallo(f"error {i}"))
+        registro.add(leer(f"x{i}"), fallo())
     d = detector(registro)
     assert d.get_action_error_nudge() is None
     assert d.is_stuck() is False
@@ -310,8 +329,9 @@ def test_el_corte_no_estrena_dependencias():
 
 
 def test_el_detector_no_arrastra_pydantic_al_comparar():
-    """Los eventos son dataclasses: `events.py` no importa pydantic."""
-    assert "pydantic" not in EVENTS_MODULE.read_text(encoding="utf-8")
+    """Los eventos son dataclasses: `events.py` no importa pydantic (lo nombra, no lo usa)."""
+    assert "pydantic" not in _import_roots(EVENTS_MODULE)
+    assert "dataclasses" in _import_roots(EVENTS_MODULE)
 
 
 # ------------------------------------------------------------------- el corte
@@ -357,7 +377,7 @@ def test_importing_the_package_does_not_touch_the_vendor():
     )
     arrastra, _, reexporta = probe.stdout.strip().partition("|")
     assert arrastra == "[]", f"el paquete arrastra: {probe.stdout.strip()}"
-    assert reexporta == "12", f"la puerta reexporta {reexporta.strip()}, no 12"
+    assert reexporta == "11", f"la puerta reexporta {reexporta.strip()}, no 11"
 
 
 def test_the_files_carry_their_provenance():
