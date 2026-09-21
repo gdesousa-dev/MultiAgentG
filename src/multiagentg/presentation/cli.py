@@ -430,6 +430,9 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
             )
             for offender in offenders[:10]:
                 stream.write(f"    [!] {offender}\n")
+        elif module.vendor_wired:
+            stream.write("  enlazado al vendor : a propósito (module cableado)\n")
+            stream.write(f"    motivo: {module.vendor_wired}\n")
         else:
             stream.write("  enlazado al vendor : ninguno (sobre verdad)\n")
         stream.write(f"  origen medido      : {ledger.source_loc(module)} líneas\n")
