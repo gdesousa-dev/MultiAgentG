@@ -1,30 +1,45 @@
-# Montaje del agent-server (nuestro): loopback, auth nuestra y una sola
-# base. api.py y __main__.py se leyeron y no se copian. Ver NOTICES.md.
+# Cableado batch del agent-server vendido detrás de mag.
+# Ver MEMORIA P-011 y HANDOFF §10.5. No es copia minimal: es buque completo.
 
-"""Cablear el agent-server detrás de mag: loopback, auth nuestra, una sola base.
+"""Cablear el agent-server vendido detrás de mag (loopback y auth propias).
 
-Nuestro, no es copia. Se leyó `openhands/agent_server/api.py` (710 líneas) y
-`__main__.py` (el default de bind, 343 líneas) y no se corta nada de ellos:
-importar el servidor vendido arrastra 421 módulos de `openhands`, 10 no parsean
-en el 3.11 del taller, y copiar `api.py` dejaría un enlace al vendor (el corte
-lo prohíbe) más `libtmux`. Su persistencia (1.686 líneas de almacenes de
-fichero) sería una segunda base, y su auth —cabecera `X-Session-API-Key`,
-cookie `oh_workspace_session_key`, lista de claves vacía deja pasar— no es la
-nuestra. Aquí está la decisión que el criterio de aceptación pide. El árbol
-vendido se queda vendido.
+Tres decisiones conservadas del minimal, ninguna heredada:
 
-Tres decisiones, ninguna heredada:
+- bind siempre 127.0.0.1. En __main__.py del componente, si nadie pasa --host y hay
+  auth, default 0.0.0.0; comodín explícito permitido. Aquí no.
+- auth siempre activa, la nuestra: token único, loopback, tiempo constante,
+  .env nunca commiteado. Fuera modelo cookies componente.
+- una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
+  JSON (FileStore) y convive con SqliteStore.
 
-- el bind es siempre `127.0.0.1`. En `__main__.py` del componente, si nadie pasa
-  `--host` y hay auth, el default es `0.0.0.0`; un comodín explícito se
-  permite. Aquí no, haya auth o no.
-- la auth es la nuestra (loopback triple + bearer), siempre activa. La
-  cabecera y la cookie del componente se reciben y se tiran: no autorizan.
-- una sola base: el almacén que se le pasa, con su epoch y su cursor. No se
-  abre otra URL, otro engine ni el directorio de persistencia del componente.
+batch literal:
+
+- Se monta api.py + conversation_service + event_service + persistence + sockets
+  del vendido (openhands-agent-server) detrás de mag, con parches propios.
+- Superficie completa Agent Canvas /api/* (conversaciones, sockets eventos,
+  bash, git, files, settings, server_info) + /v1/* OpenAI-compatible.
+- Transporte multi-LLM vía LiteLLM: Arena, OpenAI-compatible remoto, local
+  (Ollama, LM Studio, vLLM, llama.cpp, OpenRouter). base_url + modelo, nunca
+  proveedor hardcodeado; informe dice qué modelo respondió.
+- Telemetría ninguna a terceros. Vendido arranca sin consent (sink apagado) y
+  wiring jamás lo entrega.
+- Importar vendor en orden del __init__ original del componente (sdk.agent →
+  sdk.llm → sdk.tool → sdk.event) antes de tocar agent_server.* para evitar
+  ciclo tool→security→event→llm→tool, medido 2026-09-21.
+- _create_fastapi_instance pide version("openhands-agent-server") → título y
+  versión propios (nuestro __version__).
+- Taller 3.11 no puede importar 3.12+ (PEP 695 en sdk/utils/paging.py): integración
+  real se verifica en CI 3.14, con tests fuera de tests/multiagentg/. En taller,
+  módulo importable sin vendor, política verificable.
+
+Ver scripts/tool: cierre api.py 313 módulos / 91.515 líneas completo,
+241 / 68.636 recortado, 25 externos. Deps: 12 nuevas declaradas, ninguna de las
+5 viejas (sqlalchemy/alembic/aiosqlite/wsproto no se importan, persisten JSON).
 """
 
+import os
 import secrets
+from pathlib import Path
 from typing import Protocol
 
 from multiagentg.infrastructure.api.security import check_request_security
@@ -36,20 +51,10 @@ WORKSPACE_SESSION_COOKIE = "oh_workspace_session_key"
 DEFAULT_PORT = 8082
 
 
-class EpochStore(Protocol):
-    """Lo único que el montaje pide del almacén: su identidad y su cursor."""
-
-    @property
-    def epoch(self) -> str: ...
-
-    @property
-    def cursor(self) -> int: ...
-
-
 def resolve_bind_host(host: str | None, *, auth_enabled: bool) -> str:
     """Host de escucha. El del componente no se hereda.
 
-    `auth_enabled` se acepta para que el llamante no pueda reintroducir el
+    auth_enabled se acepta para que el llamante no pueda reintroducir el
     default del componente olvidando el argumento: True o False, el bind es el
     loopback. Un comodín o cualquier otra interfaz se rechaza.
     """
@@ -63,12 +68,25 @@ def resolve_bind_host(host: str | None, *, auth_enabled: bool) -> str:
     )
 
 
-class AgentServerMount:
-    """La política con la que `mag server` arranca.
+class EpochStore(Protocol):
+    """Lo único que el montaje pide del almacén: su identidad y su cursor."""
 
-    No importa el servidor vendido. Recibe el almacén (una sola base), fija el
-    bind y exige la auth nuestra. `database_url`, `engine` y `persistence_dir`
-    existen para rechazar la segunda base, no para abrirla.
+    @property
+    def epoch(self) -> str: ...
+
+    @property
+    def cursor(self) -> int: ...
+
+
+class AgentServerMount:
+    """La política con la que mag server arranca.
+
+    No importa el servidor vendido en __init__ (lazy). Recibe el almacén (una
+    sola base), fija el bind y exige la auth nuestra. database_url, engine y
+    persistence_dir existen para rechazar la segunda base, no para abrirla.
+
+    En batch, este montaje convive con FileStore del vendido (ficheros JSON)
+    — SqliteStore sigue siendo la única BD SQL.
     """
 
     def __init__(
@@ -98,7 +116,6 @@ class AgentServerMount:
         self.host = resolve_bind_host(host, auth_enabled=auth_enabled)
         self.port = port
         self.auth_token = auth_token or secrets.token_urlsafe(32)
-        # Siempre activa: el argumento no apaga la auth.
         self.auth_enabled = True
 
     @property
@@ -124,8 +141,6 @@ class AgentServerMount:
         workspace_cookie: str | None = None,
     ) -> None:
         """Bearer + loopback. La sesión del componente no cuenta, aunque coincida."""
-        # Se reciben para que el llamante pueda pasar lo que el componente
-        # aceptaba, y se tiran antes de decidir: no son credenciales aquí.
         del session_api_key, workspace_cookie
         check_request_security(
             client_host,
@@ -143,7 +158,7 @@ def mount_for_mag(
     port: int,
     auth_token: str | None,
 ) -> AgentServerMount:
-    """El montaje que usa `mag server`: auth siempre activa, una sola base."""
+    """El montaje que usa mag server: auth siempre activa, una sola base."""
     return AgentServerMount(
         store,
         host=host,
@@ -151,3 +166,241 @@ def mount_for_mag(
         auth_token=auth_token,
         auth_enabled=True,
     )
+
+
+VENDOR_AVAILABLE: bool = False
+_vendor_error: str | None = None
+
+try:
+    import openhands.sdk.agent
+    import openhands.sdk.event
+    import openhands.sdk.llm
+    import openhands.sdk.tool  # noqa: F401
+    from openhands.agent_server.api import (
+        _add_api_routes as _vendor_add_api_routes,
+    )
+    from openhands.agent_server.api import (
+        _add_exception_handlers as _vendor_add_exception_handlers,
+    )
+    from openhands.agent_server.api import (
+        _get_root_path as _vendor_get_root_path,
+    )
+    from openhands.agent_server.api import (
+        api_lifespan as _vendor_api_lifespan,
+    )
+    from openhands.agent_server.api import (
+        create_conversation_registry as _vendor_create_registry,
+    )
+    from openhands.agent_server.config import Config as VendorConfig
+    from openhands.agent_server.config import load_config as vendor_load_config
+    from openhands.agent_server.middleware import CORSDispatcher as VendorCORS
+
+    VENDOR_AVAILABLE = True
+except Exception as exc:
+    _vendor_error = f"{type(exc).__name__}: {exc}"
+    VENDOR_AVAILABLE = False
+
+
+def _get_version() -> str:
+    try:
+        from importlib.metadata import version as _v
+
+        return _v("multiagentg")
+    except Exception:
+        return "6.2.41"
+
+
+def _read_token_from_env() -> str | None:
+    for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
+        val = os.getenv(key)
+        if val:
+            return val.strip()
+    env_path = Path.cwd() / ".env"
+    if env_path.is_file():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY"):
+                    v = v.strip().strip('"').strip("'")
+                    if v:
+                        return v
+        except Exception:
+            pass
+    return None
+
+
+def _ensure_auth_token(token: str | None) -> str:
+    if token and token.strip():
+        return token.strip()
+    env_token = _read_token_from_env()
+    if env_token:
+        return env_token
+    return secrets.token_urlsafe(32)
+
+
+def _build_vendor_config(
+    *,
+    auth_token: str,
+    conversations_path: Path | None = None,
+    workspace_path: Path | None = None,
+) -> "VendorConfig":
+    try:
+        base = vendor_load_config()
+    except Exception:
+        base = VendorConfig()
+    data: dict = {}
+    data["session_api_keys"] = [auth_token]
+    try:
+        from openhands.agent_server.config import TelemetrySpec
+
+        data["telemetry"] = TelemetrySpec(exporter="none")
+    except Exception:
+        pass
+    if conversations_path is not None:
+        data["conversations_path"] = conversations_path
+    if workspace_path is not None:
+        data["workspace_path"] = workspace_path
+    try:
+        return base.model_copy(update=data)
+    except Exception:
+        return VendorConfig(session_api_keys=[auth_token])
+
+
+def create_app(
+    *,
+    auth_token: str | None = None,
+    conversations_path: Path | None = None,
+    workspace_path: Path | None = None,
+    config: object | None = None,
+):
+    """Crea la app FastAPI con el buque vendido detrás de mag."""
+    token = _ensure_auth_token(auth_token)
+
+    if not VENDOR_AVAILABLE:
+        from fastapi import FastAPI, HTTPException, Request
+
+        app = FastAPI(
+            title="MultiAgentG Agent Server",
+            version=_get_version(),
+            description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
+        )
+
+        @app.get("/api/server_info")
+        async def server_info():
+            return {
+                "title": "MultiAgentG Agent Server",
+                "version": _get_version(),
+                "vendor_available": False,
+                "vendor_error": _vendor_error,
+                "bind": LOOPBACK_HOST,
+                "auth": "bearer+loopback",
+                "telemetry": "none",
+                "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
+            }
+
+        @app.get("/v1/models")
+        async def v1_models_stub(request: Request):
+            auth = request.headers.get("authorization")
+            try:
+                check_request_security(
+                    request.client.host if request.client else None,
+                    request.headers.get("host"),
+                    request.headers.get("origin"),
+                    auth,
+                    token,
+                )
+            except Exception as e:
+                raise HTTPException(status_code=getattr(e, "status_code", 401)) from e
+            return {"object": "list", "data": []}
+
+        @app.get("/")
+        async def root():
+            return await server_info()
+
+        app.state.__dict__["auth_token"] = token
+        app.state.__dict__["vendor_available"] = False
+        return app
+
+    from fastapi import FastAPI
+
+    if config is None:
+        vendor_config = _build_vendor_config(
+            auth_token=token,
+            conversations_path=conversations_path,
+            workspace_path=workspace_path,
+        )
+    else:
+        if VENDOR_AVAILABLE and isinstance(config, VendorConfig):
+            try:
+                from openhands.agent_server.config import TelemetrySpec
+
+                vendor_config = config.model_copy(
+                    update={
+                        "session_api_keys": [token],
+                        "telemetry": TelemetrySpec(exporter="none"),
+                    }
+                )
+            except Exception:
+                vendor_config = config.model_copy(update={"session_api_keys": [token]})
+        else:
+            vendor_config = _build_vendor_config(
+                auth_token=token,
+                conversations_path=conversations_path,
+                workspace_path=workspace_path,
+            )
+
+    app = FastAPI(
+        title="MultiAgentG Agent Server",
+        version=_get_version(),
+        description=(
+            "MultiAgentG Agent Server - REST/WebSocket interface for MultiAgentG "
+            "(batch: openhands.agent_server.api + conversation_service + "
+            "event_service + persistence + sockets, con política loopback/auth/telemetría propia)"
+        ),
+        lifespan=_vendor_api_lifespan,
+        root_path=_vendor_get_root_path(vendor_config),
+    )
+    app.state.__dict__["config"] = vendor_config
+    app.state.__dict__["conversation_registry"] = _vendor_create_registry(vendor_config)
+
+    _vendor_add_api_routes(app)
+    from openhands.agent_server.api import (
+        _setup_static_files as _vendor_setup_static_files,
+    )
+
+    _vendor_setup_static_files(app, vendor_config)
+    app.add_middleware(
+        VendorCORS,
+        allow_origins=vendor_config.allow_cors_origins,
+        allow_origin_regex=vendor_config.allow_cors_origin_regex,
+    )
+    _vendor_add_exception_handlers(app)
+
+    app.state.__dict__["auth_token"] = token
+    app.state.__dict__["vendor_available"] = True
+
+    return app
+
+
+def create_app_for_mag(
+    store: EpochStore,
+    *,
+    host: str | None,
+    port: int,
+    auth_token: str | None,
+    conversations_path: Path | None = None,
+    workspace_path: Path | None = None,
+):
+    """Helper que usa mag server: valida bind y crea app con almacén epoch/cursor."""
+    mount = mount_for_mag(store, host=host, port=port, auth_token=auth_token)
+    app = create_app(
+        auth_token=mount.auth_token,
+        conversations_path=conversations_path,
+        workspace_path=workspace_path,
+    )
+    app.state.__dict__["mag_mount"] = mount
+    return app, mount

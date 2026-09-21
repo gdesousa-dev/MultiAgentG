@@ -1,4 +1,4 @@
-"""Command-line interface for MultiAgentG — slices 0-7."""
+"""Command-line interface for MultiAgentG — slices 0-7 + C11 batch."""
 
 import argparse
 import asyncio
@@ -23,7 +23,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command")
 
-    # version
     version_parser = subparsers.add_parser("version", help="Mostrar versión y entorno.")
     version_parser.add_argument(
         "--verbose",
@@ -31,7 +30,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Incluir intérprete, sistema y arquitectura.",
     )
 
-    # doctor
     doctor_parser = subparsers.add_parser(
         "doctor", help="Comprobar el entorno sin modificar nada."
     )
@@ -47,21 +45,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Interfaz a comprobar. MultiAgentG nunca usa 0.0.0.0 por defecto.",
     )
 
-    # server (slice 3)
     server_parser = subparsers.add_parser(
-        "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
+        "server", help="Arrancar servidor API local (127.0.0.1 + auth, batch)."
     )
     server_parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help=(
-            "Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca."
-        ),
+        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
 
-    # install-agent / uninstall (slice 5)
     ia_parser = subparsers.add_parser(
         "install-agent", help="Instalar un agente de código bajo demanda."
     )
@@ -78,7 +72,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     un_parser.add_argument("--dry-run", action="store_true")
 
-    # bench (slice 6)
     bench_parser = subparsers.add_parser(
         "bench", help="Medir inteligencia de modelos (30 tareas)."
     )
@@ -87,7 +80,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
 
-    # ladder / health (slice 4 helpers)
     ladder_parser = subparsers.add_parser(
         "ladder", help="Mostrar escalera de modelos por bandas."
     )
@@ -102,7 +94,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--purge-expired", action="store_true", help="Purgar entradas expiradas"
     )
 
-    # modules — la escultura: cortes atómicos sobre los árboles de componentes/
     chips_parser = subparsers.add_parser(
         "modules",
         help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación.",
@@ -132,7 +123,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Detalle unidad por unidad: qué se leyó, qué se decidió y qué se talló.",
     )
 
-    # capas — la arquitectura, comprobada y no dibujada
     layers_parser = subparsers.add_parser(
         "capas", help="Arquitectura por capas: mapa real y regla de dependencias."
     )
@@ -150,7 +140,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inventario de puertos: qué contrato y quién lo implementa.",
     )
 
-    # components — catálogo de código OSS reutilizable, con commit pinneado
     components_parser = subparsers.add_parser(
         "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
     )
@@ -222,10 +211,10 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
-    # El bind lo decide el montaje de C11, no ServerConfig: este solo rechaza
-    # 0.0.0.0, y el componente —si hay auth y nadie pasa --host— escucha en todas
-    # las interfaces. Aquí es siempre 127.0.0.1, también con auth, y una IP de
-    # LAN no arranca el servidor.
+    # Bind lo decide el montaje batch de C11: siempre 127.0.0.1, haya auth o no.
+    # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
+    # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
+    # con SqliteStore epoch/cursor (única BD SQL).
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
@@ -234,71 +223,72 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
 
-    from multiagentg.infrastructure.api.server import (
-        HAS_FASTAPI,
-        ServerConfig,
-        create_app,
-    )
+    from multiagentg.infrastructure.api.server import ServerConfig as LegacyConfig
 
     try:
-        cfg = ServerConfig(host=host, port=args.port, data_dir=args.data_dir)
+        legacy_cfg = LegacyConfig(host=host, port=args.port, data_dir=args.data_dir)
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
 
-    if not HAS_FASTAPI:
-        stream.write(
-            "FastAPI no disponible en este entorno (Python 3.11 sin deps). Servidor requiere Python 3.14 + fastapi[standard].\n"
-        )
-        stream.write(
-            f"Config validada: host={cfg.host} port={cfg.port} token={cfg.auth_token[:8]}...\n"
-        )
-        stream.write("Modo simulado: no se arranca servidor real.\n")
-        return 0
-
-    # Real server path (requires fastapi + uvicorn). El almacén que se sirve es
-    # el del montaje: una sola base (epoch/cursor), no la del agent-server.
     try:
         import uvicorn
 
-        from multiagentg.infrastructure.agent_server import mount_for_mag
+        from multiagentg.infrastructure.agent_server import (
+            VENDOR_AVAILABLE,
+            create_app_for_mag,
+            mount_for_mag,
+        )
         from multiagentg.infrastructure.store.sqlite import SqliteStore
 
         async def _start_store():
-            s = SqliteStore(cfg.data_dir / "mag.db")
+            s = SqliteStore(legacy_cfg.data_dir / "mag.db")
             await s.start()
             return s
 
         store = asyncio.run(_start_store())
+
+        conversations_path = legacy_cfg.data_dir / "conversations"
+        workspace_path = legacy_cfg.data_dir / "workspace"
+
         mount = mount_for_mag(
             store,
-            host=cfg.host,
-            port=cfg.port,
-            auth_token=cfg.auth_token,
+            host=legacy_cfg.host,
+            port=legacy_cfg.port,
+            auth_token=legacy_cfg.auth_token,
         )
-        bound = ServerConfig(
+
+        app, mount = create_app_for_mag(
+            store,
             host=mount.host,
             port=mount.port,
             auth_token=mount.auth_token,
-            data_dir=cfg.data_dir,
+            conversations_path=conversations_path,
+            workspace_path=workspace_path,
         )
-        from typing import cast
-
-        from multiagentg.domain.harness import CodeStore
-        from multiagentg.presentation import ui
-
-        # El montaje pide solo epoch/cursor; el objeto es el SqliteStore que
-        # se le pasó, y es el que el servidor sirve. El cast recupera el
-        # puerto, no cambia el objeto.
-        app = create_app(bound, cast(CodeStore, mount.store), ui=ui)
 
         stream.write(
-            f"MultiAgentG server en http://{mount.host}:{mount.port} (auth activa)\n"
+            f"MultiAgentG server en http://{mount.host}:{mount.port} "
+            f"(auth activa, vendor={'sí' if VENDOR_AVAILABLE else 'stub 3.11'}, "
+            f"telemetría=none, /api/* + /v1/*)\n"
         )
+        stream.write(
+            f"  epoch={mount.epoch[:8]}... cursor={mount.cursor} "
+            f"db={legacy_cfg.data_dir / 'mag.db'}\n"
+        )
+        if not VENDOR_AVAILABLE:
+            stream.write(
+                "  Nota: taller 3.11 no importa vendor (PEP 695). "
+                "En CI 3.14 arranca buque completo.\n"
+            )
+
         uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
+        import traceback
+
+        stream.write(traceback.format_exc() + "\n")
         return 1
 
 
@@ -354,7 +344,6 @@ def _run_ladder(args: argparse.Namespace, stream) -> int:
 
 
 def _run_health(args: argparse.Namespace, stream) -> int:
-    # Demo health list
     import time
 
     from multiagentg.application.ladder import (
@@ -388,7 +377,6 @@ def _run_health(args: argparse.Namespace, stream) -> int:
 
 
 def _run_layers(args: argparse.Namespace, stream) -> int:
-    """El mapa de capas, el grafo horizontal, los puertos y la comprobación."""
     from multiagentg.tooling import layers
 
     if args.check:
@@ -404,7 +392,6 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
 
 
 def _run_chips(args: argparse.Namespace, stream) -> int:
-    """La escultura: estado derivado de evidencia, nunca declarado."""
     from multiagentg.tooling import modules as ledger
 
     if args.unidades:
@@ -471,7 +458,6 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
 
 
 def _run_components(args: argparse.Namespace, stream) -> int:
-    """Imprime el catálogo de componentes. Solo `--fetch` toca la red."""
     from multiagentg.tooling import components as catalog
 
     root = catalog.components_root(args.root)
@@ -546,7 +532,6 @@ def _run_components(args: argparse.Namespace, stream) -> int:
             stream.write(status.render() + "\n")
         return catalog.exit_code(statuses)
 
-    # Por defecto: la tabla de componentes.
     stream.write(
         f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n"
     )
@@ -591,7 +576,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_health(args, sys.stdout)
     if args.command == "capas":
         return _run_layers(args, sys.stdout)
-
     if args.command == "modules":
         return _run_chips(args, sys.stdout)
     if args.command == "components":
