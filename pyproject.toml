@@ -243,4 +243,18 @@ allowed-unresolved-imports = [
     # analizador estático. Ver tests/multiagentg/test_lazy_root.py.
     "fakesdk",
     "absorb_openhands",
+    # C11 batch: el montaje importa openhands.* a propósito (vendor_wired),
+    # declarado en modules.py. En CI 3.14 el paquete no está instalado como
+    # dependencia (es vendored en componentes/), así que ty no lo resuelve.
+    # Se permite aquí para que el gate ty no falle por imports intencionales.
+    "openhands",
+    "openhands.sdk",
+    "openhands.sdk.agent",
+    "openhands.sdk.llm",
+    "openhands.sdk.tool",
+    "openhands.sdk.event",
+    "openhands.agent_server",
+    "openhands.agent_server.api",
+    "openhands.agent_server.config",
+    "openhands.agent_server.middleware",
 ]
