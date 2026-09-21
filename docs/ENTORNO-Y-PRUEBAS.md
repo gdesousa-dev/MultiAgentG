@@ -200,6 +200,14 @@ El sandbox se puede reconstruir entre turnos y `/tmp` se va con él (`HANDOFF.md
 python3 -m venv /tmp/venv
 /tmp/venv/bin/pip install pytest ruff filelock pydantic pytest-asyncio anyio fastapi httpx
 /tmp/venv/bin/pip install "starlette==0.52.1"   # la que fija uv.lock
+# pila de C9 (2026-09-20):
+/tmp/venv/bin/pip install "tree-sitter==0.26.0" "tree-sitter-language-pack==0.13.0" \
+  "grep-ast==0.9.0" "diskcache==5.6.3" "networkx==3.6.1" "numpy==2.3.5" "scipy==1.17.0" "pygments==2.21.0"
+# pila de C11 (2026-09-21): el taller NO importa el vendido (es 3.12+), pero
+# medir el arranque pide tenerlas (ver MEMORIA 2026-09-21, experimento):
+/tmp/venv/bin/pip install litellm libtmux python-json-logger joserfc \
+  agent-client-protocol Authlib python-frontmatter tenacity jinja2 Pillow \
+  cryptography tree-sitter-bash binaryornot fastmcp "openai>=2,<3"
 PATH=/tmp/venv/bin:$PATH PYTHONPATH=/tmp/venv/lib/python3.11/site-packages:src \
   python3 -m pytest tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider
 ```
