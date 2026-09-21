@@ -54,7 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     server_parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help="Host (por defecto 127.0.0.1, 0.0.0.0 prohibido por defecto).",
+        help=(
+            "Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca."
+        ),
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
@@ -220,6 +222,18 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
+    # El bind lo decide el montaje de C11, no ServerConfig: este solo rechaza
+    # 0.0.0.0, y el componente —si hay auth y nadie pasa --host— escucha en todas
+    # las interfaces. Aquí es siempre 127.0.0.1, también con auth, y una IP de
+    # LAN no arranca el servidor.
+    from multiagentg.infrastructure.agent_server import resolve_bind_host
+
+    try:
+        host = resolve_bind_host(args.host, auth_enabled=True)
+    except ValueError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+
     from multiagentg.infrastructure.api.server import (
         HAS_FASTAPI,
         ServerConfig,
@@ -227,7 +241,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
     )
 
     try:
-        cfg = ServerConfig(host=args.host, port=args.port, data_dir=args.data_dir)
+        cfg = ServerConfig(host=host, port=args.port, data_dir=args.data_dir)
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
@@ -242,10 +256,12 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         stream.write("Modo simulado: no se arranca servidor real.\n")
         return 0
 
-    # Real server path (requires fastapi + uvicorn)
+    # Real server path (requires fastapi + uvicorn). El almacén que se sirve es
+    # el del montaje: una sola base (epoch/cursor), no la del agent-server.
     try:
         import uvicorn
 
+        from multiagentg.infrastructure.agent_server import mount_for_mag
         from multiagentg.infrastructure.store.sqlite import SqliteStore
 
         async def _start_store():
@@ -254,14 +270,32 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             return s
 
         store = asyncio.run(_start_store())
+        mount = mount_for_mag(
+            store,
+            host=cfg.host,
+            port=cfg.port,
+            auth_token=cfg.auth_token,
+        )
+        bound = ServerConfig(
+            host=mount.host,
+            port=mount.port,
+            auth_token=mount.auth_token,
+            data_dir=cfg.data_dir,
+        )
+        from typing import cast
+
+        from multiagentg.domain.harness import CodeStore
         from multiagentg.presentation import ui
 
-        app = create_app(cfg, store, ui=ui)
+        # El montaje pide solo epoch/cursor; el objeto es el SqliteStore que
+        # se le pasó, y es el que el servidor sirve. El cast recupera el
+        # puerto, no cambia el objeto.
+        app = create_app(bound, cast(CodeStore, mount.store), ui=ui)
 
         stream.write(
-            f"MultiAgentG server en http://{cfg.host}:{cfg.port} (auth activa)\n"
+            f"MultiAgentG server en http://{mount.host}:{mount.port} (auth activa)\n"
         )
-        uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
+        uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
