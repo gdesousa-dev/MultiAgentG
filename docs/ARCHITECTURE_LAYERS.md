@@ -139,13 +139,15 @@ mira en vez de prohibirse:
 uv run mag capas --grafo    # cada componente, con quién habla y quién lo usa
 ```
 
-Hoy hay **7 cruces dentro de una misma capa**, y ninguno es un problema:
+Hoy hay **9 cruces dentro de una misma capa**, y ninguno es un problema:
 
 | Cruce | Qué es |
 |---|---|
 | `domain.harness` → `domain.models`, `domain.json_types` | el dominio usa sus propios modelos: es un grafo, no un cajón |
+| `domain.commands` → `domain.risk` | clasificar un comando usa la escala; la flecha va en un sentido (C7) |
 | `domain.models` → `domain.json_types` | un tipo compartido |
 | `infrastructure.installer` → `infrastructure.doctor` | instalar y verificar el entorno son la misma preocupación; la flecha va en un sentido |
+| `infrastructure.agent_server` → `infrastructure.api` | el montaje pide la auth nuestra; no abre otra pila HTTP (C11) |
 | `presentation.cli` → `presentation.ui` | el CLI arma el servidor con la interfaz: es la raíz de composición |
 
 Prohibirlos («ningún paquete habla con su hermano») suena ordenado y es ruido: un
@@ -266,8 +268,12 @@ vez que infraestructura necesite algo de arriba: **se pasa, no se importa**.
   nombre bonito.
   **Deuda declarada:** `domain/harness.py` tiene tres contratos sin adaptador
   todavía (`HarnessFactory`, `HarnessConnection`, `CodeApplicationPort`). Son el
-  contrato del slice 1 y su adaptador llega con C11 (el agent-server). Por eso no
-  están en `PORTS`: en cuanto lo tengan, entran y R6 empieza a vigilarlos.
+  arranca `mag server` (loopback, auth nuestra, una sola base), no el arnés ni
+  el servidor vendido. Por eso siguen fuera de `PORTS`. `EpochStore`, el
+  protocolo estrecho del montaje (solo `epoch` y `cursor`), tampoco entra: no
+  tiene adaptador propio; lo cumple el almacén que ya está (`SqliteStore`, que
+  implementa `CodeStore`). En cuanto uno de los tres tenga adaptador, entra y
+  R6 empieza a vigilarlo.
 - **No es una reescritura**: el código que ya funcionaba se movió, no se
   reescribió. Los tests de los slices siguen pasando sin cambiar una aserción.
 - **No prohíbe que `tooling` sepa de todo**: al revés, es su trabajo. Lo que
