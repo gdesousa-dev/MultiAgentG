@@ -21,7 +21,13 @@ dependencies = [
     "tiktoken>=0.13.0",
     "python-telegram-bot>=22.8",
     "discord.py>=2.7.1",
-    "openai>=3.14.0",
+    # C11: bajado de >=3.14.0 a <3 porque litellm>=1.93.0 (y el propio SDK
+    # componente) exigen `openai>=2.20.0,<3.0.0`; medido el 2026-09-21 resolviendo
+    # el lock en CI («No solution found»). La API que legacy toca existe en la
+    # 2.33.0 (verificado símbolo a símbolo: las 7 excepciones, AsyncOpenAI,
+    # types, responses y chat.completions). La red son los 126k tests
+    # heredados de legacy en CI 3.14: si alguno depende de openai 3.x, ahí sale.
+    "openai>=2.33.0,<3",
     "loguru>=0.7.0",
     "aiohttp>=3.14.3",
     "jsonschema>=4.25.0",
