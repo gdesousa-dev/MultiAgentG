@@ -53,14 +53,13 @@ puede leer la sintaxis 3.12—, 8+5 en `tests/cli`, etc.
 
 ## Las dos capas de CI (y por qué parecía que los tests «se saltaban»)
 
-En GitHub hay **dos workflows**, y hacen cosas distintas:
+En GitHub hay **un workflow** de puertas; hasta el 2026-09-23 hubo un segundo workflow, `Autonomous Local Agent` (`.github/workflows/autonomous.yml`), que corría en cada push a `main` o `arena/*`, cada 6 h y a mano (el árbol en 3.14: `mag doctor`, `tests/multiagentg`, `mag bench` y la suite heredada, informativa). Se **retiró entero por decisión del dueño** — sin cron, sin push automático y sin la puerta «validación autónoma»: de siete puertas de merge a **seis** (`AGENTS.md` §2). Sus arreglos históricos siguen contados abajo; los scripts locales `scripts/autonomous_agent*` (tarea programada del PC) no se tocaron:
 
 | Workflow | Cuándo corre | Qué corre |
 |---|---|---|
 | `CI` (`.github/workflows/tests.yml`) | **pull request, push a main y ejecución manual** | las puertas: prohibición de supresiones, `ruff format --check`, `ruff check`, `ty check`, `pytest` completo y `pytest e2e` (playwright) |
-| `Autonomous Local Agent` (`.github/workflows/autonomous.yml`) | en cada push a `main` o `arena/*`, cada 6 h y a mano | el árbol en 3.14: `mag doctor`, `tests/multiagentg`, `mag bench` y la suite heredada (informativa) |
 
-El 2026-09-18 apareció que **ningún run del segundo había terminado nunca** y que los
+El 2026-09-18 apareció que **ningún run de `Autonomous Local Agent` había terminado nunca** y que los
 tests salían *en gris* (saltados). No era pytest: eran dos fallos del propio workflow,
 y los dos invisibles.
 
@@ -72,9 +71,9 @@ y los dos invisibles.
 2. **La pata `self-hosted`** (el PC) se encolaba siempre. Con el PC apagado, el
    trabajo se quedaba **en cola indefinidamente**: el run no terminaba, el estado
    quedaba colgado y ni se podían leer los logs (*logs will be available when it is
-   complete*). Los últimos 50 runs no tenían conclusión. Ahora esa pata entra solo si
+   complete*). Los últimos 50 runs no tenían conclusión. Esa pata solo entraba si
    la variable `SELF_HOSTED_RUNNER` vale `true` (Settings → Secrets and variables →
-   Actions → Variables); por defecto corre solo `ubuntu-latest` y el run termina.
+   Actions → Variables); por defecto corría solo `ubuntu-latest` y el run termina.
 
 3. **El `uv.lock` desactualizado.** Reparados los dos, los cinco jobs de la matriz
    `quality` seguían cayendo en 10–13 s, y ya no por lo que parecía: todos morían en
@@ -99,7 +98,7 @@ hablar de tests cuando hablaba de la línea de órdenes.
 [35331828306](https://github.com/gdesousa-dev/MultiAgentG/actions/runs/35331828306)
 (2026-09-18, 5m26s): `Verify env (mag doctor)` ✓, `Run MultiAgentG tests` ✓,
 `Run bench (mock)` ✓, `Suite heredada` ✓. El único paso saltado a propósito es el de
-MEMORIA, que es de la pata `self-hosted`.
+MEMORIA, que es de la pata `self-hosted`. Ese run era de `Autonomous Local Agent`, retirado el 2026-09-23: queda como histórico.
 
 La lección se queda escrita: un paso en gris o un `|| true` no son «aquí no hay nada
 que ver», son un sitio donde un fallo se esconde. Y un run que no aparece como
