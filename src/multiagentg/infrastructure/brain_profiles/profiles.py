@@ -1,0 +1,117 @@
+"""Brain profiles loaded from ``brains.toml`` in the state dir.
+
+Kinds ``local`` and ``openai_compatible`` map onto an OpenAI-compatible
+HTTP API (Ollama exposes one at ``/v1``). ``kind = "arena"`` is rejected
+until an Arena API exists. API keys resolve only from the environment,
+never from disk.
+"""
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from multiagentg.application.ladder.ranking import Band
+from multiagentg.infrastructure.doctor import default_state_dir
+
+KINDS = ("local", "openai_compatible")
+
+BRAINS_FILENAME = "brains.toml"
+
+
+class BrainProfilesError(ValueError):
+    """Invalid brain profiles configuration."""
+
+
+@dataclass(frozen=True, slots=True)
+class BrainProfile:
+    name: str
+    kind: str
+    base_url: str
+    model: str
+    band: Band
+    api_key_env: str
+
+
+@dataclass(frozen=True, slots=True)
+class BrainProfileStore:
+    profiles: dict[str, BrainProfile]
+    default_profile: str
+
+
+def load_brain_profiles(state_dir: Path | None = None) -> BrainProfileStore:
+    base = state_dir if state_dir is not None else default_state_dir()
+    path = base / BRAINS_FILENAME
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise BrainProfilesError(f"no se puede leer {path}: {exc}") from exc
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise BrainProfilesError(f"{path} no es TOML válido: {exc}") from exc
+    default_name = data.get("default_profile", "")
+    entries = data.get("profiles", [])
+    if not default_name or not isinstance(entries, list) or not entries:
+        raise BrainProfilesError(
+            f"{path} debe declarar default_profile y al menos un [[profiles]]"
+        )
+    profiles: dict[str, BrainProfile] = {}
+    for entry in entries:
+        profile = _parse_profile(entry)
+        if profile.name in profiles:
+            raise BrainProfilesError(f"perfil duplicado: {profile.name!r}")
+        profiles[profile.name] = profile
+    if default_name not in profiles:
+        raise BrainProfilesError(
+            f"default_profile {default_name!r} no está en [[profiles]]"
+        )
+    return BrainProfileStore(profiles=profiles, default_profile=default_name)
+
+
+def _parse_profile(entry: object) -> BrainProfile:
+    if not isinstance(entry, dict):
+        raise BrainProfilesError("cada [[profiles]] debe ser una tabla TOML")
+    name = entry.get("name", "")
+    kind = entry.get("kind", "")
+    if not name or not isinstance(name, str):
+        raise BrainProfilesError("cada perfil necesita un name no vacío")
+    if kind == "arena":
+        raise BrainProfilesError("kind arena reservado hasta API Arena")
+    if kind not in KINDS:
+        raise BrainProfilesError(
+            f"perfil {name!r}: kind {kind!r} no válido "
+            f"(esperado uno de {', '.join(KINDS)})"
+        )
+    band_raw = entry.get("band", "")
+    try:
+        band = Band(band_raw)
+    except ValueError as exc:
+        raise BrainProfilesError(
+            f"perfil {name!r}: band {band_raw!r} no válida"
+        ) from exc
+    base_url = entry.get("base_url", "")
+    model = entry.get("model", "")
+    api_key_env = entry.get("api_key_env", "")
+    for field_name, value in (
+        ("base_url", base_url),
+        ("model", model),
+        ("api_key_env", api_key_env),
+    ):
+        if not isinstance(value, str):
+            raise BrainProfilesError(f"perfil {name!r}: {field_name} debe ser texto")
+    return BrainProfile(
+        name=name,
+        kind=kind,
+        base_url=base_url,
+        model=model,
+        band=band,
+        api_key_env=api_key_env,
+    )
+
+
+def resolve_api_key(profile: BrainProfile) -> str | None:
+    """Resolve the API key only from the environment, never from disk."""
+    if not profile.api_key_env:
+        return None
+    return os.environ.get(profile.api_key_env)
