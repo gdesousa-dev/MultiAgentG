@@ -383,8 +383,11 @@ def create_app(
             except UnknownProfileError as e:
                 raise HTTPException(status_code=404, detail=str(e)) from e
             except TransportFailure as e:
+                # Sin texto del upstream: puede traer secretos (claves,
+                # tokens) y el cliente no los necesita; basta perfil y causa.
                 raise HTTPException(
-                    status_code=502, detail=str(e) or str(e.kind)
+                    status_code=502,
+                    detail=f"el perfil {profile.name!r} no respondió ({e.kind})",
                 ) from e
             chunk = {
                 "id": "chatcmpl-" + secrets.token_hex(8),

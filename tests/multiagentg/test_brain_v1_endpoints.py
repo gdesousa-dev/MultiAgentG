@@ -6,7 +6,12 @@ Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
 
 from fastapi.testclient import TestClient
 
+from multiagentg.application.brain_routing.transport import TransportFailure
+from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.agent_server.agent_server import create_app
+from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+    LiteLLMTransport,
+)
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
@@ -69,7 +74,9 @@ def test_v1_without_toml_is_500_but_server_info_is_200(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))  # sin brains.toml
     app = create_app(auth_token="t")
     client = _client(app)
-    assert client.get("/v1/models", headers=HEADERS).status_code == 500
+    response = client.get("/v1/models", headers=HEADERS)
+    assert response.status_code == 500
+    assert "brains.toml" in response.text
     assert client.get("/api/server_info", headers=HEADERS).status_code == 200
 
 
@@ -125,6 +132,27 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     assert "hola" in body
     assert "qwen3:8b" in body
     assert body.strip().endswith("data: [DONE]")
+
+
+def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
+    """El 502 no reenvía el texto del upstream (puede traer secretos)."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+
+    def boom(self, profile, messages, api_key):
+        raise TransportFailure(FailureKind.UPSTREAM, "falló con sk-falso-12345")
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", boom)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 502
+    assert "sk-falso-12345" not in response.text
+    assert "local" in response.text
 
 
 def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
