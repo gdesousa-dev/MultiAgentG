@@ -1,0 +1,144 @@
+"""Endpoints /v1 reales en la rama sin vendor (Task 4).
+
+La app es create_app() en taller: sin vendor, stub con auth propia.
+Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
+"""
+
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+
+HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+
+
+def _client(app):
+    # TestClient finge ser 127.0.0.1: sin esto, scope["client"] es
+    # "testclient" y la auth nuestra (loopback de verdad) da 403 siempre.
+    # El Bearer se sigue comprobando de verdad (ver test_v1_routes_keep_our_auth).
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
+def _write_toml(path, body):
+    (path / "brains.toml").write_text(body, encoding="utf-8")
+
+
+def _two_profiles_toml():
+    return (
+        'default_profile = "local"\n'
+        '[[profiles]]\nname = "local"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles]]\nname = "remoto"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = ""\n'
+    )
+
+
+def test_v1_models_lists_profiles(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.get("/v1/models", headers=HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    assert [m["id"] for m in body["data"]] == ["local", "remoto"]
+    assert body["data"][0] == {
+        "id": "local",
+        "object": "model",
+        "owned_by": "local",
+    }
+
+
+def test_v1_chat_unknown_model_is_404(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "no-existe", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 404
+    assert "no-existe" in response.text
+
+
+def test_v1_without_toml_is_500_but_server_info_is_200(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))  # sin brains.toml
+    app = create_app(auth_token="t")
+    client = _client(app)
+    assert client.get("/v1/models", headers=HEADERS).status_code == 500
+    assert client.get("/api/server_info", headers=HEADERS).status_code == 200
+
+
+def test_v1_chat_missing_key_names_the_var(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.delenv("MAG_BRAIN_X", raising=False)
+    _write_toml(
+        tmp_path,
+        'default_profile = "x"\n'
+        '[[profiles]]\nname = "x"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = "MAG_BRAIN_X"\n',
+    )
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 500
+    assert "MAG_BRAIN_X" in response.text
+    assert "secreto" not in response.text
+
+
+def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch):
+    """Feliz honesto: solo se evita la red (frontera litellm.completion).
+
+    Router real + LiteLLMTransport real (su parseo dual-shape) + endpoint
+    real. Sin model en la petición: enruta por defecto.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        assert model == "openai/qwen3:8b"
+        assert api_base == "http://127.0.0.1:11434/v1"
+        assert messages == [{"role": "user", "content": "hi"}]
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    body = response.text
+    assert "hola" in body
+    assert "qwen3:8b" in body
+    assert body.strip().endswith("data: [DONE]")
+
+
+def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    no_auth = {"host": "127.0.0.1"}
+    assert client.get("/v1/models", headers=no_auth).status_code == 401
+    assert (
+        client.post(
+            "/v1/chat/completions",
+            headers=no_auth,
+            json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+        ).status_code
+        == 401
+    )
