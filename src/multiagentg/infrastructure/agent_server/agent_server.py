@@ -339,7 +339,7 @@ def _register_brain_v1_routes(app, token):
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
         _require_bearer(request)
         store = _load_store()
-        router = BrainRouter(store, LiteLLMTransport())
+        router = BrainRouter(store, LiteLLMTransport(), key_resolver=resolve_api_key)
         try:
             profile = router.resolve(body.model)
         except UnknownProfileError as e:
@@ -362,9 +362,12 @@ def _register_brain_v1_routes(app, token):
         except TransportFailure as e:
             # Sin texto del upstream: puede traer secretos (claves,
             # tokens) y el cliente no los necesita; basta perfil y causa.
+            # Tras un hop, el que falló en último intento no es el inicial:
+            # el router lo deja en last_profile durante el bucle.
+            failed = router.last_profile or profile
             raise HTTPException(
                 status_code=502,
-                detail=f"el perfil {profile.name!r} no respondió ({e.kind})",
+                detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
         chunk = {
             "id": "chatcmpl-" + secrets.token_hex(8),

@@ -153,7 +153,74 @@ def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
     )
     assert response.status_code == 502
     assert "sk-falso-12345" not in response.text
-    assert "local" in response.text
+    # El transporte siempre falla: el ladder vuelca de local (banda A, único)
+    # a remoto (banda B) y el 502 nombra al que falló en último intento,
+    # no al inicial pedido.
+    assert "remoto" in response.text
+
+
+def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
+    """La clave resuelta del entorno llega a litellm.completion (no al sentinel).
+
+    Misma técnica que el happy-path: solo se evita la red en la frontera
+    litellm.completion; router + endpoint reales.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setenv("MAG_BRAIN_X", "secreto-x")
+    _write_toml(
+        tmp_path,
+        'default_profile = "x"\n'
+        '[[profiles]]\nname = "x"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = "MAG_BRAIN_X"\n',
+    )
+    import litellm
+
+    seen = {}
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        seen.update(model=model, messages=messages, api_base=api_base, api_key=api_key)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert seen["api_key"] == "secreto-x"
+
+
+def test_v1_chat_502_names_last_profile_after_hop(tmp_path, monkeypatch):
+    """Tras un hop, el 502 nombra el perfil del último intento, no el inicial."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(
+        tmp_path,
+        'default_profile = "uno"\n'
+        '[[profiles]]\nname = "uno"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "m-uno"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles]]\nname = "dos"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "m-dos"\n'
+        'band = "A"\napi_key_env = ""\n',
+    )
+
+    def boom(self, profile, messages, api_key):
+        raise TransportFailure(FailureKind.UPSTREAM, "cae siempre")
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", boom)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "uno", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 502
+    assert "el perfil 'dos'" in response.text
 
 
 def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):

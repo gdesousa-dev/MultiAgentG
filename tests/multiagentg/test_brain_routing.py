@@ -90,3 +90,64 @@ def test_failover_chains_and_exhausts(store_two_profiles):
     with pytest.raises(TransportFailure):
         router.chat([{"role": "user", "content": "hi"}], model="local")
     assert router.transport.calls == ["local", "local2", "local", "local2"]
+
+
+def test_api_key_resolved_per_attempt_including_hops(monkeypatch):
+    """La clave resuelta llega al transporte en el intento inicial y en el hop.
+
+    Dos perfiles con distinta var: valores distintos prueban resolución por
+    intento, no una sola vez al principio.
+    """
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    monkeypatch.setenv("MAG_BRAIN_A_KEY", "secreto-a")
+    monkeypatch.setenv("MAG_BRAIN_B_KEY", "secreto-b")
+    profiles = {
+        "a": BrainProfile(
+            "a",
+            "openai_compatible",
+            "https://a.example/v1",
+            "m-a",
+            "A",
+            "MAG_BRAIN_A_KEY",
+        ),
+        "b": BrainProfile(
+            "b",
+            "openai_compatible",
+            "https://b.example/v1",
+            "m-b",
+            "A",
+            "MAG_BRAIN_B_KEY",
+        ),
+    }
+    store = BrainProfileStore(profiles=profiles, default_profile="a")
+    seen = []
+
+    class RecordingTransport:
+        def complete(self, profile, messages, api_key):
+            seen.append((profile.name, api_key))
+            if profile.name == "a":
+                raise TransportFailure(FailureKind.UPSTREAM, "cae a")
+            return [TextChunk("ok-b")]
+
+    router = BrainRouter(store, RecordingTransport(), key_resolver=resolve_api_key)
+    result = router.chat([{"role": "user", "content": "hi"}], model="a")
+    assert result.profile_name == "b"
+    assert result.hopped is True
+    assert seen == [("a", "secreto-a"), ("b", "secreto-b")]
+    assert router.last_profile is not None
+    assert router.last_profile.name == "b"
+
+
+def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
+    """Sin resolver, el router sigue pasando None (comportamiento actual)."""
+    seen = []
+
+    class RecordingTransport:
+        def complete(self, profile, messages, api_key):
+            seen.append(api_key)
+            return [TextChunk("hola")]
+
+    router = BrainRouter(store_two_profiles, RecordingTransport())
+    router.chat([{"role": "user", "content": "hi"}])
+    assert seen == [None]

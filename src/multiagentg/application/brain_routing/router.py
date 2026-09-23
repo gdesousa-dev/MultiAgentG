@@ -1,5 +1,6 @@
 """Puerto de transporte LLM + router por perfiles con failover por bandas."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from multiagentg.application.brain_routing.transport import TransportFailure
@@ -9,6 +10,7 @@ from multiagentg.application.ladder.failover import (
     TurnPhase,
 )
 from multiagentg.application.ladder.ranking import Band, ModelRanking
+from multiagentg.domain.brain import BrainProfile
 
 
 class UnknownProfileError(LookupError):
@@ -32,9 +34,11 @@ class BrainRouter:
     salud entre peticiones queda fuera de esta v1 (explícito, no olvido).
     """
 
-    def __init__(self, store, transport, ladder=None):
+    def __init__(self, store, transport, ladder=None, key_resolver=None):
         self.store = store
         self.transport = transport
+        self._key_resolver: Callable[[BrainProfile], str | None] | None = key_resolver
+        self.last_profile: BrainProfile | None = None
         if ladder is None:
             ladder = Ladder(
                 rankings=[
@@ -65,8 +69,13 @@ class BrainRouter:
         profile = self.resolve(model)
         attempt, hopped = 1, False
         while True:
+            self.last_profile = profile
             try:
-                chunks = list(self.transport.complete(profile, messages, None))
+                if self._key_resolver is None:
+                    api_key = None
+                else:
+                    api_key = self._key_resolver(profile)
+                chunks = list(self.transport.complete(profile, messages, api_key))
                 text = "".join(c.text for c in chunks)
                 return RouterResult(text, profile.model, profile.name, hopped)
             except TransportFailure as e:
