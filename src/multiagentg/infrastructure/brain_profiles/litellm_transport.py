@@ -1,0 +1,41 @@
+"""Adaptador LiteLLM del puerto LLMTransport (infrastructure)."""
+
+import litellm
+
+from multiagentg.application.brain_routing.transport import (
+    LLMTransport,
+    TextChunk,
+    TransportFailure,
+)
+from multiagentg.domain.failures import FailureKind
+
+NO_KEY_SENTINEL = (
+    "ollama"  # convención inerte: Ollama y los compatibles sin clave la ignoran
+)
+
+
+class LiteLLMTransport(LLMTransport):
+    def __init__(self, complete_fn=None):
+        self.complete_fn = complete_fn or litellm.completion
+
+    def complete(self, profile, messages, api_key):
+        try:
+            response = self.complete_fn(
+                model=f"openai/{profile.model}",
+                messages=messages,
+                api_base=profile.base_url,
+                api_key=api_key or NO_KEY_SENTINEL,
+            )
+        except litellm.AuthenticationError as e:
+            raise TransportFailure(FailureKind.AUTHENTICATION, str(e)) from e
+        except litellm.RateLimitError as e:
+            raise TransportFailure(FailureKind.RATE_LIMIT, str(e)) from e
+        except litellm.ContextWindowExceededError as e:
+            raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
+        except litellm.APIError as e:
+            raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
+        return (
+            TextChunk(choice.get("delta", {}).get("content") or "")
+            for chunk in response
+            for choice in chunk.get("choices", [])
+        )
