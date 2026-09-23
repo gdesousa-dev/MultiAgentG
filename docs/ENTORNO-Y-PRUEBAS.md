@@ -187,6 +187,12 @@ RUFF=<ruta>/ruff PYTHONPATH=<deps>:src python3 -m pytest tests/multiagentg -o ad
 ruff format --check .          # 834 ficheros
 ruff check .                   # 0 avisos
 ty check                       # 0 diagnósticos (necesita las deps del lock a la vista)
+
+En taller Windows, `ty check` a secas marca `fcntl` POSIX de
+`tests/multiagentg/test_doctor.py:103-106` (5 diagnostics: el stub de Windows
+no tiene `flock`; CI corre en ubuntu y lo ve verde). Puerta local que emula CI,
+medida en verde el 2026-09-23: `ty check --python-platform linux`. No se toca
+`pyproject.toml`: la config de CI manda y el taller no la debilita.
 mag capas --check
 ```
 
