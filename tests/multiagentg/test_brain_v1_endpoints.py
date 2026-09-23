@@ -4,6 +4,7 @@ La app es create_app() en taller: sin vendor, stub con auth propia.
 Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
 """
 
+import pytest
 from fastapi.testclient import TestClient
 
 from multiagentg.application.brain_routing.transport import TransportFailure
@@ -170,3 +171,17 @@ def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
         ).status_code
         == 401
     )
+
+
+def test_our_v1_routes_win_over_vendor():
+    """Con vendor, las nuestras se registran antes que las vendidas.
+
+    En taller (3.11) no hay vendor: skip motivado solo por esa ausencia.
+    En CI 3.14 el vendor existe y el test corre de verdad.
+    """
+    pytest.importorskip("openhands.agent_server")
+    app = create_app(auth_token="t")
+    v1 = [r.path for r in app.routes if r.path.startswith("/v1")]
+    assert v1.index("/v1/models") < v1.index("/v1/chat/completions")
+    # ninguna otra /v1 antes que las nuestras
+    assert all(p in ("/v1/models", "/v1/chat/completions") for p in v1[:2])

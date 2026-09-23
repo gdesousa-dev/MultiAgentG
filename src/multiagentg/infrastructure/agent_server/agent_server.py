@@ -272,6 +272,117 @@ def _build_vendor_config(
         return VendorConfig(session_api_keys=[auth_token])
 
 
+def _register_brain_v1_routes(app, token):
+    """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
+
+    Misma función en las dos ramas de create_app (stub sin vendor y buque
+    con vendor): en la rama con vendor se llama ANTES de
+    _vendor_add_api_routes para ganar al match por orden de registro.
+    """
+    from fastapi import HTTPException, Request
+    from fastapi.responses import Response
+    from pydantic import BaseModel
+
+    from multiagentg.application.brain_routing.router import (
+        BrainRouter,
+        UnknownProfileError,
+    )
+    from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+
+    class ChatCompletionRequest(BaseModel):
+        model: str | None = None
+        messages: list[dict[str, str]]
+
+    def _require_bearer(request: Request) -> None:
+        auth = request.headers.get("authorization")
+        try:
+            check_request_security(
+                request.client.host if request.client else None,
+                request.headers.get("host"),
+                request.headers.get("origin"),
+                auth,
+                token,
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=getattr(e, "status_code", 401),
+                detail=getattr(e, "detail", str(e)),
+            ) from e
+
+    def _load_store():
+        try:
+            return load_brain_profiles()
+        except BrainProfilesError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
+    @app.get("/v1/models")
+    async def v1_models(request: Request):
+        _require_bearer(request)
+        store = _load_store()
+        return {
+            "object": "list",
+            "data": [
+                {"id": name, "object": "model", "owned_by": profile.kind}
+                for name, profile in store.profiles.items()
+            ],
+        }
+
+    @app.post("/v1/chat/completions")
+    async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
+        _require_bearer(request)
+        store = _load_store()
+        router = BrainRouter(store, LiteLLMTransport())
+        try:
+            profile = router.resolve(body.model)
+        except UnknownProfileError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        if profile.api_key_env and not resolve_api_key(profile):
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "falta la clave del perfil "
+                    + repr(profile.name)
+                    + ": la variable "
+                    + profile.api_key_env
+                    + " no está definida"
+                ),
+            )
+        try:
+            result = router.chat(body.messages, model=body.model)
+        except UnknownProfileError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        except TransportFailure as e:
+            # Sin texto del upstream: puede traer secretos (claves,
+            # tokens) y el cliente no los necesita; basta perfil y causa.
+            raise HTTPException(
+                status_code=502,
+                detail=f"el perfil {profile.name!r} no respondió ({e.kind})",
+            ) from e
+        chunk = {
+            "id": "chatcmpl-" + secrets.token_hex(8),
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": result.responded_model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": result.text},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
+        return Response(content=sse, media_type="text/event-stream")
+
+
 def create_app(
     *,
     auth_token: str | None = None,
@@ -283,23 +394,7 @@ def create_app(
     token = _ensure_auth_token(auth_token)
 
     if not VENDOR_AVAILABLE:
-        from fastapi import FastAPI, HTTPException, Request
-        from fastapi.responses import Response
-        from pydantic import BaseModel
-
-        from multiagentg.application.brain_routing.router import (
-            BrainRouter,
-            UnknownProfileError,
-        )
-        from multiagentg.application.brain_routing.transport import TransportFailure
-        from multiagentg.infrastructure.brain_profiles.litellm_transport import (
-            LiteLLMTransport,
-        )
-        from multiagentg.infrastructure.brain_profiles.profiles import (
-            BrainProfilesError,
-            load_brain_profiles,
-            resolve_api_key,
-        )
+        from fastapi import FastAPI
 
         app = FastAPI(
             title="MultiAgentG Agent Server",
@@ -307,31 +402,7 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        class ChatCompletionRequest(BaseModel):
-            model: str | None = None
-            messages: list[dict[str, str]]
-
-        def _require_bearer(request: Request) -> None:
-            auth = request.headers.get("authorization")
-            try:
-                check_request_security(
-                    request.client.host if request.client else None,
-                    request.headers.get("host"),
-                    request.headers.get("origin"),
-                    auth,
-                    token,
-                )
-            except Exception as e:
-                raise HTTPException(
-                    status_code=getattr(e, "status_code", 401),
-                    detail=getattr(e, "detail", str(e)),
-                ) from e
-
-        def _load_store():
-            try:
-                return load_brain_profiles()
-            except BrainProfilesError as e:
-                raise HTTPException(status_code=500, detail=str(e)) from e
+        _register_brain_v1_routes(app, token)
 
         @app.get("/api/server_info")
         async def server_info():
@@ -345,65 +416,6 @@ def create_app(
                 "telemetry": "none",
                 "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
             }
-
-        @app.get("/v1/models")
-        async def v1_models(request: Request):
-            _require_bearer(request)
-            store = _load_store()
-            return {
-                "object": "list",
-                "data": [
-                    {"id": name, "object": "model", "owned_by": profile.kind}
-                    for name, profile in store.profiles.items()
-                ],
-            }
-
-        @app.post("/v1/chat/completions")
-        async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
-            _require_bearer(request)
-            store = _load_store()
-            router = BrainRouter(store, LiteLLMTransport())
-            try:
-                profile = router.resolve(body.model)
-            except UnknownProfileError as e:
-                raise HTTPException(status_code=404, detail=str(e)) from e
-            if profile.api_key_env and not resolve_api_key(profile):
-                raise HTTPException(
-                    status_code=500,
-                    detail=(
-                        "falta la clave del perfil "
-                        + repr(profile.name)
-                        + ": la variable "
-                        + profile.api_key_env
-                        + " no está definida"
-                    ),
-                )
-            try:
-                result = router.chat(body.messages, model=body.model)
-            except UnknownProfileError as e:
-                raise HTTPException(status_code=404, detail=str(e)) from e
-            except TransportFailure as e:
-                # Sin texto del upstream: puede traer secretos (claves,
-                # tokens) y el cliente no los necesita; basta perfil y causa.
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"el perfil {profile.name!r} no respondió ({e.kind})",
-                ) from e
-            chunk = {
-                "id": "chatcmpl-" + secrets.token_hex(8),
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "model": result.responded_model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {"role": "assistant", "content": result.text},
-                        "finish_reason": "stop",
-                    }
-                ],
-            }
-            sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
-            return Response(content=sse, media_type="text/event-stream")
 
         @app.get("/")
         async def root():
@@ -455,6 +467,9 @@ def create_app(
     app.state.__dict__["config"] = vendor_config
     app.state.__dict__["conversation_registry"] = _vendor_create_registry(vendor_config)
 
+    # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
+    # registro y las del vendor llegarían después con _vendor_add_api_routes.
+    _register_brain_v1_routes(app, token)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,
