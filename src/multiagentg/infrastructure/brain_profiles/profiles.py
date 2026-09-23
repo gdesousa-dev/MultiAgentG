@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.ladder.ranking import Band
-from multiagentg.domain.brain import BRAIN_KINDS, BrainProfile
+from multiagentg.domain.brain import BRAIN_KINDS, PROFILE_NAME, BrainProfile
 from multiagentg.infrastructure.doctor import default_state_dir
 
 BRAINS_FILENAME = "brains.toml"
@@ -65,6 +65,10 @@ def _parse_profile(entry: object) -> BrainProfile:
     kind = entry.get("kind", "")
     if not name or not isinstance(name, str):
         raise BrainProfilesError("cada perfil necesita un name no vacío")
+    if PROFILE_NAME.fullmatch(name) is None:
+        raise BrainProfilesError(
+            f"perfil {name!r}: name no válido (a-z, 0-9, _ o -, máx 32)"
+        )
     if kind == "arena":
         raise BrainProfilesError("kind arena reservado hasta API Arena")
     if kind not in BRAIN_KINDS:

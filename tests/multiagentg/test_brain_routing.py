@@ -75,3 +75,18 @@ def test_failover_stays_in_band(store_two_profiles):
     assert result.profile_name == "local2"
     assert result.hopped is True
     assert router.transport.calls == ["local", "local2"]
+
+
+def test_failover_chains_and_exhausts(store_two_profiles):
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport(
+            {
+                "local": ("fail", FailureKind.UPSTREAM),
+                "local2": ("fail", FailureKind.UPSTREAM),
+            }
+        ),
+    )
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert router.transport.calls == ["local", "local2", "local", "local2"]

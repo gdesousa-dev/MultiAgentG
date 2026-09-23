@@ -63,7 +63,7 @@ class BrainRouter:
 
     def chat(self, messages, model=None):
         profile = self.resolve(model)
-        attempt, hopped, failed_ref = 1, False, profile.name
+        attempt, hopped = 1, False
         while True:
             try:
                 chunks = list(self.transport.complete(profile, messages, None))
@@ -71,11 +71,10 @@ class BrainRouter:
                 return RouterResult(text, profile.model, profile.name, hopped)
             except TransportFailure as e:
                 decision = self.ladder.next_model_after_failure(
-                    failed_ref, e.kind, TurnPhase.BEFORE_ANY, attempt
+                    profile.name, e.kind, TurnPhase.BEFORE_ANY, attempt
                 )
                 if not decision.should_hop or decision.next_model is None:
                     raise
                 hopped = True
-                failed_ref = profile.name
                 profile = self.store.profiles[decision.next_model]
                 attempt += 1

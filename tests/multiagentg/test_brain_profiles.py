@@ -41,6 +41,17 @@ def test_arena_kind_rejected_until_arena_api(tmp_path):
         load_brain_profiles(tmp_path)
 
 
+def test_invalid_profile_name_is_an_error(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "NO VÁLIDO"\n[[profiles]]\nname = "NO VÁLIDO"\n'
+        'kind = "local"\nbase_url = "http://127.0.0.1:11434/v1"\n'
+        'model = "qwen3:8b"\nband = "A"\napi_key_env = ""\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainProfilesError, match="name no válido"):
+        load_brain_profiles(tmp_path)
+
+
 def test_api_key_resolves_only_from_environment(tmp_path, monkeypatch):
     (tmp_path / "brains.toml").write_text(
         'default_profile = "r"\n[[profiles]]\nname = "r"\n'
