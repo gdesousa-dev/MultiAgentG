@@ -13,7 +13,7 @@ def test_maps_profile_to_openai_compatible_call():
 
     def fake_complete(**kwargs):
         seen.update(kwargs)
-        return [{"choices": [{"delta": {"content": "hola"}}]}]
+        return {"choices": [{"message": {"content": "hola"}}]}
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     chunks = list(

@@ -34,8 +34,24 @@ class LiteLLMTransport(LLMTransport):
             raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
         except litellm.APIError as e:
             raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
-        return (
-            TextChunk(choice.get("delta", {}).get("content") or "")
-            for chunk in response
-            for choice in chunk.get("choices", [])
-        )
+        return (TextChunk(_text_of(choice)) for choice in _choices_of(response))
+
+
+def _choices_of(response):
+    """ModelResponse real e imitaciones dict: dos formas honestas, nada más."""
+    if isinstance(response, dict):
+        return response.get("choices", [])
+    return getattr(response, "choices", []) or []
+
+
+def _text_of(choice):
+    message = (
+        choice.get("message")
+        if isinstance(choice, dict)
+        else getattr(choice, "message", None)
+    )
+    if message is None:
+        return ""
+    if isinstance(message, dict):
+        return message.get("content") or ""
+    return getattr(message, "content", None) or ""
