@@ -1,8 +1,8 @@
 """Brain profiles package (infrastructure layer)."""
 
+from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.brain_profiles.profiles import (
     Band,
-    BrainProfile,
     BrainProfilesError,
     BrainProfileStore,
     load_brain_profiles,

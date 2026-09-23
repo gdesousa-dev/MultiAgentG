@@ -1,6 +1,6 @@
 import pytest
 
-from multiagentg.application.ladder.ranking import Band
+from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.brain_profiles.profiles import (
     BrainProfilesError,
     load_brain_profiles,
@@ -18,8 +18,9 @@ def test_load_profiles_from_toml(tmp_path):
     )
     store = load_brain_profiles(tmp_path)
     assert store.default_profile == "local"
+    assert isinstance(store.profiles["local"], BrainProfile)
     assert store.profiles["local"].model == "qwen3:8b"
-    assert store.profiles["local"].band is Band.A
+    assert store.profiles["local"].band == "A"
 
 
 def test_missing_default_profile_is_an_error(tmp_path):

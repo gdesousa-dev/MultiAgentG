@@ -12,25 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.ladder.ranking import Band
+from multiagentg.domain.brain import BRAIN_KINDS, BrainProfile
 from multiagentg.infrastructure.doctor import default_state_dir
-
-KINDS = ("local", "openai_compatible")
 
 BRAINS_FILENAME = "brains.toml"
 
 
 class BrainProfilesError(ValueError):
     """Invalid brain profiles configuration."""
-
-
-@dataclass(frozen=True, slots=True)
-class BrainProfile:
-    name: str
-    kind: str
-    base_url: str
-    model: str
-    band: Band
-    api_key_env: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,18 +67,16 @@ def _parse_profile(entry: object) -> BrainProfile:
         raise BrainProfilesError("cada perfil necesita un name no vacío")
     if kind == "arena":
         raise BrainProfilesError("kind arena reservado hasta API Arena")
-    if kind not in KINDS:
+    if kind not in BRAIN_KINDS:
         raise BrainProfilesError(
             f"perfil {name!r}: kind {kind!r} no válido "
-            f"(esperado uno de {', '.join(KINDS)})"
+            f"(esperado uno de {', '.join(BRAIN_KINDS)})"
         )
     band_raw = entry.get("band", "")
     try:
-        band = Band(band_raw)
+        Band(str(band_raw))
     except ValueError as exc:
-        raise BrainProfilesError(
-            f"perfil {name!r}: band {band_raw!r} no válida"
-        ) from exc
+        raise BrainProfilesError(f"banda inválida en {name!r}") from exc
     base_url = entry.get("base_url", "")
     model = entry.get("model", "")
     api_key_env = entry.get("api_key_env", "")
@@ -105,7 +92,7 @@ def _parse_profile(entry: object) -> BrainProfile:
         kind=kind,
         base_url=base_url,
         model=model,
-        band=band,
+        band=str(band_raw),
         api_key_env=api_key_env,
     )
 
