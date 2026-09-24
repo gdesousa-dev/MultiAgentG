@@ -276,3 +276,53 @@ def test_no_hardcoded_provider_in_execution_path():
     # Criterio simple: no debe contener "gpt-4" o "claude" como default en código
     # Permitimos en strings de doc, pero no como valor de variable provider
     assert "base_url" in text.lower() or "litellm" in text.lower()
+
+
+def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> object:
+    import asyncio
+
+    import uvicorn
+
+    import multiagentg.infrastructure.store.sqlite as sqlite_module
+
+    seen: dict[str, object] = {}
+    opened: list = []
+
+    def fake_run(app, **kwargs):
+        seen["app"] = app
+
+    real_start = sqlite_module.SqliteStore.start
+
+    async def tracking_start(self):
+        opened.append(self)
+        return await real_start(self)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
+    try:
+        assert main([*argv, "--port", "18101", "--data-dir", str(tmp_path)]) == 0
+    finally:
+        for store in opened:
+            asyncio.run(store.close())
+    return seen["app"]
+
+
+def test_cli_auth_token_flag_reaches_app(tmp_path: Path, monkeypatch) -> None:
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-x"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-x"
+
+
+def test_cli_auth_token_env_reaches_app(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-env"
+
+
+def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-flag"

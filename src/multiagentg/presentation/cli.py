@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 import platform
 import sys
 from collections.abc import Sequence
@@ -55,6 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
+    server_parser.add_argument(
+        "--auth-token",
+        default=None,
+        help=(
+            "Token Bearer para /v1 y /api (precede a MAG_AUTH_TOKEN; "
+            "sin ninguno se genera uno por arranque que no se muestra)."
+        ),
+    )
 
     ia_parser = subparsers.add_parser(
         "install-agent", help="Instalar un agente de código bajo demanda."
@@ -225,8 +234,13 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     from multiagentg.infrastructure.api.server import ServerConfig as LegacyConfig
 
+    # Flag > entorno > generado (el generado no se muestra: sin flag ni env,
+    # /v1 queda inusable — P-016). Vacío cuenta como ausente, nunca como token.
+    auth_token = args.auth_token or os.environ.get("MAG_AUTH_TOKEN") or None
     try:
-        legacy_cfg = LegacyConfig(host=host, port=args.port, data_dir=args.data_dir)
+        legacy_cfg = LegacyConfig(
+            host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
+        )
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
