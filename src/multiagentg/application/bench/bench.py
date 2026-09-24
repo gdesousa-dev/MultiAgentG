@@ -1,8 +1,7 @@
 """mag bench — measure model intelligence via deterministic tasks.
 
-From PLAN-instalador-y-failover.md §C.3 and SLICES.md slice 6:
-30 tasks: tool calling (10), multi-file edit (6), long-context retrieval (5),
-instruction following (5), reasoning (4).
+Design: 30 tasks — tool calling (10), multi-file edit (6), long-context
+retrieval (5), instruction following (5), reasoning (4).
 
 Writes model_rankings with source='bench'.
 """

@@ -1,4 +1,5 @@
-"""Command-line interface for MultiAgentG — slices 0-7 + C11 batch."""
+"""Command-line interface for MultiAgentG (mag: doctor, server, bench,
+ladder, modules, capas, install-agent, uninstall, health)."""
 
 import argparse
 import asyncio

@@ -1,6 +1,5 @@
 """Model ranking — bands, not flat list.
 
-From PLAN-instalador-y-failover.md §C.3-C.4
 Bands S/A/B/C, failover exhausts band before dropping.
 Ranking is measured via mag bench, not opinionated.
 """
