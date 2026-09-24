@@ -32,6 +32,11 @@ class LiteLLMTransport(LLMTransport):
             raise TransportFailure(FailureKind.RATE_LIMIT, str(e)) from e
         except litellm.ContextWindowExceededError as e:
             raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
+        except litellm.InternalServerError as e:
+            # Jerarquía propia (no cuelga de litellm.APIError): es lo que
+            # litellm levanta cuando el endpoint no responde (medido 2026-09-24
+            # contra 127.0.0.1:9). Sin esto, Ollama apagado = 500 pelado.
+            raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
         except litellm.APIError as e:
             raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
         return (TextChunk(_text_of(choice)) for choice in _choices_of(response))

@@ -36,7 +36,7 @@ def load_brain_profiles(state_dir: Path | None = None) -> BrainProfileStore:
     except OSError as exc:
         raise BrainProfilesError(f"no se puede leer {path}: {exc}") from exc
     try:
-        data = tomllib.loads(raw.decode("utf-8"))
+        data = tomllib.loads(raw.decode("utf-8-sig"))
     except (ValueError, UnicodeDecodeError) as exc:
         raise BrainProfilesError(f"{path} no es TOML válido: {exc}") from exc
     default_name = data.get("default_profile", "")

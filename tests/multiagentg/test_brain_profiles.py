@@ -63,3 +63,15 @@ def test_api_key_resolves_only_from_environment(tmp_path, monkeypatch):
     assert resolve_api_key(store.profiles["r"]) is None
     monkeypatch.setenv("MAG_BRAIN_R_API_KEY", "secreto")
     assert resolve_api_key(store.profiles["r"]) == "secreto"
+
+
+def test_bom_prefixed_toml_loads(tmp_path):
+    # Editores Windows guardan BOM: el loader no debe quejarse.
+    (tmp_path / "brains.toml").write_bytes(
+        b'\xef\xbb\xbfdefault_profile = "local"\n'
+        b'[[profiles]]\nname = "local"\nkind = "local"\n'
+        b'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+        b'band = "A"\napi_key_env = ""\n'
+    )
+    store = load_brain_profiles(tmp_path)
+    assert store.default_profile == "local"

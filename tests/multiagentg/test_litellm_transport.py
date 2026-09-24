@@ -49,3 +49,28 @@ def test_auth_error_maps_to_authentication_failure():
             )
         )
     assert caught.value.kind is FailureKind.AUTHENTICATION
+
+
+def test_connection_down_maps_to_upstream():
+    import litellm
+
+    def fake_complete(**kwargs):
+        raise litellm.InternalServerError("Connection error.", "openai", "m")
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(TransportFailure) as caught:
+        list(
+            transport.complete(
+                BrainProfile(
+                    "local",
+                    "local",
+                    "http://127.0.0.1:11434/v1",
+                    "qwen3:8b",
+                    "A",
+                    "",
+                ),
+                [],
+                None,
+            )
+        )
+    assert caught.value.kind is FailureKind.UPSTREAM
