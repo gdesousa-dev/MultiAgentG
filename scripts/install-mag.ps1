@@ -583,7 +583,8 @@ function Invoke-BrainWizard {
     # PromptForChoice (la lista fija no abre otro prompt con eco: el cupo de
     # prompts con eco lo limita test_install_mag_has_single_question) + clave
     # con lectura oculta (solo memoria; al .env del state dir con ACL de
-    # usuario; jamas a log) + pegada POST contra el perfil con timeout 120s.
+    # usuario + setx en el entorno de usuario para futuros terminales;
+    # jamas a log) + pegada POST contra el perfil con timeout 120s.
     # Escribe brains.toml (default_profile + [[profiles]] del esquema que
     # valida BrainProfileStore: kind local/openai_compatible, banda A/B).
     Write-Step "F6: cerebro ($($script:BrainChoice))"
@@ -603,6 +604,7 @@ function Invoke-BrainWizard {
         Write-Host "+ ollama pull $localModel (solo si cerebro local o ambos)"
         Write-Host "+ eleccion de proveedor OpenRouter/Gemini/NVIDIA/OpenAI/Anthropic (solo si cerebro api o ambos)"
         Write-Host "+ clave con lectura oculta a $(Format-Argument (Join-Path $script:StateDir '.env')) (solo memoria, ACL de usuario, jamas a log)"
+        Write-Host "+ setx MAG_BRAIN_<proveedor>_API_KEY *** (persiste la clave en el entorno de usuario; terminal nuevo para verla)"
         Write-Host "+ pegada POST /v1/chat/completions con timeout 120s"
         Write-Host "+ escribe $(Format-Argument (Join-Path $script:StateDir 'brains.toml'))"
     }
@@ -675,6 +677,13 @@ function Invoke-BrainWizard {
             Set-Content -LiteralPath $envPath -Value $envLines -Encoding Ascii
             Invoke-NativeCommand -FilePath "icacls" -Arguments @($envPath, "/inheritance:r", "/grant:r", ($env:USERNAME + ":(R,W)"))
             [Environment]::SetEnvironmentVariable($remoteEnvVar, $plainKey, "Process")
+            Write-Host "+ setx $remoteEnvVar *** (persiste la clave en el entorno de usuario; valor oculto)"
+            $global:LASTEXITCODE = 0
+            & setx $remoteEnvVar $plainKey | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "setx no pudo persistir '$remoteEnvVar' en el entorno de usuario; abre un terminal nuevo y repite F6."
+            }
+            Write-Host "Abre un terminal NUEVO para usar $remoteEnvVar con futuros 'mag server'; este terminal ya la tiene en memoria."
             if ([string]::IsNullOrWhiteSpace($remoteBase)) {
                 $anthropicHeaders = @{ "x-api-key" = $plainKey; "anthropic-version" = "2023-06-01" }
                 try {
