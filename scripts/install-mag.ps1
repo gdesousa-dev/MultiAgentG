@@ -1,6 +1,6 @@
 # install-mag.ps1 — Instalador autocontenido de MultiAgentG para maquinas Windows limpias.
 #
-# Fases: F0 (requisitos) + F1-F6 (repo, Python/uv, Node/UI, Ollama, cerebro, humo final).
+# Fases: F0 (requisitos) + F1-F7 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final).
 # Fuente de verdad de las versiones pineadas: installer/third_party.toml (bump trimestral por PR).
 # Autocontenido a proposito: NO hace dot-source de scripts/install.ps1 (ese fichero se ejecuta
 # al cargarse). Los helpers copian sus patrones probados (echo "+ ...", respeto a $DryRun,
@@ -15,13 +15,31 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-# Espejo de installer/third_party.toml; aqui solo se usan para mensajes (los pineos reales
-# los aplican las fases F2-F4 cuando descarguen). No editar a mano: bump por PR.
+# Espejo de installer/third_party.toml: las versiones solo se usan para mensajes;
+# las URLs + sha256 las consumen las fases F1-F2 al descargar (verifican el hash
+# ANTES de usar el artefacto; espejo caido o hash distinto = siguiente URL).
+# No editar a mano: bump por PR junto con installer/third_party.toml.
 $MinGitVersion = "2.47.1"
 $MinPythonVersion = "3.14.0"
 $MinUvVersion = "0.12.13"
 $MinNodeVersion = "24.14.1"
 $MinOllamaVersion = "0.34.4"
+
+$GitWingetId = "Git.Git"
+$GitInstallerUrls = @(
+    "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/Git-2.47.1-64-bit.exe",
+    "https://npmmirror.com/mirrors/git-for-windows/v2.47.1.windows.1/Git-2.47.1-64-bit.exe"
+)
+$GitInstallerSha256 = "25527923debc06515b3016f2d6bca0820656e8281a23be2f43bfb658bd5dda70"
+
+$UvInstallerUrls = @(
+    "https://astral.sh/uv/install.ps1",
+    "https://releases.astral.sh/installers/uv/latest/uv-installer.ps1"
+)
+$UvInstallerSha256 = "452b97dba048fd153b697a4d612bacdb6f1a29085f9691fd2bf869aeb9cca9eb"
+
+$MagRepoUrl = "https://github.com/gdesousa-dev/MultiAgentG.git"
+$MagReleaseRef = "main"
 
 $RequiredFreeBytesOnC = 12GB
 
@@ -35,6 +53,13 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 $script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
 
+# Checkout del repo en la maquina destino (F1 lo clona; F3 y F4 trabajan en el).
+$checkoutBase = $env:USERPROFILE
+if ([string]::IsNullOrWhiteSpace($checkoutBase)) {
+    $checkoutBase = $stateBase
+}
+$script:RepoDir = Join-Path $checkoutBase "MultiAgentG"
+
 function Show-Usage {
     @"
 Usage: install-mag.ps1 [-DryRun] [-Help]
@@ -47,8 +72,9 @@ Options:
 
 Fases:
   F0  Requisitos: Windows x64, ~12 GB libres en C:, red a github.com.
-  F1  Repo (Ensure-Repo), F2 Python/uv (Ensure-PythonUv), F3 Node/UI (Ensure-NodeUi),
-  F4  Ollama (Ensure-Ollama), F5 cerebro (Invoke-BrainWizard), F6 humo final (Invoke-FinalSmoke).
+  F1  Repo (Ensure-Repo), F2 Python/uv (Ensure-PythonUv), F3 sync (Invoke-UvSync),
+  F4  Node/UI (Ensure-NodeUi), F5 Ollama (Ensure-Ollama), F6 cerebro (Invoke-BrainWizard),
+  F7  humo final (Invoke-FinalSmoke).
 
 El instalador hace UNA sola pregunta (cerebro: local, API o ambos) antes de las fases.
 "@
@@ -203,53 +229,248 @@ function Test-F0Requirements {
     Write-Host "F0 ok: Windows x64, espacio en C: suficiente y red disponible."
 }
 
+function Save-VerifiedFile {
+    # Descarga una pieza desde sus espejos ordenados verificando el sha256 del
+    # manifiesto ANTES de darla por buena (precedente: Install-Rtk en install.ps1).
+    # Hash que no cuadra u origen caido = siguiente URL; si caen todas, throw
+    # nombrando la pieza. En -DryRun solo imprime, sin red ni disco.
+    param(
+        [string] $Piece,
+        [string[]] $Urls,
+        [string] $Sha256,
+        [string] $Destination
+    )
+
+    if ($DryRun) {
+        foreach ($url in $Urls) {
+            Write-Host "+ download $Piece from $url (verifica sha256 del manifiesto)"
+        }
+        Write-Host "+ save verified $Piece -> $(Format-Argument $Destination)"
+        return
+    }
+
+    $lastError = $null
+    foreach ($url in $Urls) {
+        try {
+            Write-Host "+ irm $url -OutFile $(Format-Argument $Destination)"
+            Invoke-WebRequest -Uri $url -OutFile $Destination -UseBasicParsing -ErrorAction Stop
+            $downloaded = Get-Item -LiteralPath $Destination -ErrorAction Stop
+            if ($downloaded.Length -eq 0) {
+                throw "La descarga de '$Piece' desde '$url' esta vacia."
+            }
+            $actualHash = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($actualHash -ne $Sha256) {
+                throw "La descarga de '$Piece' desde '$url' no coincide con el sha256 del manifiesto."
+            }
+            Write-Host "Verified $Piece sha256 from $url."
+            return
+        }
+        catch {
+            $lastError = $_
+            Write-Host "Origen descartado para '$Piece': $url ($($_.Exception.Message))"
+            if (Test-Path -LiteralPath $Destination) {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if ($lastError) {
+        throw "No se pudo descargar '$Piece' de ningun origen del manifiesto. Ultimo error: $($lastError.Exception.Message)"
+    }
+    throw "No se pudo descargar '$Piece': el manifiesto no trae origenes para esta pieza."
+}
+
+function Install-GitSilently {
+    # git silencioso si falta: winget Git.Git pineado a la version del manifiesto;
+    # si winget falta o falla, exe pineado con sha256 verificado antes de ejecutar.
+    if ($DryRun) {
+        Write-Host "+ winget install --id $GitWingetId --version $MinGitVersion --silent"
+        Write-Host "+ exe pineado de git con sha256 verificado (solo si winget falla)"
+        return
+    }
+
+    $wingetCommand = Get-ApplicationCommand "winget"
+    if ($wingetCommand) {
+        try {
+            Invoke-NativeCommand -FilePath $wingetCommand.Source -Arguments @("install", "--id", $GitWingetId, "--version", $MinGitVersion, "--silent", "--accept-package-agreements", "--accept-source-agreements")
+            return
+        }
+        catch {
+            Write-Host "winget no pudo instalar Git; usando el exe pineado del manifiesto. ($($_.Exception.Message))"
+        }
+    }
+    else {
+        Write-Host "winget no disponible; usando el exe pineado del manifiesto."
+    }
+
+    $installerPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-git-" + [guid]::NewGuid().ToString("N") + ".exe")
+    try {
+        Save-VerifiedFile -Piece "git" -Urls $GitInstallerUrls -Sha256 $GitInstallerSha256 -Destination $installerPath
+        Invoke-NativeCommand -FilePath $installerPath -Arguments @("/VERYSILENT", "/NORESTART", "/NOCANCEL")
+    }
+    finally {
+        Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-UvSilently {
+    # uv via install.ps1 del manifiesto: descarga con sha256 verificado ANTES de
+    # usar, parse-check del script (un proxy podria devolver HTML) y ejecucion
+    # (patron Invoke-DownloadedPowerShellInstaller de install.ps1).
+    if ($DryRun) {
+        Write-Host "+ download uv install.ps1 (verifica sha256 del manifiesto, con parse-check)"
+        Write-Host "+ powershell -NoProfile -ExecutionPolicy Bypass -File <temporary-script>"
+        return
+    }
+
+    $temporaryScript = Join-Path ([IO.Path]::GetTempPath()) ("mag-uv-" + [guid]::NewGuid().ToString("N") + ".ps1")
+    try {
+        Save-VerifiedFile -Piece "uv" -Urls $UvInstallerUrls -Sha256 $UvInstallerSha256 -Destination $temporaryScript
+
+        $tokens = $null
+        $parseErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile($temporaryScript, [ref] $tokens, [ref] $parseErrors) | Out-Null
+        if ($parseErrors.Count -gt 0) {
+            throw "El instalador descargado de 'uv' no es PowerShell valido; un proxy o filtro de red puede haberlo sustituido por otra respuesta."
+        }
+
+        $powerShellCommand = Get-ApplicationCommand "powershell"
+        if (-not $powerShellCommand) {
+            throw "No se encontro 'powershell' en PATH para ejecutar el instalador de 'uv'."
+        }
+        Invoke-NativeCommand -FilePath $powerShellCommand.Source -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $temporaryScript)
+    }
+    finally {
+        Remove-Item -LiteralPath $temporaryScript -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Ensure-Repo {
     Write-Step "F1: repo MultiAgentG (git $MinGitVersion)"
     if ($DryRun) {
         Write-Host "+ git --version (pin $MinGitVersion)"
+        Write-Host "+ winget install --id $GitWingetId --version $MinGitVersion --silent (solo si git falta)"
+        Write-Host "+ git clone --branch $MagReleaseRef $MagRepoUrl $(Format-Argument $script:RepoDir) (o git fetch si el checkout ya existe)"
+    }
+    else {
+        if (-not (Get-ApplicationCommand "git")) {
+            Install-GitSilently
+        }
+        Confirm-Application -CommandName "git" -DisplayName "Git"
+
+        $gitCommand = Get-ApplicationCommand "git"
+        if (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
+            Write-Host "Checkout existente en $(Format-Argument $script:RepoDir); actualizando sin tocar el trabajo local."
+            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin")
+        }
+        else {
+            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("clone", "--branch", $MagReleaseRef, $MagRepoUrl, $script:RepoDir)
+        }
     }
     Write-InstallMark -Phase "f1-repo"
 }
 
 function Ensure-PythonUv {
+    $pythonLine = $MinPythonVersion -replace '^(\d+\.\d+).*$', '$1'
     Write-Step "F2: Python $MinPythonVersion y uv $MinUvVersion"
     if ($DryRun) {
-        Write-Host "+ python --version (pin $MinPythonVersion)"
         Write-Host "+ uv --version (pin $MinUvVersion)"
+        Write-Host "+ uv python install $pythonLine (pin $MinPythonVersion)"
+    }
+    else {
+        if (-not (Get-ApplicationCommand "uv")) {
+            Install-UvSilently
+            if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+                foreach ($binDir in @((Join-Path $env:USERPROFILE ".local\bin"), (Join-Path $env:USERPROFILE ".cargo\bin"))) {
+                    if ((Test-Path -LiteralPath $binDir) -and (($env:Path -split ";") -notcontains $binDir)) {
+                        $env:Path = "$binDir;$env:Path"
+                    }
+                }
+            }
+        }
+        Confirm-Application -CommandName "uv" -DisplayName "uv"
+
+        $uvCommand = Get-ApplicationCommand "uv"
+        Invoke-NativeCommand -FilePath $uvCommand.Source -Arguments @("python", "install", $pythonLine)
     }
     Write-InstallMark -Phase "f2-python-uv"
 }
 
+function Invoke-UvSync {
+    # F3: dependencias del checkout con el lock pineado. Sin preguntas: uv resuelve
+    # solo; exit != 0 = throw con el stderr para que el fallo sea diagnosticable.
+    Write-Step "F3: dependencias (uv sync --frozen en $(Format-Argument $script:RepoDir))"
+    if ($DryRun) {
+        Write-Host "+ uv sync --frozen (en $(Format-Argument $script:RepoDir))"
+    }
+    else {
+        $uvCommand = Get-ApplicationCommand "uv"
+        if (-not $uvCommand) {
+            throw "No se encontro 'uv' en PATH; completa F2 (Ensure-PythonUv) antes de F3."
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $script:RepoDir "pyproject.toml"))) {
+            throw "No se encontro 'pyproject.toml' en '$($script:RepoDir)'; completa F1 (Ensure-Repo) antes de F3."
+        }
+
+        $stderrPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-uvsync-" + [guid]::NewGuid().ToString("N") + ".log")
+        $previousLocation = (Get-Location).Path
+        try {
+            Set-Location -LiteralPath $script:RepoDir
+            try {
+                Write-Host "+ uv sync --frozen"
+                & $uvCommand.Source sync --frozen 2> $stderrPath
+                $syncExit = $LASTEXITCODE
+            }
+            finally {
+                Set-Location -LiteralPath $previousLocation
+            }
+
+            if ($syncExit -ne 0) {
+                $stderrText = ""
+                if (Test-Path -LiteralPath $stderrPath) {
+                    $stderrText = [string] (Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)
+                }
+                throw "uv sync --frozen fallo con exit $syncExit en '$($script:RepoDir)': $stderrText"
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "F3 ok: dependencias sincronizadas."
+    }
+    Write-InstallMark -Phase "f3-sync"
+}
+
 function Ensure-NodeUi {
-    Write-Step "F3: Node $MinNodeVersion y UI"
+    Write-Step "F4: Node $MinNodeVersion y UI"
     if ($DryRun) {
         Write-Host "+ node --version (pin $MinNodeVersion)"
     }
-    Write-InstallMark -Phase "f3-node-ui"
+    Write-InstallMark -Phase "f4-node-ui"
 }
 
 function Ensure-Ollama {
-    Write-Step "F4: Ollama $MinOllamaVersion"
+    Write-Step "F5: Ollama $MinOllamaVersion"
     if ($DryRun) {
         Write-Host "+ ollama --version (pin $MinOllamaVersion)"
     }
-    Write-InstallMark -Phase "f4-ollama"
+    Write-InstallMark -Phase "f5-ollama"
 }
 
 function Invoke-BrainWizard {
-    Write-Step "F5: cerebro ($($script:BrainChoice))"
+    Write-Step "F6: cerebro ($($script:BrainChoice))"
     if ($DryRun) {
         Write-Host "+ brain wizard ($($script:BrainChoice))"
     }
-    Write-InstallMark -Phase "f5-brain"
+    Write-InstallMark -Phase "f6-brain"
 }
 
 function Invoke-FinalSmoke {
-    Write-Step "F6: humo final"
+    Write-Step "F7: humo final"
     if ($DryRun) {
         Write-Host "+ final smoke"
     }
-    Write-InstallMark -Phase "f6-smoke"
+    Write-InstallMark -Phase "f7-smoke"
 }
 
 if ($Help) {
@@ -271,6 +492,7 @@ else {
 
 Ensure-Repo
 Ensure-PythonUv
+Invoke-UvSync
 Ensure-NodeUi
 Ensure-Ollama
 Invoke-BrainWizard

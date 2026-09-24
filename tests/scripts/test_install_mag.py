@@ -66,3 +66,11 @@ def test_install_mag_phases_in_order(repo_root):
                "function Ensure-Ollama", "function Invoke-BrainWizard", "function Invoke-FinalSmoke"]
     positions = [text.index(m) for m in markers]
     assert positions == sorted(positions), "fases fuera de orden F1-F7"
+
+
+def test_silent_phases_have_no_prompts(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    for fn in ("Ensure-Repo", "Ensure-PythonUv", "Invoke-UvSync"):
+        body = _braced_body(text, f"function {fn}")
+        assert "Read-Host" not in body, f"{fn} pregunta: debe ser silenciosa"
+        assert "DryRun" in body, f"{fn} sin soporte -DryRun"
