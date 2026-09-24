@@ -16,7 +16,9 @@ llama_cache
 /test-results/
 .vscode
 .componentes-cache/
-vendor/
+vendor/agent-canvas/node_modules/
+vendor/agent-canvas/build/
+vendor/agent-canvas/.vercel/
 workspace/
 
 # componentes/ es la cantera completa y versionada (ver componentes/README.md): lo que
