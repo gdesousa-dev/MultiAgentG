@@ -72,6 +72,9 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 }
 $script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
+# Modelo del perfil por defecto: lo fija F6 (Invoke-BrainWizard) y lo consume
+# F7 (Invoke-FinalSmoke) para el chat real; $null = el servidor usa su defecto.
+$script:DefaultChatModel = $null
 
 # Checkout del repo en la maquina destino (F1 lo clona; F3 y F4 trabajan en el).
 $checkoutBase = $env:USERPROFILE
@@ -572,17 +575,237 @@ function Ensure-Ollama {
 }
 
 function Invoke-BrainWizard {
+    # F6: configura el cerebro elegido en Ask-BrainChoice. La pregunta
+    # local/API/ambos YA esta hecha: esta funcion consume $BrainChoice, no la
+    # repite. local/ambos: `ollama pull` del modelo espejo de
+    # installer/third_party.toml [brains] + pegada sin auth contra
+    # 127.0.0.1:11434. api/ambos: un proveedor de la lista fija con
+    # PromptForChoice (la lista fija no abre otro prompt con eco: el cupo de
+    # prompts con eco lo limita test_install_mag_has_single_question) + clave
+    # con lectura oculta (solo memoria; al .env del state dir con ACL de
+    # usuario; jamas a log) + pegada POST contra el perfil con timeout 120s.
+    # Escribe brains.toml (default_profile + [[profiles]] del esquema que
+    # valida BrainProfileStore: kind local/openai_compatible, banda A/B).
     Write-Step "F6: cerebro ($($script:BrainChoice))"
-    if ($DryRun) {
-        Write-Host "+ brain wizard ($($script:BrainChoice))"
+    # Espejo de installer/third_party.toml [brains] (revisado 2026-09-24):
+    # solo mensajes y valores por defecto; el bump trimestral toca ambos.
+    $localModel = "qwen3:8b"
+    $localBaseUrl = "http://127.0.0.1:11434/v1"
+    $remoteOrder = @("openrouter", "gemini", "nvidia", "openai", "anthropic")
+    $remoteBrains = @{
+        "openrouter" = @{ Modelo = "meta-llama/llama-3.3-70b-instruct:free"; BaseUrl = "https://openrouter.ai/api/v1"; EnvVar = "MAG_BRAIN_OPENROUTER_API_KEY" }
+        "gemini" = @{ Modelo = "gemini-2.0-flash"; BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"; EnvVar = "MAG_BRAIN_GEMINI_API_KEY" }
+        "nvidia" = @{ Modelo = "moonshotai/kimi-k2-instruct"; BaseUrl = "https://integrate.api.nvidia.com/v1"; EnvVar = "MAG_BRAIN_NVIDIA_API_KEY" }
+        "openai" = @{ Modelo = "gpt-4o-mini"; BaseUrl = "https://api.openai.com/v1"; EnvVar = "MAG_BRAIN_OPENAI_API_KEY" }
+        "anthropic" = @{ Modelo = "claude-haiku-4-5"; BaseUrl = ""; EnvVar = "MAG_BRAIN_ANTHROPIC_API_KEY" }
     }
-    Write-InstallMark -Phase "f6-brain"
+    if ($DryRun) {
+        Write-Host "+ ollama pull $localModel (solo si cerebro local o ambos)"
+        Write-Host "+ eleccion de proveedor OpenRouter/Gemini/NVIDIA/OpenAI/Anthropic (solo si cerebro api o ambos)"
+        Write-Host "+ clave con lectura oculta a $(Format-Argument (Join-Path $script:StateDir '.env')) (solo memoria, ACL de usuario, jamas a log)"
+        Write-Host "+ pegada POST /v1/chat/completions con timeout 120s"
+        Write-Host "+ escribe $(Format-Argument (Join-Path $script:StateDir 'brains.toml'))"
+    }
+    else {
+        $choice = $script:BrainChoice
+        if ($choice -notin @("local", "api", "ambos")) {
+            throw "Cerebro '$choice' no valido; responde local, api o ambos en Ask-BrainChoice antes de F6."
+        }
+        $wantsLocal = ($choice -eq "local") -or ($choice -eq "ambos")
+        $wantsRemote = ($choice -eq "api") -or ($choice -eq "ambos")
+        $defaultProfile = "local"
+        $tomlLines = @()
+        if ($wantsLocal) {
+            $ollamaCommand = Get-ApplicationCommand "ollama"
+            if (-not $ollamaCommand) {
+                throw "No se encontro 'ollama' en PATH; completa F5 (Ensure-Ollama) antes de F6 con cerebro local o ambos."
+            }
+            Invoke-NativeCommand -FilePath $ollamaCommand.Source -Arguments @("pull", $localModel)
+            $localPegada = @{ model = $localModel; messages = @(@{ role = "user"; content = "di HOLA" }); max_tokens = 1 } | ConvertTo-Json -Depth 4
+            try {
+                Invoke-RestMethod -Uri ($localBaseUrl + "/chat/completions") -Method Post -Body $localPegada -ContentType "application/json" -TimeoutSec 120 | Out-Null
+            }
+            catch {
+                throw "La pegada local contra Ollama ($localModel) fallo; revisa 'ollama list' y reintenta. ($($_.Exception.Message))"
+            }
+            Write-Host "Pegada local ok: $localModel responde."
+            $tomlLines += '[[profiles]]'
+            $tomlLines += 'name = "local"'
+            $tomlLines += 'kind = "local"'
+            $tomlLines += 'base_url = "' + $localBaseUrl + '"'
+            $tomlLines += 'model = "' + $localModel + '"'
+            $tomlLines += 'band = "A"'
+            $tomlLines += 'api_key_env = ""'
+            $tomlLines += ''
+        }
+        if ($wantsRemote) {
+            $choiceLabels = @()
+            for ($index = 0; $index -lt $remoteOrder.Count; $index++) {
+                $choiceLabels += (New-Object Management.Automation.Host.ChoiceDescription ("&" + ($index + 1) + " " + $remoteOrder[$index], $remoteOrder[$index]))
+            }
+            $picked = $Host.UI.PromptForChoice("Proveedor del cerebro API", "Elige un proveedor remoto:", $choiceLabels, 0)
+            $providerName = $remoteOrder[$picked]
+            $provider = $remoteBrains[$providerName]
+            $remoteModel = $provider.Modelo
+            $remoteBase = $provider.BaseUrl
+            $remoteEnvVar = $provider.EnvVar
+            $secureKey = Read-Host "Pega la clave de $providerName (no se muestra; solo se guarda en el .env local)" -AsSecureString
+            $keyBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+            $plainKey = $null
+            try {
+                $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringAuto($keyBstr)
+            }
+            finally {
+                [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyBstr)
+            }
+            if ([string]::IsNullOrWhiteSpace($plainKey)) {
+                throw "La clave de $providerName esta vacia; pega una clave valida y reintenta."
+            }
+            $envPath = Join-Path $script:StateDir ".env"
+            New-Item -ItemType Directory -Force -Path $script:StateDir | Out-Null
+            $envLines = @()
+            if (Test-Path -LiteralPath $envPath) {
+                foreach ($line in (Get-Content -LiteralPath $envPath)) {
+                    if ($line -notmatch ("^" + $remoteEnvVar + "=")) {
+                        $envLines += $line
+                    }
+                }
+            }
+            $envLines += ($remoteEnvVar + "=" + $plainKey)
+            Set-Content -LiteralPath $envPath -Value $envLines -Encoding Ascii
+            Invoke-NativeCommand -FilePath "icacls" -Arguments @($envPath, "/inheritance:r", "/grant:r", ($env:USERNAME + ":(R,W)"))
+            [Environment]::SetEnvironmentVariable($remoteEnvVar, $plainKey, "Process")
+            if ([string]::IsNullOrWhiteSpace($remoteBase)) {
+                $anthropicHeaders = @{ "x-api-key" = $plainKey; "anthropic-version" = "2023-06-01" }
+                try {
+                    Invoke-RestMethod -Uri "https://api.anthropic.com/v1/models" -Method Get -Headers $anthropicHeaders -TimeoutSec 120 | Out-Null
+                }
+                catch {
+                    throw "La pegada contra Anthropic fallo (clave o red); revisa la clave y reintenta. ($($_.Exception.Message))"
+                }
+            }
+            else {
+                $remotePegada = @{ model = $remoteModel; messages = @(@{ role = "user"; content = "di HOLA" }); max_tokens = 1 } | ConvertTo-Json -Depth 4
+                $remoteHeaders = @{ Authorization = ("Bearer " + $plainKey) }
+                try {
+                    Invoke-RestMethod -Uri ($remoteBase + "/chat/completions") -Method Post -Headers $remoteHeaders -Body $remotePegada -ContentType "application/json" -TimeoutSec 120 | Out-Null
+                }
+                catch {
+                    throw "La pegada contra $providerName ($remoteModel) fallo; revisa clave y red y reintenta. ($($_.Exception.Message))"
+                }
+            }
+            Write-Host "Pegada $providerName ok (clave valida, no se muestra)."
+            $plainKey = $null
+            $secureKey.Dispose()
+            $tomlLines += '[[profiles]]'
+            $tomlLines += 'name = "' + $providerName + '"'
+            $tomlLines += 'kind = "openai_compatible"'
+            $tomlLines += 'base_url = "' + $remoteBase + '"'
+            $tomlLines += 'model = "' + $remoteModel + '"'
+            $tomlLines += 'band = "B"'
+            $tomlLines += 'api_key_env = "' + $remoteEnvVar + '"'
+            $tomlLines += ''
+            if (-not $wantsLocal) {
+                $defaultProfile = $providerName
+            }
+        }
+        $brainsPath = Join-Path $script:StateDir "brains.toml"
+        $brainsHeader = @("# Generado por scripts/install-mag.ps1 F6 desde installer/third_party.toml.", 'default_profile = "' + $defaultProfile + '"', "")
+        Set-Content -LiteralPath $brainsPath -Value ($brainsHeader + $tomlLines) -Encoding Ascii
+        if ($defaultProfile -eq "local") {
+            $script:DefaultChatModel = $localModel
+        }
+        else {
+            $script:DefaultChatModel = $remoteModel
+        }
+        Write-Host "F6 ok: cerebro '$choice' configurado (perfil por defecto: $defaultProfile)."
+    }
+    Write-InstallMark -Phase "f6-wizard"
 }
 
 function Invoke-FinalSmoke {
+    # F7: humo final; equivale a P1-P4 de la bateria 2026-09-24: mag doctor,
+    # arranque de mag server, GET /v1/models con 200 y chat real contra el
+    # perfil por defecto de F6. El token Bearer se genera una vez con RNG y se
+    # imprime una sola vez para el usuario; al log solo viaja oculto con ***.
     Write-Step "F7: humo final"
+    $smokePort = 8082
     if ($DryRun) {
-        Write-Host "+ final smoke"
+        Write-Host "+ mag doctor"
+        Write-Host "+ mag server --port $smokePort --auth-token *** (token generado una vez, impreso una vez)"
+        Write-Host "+ GET http://127.0.0.1:$smokePort/v1/models (200 con auth)"
+        Write-Host "+ POST http://127.0.0.1:$smokePort/v1/chat/completions (chat real, timeout 120s)"
+        Write-Host "+ detiene el servidor de prueba"
+    }
+    else {
+        $magCommand = Get-ApplicationCommand "mag"
+        $magPath = ""
+        if ($magCommand) {
+            $magPath = $magCommand.Source
+        }
+        else {
+            $venvMag = Join-Path $script:RepoDir ".venv\Scripts\mag.exe"
+            if (Test-Path -LiteralPath $venvMag) {
+                $magPath = $venvMag
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($magPath)) {
+            throw "No se encontro 'mag' en PATH ni en el venv del checkout; completa F3 (Invoke-UvSync) antes de F7."
+        }
+        Invoke-NativeCommand -FilePath $magPath -Arguments @("doctor")
+        $tokenBytes = New-Object byte[] 32
+        (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($tokenBytes)
+        $smokeToken = [Convert]::ToBase64String($tokenBytes)
+        Write-Host "Token de esta instalacion (guardalo: solo se muestra una vez): $smokeToken"
+        Write-Host "+ mag server --port $smokePort --auth-token *** (token oculto en el log)"
+        $serverJob = Start-Job -ScriptBlock {
+            param($InnerMag, $InnerPort, $InnerToken, $InnerState)
+            $env:MULTIAGENTG_HOME = $InnerState
+            & $InnerMag server --port $InnerPort --auth-token $InnerToken
+        } -ArgumentList @($magPath, $smokePort, $smokeToken, $script:StateDir)
+        try {
+            $modelsUrl = ("http://127.0.0.1:" + $smokePort + "/v1/models")
+            $smokeHeaders = @{ Authorization = ("Bearer " + $smokeToken) }
+            $ready = $false
+            for ($attempt = 1; $attempt -le 48; $attempt++) {
+                Start-Sleep -Seconds 5
+                if (($serverJob.State -eq "Failed") -or ($serverJob.State -eq "Completed")) {
+                    throw "mag server no arranco; revisa 'mag doctor' y reintenta."
+                }
+                try {
+                    Invoke-RestMethod -Uri $modelsUrl -Method Get -Headers $smokeHeaders -TimeoutSec 15 | Out-Null
+                    $ready = $true
+                    break
+                }
+                catch {
+                    # Servidor aun arrancando: el siguiente intento espera 5s.
+                }
+            }
+            if (-not $ready) {
+                throw "mag server no respondio 200 en /v1/models tras 240s en el puerto $smokePort."
+            }
+            Write-Host "P3 ok: /v1/models responde 200 con auth."
+            $chatBody = @{ messages = @(@{ role = "user"; content = "di HOLA" }); max_tokens = 32 }
+            if (-not [string]::IsNullOrWhiteSpace($script:DefaultChatModel)) {
+                $chatBody["model"] = $script:DefaultChatModel
+            }
+            $chatJson = $chatBody | ConvertTo-Json -Depth 4
+            try {
+                $chatAnswer = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $smokePort + "/v1/chat/completions") -Method Post -Headers $smokeHeaders -Body $chatJson -ContentType "application/json" -TimeoutSec 120
+            }
+            catch {
+                throw "El chat real del humo final fallo; revisa el cerebro F6 y reintenta. ($($_.Exception.Message))"
+            }
+            $chatText = [string] $chatAnswer.choices[0].message.content
+            if ([string]::IsNullOrWhiteSpace($chatText)) {
+                throw "El chat real del humo final devolvio 200 sin contenido; revisa el cerebro F6 y reintenta."
+            }
+            Write-Host "F7 ok: chat real verificado con el perfil por defecto."
+        }
+        finally {
+            Stop-Job -Job $serverJob -ErrorAction SilentlyContinue | Out-Null
+            Remove-Job -Job $serverJob -Force -ErrorAction SilentlyContinue | Out-Null
+        }
     }
     Write-InstallMark -Phase "f7-smoke"
 }

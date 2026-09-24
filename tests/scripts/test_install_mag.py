@@ -98,3 +98,11 @@ def test_installer_mirrors_manifest_pins(repo_root):
         for url in spec["urls"]:
             assert url in text, f"{name}: URL del manifiesto no está en install-mag.ps1: {url}"
         assert spec["sha256"].lower() in lowered, f"{name}: sha256 del manifiesto no está en install-mag.ps1"
+
+
+def test_single_question_and_secret_hygiene(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    wizard = _braced_body(text, "function Invoke-BrainWizard")
+    assert "local" in wizard.lower() and "ambos" in wizard.lower()
+    assert "AsSecureString" in wizard, "clave sin lectura segura"
+    assert "Write-Host" not in wizard or "$Secret" not in wizard, "posible volcado de secreto a log"
