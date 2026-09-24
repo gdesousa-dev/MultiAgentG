@@ -106,3 +106,15 @@ def test_single_question_and_secret_hygiene(repo_root):
     assert "local" in wizard.lower() and "ambos" in wizard.lower()
     assert "AsSecureString" in wizard, "clave sin lectura segura"
     assert "Write-Host" not in wizard or "$Secret" not in wizard, "posible volcado de secreto a log"
+
+
+def test_installer_mirrors_manifest_brains(repo_root):
+    import tomllib
+    manifest = tomllib.loads((repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8"))
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    for profile, spec in manifest["brains"].items():
+        if profile == "revisado":
+            continue
+        assert spec["modelo"] in text, f"brains.{profile}.modelo no está en install-mag.ps1"
+        if spec.get("base_url"):
+            assert spec["base_url"] in text, f"brains.{profile}.base_url no está en install-mag.ps1"
