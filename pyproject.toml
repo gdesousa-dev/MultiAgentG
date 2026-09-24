@@ -86,20 +86,6 @@ dependencies = [
 
 [project.scripts]
 mag = "multiagentg.presentation.cli:main"
-legacy-server = "legacy.cli.entrypoints:serve"
-legacy-claude = "legacy.cli.launchers.claude:launch"
-legacy-codex = "legacy.cli.launchers.codex:launch"
-legacy-pi = "legacy.cli.launchers.pi:launch"
-legacy-opencode = "legacy.cli.launchers.opencode:launch"
-legacy-cline = "legacy.cli.launchers.cline:launch"
-legacy-hermes = "legacy.cli.launchers.hermes:launch"
-legacy-dsh = "legacy.cli.launchers.dsh:launch"
-legacy-grok = "legacy.cli.launchers.grok:launch"
-legacy-muse = "legacy.cli.launchers.muse:launch"
-legacy-aider = "legacy.cli.launchers.aider:launch"
-
-[project.gui-scripts]
-legacy-desktop = "legacy.cli.desktop_entrypoint:launch"
 
 [project.optional-dependencies]
 voice = [
