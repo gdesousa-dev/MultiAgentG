@@ -1,0 +1,79 @@
+# Pins de terceros del instalador. Sin esto no hay descarga.
+# Revisar trimestralmente (bumps por PR con prueba en CI).
+# sha256 medidos el 2026-09-24 descargando cada artefacto (Get-FileHash -Algorithm SHA256);
+# cada par de urls sirve los mismos bytes (hash identico en ambos origenes).
+
+[tool.git]
+version = "2.47.1"
+urls = [
+  "https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/Git-2.47.1-64-bit.exe",
+  "https://npmmirror.com/mirrors/git-for-windows/v2.47.1.windows.1/Git-2.47.1-64-bit.exe",
+]
+sha256 = "25527923debc06515b3016f2d6bca0820656e8281a23be2f43bfb658bd5dda70"
+kind = "exe"
+# Nota: instalacion alternativa via winget `Git.Git` (verifica firma); el exe de arriba es el artefacto pineado.
+
+[tool.python]
+version = "3.14.0"
+urls = [
+  "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe",
+  "https://mirrors.tuna.tsinghua.edu.cn/python/3.14.0/python-3.14.0-amd64.exe",
+]
+sha256 = "52ceb249f65009d936e6504f97cce42870c11358cb6e48825e893f54e11620aa"
+kind = "exe"
+
+[tool.uv]
+version = "0.12.13"
+urls = [
+  "https://astral.sh/uv/install.ps1",
+  "https://releases.astral.sh/installers/uv/latest/uv-installer.ps1",
+]
+sha256 = "452b97dba048fd153b697a4d612bacdb6f1a29085f9691fd2bf869aeb9cca9eb"
+kind = "ps1"
+# Nota: ambas urls resuelven hoy al mismo script (puntero `latest`); si astral lo actualiza el hash deja de cuadrar y toca bump por PR.
+
+[tool.node]
+version = "24.14.1"
+urls = [
+  "https://nodejs.org/dist/v24.14.1/node-v24.14.1-x64.msi",
+  "https://npmmirror.com/mirrors/node/v24.14.1/node-v24.14.1-x64.msi",
+]
+sha256 = "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec"
+kind = "msi"
+
+[tool.ollama]
+version = "0.34.4"
+urls = [
+  "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe",
+  "https://ollama.com/download/OllamaSetup.exe",
+]
+sha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
+kind = "exe"
+# Nota: v0.34.4 es la `latest` de GitHub el 2026-09-24, por eso el segundo origen coincide hoy; si ollama publica otra version el hash deja de cuadrar y toca bump por PR.
+
+[brains]
+revisado = "2026-09-24"
+
+[brains.local]
+modelo = "qwen3:8b"
+base_url = "http://127.0.0.1:11434/v1"
+
+[brains.openrouter]
+modelo = "meta-llama/llama-3.3-70b-instruct:free"
+base_url = "https://openrouter.ai/api/v1"
+
+[brains.gemini]
+modelo = "gemini-2.0-flash"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+[brains.nvidia]
+modelo = "moonshotai/kimi-k2-instruct"
+base_url = "https://integrate.api.nvidia.com/v1"
+
+[brains.openai]
+modelo = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+
+[brains.anthropic]
+modelo = "claude-haiku-4-5"
+# Sin base_url: LiteLLM lo resuelve por prefijo del modelo.
