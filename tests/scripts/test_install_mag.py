@@ -147,3 +147,10 @@ def test_installer_mirrors_manifest_brains(repo_root):
             assert spec["base_url"] in text, (
                 f"brains.{profile}.base_url no está en install-mag.ps1"
             )
+
+
+def test_ui_absorb_conditional_on_vendor(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Ensure-NodeUi")
+    assert "package.json" in body, "sin guarda de canvas presente"
+    assert "absorb omitido" in body, "sin mensaje de absorb omitido"

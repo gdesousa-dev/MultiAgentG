@@ -494,14 +494,20 @@ function Ensure-NodeUi {
         Confirm-Application -CommandName "node" -DisplayName "Node.js"
         Confirm-Application -CommandName "npm" -DisplayName "npm"
 
-        $pythonCommand = Get-ApplicationCommand "python"
-        if (-not $pythonCommand) {
-            throw "No se encontro 'python' en PATH; completa F2 (Ensure-PythonUv) antes de F4."
+        $canvasPkg = Join-Path $canvasDir "package.json"
+        if (Test-Path -LiteralPath $canvasPkg) {
+            Write-Host "vendor/agent-canvas ya presente; absorb omitido (la UI se construye del vendido)"
         }
-        if (-not (Test-Path -LiteralPath $absorbScript)) {
-            throw "No se encontro 'absorb_agent_canvas.py' en '$absorbScript'; completa F1 (Ensure-Repo) antes de F4."
+        else {
+            $pythonCommand = Get-ApplicationCommand "python"
+            if (-not $pythonCommand) {
+                throw "No se encontro 'python' en PATH; completa F2 (Ensure-PythonUv) antes de F4."
+            }
+            if (-not (Test-Path -LiteralPath $absorbScript)) {
+                throw "No se encontro 'absorb_agent_canvas.py' en '$absorbScript'; completa F1 (Ensure-Repo) antes de F4."
+            }
+            Invoke-NativeCommand -FilePath $pythonCommand.Source -Arguments @($absorbScript)
         }
-        Invoke-NativeCommand -FilePath $pythonCommand.Source -Arguments @($absorbScript)
 
         $npmCommand = Get-ApplicationCommand "npm"
         $previousLocation = (Get-Location).Path
