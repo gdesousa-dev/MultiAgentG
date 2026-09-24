@@ -219,11 +219,31 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
     return doctor.exit_code(checks)
 
 
+def _vendor_dir(anchor: Path | None = None) -> Path | None:
+    """Raíz vendor con el SDK vendido, si está materializada.
+
+    Puro y sin imports del vendor (testeable sin tenerlo).
+    """
+    base = Path(anchor) if anchor is not None else Path(__file__)
+    for parent in base.resolve().parents:
+        candidate = parent / "vendor"
+        if (candidate / "openhands").is_dir():
+            return candidate
+    return None
+
+
 def _run_server(args: argparse.Namespace, stream) -> int:
     # Bind lo decide el montaje batch de C11: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
     # con SqliteStore epoch/cursor (única BD SQL).
+    # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
+    # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
+    # de ese import (medido en vivo 2026-09-24). Solo el arranque real toca
+    # sys.path.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
@@ -272,6 +292,10 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             auth_token=legacy_cfg.auth_token,
         )
 
+        from multiagentg.presentation.ui import is_built as ui_is_built
+        from multiagentg.presentation.ui import ui_dir as ui_dir_of
+
+        static_dir = ui_dir_of() if ui_is_built() else None
         app, mount = create_app_for_mag(
             store,
             host=mount.host,
@@ -279,6 +303,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             auth_token=mount.auth_token,
             conversations_path=conversations_path,
             workspace_path=workspace_path,
+            static_files_path=static_dir,
         )
 
         stream.write(

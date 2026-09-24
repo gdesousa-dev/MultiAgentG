@@ -326,3 +326,23 @@ def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
         ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
     )
     assert app.state.auth_token == "secreto-flag"
+
+
+def test_stub_serves_built_ui(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
+    app = create_app(auth_token="t", static_files_path=tmp_path)
+    client = TestClient(app)
+    assert client.get("/static/index.html").status_code == 200
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code in (302, 307)
+    assert root.headers["location"] == "/static/index.html"
+
+
+def test_stub_without_ui_serves_server_info_at_root() -> None:
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="t")
+    client = TestClient(app)
+    assert client.get("/api/server_info").status_code == 200

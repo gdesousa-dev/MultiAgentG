@@ -249,6 +249,7 @@ def _build_vendor_config(
     auth_token: str,
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
+    static_files_path: Path | None = None,
 ) -> "VendorConfig":
     try:
         base = vendor_load_config()
@@ -266,6 +267,8 @@ def _build_vendor_config(
         data["conversations_path"] = conversations_path
     if workspace_path is not None:
         data["workspace_path"] = workspace_path
+    if static_files_path is not None:
+        data["static_files_path"] = static_files_path
     try:
         return base.model_copy(update=data)
     except Exception:
@@ -392,6 +395,7 @@ def create_app(
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
     config: object | None = None,
+    static_files_path: Path | None = None,
 ):
     """Crea la app FastAPI con el buque vendido detrás de mag."""
     token = _ensure_auth_token(auth_token)
@@ -420,9 +424,27 @@ def create_app(
                 "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
             }
 
-        @app.get("/")
-        async def root():
-            return await server_info()
+        ui_built = (
+            static_files_path is not None
+            and (static_files_path / "index.html").is_file()
+        )
+        if ui_built:
+            from fastapi.responses import RedirectResponse
+            from fastapi.staticfiles import StaticFiles
+
+            assert static_files_path is not None
+            app.mount(
+                "/static", StaticFiles(directory=str(static_files_path)), name="static"
+            )
+
+            @app.get("/")
+            async def root_redirect():
+                return RedirectResponse(url="/static/index.html", status_code=302)
+        else:
+
+            @app.get("/")
+            async def root():
+                return await server_info()
 
         app.state.__dict__["auth_token"] = token
         app.state.__dict__["vendor_available"] = False
@@ -435,6 +457,7 @@ def create_app(
             auth_token=token,
             conversations_path=conversations_path,
             workspace_path=workspace_path,
+            static_files_path=static_files_path,
         )
     else:
         if VENDOR_AVAILABLE and isinstance(config, VendorConfig):
@@ -454,6 +477,7 @@ def create_app(
                 auth_token=token,
                 conversations_path=conversations_path,
                 workspace_path=workspace_path,
+                static_files_path=static_files_path,
             )
 
     app = FastAPI(
@@ -500,6 +524,7 @@ def create_app_for_mag(
     auth_token: str | None,
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
+    static_files_path: Path | None = None,
 ):
     """Helper que usa mag server: valida bind y crea app con almacén epoch/cursor."""
     mount = mount_for_mag(store, host=host, port=port, auth_token=auth_token)
@@ -507,6 +532,7 @@ def create_app_for_mag(
         auth_token=mount.auth_token,
         conversations_path=conversations_path,
         workspace_path=workspace_path,
+        static_files_path=static_files_path,
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount

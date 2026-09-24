@@ -161,3 +161,13 @@ def test_la_version_del_paquete_no_es_la_del_componente() -> None:
     origen = (6, 2, 39)  # la versión congelada en NOTICES.md
     actual = tuple(int(x) for x in declarada.split("."))
     assert actual >= origen, f"{declarada} es anterior a la versión de origen {origen}"
+
+
+def test_vendor_dir_finds_materialized_tree(tmp_path: Path) -> None:
+    (tmp_path / "vendor" / "openhands").mkdir(parents=True)
+    anchor = tmp_path / "some" / "deep" / "place.py"
+    assert cli._vendor_dir(anchor) == tmp_path / "vendor"
+
+
+def test_vendor_dir_none_when_absent(tmp_path: Path) -> None:
+    assert cli._vendor_dir(tmp_path / "lonely" / "place.py") is None
