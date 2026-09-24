@@ -4,15 +4,15 @@ El `__init__.py` original (209 líneas) importa el agente entero al cargar el
 paquete: pedir `openhands.sdk.git` arrastraba `litellm`, `fastmcp` y compañía, y
 además imprimía un banner en tiempo de import.
 
-Aquí se verifica el parche de tres formas, de menos a más fuerte:
+Aquí se verifica el parche de dos formas, de menos a más fuerte:
 
 1. **Estructural**: el fichero no tiene imports pesados en su nivel superior.
 2. **Funcional**: se monta un paquete sintético con la misma forma y se comprueba
    que importar el paquete NO importa los submódulos, que pedir un nombre sí
    importa solo el que lo define, y que no se imprime nada.
-3. **Equivalencia**: todos los nombres públicos del original siguen accesibles,
-   comparando el mapa del parche con el `__all__` del fichero real (se salta si
-   los árboles no están importados).
+
+La equivalencia con el `__all__` del original se verificó al tallar el module
+(historial del C1); los árboles de componentes ya no viven en el repo.
 """
 
 import ast
@@ -26,15 +26,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 PATCH = REPO / "patches" / "openhands" / "sdk" / "__init__.py"
-ORIGINAL = (
-    REPO
-    / "componentes"
-    / "openhands-sdk"
-    / "openhands-sdk"
-    / "openhands"
-    / "sdk"
-    / "__init__.py"
-)
 
 
 def _patch_module(name: str):
@@ -182,77 +173,10 @@ def test_subpackages_are_resolved_as_modules(synthetic_package):
 
 
 # ------------------------------------------------------- equivalencia real
-def test_public_surface_matches_the_original():
-    """Todos los nombres del `__all__` original siguen resolviéndose."""
-    if not ORIGINAL.is_file():
-        pytest.skip("árboles no importados — 'python3 scripts/import_components.py'")
-
-    original = ast.parse(ORIGINAL.read_text(encoding="utf-8"))
-    original_all: set[str] = set()
-    for node in original.body:
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.List):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "__all__":
-                    original_all = {
-                        elt.value
-                        for elt in node.value.elts
-                        if isinstance(elt, ast.Constant)
-                        if isinstance(elt.value, str)
-                    }
-
-    assert original_all, "no se pudo leer el __all__ del original"
-    module = _patch_module("patch_under_test")
-    exported = set(module._EXPORTS) | {"__version__"}
-
-    missing = original_all - exported
-    assert not missing, f"nombres públicos perdidos en el parche: {sorted(missing)}"
-    extra = exported - original_all - {"page_iterator"}
-    assert not extra, (
-        f"el parche exporta nombres que el original no tenía: {sorted(extra)}"
-    )
-
-
 def test_private_banner_helper_is_not_exported():
     module = _patch_module("patch_under_test_banner")
     assert "_print_banner" not in module._EXPORTS
     assert "_print_banner" not in module.__all__
-
-
-def test_every_mapped_module_exists_in_the_vendored_tree():
-    """Un mapa que apunte a módulos inventados sería peor que no tenerlo."""
-    if not ORIGINAL.is_file():
-        pytest.skip("árboles no importados")
-    module = _patch_module("patch_under_test_modules")
-    sdk_root = ORIGINAL.parent
-    missing = []
-    for name, module_path in module._EXPORTS.items():
-        relative = module_path.replace("openhands.sdk.", "").replace(".", "/")
-        candidate_py = sdk_root / f"{relative}.py"
-        candidate_pkg = sdk_root / relative / "__init__.py"
-        if not (candidate_py.is_file() or candidate_pkg.is_file()):
-            missing.append(f"{name} -> {module_path}")
-    assert not missing, "nombres que apuntan a módulos inexistentes: " + "; ".join(
-        missing
-    )
-
-
-def test_generator_applies_the_patch(tmp_path):
-    """El parche solo sirve si el generador lo copia encima del árbol vendido."""
-    sys.path.insert(0, str(REPO / "scripts"))
-    try:
-        import absorb_openhands
-    finally:
-        sys.path.pop(0)
-
-    dest = tmp_path / "vendor" / "openhands"
-    (dest / "sdk").mkdir(parents=True)
-    (dest / "sdk" / "__init__.py").write_text("ORIGINAL = True\n")
-
-    applied = absorb_openhands.apply_patches(
-        dest, patch_dir=REPO / "patches" / "openhands"
-    )
-    assert any(p.replace("\\", "/") == "sdk/__init__.py" for p in applied)
-    assert "Raíz perezosa" in (dest / "sdk" / "__init__.py").read_text(encoding="utf-8")
 
 
 def test_git_subpackage_is_supported_even_though_it_exports_no_api():
@@ -265,23 +189,3 @@ def test_git_subpackage_is_supported_even_though_it_exports_no_api():
     module = _patch_module("patch_under_test_subpkg")
     for expected in ("git", "security", "context", "tool"):
         assert expected in module._SUBPACKAGES, f"falta el subpaquete {expected!r}"
-
-
-def test_patch_is_regenerable_from_the_original():
-    """El parche no es artesanal: sale de `make_lazy_root.py` y debe estar al día."""
-    if not ORIGINAL.is_file():
-        pytest.skip("árboles no importados")
-    import subprocess
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "make_lazy_root.py"), "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-    )
-    assert result.returncode == 0, (
-        "el parche difiere del original: re-generar con scripts/make_lazy_root.py\n"
-        + result.stdout
-        + result.stderr
-    )

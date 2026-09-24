@@ -28,10 +28,6 @@ def test_slice7_ui_is_gone():
     assert leftovers == [], "la UI propia del slice 7 debería estar borrada"
 
 
-def test_vendor_generator_exists():
-    assert (REPO / "scripts" / "absorb_agent_canvas.py").is_file()
-
-
 def test_ui_dir_points_into_the_vendored_build():
     assert ui.ui_dir() == ui.vendored_dir() / ui.BUILD_SUBDIR
     assert ui.vendored_dir().name == "agent-canvas"

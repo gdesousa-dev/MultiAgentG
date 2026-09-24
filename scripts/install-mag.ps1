@@ -466,16 +466,15 @@ function Invoke-UvSync {
 
 function Ensure-NodeUi {
     # F4: Node 24 silencioso si falta (msi pineado con sha256 verificado ANTES
-    # de ejecutar) + absorb de Agent Canvas + npm ci + npm run build con
+    # de ejecutar) + canvas vendido del repo + npm ci + npm run build con
     # VITE_BASE_PATH=/static (medido 2026-09-24: sin esto, assets 404).
     # Verifica build/index.html: sin index.html no hay UI servible.
     Write-Step "F4: Node $MinNodeVersion y UI"
     $canvasDir = Join-Path $script:RepoDir "vendor\agent-canvas"
-    $absorbScript = Join-Path $script:RepoDir "scripts\absorb_agent_canvas.py"
     if ($DryRun) {
         Write-Host "+ node --version (pin $MinNodeVersion)"
         Write-Host "+ msi pineado de node con sha256 verificado (solo si node falta)"
-        Write-Host "+ python $(Format-Argument $absorbScript)"
+        Write-Host "+ canvas vendido: package.json verificado en $(Format-Argument $canvasDir)"
         Write-Host "+ npm ci (en $(Format-Argument $canvasDir))"
         Write-Host "+ npm run build con VITE_BASE_PATH=/static (en $(Format-Argument $canvasDir))"
         Write-Host "+ check build/index.html en $(Format-Argument $canvasDir)"
@@ -495,18 +494,8 @@ function Ensure-NodeUi {
         Confirm-Application -CommandName "npm" -DisplayName "npm"
 
         $canvasPkg = Join-Path $canvasDir "package.json"
-        if (Test-Path -LiteralPath $canvasPkg) {
-            Write-Host "vendor/agent-canvas ya presente; absorb omitido (la UI se construye del vendido)"
-        }
-        else {
-            $pythonCommand = Get-ApplicationCommand "python"
-            if (-not $pythonCommand) {
-                throw "No se encontro 'python' en PATH; completa F2 (Ensure-PythonUv) antes de F4."
-            }
-            if (-not (Test-Path -LiteralPath $absorbScript)) {
-                throw "No se encontro 'absorb_agent_canvas.py' en '$absorbScript'; completa F1 (Ensure-Repo) antes de F4."
-            }
-            Invoke-NativeCommand -FilePath $pythonCommand.Source -Arguments @($absorbScript)
+        if (-not (Test-Path -LiteralPath $canvasPkg)) {
+            throw "No se encontro 'vendor/agent-canvas/package.json' en '$canvasDir': el repo debe traer el canvas vendido (completa F1, Ensure-Repo, con un clon intacto)."
         }
 
         $npmCommand = Get-ApplicationCommand "npm"

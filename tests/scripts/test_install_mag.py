@@ -149,8 +149,8 @@ def test_installer_mirrors_manifest_brains(repo_root):
             )
 
 
-def test_ui_absorb_conditional_on_vendor(repo_root):
+def test_ui_requires_vendored_canvas(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     body = _braced_body(text, "function Ensure-NodeUi")
-    assert "package.json" in body, "sin guarda de canvas presente"
-    assert "absorb omitido" in body, "sin mensaje de absorb omitido"
+    assert "package.json" in body, "sin guarda de canvas vendido"
+    assert "absorb" not in body.lower(), "absorb retirado: el canvas vive en el repo"

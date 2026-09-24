@@ -149,56 +149,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inventario de puertos: qué contrato y quién lo implementa.",
     )
 
-    components_parser = subparsers.add_parser(
-        "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
-    )
-    components_parser.add_argument(
-        "--modules", action="store_true", help="Mapa hueco → fichero concreto."
-    )
-    components_parser.add_argument(
-        "--gaps",
-        action="store_true",
-        help="Resumen por hueco (fetch, edicion, permisos…).",
-    )
-    components_parser.add_argument(
-        "--status",
-        action="store_true",
-        help="Estado de los árboles vs manifiesto/commit.",
-    )
-    components_parser.add_argument(
-        "--import",
-        dest="do_import",
-        action="store_true",
-        help="Copiar los árboles completos a componentes/ (versionado) con su manifiesto.",
-    )
-    components_parser.add_argument(
-        "--with-assets",
-        action="store_true",
-        help="No omitir binarios grandes al importar (vídeos, zips, gifs).",
-    )
-    components_parser.add_argument(
-        "--plan",
-        action="store_true",
-        help="Imprimir los comandos de clonado (no ejecuta nada).",
-    )
-    components_parser.add_argument(
-        "--fetch",
-        action="store_true",
-        help="Clonar los componentes que falten (descarga red).",
-    )
-    components_parser.add_argument(
-        "--NOTICES", action="store_true", help="Bloques listos para NOTICES.md."
-    )
-    components_parser.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        help=(
-            "Raíz de los árboles de componentes (por defecto componentes/). "
-            "La caché de clones va al lado, en .componentes-cache/."
-        ),
-    )
-
     return parser
 
 
@@ -496,102 +446,6 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
     return 0
 
 
-def _run_components(args: argparse.Namespace, stream) -> int:
-    from multiagentg.tooling import components as catalog
-
-    root = catalog.components_root(args.root)
-
-    if args.plan:
-        for line in catalog.user_commands(root):
-            stream.write(line + "\n")
-        return 0
-
-    if args.fetch:
-        cache = catalog.clone_cache_dir(root)
-        stream.write(f"Clonando componentes en {cache} (caché, ignorada por git)...\n")
-        statuses = catalog.fetch(root)
-        for status in statuses:
-            stream.write(status.render() + "\n")
-        stream.write("\nAhora: mag components --import  (copia los árboles a componentes/)\n")
-        return catalog.exit_code(statuses)
-
-    if args.do_import:
-        cache = catalog.clone_cache_dir(root)
-        if not cache.is_dir():
-            stream.write(
-                f"No hay caché de clones en {cache}. Ejecuta antes: mag components --fetch\n"
-            )
-            return 1
-        stream.write(f"Importando árboles completos a {root}...\n")
-        reports = catalog.import_all(cache, root, with_assets=args.with_assets)
-        for report in reports:
-            stream.write(report.render() + "\n")
-        total_files = sum(r.copied for r in reports)
-        total_mb = sum(r.total_bytes for r in reports) / 1e6
-        skipped = sum(r.skipped for r in reports)
-        stream.write(f"\n{total_files} ficheros, {total_mb:.1f} MB dentro del repo")
-        if skipped:
-            stream.write(
-                f" ({skipped} assets grandes omitidos; lista en componentes/*.skipped.txt)"
-            )
-        stream.write("\nManifiestos: componentes/<repo>.sha256\n")
-        return 0
-
-    if args.modules:
-        current = None
-        for module in catalog.MODULES:
-            if module.gap is not current:
-                current = module.gap
-                stream.write(f"\n[{current.value}]\n")
-            stream.write(
-                f"  {module.verdict.value:<11} {module.loc:>6}  {module.component_id}/{module.path}\n"
-            )
-            stream.write(f"  {'':<11} {'':>6}  → {module.note}\n")
-        stream.write(f"\nTotal mapeado: {sum(m.loc for m in catalog.MODULES)} líneas. ")
-        stream.write(f"Módulos marcados 'copiar': {catalog.copy_budget()} líneas.\n")
-        return 0
-
-    if args.gaps:
-        for gap in catalog.Gap:
-            modules = catalog.modules_for(gap)
-            loc = sum(m.loc for m in modules)
-            stream.write(
-                f"{gap.value:<10} {len(modules):>2} ficheros  {loc:>6} líneas\n"
-            )
-        return 0
-
-    if args.NOTICES:
-        for component in catalog.components:
-            stream.write(catalog.NOTICES_block(component) + "\n")
-        return 0
-
-    if args.status:
-        statuses = catalog.checkout_status(root)
-        for status in statuses:
-            stream.write(status.render() + "\n")
-        return catalog.exit_code(statuses)
-
-    stream.write(
-        f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n"
-    )
-    stream.write("-" * 110 + "\n")
-    for component in catalog.components:
-        tests = str(component.tests_loc) if component.tests_loc else "n/d"
-        stream.write(
-            f"{component.id:<18} {component.short_license:<12} {component.prod_loc:>7} "
-            f"{tests:>8} {component.verdict.value:<11} {component.repo}@{component.short_commit}\n"
-        )
-    stream.write(
-        "\nLíneas medidas con wc -l sobre el clon del commit pinneado (2026-09-17).\n"
-    )
-    stream.write("GPL-3.0 ! = copyleft: solo lectura, no se copia código.\n")
-    stream.write(
-        f"Raíz de clones: {root}  (mag components --plan | --fetch | --status | --modules)\n"
-    )
-    stream.write("Detalle y veredictos: docs/componentes.md\n")
-    return 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -617,8 +471,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_layers(args, sys.stdout)
     if args.command == "modules":
         return _run_chips(args, sys.stdout)
-    if args.command == "components":
-        return _run_components(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
