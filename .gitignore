@@ -17,6 +17,7 @@ llama_cache
 .vscode
 .componentes-cache/
 vendor/
+workspace/
 
 # componentes/ es la cantera completa y versionada (ver componentes/README.md): lo que
 # sus manifiestos *.sha256 registran tiene que estar en git. Dentro de esos
