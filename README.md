@@ -13,6 +13,7 @@ Este repositorio sigue una **arquitectura por capas estándar** (Presentation �
 
 Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
 
+Estado de migración desde código heredado:
 - Presentación ✅
 - Application ✅ (parcial)
 - Domain ✅
@@ -145,8 +146,7 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Origen y licencia
 
-Deriva de free-claude-code, Copyright (c) 2026 Ali Khokhar, MIT.
-El detalle de qué se copia y qué se descarta está en
+MultiAgentG está construido a partir de código de múltiples proyectos open source
 
 MIT. Ver [`LICENSE`](LICENSE).
 
