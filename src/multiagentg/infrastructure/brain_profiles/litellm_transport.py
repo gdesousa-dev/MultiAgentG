@@ -20,12 +20,17 @@ class LiteLLMTransport(LLMTransport):
 
     def complete(self, profile, messages, api_key):
         try:
-            response = self.complete_fn(
-                model=f"openai/{profile.model}",
-                messages=messages,
-                api_base=profile.base_url,
-                api_key=api_key or NO_KEY_SENTINEL,
+            model_ref = (
+                profile.model if "/" in profile.model else f"openai/{profile.model}"
             )
+            kwargs = {
+                "model": model_ref,
+                "messages": messages,
+                "api_key": api_key or NO_KEY_SENTINEL,
+            }
+            if profile.base_url:
+                kwargs["api_base"] = profile.base_url
+            response = self.complete_fn(**kwargs)
         except litellm.AuthenticationError as e:
             raise TransportFailure(FailureKind.AUTHENTICATION, str(e)) from e
         except litellm.RateLimitError as e:

@@ -74,3 +74,45 @@ def test_connection_down_maps_to_upstream():
             )
         )
     assert caught.value.kind is FailureKind.UPSTREAM
+
+
+def test_full_litellm_ref_passes_through_unchanged():
+    seen = {}
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    list(
+        transport.complete(
+            BrainProfile(
+                "r", "openai_compatible", "", "anthropic/claude-haiku-4-5", "B", "K"
+            ),
+            [],
+            "K",
+        )
+    )
+    assert seen["model"] == "anthropic/claude-haiku-4-5"
+    assert "api_base" not in seen
+
+
+def test_short_name_still_assumes_openai_compatible():
+    seen = {}
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    list(
+        transport.complete(
+            BrainProfile(
+                "local", "local", "http://127.0.0.1:11434/v1", "qwen3:8b", "A", ""
+            ),
+            [],
+            None,
+        )
+    )
+    assert seen["model"] == "openai/qwen3:8b"
+    assert seen["api_base"] == "http://127.0.0.1:11434/v1"

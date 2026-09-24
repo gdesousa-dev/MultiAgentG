@@ -598,7 +598,7 @@ function Invoke-BrainWizard {
         "gemini" = @{ Modelo = "gemini-2.0-flash"; BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"; EnvVar = "MAG_BRAIN_GEMINI_API_KEY" }
         "nvidia" = @{ Modelo = "moonshotai/kimi-k2-instruct"; BaseUrl = "https://integrate.api.nvidia.com/v1"; EnvVar = "MAG_BRAIN_NVIDIA_API_KEY" }
         "openai" = @{ Modelo = "gpt-4o-mini"; BaseUrl = "https://api.openai.com/v1"; EnvVar = "MAG_BRAIN_OPENAI_API_KEY" }
-        "anthropic" = @{ Modelo = "claude-haiku-4-5"; BaseUrl = ""; EnvVar = "MAG_BRAIN_ANTHROPIC_API_KEY" }
+        "anthropic" = @{ Modelo = "anthropic/claude-haiku-4-5"; BaseUrl = ""; EnvVar = "MAG_BRAIN_ANTHROPIC_API_KEY" }
     }
     if ($DryRun) {
         Write-Host "+ ollama pull $localModel (solo si cerebro local o ambos)"

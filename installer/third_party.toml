@@ -75,5 +75,5 @@ modelo = "gpt-4o-mini"
 base_url = "https://api.openai.com/v1"
 
 [brains.anthropic]
-modelo = "claude-haiku-4-5"
+modelo = "anthropic/claude-haiku-4-5"
 # Sin base_url: LiteLLM lo resuelve por prefijo del modelo.
