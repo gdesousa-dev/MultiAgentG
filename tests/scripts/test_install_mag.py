@@ -10,6 +10,7 @@ MANIFEST = Path(__file__).resolve().parents[2] / "installer" / "third_party.toml
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
+
 REQUIRED_TOOLS = ("git", "python", "uv", "node", "ollama")
 
 
@@ -27,7 +28,9 @@ def test_every_tool_has_pinned_version_two_urls_and_hash():
     for name, spec in _manifest()["tool"].items():
         assert spec["version"], f"{name} sin version"
         assert len(spec["urls"]) >= 2, f"{name} sin espejo"
-        assert all(u.startswith("https://") for u in spec["urls"]), f"{name} con URL no https"
+        assert all(u.startswith("https://") for u in spec["urls"]), (
+            f"{name} con URL no https"
+        )
         assert len(spec["sha256"]) == 64, f"{name} sin sha256"
 
 
@@ -55,16 +58,24 @@ def _braced_body(text: str, declaration: str) -> str:
 
 def test_install_mag_has_single_question(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    assert text.count("Read-Host") <= 3, "más de una pregunta: local/API/ambos + clave + nada más"
+    assert text.count("Read-Host") <= 3, (
+        "más de una pregunta: local/API/ambos + clave + nada más"
+    )
     ask = _braced_body(text, "function Ask-BrainChoice")
     assert "local" in ask.lower() and "ambos" in ask.lower()
 
 
 def test_install_mag_phases_in_order(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    markers = ["function Ensure-Repo", "function Ensure-PythonUv", "function Invoke-UvSync",
-               "function Ensure-NodeUi",
-               "function Ensure-Ollama", "function Invoke-BrainWizard", "function Invoke-FinalSmoke"]
+    markers = [
+        "function Ensure-Repo",
+        "function Ensure-PythonUv",
+        "function Invoke-UvSync",
+        "function Ensure-NodeUi",
+        "function Ensure-Ollama",
+        "function Invoke-BrainWizard",
+        "function Invoke-FinalSmoke",
+    ]
     positions = [text.index(m) for m in markers]
     assert positions == sorted(positions), "fases fuera de orden F1-F7"
 
@@ -80,7 +91,9 @@ def test_silent_phases_have_no_prompts(repo_root):
 def test_ollama_only_runs_on_local_answer(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     body = _braced_body(text, "function Ensure-Ollama")
-    assert "$BrainChoice" in body or "local" in body.lower(), "Ollama sin condición a la respuesta"
+    assert "$BrainChoice" in body or "local" in body.lower(), (
+        "Ollama sin condición a la respuesta"
+    )
 
 
 def test_ui_build_verifies_index(repo_root):
@@ -91,13 +104,20 @@ def test_ui_build_verifies_index(repo_root):
 
 def test_installer_mirrors_manifest_pins(repo_root):
     import tomllib
-    manifest = tomllib.loads((repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8"))
+
+    manifest = tomllib.loads(
+        (repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8")
+    )
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     lowered = text.lower()
     for name, spec in manifest["tool"].items():
         for url in spec["urls"]:
-            assert url in text, f"{name}: URL del manifiesto no está en install-mag.ps1: {url}"
-        assert spec["sha256"].lower() in lowered, f"{name}: sha256 del manifiesto no está en install-mag.ps1"
+            assert url in text, (
+                f"{name}: URL del manifiesto no está en install-mag.ps1: {url}"
+            )
+        assert spec["sha256"].lower() in lowered, (
+            f"{name}: sha256 del manifiesto no está en install-mag.ps1"
+        )
 
 
 def test_single_question_and_secret_hygiene(repo_root):
@@ -105,16 +125,25 @@ def test_single_question_and_secret_hygiene(repo_root):
     wizard = _braced_body(text, "function Invoke-BrainWizard")
     assert "local" in wizard.lower() and "ambos" in wizard.lower()
     assert "AsSecureString" in wizard, "clave sin lectura segura"
-    assert "Write-Host" not in wizard or "$Secret" not in wizard, "posible volcado de secreto a log"
+    assert "Write-Host" not in wizard or "$Secret" not in wizard, (
+        "posible volcado de secreto a log"
+    )
 
 
 def test_installer_mirrors_manifest_brains(repo_root):
     import tomllib
-    manifest = tomllib.loads((repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8"))
+
+    manifest = tomllib.loads(
+        (repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8")
+    )
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     for profile, spec in manifest["brains"].items():
         if profile == "revisado":
             continue
-        assert spec["modelo"] in text, f"brains.{profile}.modelo no está en install-mag.ps1"
+        assert spec["modelo"] in text, (
+            f"brains.{profile}.modelo no está en install-mag.ps1"
+        )
         if spec.get("base_url"):
-            assert spec["base_url"] in text, f"brains.{profile}.base_url no está en install-mag.ps1"
+            assert spec["base_url"] in text, (
+                f"brains.{profile}.base_url no está en install-mag.ps1"
+            )
