@@ -462,17 +462,111 @@ function Invoke-UvSync {
 }
 
 function Ensure-NodeUi {
+    # F4: Node 24 silencioso si falta (msi pineado con sha256 verificado ANTES
+    # de ejecutar) + absorb de Agent Canvas + npm ci + npm run build con
+    # VITE_BASE_PATH=/static (medido 2026-09-24: sin esto, assets 404).
+    # Verifica build/index.html: sin index.html no hay UI servible.
     Write-Step "F4: Node $MinNodeVersion y UI"
+    $canvasDir = Join-Path $script:RepoDir "vendor\agent-canvas"
+    $absorbScript = Join-Path $script:RepoDir "scripts\absorb_agent_canvas.py"
     if ($DryRun) {
         Write-Host "+ node --version (pin $MinNodeVersion)"
+        Write-Host "+ msi pineado de node con sha256 verificado (solo si node falta)"
+        Write-Host "+ python $(Format-Argument $absorbScript)"
+        Write-Host "+ npm ci (en $(Format-Argument $canvasDir))"
+        Write-Host "+ npm run build con VITE_BASE_PATH=/static (en $(Format-Argument $canvasDir))"
+        Write-Host "+ check build/index.html en $(Format-Argument $canvasDir)"
+    }
+    else {
+        if (-not (Get-ApplicationCommand "node")) {
+            $msiPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-node-" + [guid]::NewGuid().ToString("N") + ".msi")
+            try {
+                Save-VerifiedFile -Piece "node" -Urls $NodeInstallerUrls -Sha256 $NodeInstallerSha256 -Destination $msiPath
+                Invoke-NativeCommand -FilePath "msiexec" -Arguments @("/i", $msiPath, "/qn", "/norestart")
+            }
+            finally {
+                Remove-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Confirm-Application -CommandName "node" -DisplayName "Node.js"
+        Confirm-Application -CommandName "npm" -DisplayName "npm"
+
+        $pythonCommand = Get-ApplicationCommand "python"
+        if (-not $pythonCommand) {
+            throw "No se encontro 'python' en PATH; completa F2 (Ensure-PythonUv) antes de F4."
+        }
+        if (-not (Test-Path -LiteralPath $absorbScript)) {
+            throw "No se encontro 'absorb_agent_canvas.py' en '$absorbScript'; completa F1 (Ensure-Repo) antes de F4."
+        }
+        Invoke-NativeCommand -FilePath $pythonCommand.Source -Arguments @($absorbScript)
+
+        $npmCommand = Get-ApplicationCommand "npm"
+        $previousLocation = (Get-Location).Path
+        $previousViteBasePath = $env:VITE_BASE_PATH
+        try {
+            Set-Location -LiteralPath $canvasDir
+            $env:VITE_BASE_PATH = "/static"
+            Invoke-NativeCommand -FilePath $npmCommand.Source -Arguments @("ci")
+            Invoke-NativeCommand -FilePath $npmCommand.Source -Arguments @("run", "build")
+        }
+        finally {
+            Set-Location -LiteralPath $previousLocation
+            $env:VITE_BASE_PATH = $previousViteBasePath
+        }
+
+        $indexPath = Join-Path $canvasDir "build\index.html"
+        if (-not (Test-Path -LiteralPath $indexPath)) {
+            throw "El build de la UI no dejo 'index.html' en '$indexPath'; revisa 'npm run build' en '$canvasDir'."
+        }
+        Write-Host "F4 ok: UI construida en $(Format-Argument $indexPath)."
     }
     Write-InstallMark -Phase "f4-node-ui"
 }
 
 function Ensure-Ollama {
+    # F5: Ollama SOLO si la pregunta unica incluyo local (local/ambos).
+    # Con "api" no hay nada que instalar: se salta dejando marca. winget
+    # Ollama.Ollama silencioso pineado; si winget falta o falla, exe pineado
+    # con sha256 verificado antes de ejecutar (el instalador es Inno:
+    # /SILENT). `ollama --version` confirma. NO descarga modelo aqui:
+    # eso es F6 (Invoke-BrainWizard).
     Write-Step "F5: Ollama $MinOllamaVersion"
     if ($DryRun) {
         Write-Host "+ ollama --version (pin $MinOllamaVersion)"
+        Write-Host "+ winget install --id Ollama.Ollama --version $MinOllamaVersion --silent (solo si local/ambos y ollama falta)"
+        Write-Host "+ exe pineado de ollama con sha256 verificado (solo si winget falla)"
+    }
+    elseif (($script:BrainChoice -ne "local") -and ($script:BrainChoice -ne "ambos")) {
+        Write-Host "Cerebro '$($script:BrainChoice)': sin Ollama local; se salta F5."
+    }
+    else {
+        if (-not (Get-ApplicationCommand "ollama")) {
+            $wingetCommand = Get-ApplicationCommand "winget"
+            $ollamaInstalled = $false
+            if ($wingetCommand) {
+                try {
+                    Invoke-NativeCommand -FilePath $wingetCommand.Source -Arguments @("install", "--id", "Ollama.Ollama", "--version", $MinOllamaVersion, "--silent", "--accept-package-agreements", "--accept-source-agreements")
+                    $ollamaInstalled = $true
+                }
+                catch {
+                    Write-Host "winget no pudo instalar Ollama; usando el exe pineado del manifiesto. ($($_.Exception.Message))"
+                }
+            }
+            else {
+                Write-Host "winget no disponible; usando el exe pineado del manifiesto."
+            }
+            if (-not $ollamaInstalled) {
+                $exePath = Join-Path ([IO.Path]::GetTempPath()) ("mag-ollama-" + [guid]::NewGuid().ToString("N") + ".exe")
+                try {
+                    Save-VerifiedFile -Piece "ollama" -Urls $OllamaInstallerUrls -Sha256 $OllamaInstallerSha256 -Destination $exePath
+                    Invoke-NativeCommand -FilePath $exePath -Arguments @("/SILENT")
+                }
+                finally {
+                    Remove-Item -LiteralPath $exePath -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        Confirm-Application -CommandName "ollama" -DisplayName "Ollama"
     }
     Write-InstallMark -Phase "f5-ollama"
 }

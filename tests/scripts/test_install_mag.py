@@ -77,6 +77,18 @@ def test_silent_phases_have_no_prompts(repo_root):
         assert "DryRun" in body, f"{fn} sin soporte -DryRun"
 
 
+def test_ollama_only_runs_on_local_answer(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Ensure-Ollama")
+    assert "$BrainChoice" in body or "local" in body.lower(), "Ollama sin condición a la respuesta"
+
+
+def test_ui_build_verifies_index(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Ensure-NodeUi")
+    assert "VITE_BASE_PATH" in body and "index.html" in body
+
+
 def test_installer_mirrors_manifest_pins(repo_root):
     import tomllib
     manifest = tomllib.loads((repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8"))
