@@ -1,7 +1,14 @@
 import tomllib
 from pathlib import Path
 
+import pytest
+
 MANIFEST = Path(__file__).resolve().parents[2] / "installer" / "third_party.toml"
+
+
+@pytest.fixture
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
 
 REQUIRED_TOOLS = ("git", "python", "uv", "node", "ollama")
 
@@ -29,3 +36,33 @@ def test_brain_defaults_have_review_date():
     assert brains["revisado"]
     for profile in ("local", "openrouter", "gemini", "nvidia", "openai", "anthropic"):
         assert brains[profile]["modelo"], f"{profile} sin modelo sugerido"
+
+
+# sobre tests/scripts/test_installers.py:47-58 (misma helper de cuerpo entre llaves).
+def _braced_body(text: str, declaration: str) -> str:
+    start = text.index(declaration)
+    brace_start = text.index("{", start)
+    depth = 0
+    for index, char in enumerate(text[brace_start:], start=brace_start):
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace_start + 1 : index]
+    raise AssertionError(f"Unclosed function body for {declaration}")
+
+
+def test_install_mag_has_single_question(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert text.count("Read-Host") <= 3, "más de una pregunta: local/API/ambos + clave + nada más"
+    ask = _braced_body(text, "function Ask-BrainChoice")
+    assert "local" in ask.lower() and "ambos" in ask.lower()
+
+
+def test_install_mag_phases_in_order(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    markers = ["function Ensure-Repo", "function Ensure-PythonUv", "function Ensure-NodeUi",
+               "function Ensure-Ollama", "function Invoke-BrainWizard", "function Invoke-FinalSmoke"]
+    positions = [text.index(m) for m in markers]
+    assert positions == sorted(positions), "fases fuera de orden F1-F7"
