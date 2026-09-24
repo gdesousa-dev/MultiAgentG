@@ -62,7 +62,8 @@ def test_install_mag_has_single_question(repo_root):
 
 def test_install_mag_phases_in_order(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    markers = ["function Ensure-Repo", "function Ensure-PythonUv", "function Ensure-NodeUi",
+    markers = ["function Ensure-Repo", "function Ensure-PythonUv", "function Invoke-UvSync",
+               "function Ensure-NodeUi",
                "function Ensure-Ollama", "function Invoke-BrainWizard", "function Invoke-FinalSmoke"]
     positions = [text.index(m) for m in markers]
     assert positions == sorted(positions), "fases fuera de orden F1-F7"
@@ -74,3 +75,14 @@ def test_silent_phases_have_no_prompts(repo_root):
         body = _braced_body(text, f"function {fn}")
         assert "Read-Host" not in body, f"{fn} pregunta: debe ser silenciosa"
         assert "DryRun" in body, f"{fn} sin soporte -DryRun"
+
+
+def test_installer_mirrors_manifest_pins(repo_root):
+    import tomllib
+    manifest = tomllib.loads((repo_root / "installer" / "third_party.toml").read_text(encoding="utf-8"))
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    lowered = text.lower()
+    for name, spec in manifest["tool"].items():
+        for url in spec["urls"]:
+            assert url in text, f"{name}: URL del manifiesto no está en install-mag.ps1: {url}"
+        assert spec["sha256"].lower() in lowered, f"{name}: sha256 del manifiesto no está en install-mag.ps1"

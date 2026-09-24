@@ -38,6 +38,26 @@ $UvInstallerUrls = @(
 )
 $UvInstallerSha256 = "452b97dba048fd153b697a4d612bacdb6f1a29085f9691fd2bf869aeb9cca9eb"
 
+# Pins espejados para las fases siguientes (los consume Task 4; F2 resuelve Python
+# via `uv python install`, el exe queda como pin espejado fijado por el test).
+$PythonInstallerUrls = @(
+    "https://www.python.org/ftp/python/3.14.0/python-3.14.0-amd64.exe",
+    "https://mirrors.tuna.tsinghua.edu.cn/python/3.14.0/python-3.14.0-amd64.exe"
+)
+$PythonInstallerSha256 = "52ceb249f65009d936e6504f97cce42870c11358cb6e48825e893f54e11620aa"
+
+$NodeInstallerUrls = @(
+    "https://nodejs.org/dist/v24.14.1/node-v24.14.1-x64.msi",
+    "https://npmmirror.com/mirrors/node/v24.14.1/node-v24.14.1-x64.msi"
+)
+$NodeInstallerSha256 = "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec"
+
+$OllamaInstallerUrls = @(
+    "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe",
+    "https://ollama.com/download/OllamaSetup.exe"
+)
+$OllamaInstallerSha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
+
 $MagRepoUrl = "https://github.com/gdesousa-dev/MultiAgentG.git"
 $MagReleaseRef = "main"
 
