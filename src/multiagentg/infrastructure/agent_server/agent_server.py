@@ -249,7 +249,6 @@ def _build_vendor_config(
     auth_token: str,
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
-    static_files_path: Path | None = None,
 ) -> "VendorConfig":
     try:
         base = vendor_load_config()
@@ -267,8 +266,8 @@ def _build_vendor_config(
         data["conversations_path"] = conversations_path
     if workspace_path is not None:
         data["workspace_path"] = workspace_path
-    if static_files_path is not None:
-        data["static_files_path"] = static_files_path
+    # static_files_path NO se pasa al vendido: su montaje no tiene fallback
+    # SPA (html=True) y su / redirigiría. Lo montamos nosotros después.
     try:
         return base.model_copy(update=data)
     except Exception:
@@ -389,6 +388,39 @@ def _register_brain_v1_routes(app, token):
         return Response(content=sse, media_type="text/event-stream")
 
 
+def _mount_own_static(app, static_files_path: Path | None) -> bool:
+    """Sirve el build de Canvas con fallback SPA.
+
+    `StaticFiles(html=True)` solo resuelve índices de directorio: recargar
+    una ruta cliente (/static/conversation/…) daría 404 (medido en test).
+    La subclase sirve index.html ante cualquier 404 dentro del montaje.
+    Registrado DESPUÉS de las rutas (propias y vendidas): solo responde a
+    lo que nadie reclamó.
+    """
+    if static_files_path is None:
+        return False
+    if not (static_files_path / "index.html").is_file():
+        return False
+    from fastapi.staticfiles import StaticFiles
+    from starlette.exceptions import HTTPException
+
+    class SPAStaticFiles(StaticFiles):
+        async def get_response(self, path, scope):
+            try:
+                return await super().get_response(path, scope)
+            except HTTPException as exc:
+                if exc.status_code != 404:
+                    raise
+                return await super().get_response("index.html", scope)
+
+    app.mount(
+        "/static",
+        SPAStaticFiles(directory=str(static_files_path), html=True),
+        name="static",
+    )
+    return True
+
+
 def create_app(
     *,
     auth_token: str | None = None,
@@ -424,18 +456,9 @@ def create_app(
                 "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
             }
 
-        ui_built = (
-            static_files_path is not None
-            and (static_files_path / "index.html").is_file()
-        )
+        ui_built = _mount_own_static(app, static_files_path)
         if ui_built:
             from fastapi.responses import RedirectResponse
-            from fastapi.staticfiles import StaticFiles
-
-            assert static_files_path is not None
-            app.mount(
-                "/static", StaticFiles(directory=str(static_files_path)), name="static"
-            )
 
             @app.get("/")
             async def root_redirect():
@@ -457,7 +480,6 @@ def create_app(
             auth_token=token,
             conversations_path=conversations_path,
             workspace_path=workspace_path,
-            static_files_path=static_files_path,
         )
     else:
         if VENDOR_AVAILABLE and isinstance(config, VendorConfig):
@@ -477,7 +499,6 @@ def create_app(
                 auth_token=token,
                 conversations_path=conversations_path,
                 workspace_path=workspace_path,
-                static_files_path=static_files_path,
             )
 
     app = FastAPI(
@@ -503,6 +524,7 @@ def create_app(
     )
 
     _vendor_setup_static_files(app, vendor_config)
+    _mount_own_static(app, static_files_path)
     app.add_middleware(
         VendorCORS,
         allow_origins=vendor_config.allow_cors_origins,

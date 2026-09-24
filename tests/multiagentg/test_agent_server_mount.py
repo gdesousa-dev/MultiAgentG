@@ -346,3 +346,14 @@ def test_stub_without_ui_serves_server_info_at_root() -> None:
     app = create_app(auth_token="t")
     client = TestClient(app)
     assert client.get("/api/server_info").status_code == 200
+
+
+def test_stub_spa_fallback_serves_index(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
+    app = create_app(auth_token="t", static_files_path=tmp_path)
+    client = TestClient(app)
+    response = client.get("/static/conversation/abc")
+    assert response.status_code == 200
+    assert "canvas" in response.text
