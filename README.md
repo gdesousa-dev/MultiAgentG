@@ -13,15 +13,13 @@ Este repositorio sigue una **arquitectura por capas estándar** (Presentation �
 
 Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
 
-Estado de migración desde código heredado:
+Estado de implementación por capas:
 - Presentación ✅
 - Application ✅ (parcial)
 - Domain ✅
 - Infrastructure ✅
 
 Plan completo de migración en `docs/plans/PLAN_CAPAS.md`.
-
-depender de clones externos. Qué copiar de cada uno y con qué licencia está en
 
 ---
 
@@ -36,8 +34,6 @@ uv sync
 ```
 
 ## Uso
-
-La superficie nueva:
 
 ```bash
 uv run mag version --verbose
@@ -92,8 +88,6 @@ leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 Exit code 1 si algo bloquea. Los avisos no fallan: una instalación limpia sin
 agente es un estado normal.
 
-funcionando sin cambios durante la migración. Su documentación original está en
-
 ## Desarrollo
 
 ```bash
@@ -144,11 +138,10 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
   acceso al repositorio.
 - **Electron Desktop** está en desarrollo, ver [`electron/`](electron/) para estado actual.
 
-## Origen y licencia
-
-MultiAgentG está construido a partir de código de múltiples proyectos open source
+## Licencia
 
 MIT. Ver [`LICENSE`](LICENSE).
+
 
 "Claude" y "Claude Code" son marcas de Anthropic. Este proyecto no está
 afiliado ni respaldado por Anthropic.
