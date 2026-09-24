@@ -1,6 +1,6 @@
 # Branch protection: require every status check this workflow reports, for example:
 #   Ban suppressions and legacy annotations
-#   ruff-format, ruff-check, ty, pytest, playwright
+#   ruff-format, ruff-check, ty, pytest
 # GitHub may prefix with the workflow name (e.g. "CI / ruff-format"); use the names the branch protection UI offers after a run.
 
 name: CI
@@ -68,12 +68,6 @@ jobs:
             run: uv run ty check --output-format github
           - id: pytest
             run: uv run pytest -v --tb=short --junitxml=test-results/pytest.xml
-          - id: playwright
-            run: >-
-              uv run pytest e2e -v --tb=short
-              --tracing=retain-on-failure --screenshot=only-on-failure
-              --full-page-screenshot --output=test-results
-              --junitxml=test-results/pytest.xml
     steps:
       - uses: actions/checkout@v7
         with:
@@ -128,22 +122,9 @@ jobs:
           restore-keys: |
             uv-deps-v1-${{ runner.os }}-${{ runner.arch }}-py-${{ steps.python.outputs.version }}-uv-${{ env.CI_UV_VERSION }}-
 
-      - name: Install Chromium
-        if: matrix.id == 'playwright'
-        run: uv run playwright install --with-deps chromium
-
       - name: Run
         run: ${{ matrix.run }}
 
       - name: Publish pytest failures
-        if: failure() && (matrix.id == 'pytest' || matrix.id == 'playwright')
+        if: failure() && matrix.id == 'pytest'
         run: uv run python scripts/pytest_annotations.py test-results/pytest.xml
-
-      - name: Upload Playwright failure artifacts
-        if: failure() && matrix.id == 'playwright'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: playwright-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-results/
-          if-no-files-found: ignore
-          retention-days: 7

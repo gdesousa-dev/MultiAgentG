@@ -106,7 +106,7 @@ Issues = "https://github.com/gdesousa-dev/MultiAgentG/issues"
 Upstream = "https://github.com/Alishahryar1/legacy"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/legacy", "src/multiagentg"]
+packages = ["src/multiagentg"]
 
 [tool.uv]
 required-version = ">=0.12.13"
