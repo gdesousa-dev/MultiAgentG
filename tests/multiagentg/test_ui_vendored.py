@@ -124,3 +124,62 @@ def test_the_server_does_not_import_the_interface_it_serves():
     )
     assert "def create_app(" in server
     assert "ui: UISource | None = None" in server
+
+
+def test_admin_file_routes_stay_inside_data_dir(tmp_path):
+    """Las rutas heredadas de ficheros no salen del data_dir (F-06)."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from multiagentg.infrastructure.api.server import ServerConfig, create_app
+
+    token = "t" * 32
+    app = create_app(
+        ServerConfig(host="127.0.0.1", port=8083, auth_token=token, data_dir=tmp_path)
+    )
+    if app is None:  # pragma: no cover - sin fastapi no hay app
+        pytest.skip("sin fastapi")
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    headers = {"Authorization": f"Bearer {token}", "host": "127.0.0.1"}
+
+    response = client.put(
+        "/admin/api/file",
+        json={"path": "sub/a.txt", "content": "hola"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert (tmp_path / "sub" / "a.txt").read_text(encoding="utf-8") == "hola"
+
+    response = client.post(
+        "/admin/api/file", json={"path": "sub/a.txt"}, headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json()["content"] == "hola"
+
+    response = client.put(
+        "/admin/api/file",
+        json={"path": "../escape.txt", "content": "x"},
+        headers=headers,
+    )
+    assert response.status_code == 403
+    assert not (tmp_path.parent / "escape.txt").exists()
+
+    outside = tmp_path.parent / "fuera.txt"
+    response = client.post(
+        "/admin/api/file", json={"path": str(outside)}, headers=headers
+    )
+    assert response.status_code == 403
+    assert not outside.exists()
+
+    response = client.post(
+        "/admin/api/instruction",
+        json={"message": "m", "folder": str(tmp_path.parent)},
+        headers=headers,
+    )
+    assert response.status_code == 403
+
+    response = client.post(
+        "/admin/api/instruction", json={"message": "m"}, headers=headers
+    )
+    assert response.status_code == 200
+    assert (tmp_path / "INSTRUCCIONES.md").is_file()
