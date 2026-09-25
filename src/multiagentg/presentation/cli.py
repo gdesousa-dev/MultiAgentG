@@ -62,7 +62,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Token Bearer para /v1 y /api (precede a MAG_AUTH_TOKEN; "
-            "sin ninguno se genera uno por arranque que no se muestra)."
+            "sin ninguno se genera uno por arranque que no se muestra). "
+            "Ojo: el flag queda visible en la lista de procesos; "
+            "prefiere MAG_AUTH_TOKEN."
         ),
     )
 

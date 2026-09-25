@@ -736,7 +736,7 @@ function Invoke-FinalSmoke {
     $smokePort = 8082
     if ($DryRun) {
         Write-Host "+ mag doctor"
-        Write-Host "+ mag server --port $smokePort --auth-token *** (token generado una vez, impreso una vez)"
+        Write-Host "+ mag server --port $smokePort (token por entorno MAG_AUTH_TOKEN: generado una vez, impreso una vez)"
         Write-Host "+ GET http://127.0.0.1:$smokePort/v1/models (200 con auth)"
         Write-Host "+ POST http://127.0.0.1:$smokePort/v1/chat/completions (chat real, timeout 120s)"
         Write-Host "+ detiene el servidor de prueba"
@@ -761,11 +761,14 @@ function Invoke-FinalSmoke {
         (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($tokenBytes)
         $smokeToken = [Convert]::ToBase64String($tokenBytes)
         Write-Host "Token de esta instalacion (guardalo: solo se muestra una vez): $smokeToken"
-        Write-Host "+ mag server --port $smokePort --auth-token *** (token oculto en el log)"
+        Write-Host "+ mag server --port $smokePort (token por entorno MAG_AUTH_TOKEN, oculto en el log y fuera de argv)"
         $serverJob = Start-Job -ScriptBlock {
             param($InnerMag, $InnerPort, $InnerToken, $InnerState)
             $env:MULTIAGENTG_HOME = $InnerState
-            & $InnerMag server --port $InnerPort --auth-token $InnerToken
+            # El token viaja por entorno, no por argv: la linea de comandos del
+            # proceso hijo es legible por cualquier proceso del mismo usuario.
+            $env:MAG_AUTH_TOKEN = $InnerToken
+            & $InnerMag server --port $InnerPort
         } -ArgumentList @($magPath, $smokePort, $smokeToken, $script:StateDir)
         try {
             $modelsUrl = ("http://127.0.0.1:" + $smokePort + "/v1/models")

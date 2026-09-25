@@ -125,9 +125,22 @@ def test_single_question_and_secret_hygiene(repo_root):
     wizard = _braced_body(text, "function Invoke-BrainWizard")
     assert "local" in wizard.lower() and "ambos" in wizard.lower()
     assert "AsSecureString" in wizard, "clave sin lectura segura"
-    assert "Write-Host" not in wizard or "$Secret" not in wizard, (
-        "posible volcado de secreto a log"
-    )
+    for line in wizard.splitlines():
+        if "Write-Host" in line:
+            assert "$plainKey" not in line and "$secureKey" not in line, (
+                "posible volcado de secreto a log: " + line.strip()
+            )
+
+
+def test_smoke_token_printed_once_unmasked(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    prints = [
+        line
+        for line in smoke.splitlines()
+        if "Write-Host" in line and "$smokeToken" in line
+    ]
+    assert len(prints) == 1, "el token del smoke debe imprimirse una sola vez"
 
 
 def test_installer_mirrors_manifest_brains(repo_root):
