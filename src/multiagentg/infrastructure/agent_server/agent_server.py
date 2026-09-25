@@ -212,12 +212,23 @@ def _get_version() -> str:
         return "6.2.41"
 
 
+def _state_dir_env_path() -> Path:
+    """`.env` del state dir: la misma convención que escribe el instalador.
+
+    Nunca el CWD: adoptar el `.env` de cualquier carpeta desde la que se
+    arranque el servidor sería una fuente de token silenciosa e impredecible.
+    """
+    override = os.environ.get("MULTIAGENTG_HOME")
+    base = Path(override).expanduser() if override else Path.home() / ".multiagentg"
+    return base / ".env"
+
+
 def _read_token_from_env() -> str | None:
     for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
         val = os.getenv(key)
         if val:
             return val.strip()
-    env_path = Path.cwd() / ".env"
+    env_path = _state_dir_env_path()
     if env_path.is_file():
         try:
             for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -449,7 +460,9 @@ def create_app(
                 "title": "MultiAgentG Agent Server",
                 "version": _get_version(),
                 "vendor_available": False,
-                "vendor_error": _vendor_error,
+                # Solo presencia, nunca el texto: el error crudo puede traer
+                # rutas locales y esta ruta es pública por diseño.
+                "vendor_error": bool(_vendor_error),
                 "bind": LOOPBACK_HOST,
                 "auth": "bearer+loopback",
                 "telemetry": "none",

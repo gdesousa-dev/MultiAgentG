@@ -357,3 +357,31 @@ def test_stub_spa_fallback_serves_index(tmp_path: Path) -> None:
     response = client.get("/static/conversation/abc")
     assert response.status_code == 200
     assert "canvas" in response.text
+
+
+def test_server_info_exposes_no_raw_vendor_error() -> None:
+    """server_info es pública por diseño: sin texto crudo con rutas (F-08)."""
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="t")
+    data = TestClient(app).get("/api/server_info").json()
+    assert isinstance(data["vendor_error"], bool)
+
+
+def test_token_env_comes_from_state_dir_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El .env adoptado es el del state dir, nunca el del CWD (F-12)."""
+    from multiagentg.infrastructure.agent_server import agent_server
+
+    for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    state = tmp_path / "home"
+    state.mkdir()
+    (state / ".env").write_text("SESSION_API_KEY = estatal-123\n", encoding="utf-8")
+    elsewhere = tmp_path / "otro"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text("SESSION_API_KEY = intruso-456\n", encoding="utf-8")
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(state))
+    monkeypatch.chdir(elsewhere)
+    assert agent_server._read_token_from_env() == "estatal-123"
