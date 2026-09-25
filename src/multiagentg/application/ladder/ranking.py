@@ -188,7 +188,3 @@ def sort_by_intelligence(rankings: list[ModelRanking]) -> list[ModelRanking]:
         return (band_order[r.band], -score, r.model_ref)
 
     return sorted(rankings, key=sort_key)
-
-
-def filter_by_band(rankings: list[ModelRanking], band: Band) -> list[ModelRanking]:
-    return [r for r in rankings if r.band == band]

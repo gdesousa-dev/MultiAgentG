@@ -1,6 +1,6 @@
 """Core package for MultiAgentG — failures, models, harness contracts."""
 
-from multiagentg.domain.failures import ExecutionFailure, FailureKind
+from multiagentg.domain.failures import FailureKind
 from multiagentg.domain.harness import (
     CodeApplicationPort,
     CodeStore,
@@ -40,7 +40,6 @@ __all__ = [
     "CodeSession",
     "CodeStore",
     "EventSink",
-    "ExecutionFailure",
     "FailureKind",
     "HarnessConnection",
     "HarnessEvent",
