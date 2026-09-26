@@ -324,6 +324,15 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         return 1
 
     try:
+        from multiagentg.application.onboarding import completar_arranque
+
+        proyecto = completar_arranque(legacy_cfg.data_dir, crear_proyecto=True)
+        if proyecto is not None:
+            stream.write(f"Primer arranque: proyecto en {proyecto}\n")
+    except Exception as e:
+        stream.write(f"Aviso: onboarding sin completar ({e})\n")
+
+    try:
         import uvicorn
 
         from multiagentg.infrastructure.agent_server import (

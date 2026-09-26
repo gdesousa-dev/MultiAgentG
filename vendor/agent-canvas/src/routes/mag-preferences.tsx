@@ -133,6 +133,7 @@ export default function MagPreferences() {
   const [consulta, setConsulta] = React.useState("");
   const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
   const [temas, setTemas] = React.useState<Tema[]>([]);
+  const [actualizacion, setActualizacion] = React.useState("");
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -154,6 +155,22 @@ export default function MagPreferences() {
       setServidor(s);
       const t = (await magLlamada("/api/themes")) as { themes: Tema[] };
       setTemas(t.themes);
+      try {
+        const a = (await magLlamada("/api/actualizaciones")) as {
+          hay_nueva: boolean;
+          remota: string | null;
+          estado: string;
+        };
+        setActualizacion(
+          a.estado === "ok"
+            ? a.hay_nueva
+              ? `Hay nueva versión: ${a.remota}`
+              : "Estás al día."
+            : "Sin conexión para comprobar.",
+        );
+      } catch {
+        setActualizacion("Sin conexión para comprobar.");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "fallo al cargar");
     }
@@ -689,6 +706,7 @@ export default function MagPreferences() {
               MultiAgentG {(servidor.version as string) ?? ""} · sin telemetría ·
               loopback + auth siempre.
             </p>
+            <p className="text-sm opacity-70">{actualizacion}</p>
           </>
         )}
       </div>

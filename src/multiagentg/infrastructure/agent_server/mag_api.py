@@ -411,6 +411,13 @@ def register_mag_api(app, token) -> None:
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
+    @app.get("/api/actualizaciones")
+    async def actualizaciones_get(request: Request):
+        from multiagentg.infrastructure.actualizar import comprobar
+
+        _check_bearer_or_401(request, token)
+        return comprobar()
+
     @app.get("/api/permisos")
     async def permisos_get(request: Request):
         _check_bearer_or_401(request, token)
