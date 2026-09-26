@@ -55,6 +55,50 @@ def test_resolve_unknown_model_is_404_not_a_guess(store_two_profiles):
         router.resolve("no-existe")
 
 
+def _perfil_apagado():
+    from multiagentg.domain.brain import BrainModel
+
+    return BrainProfile(
+        "apagado",
+        "openai_compatible",
+        "https://x.example/v1",
+        "m-off",
+        "A",
+        "",
+        (BrainModel("m-off", False, "active", "manual"),),
+    )
+
+
+def test_resolve_disabled_profile_is_unknown(store_two_profiles):
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+    perfiles = dict(store_two_profiles.profiles)
+    perfiles["apagado"] = _perfil_apagado()
+    tienda = BrainProfileStore(profiles=perfiles, default_profile="local")
+    with pytest.raises(UnknownProfileError):
+        BrainRouter(tienda, FakeTransport({})).resolve("apagado")
+
+
+def test_failover_skips_fully_disabled_profile(store_two_profiles):
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+    perfiles = dict(store_two_profiles.profiles)
+    perfiles["apagado"] = _perfil_apagado()
+    tienda = BrainProfileStore(profiles=perfiles, default_profile="local")
+    router = BrainRouter(
+        tienda,
+        FakeTransport(
+            {
+                "local": ("fail", FailureKind.UPSTREAM),
+                "local2": ("fail", FailureKind.UPSTREAM),
+            }
+        ),
+    )
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert "apagado" not in router.transport.calls
+
+
 def test_default_profile_used_without_model(store_two_profiles):
     router = BrainRouter(store_two_profiles, FakeTransport({"local": ("ok", "hola")}))
     result = router.chat([{"role": "user", "content": "hi"}])

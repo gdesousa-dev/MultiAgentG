@@ -10,7 +10,7 @@ from multiagentg.application.ladder.failover import (
     TurnPhase,
 )
 from multiagentg.application.ladder.ranking import Band, ModelRanking
-from multiagentg.domain.brain import BrainProfile
+from multiagentg.domain.brain import BrainProfile, modelos_activos
 
 
 class UnknownProfileError(LookupError):
@@ -48,6 +48,7 @@ class BrainRouter:
                         source="manual",
                     )
                     for p in store.profiles.values()
+                    if modelos_activos(p)
                 ],
                 health={},
                 hop_policy=HopPolicy.TURN_BOUNDARY,
@@ -58,12 +59,15 @@ class BrainRouter:
     def resolve(self, model):
         name = model if model else self.store.default_profile
         try:
-            return self.store.profiles[name]
+            perfil = self.store.profiles[name]
         except KeyError as e:
             known = sorted(self.store.profiles)
             raise UnknownProfileError(
                 f"perfil {name!r} desconocido; hay: {known}"
             ) from e
+        if not modelos_activos(perfil):
+            raise UnknownProfileError(f"perfil {name!r} sin modelos activos")
+        return perfil
 
     def chat(self, messages, model=None):
         profile = self.resolve(model)
