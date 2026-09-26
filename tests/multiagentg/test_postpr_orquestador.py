@@ -76,7 +76,5 @@ def test_nunca_pide_push_ni_main():
     orquestador.ejecutar_ronda(
         DiffFalso(["src/a.py"]), Espia(), TasksFalso(), pr="1", rama="loop/post-1"
     )
-    texto = " ".join(n for n, _c in vistos) + " ".join(
-        " ".join(c) for _n, c in vistos
-    )
+    texto = " ".join(n for n, _c in vistos) + " ".join(" ".join(c) for _n, c in vistos)
     assert "push" not in texto and "main" not in texto

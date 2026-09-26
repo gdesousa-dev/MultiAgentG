@@ -53,14 +53,14 @@ def esquinas_activas(
             f.startswith("migrations/")
             or f.startswith("proto/")
             or f in ("schema.sql", "openapi.yaml", "openapi.json")
+        ) and "7-contratos-migraciones" not in activas:
+            activas.append("7-contratos-migraciones")
+        if (
+            f.startswith("src/")
+            and ("server" in f or "/api/" in f or "handler" in f or "worker" in f)
+            and "10-runtime-informe" not in activas
         ):
-            if "7-contratos-migraciones" not in activas:
-                activas.append("7-contratos-migraciones")
-        if f.startswith("src/") and (
-            "server" in f or "/api/" in f or "handler" in f or "worker" in f
-        ):
-            if "10-runtime-informe" not in activas:
-                activas.append("10-runtime-informe")
+            activas.append("10-runtime-informe")
     if _es_docs_o_tests(ficheros) and len(ficheros) < 5:
         return [ident for ident in activas if ident in _LIGERO]
     orden = {ident: i for i, ident in enumerate(_IDS)}

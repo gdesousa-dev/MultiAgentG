@@ -34,7 +34,9 @@ def ejecutar_ronda(
 ) -> InformeRonda:
     ficheros = diff.diferencias("base", "head")
     activas = esquinas_activas(ficheros, full=full, solo=solo)
-    estado_foto, salida_foto = _con_reintento(checks, "foto-base", ["verificar"], intentos)
+    estado_foto, salida_foto = _con_reintento(
+        checks, "foto-base", ["verificar"], intentos
+    )
     por_fase = {"foto-base": estado_foto}
     no_resueltos: list[Hallazgo] = []
     if estado_foto == "rojo":
