@@ -1,8 +1,10 @@
-// MultiAgentG addition (not donor code): "Cerebros" management route.
+// MultiAgentG addition (not donor code): "Cerebros" management screen.
 // Talks to OUR backend (GET/PATCH/POST /api/brains/*, Bearer mag token
 // asked once, kept in sessionStorage). Vendor provider system untouched.
 import React from "react";
 import { Link } from "react-router";
+import { Button, Input, Switch } from "@heroui/react";
+import { ApiKeyModalBase } from "#/components/features/settings/api-key-modal-base";
 
 interface MagModel {
   id: string;
@@ -18,10 +20,6 @@ interface MagProvider {
   key: string;
   model: string;
   models: MagModel[];
-}
-
-interface MagProviderModels {
-  [name: string]: MagModel[];
 }
 
 const TOKEN_KEY = "mag-brain-token";
@@ -49,10 +47,11 @@ export default function MagBrains() {
   const [token, setToken] = React.useState(
     () => window.sessionStorage.getItem(TOKEN_KEY) ?? "",
   );
-  const [ providers, setProviders ] = React.useState<MagProvider[]>([]);
-  const [detalles, setDetalles] = React.useState<MagProviderModels>({});
+  const [providers, setProviders] = React.useState<MagProvider[]>([]);
   const [predeterminado, setPredeterminado] = React.useState("");
   const [busqueda, setBusqueda] = React.useState("");
+  const [abiertos, setAbiertos] = React.useState<Record<string, boolean>>({});
+  const [modalAbierto, setModalAbierto] = React.useState(false);
   const [nombre, setNombre] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [clave, setClave] = React.useState("");
@@ -68,6 +67,13 @@ export default function MagBrains() {
       };
       setPredeterminado(datos.default);
       setProviders(datos.providers);
+      setAbiertos((prev) => {
+        const siguiente = { ...prev };
+        for (const p of datos.providers) {
+          if (!(p.name in siguiente)) siguiente[p.name] = true;
+        }
+        return siguiente;
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "fallo al cargar");
     }
@@ -83,29 +89,27 @@ export default function MagBrains() {
     else window.sessionStorage.removeItem(TOKEN_KEY);
   };
 
-  const verModelos = async (proveedor: string) => {
-    const datos = (await llamada(token, "/api/brains")) as {
-      providers: (MagProvider & { models: MagModel[] })[];
-    };
-    const mapa: MagProviderModels = {};
-    for (const p of datos.providers) {
-      if (p.name !== proveedor) continue;
-      mapa[proveedor] = p.models;
-    }
-    setDetalles((prev) => ({ ...prev, ...mapa }));
-  };
-
-  const conmutar = async (proveedor: string, modelo: string, enabled: boolean) => {
+  const conmutar = async (
+    proveedor: string,
+    modelo: string,
+    enabled: boolean,
+  ) => {
     await llamada(token, `/api/brains/${proveedor}/${modelo}`, {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     });
-    setDetalles((prev) => ({
-      ...prev,
-      [proveedor]: (prev[proveedor] ?? []).map((m) =>
-        m.id === modelo ? { ...m, enabled } : m,
+    setProviders((prev) =>
+      prev.map((p) =>
+        p.name !== proveedor
+          ? p
+          : {
+              ...p,
+              models: p.models.map((m) =>
+                m.id === modelo ? { ...m, enabled } : m,
+              ),
+            },
       ),
-    }));
+    );
   };
 
   const conectar = async () => {
@@ -118,6 +122,7 @@ export default function MagBrains() {
       setNombre("");
       setBaseUrl("");
       setClave("");
+      setModalAbierto(false);
       await recargar();
     } catch (e) {
       setError(e instanceof Error ? e.message : "fallo al conectar");
@@ -134,92 +139,129 @@ export default function MagBrains() {
 
   if (!token) {
     return (
-      <div style={{ padding: 24, maxWidth: 480 }}>
-        <h1>Cerebros MultiAgentG</h1>
-        <p>Pega el token de <code>mag server</code> (solo esta pestaña).</p>
-        <input
+      <div className="flex flex-col gap-4 p-6 max-w-md">
+        <h1 className="text-xl font-semibold">Manage models</h1>
+        <p className="text-sm opacity-70">
+          Pega el token de <code>mag server</code> (solo esta pestaña).
+        </p>
+        <Input
           type="password"
           placeholder="token mag"
           onChange={(e) => guardarToken(e.target.value)}
-          style={{ width: "100%", padding: 8 }}
         />
-        <p>
-          <Link to="/settings/llm">Volver a ajustes LLM</Link>
-        </p>
+        <Link to="/settings/llm" className="text-sm underline">
+          Volver a ajustes LLM
+        </Link>
       </div>
     );
   }
 
-  const filtrados = providers.filter((p) =>
-    p.name.toLowerCase().includes(busqueda.toLowerCase()),
-  );
+  const texto = busqueda.toLowerCase();
+  const filtrados = providers
+    .map((p) => ({
+      ...p,
+      models: p.models.filter((m) => m.id.toLowerCase().includes(texto)),
+    }))
+    .filter(
+      (p) => p.name.toLowerCase().includes(texto) || p.models.length > 0,
+    );
 
   return (
-    <div style={{ padding: 24, maxWidth: 720 }}>
-      <h1>Cerebros MultiAgentG</h1>
-      {error !== "" && <p style={{ color: "red" }}>{error}</p>}
-      <p>
-        Por defecto: <strong>{predeterminado}</strong> ·{" "}
-        <Link to="/settings/llm">Ajustes LLM</Link>
-      </p>
-      <input
-        placeholder="Buscar proveedor"
+    <div className="flex flex-col gap-4 p-6 max-w-2xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold">Manage models</h1>
+          <p className="text-sm opacity-70">
+            Customize which models appear in the model selector.
+          </p>
+        </div>
+        <Button color="primary" onPress={() => setModalAbierto(true)}>
+          + Connect provider
+        </Button>
+      </div>
+      {error !== "" && <p className="text-sm text-danger">{error}</p>}
+      <Input
+        placeholder="Search models"
         value={busqueda}
         onChange={(e) => setBusqueda(e.target.value)}
-        style={{ width: "100%", padding: 8, marginBottom: 12 }}
       />
       {filtrados.map((p) => (
-        <div
-          key={p.name}
-          style={{ border: "1px solid #444", padding: 12, marginBottom: 12 }}
-        >
-          <strong>{p.name}</strong> [{p.kind}/{p.band}] clave: {p.key}
-          <div>
-            <button type="button" onClick={() => void verModelos(p.name)}>
-              Ver modelos
-            </button>
-          </div>
-          {(detalles[p.name] ?? []).map((m) => (
-            <div
-              key={m.id}
-              style={{ display: "flex", gap: 8, alignItems: "center" }}
-            >
-              <input
-                type="checkbox"
-                checked={m.enabled}
-                onChange={(e) => void conmutar(p.name, m.id, e.target.checked)}
-              />
-              <span>{m.id}</span>
-              <button type="button" onClick={() => void usar(p.name, m.id)}>
-                Usar
-              </button>
-            </div>
-          ))}
+        <div key={p.name} className="rounded-lg border p-3">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between"
+            onClick={() =>
+              setAbiertos((prev) => ({ ...prev, [p.name]: !prev[p.name] }))
+            }
+          >
+            <span className="font-medium">
+              {p.name}
+              {p.name === predeterminado && " ★"}
+            </span>
+            <span className="text-xs opacity-60">
+              {p.kind}/{p.band} · clave: {p.key}
+            </span>
+          </button>
+          {abiertos[p.name] !== false &&
+            p.models.map((m) => (
+              <div
+                key={m.id}
+                className="flex items-center justify-between border-t py-2"
+              >
+                <span className="text-sm">{m.id}</span>
+                <span className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="text-xs underline"
+                    onClick={() => void usar(p.name, m.id)}
+                  >
+                    Use
+                  </button>
+                  <Switch
+                    size="sm"
+                    isSelected={m.enabled}
+                    onValueChange={(v) => void conmutar(p.name, m.id, v)}
+                    aria-label={`${m.id} enabled`}
+                  />
+                </span>
+              </div>
+            ))}
         </div>
       ))}
-      <h2>Conectar proveedor</h2>
-      <input
-        placeholder="nombre (ej. nvidia)"
-        value={nombre}
-        onChange={(e) => setNombre(e.target.value)}
-        style={{ display: "block", width: "100%", padding: 8, marginBottom: 8 }}
-      />
-      <input
-        placeholder="base_url https://…/v1"
-        value={baseUrl}
-        onChange={(e) => setBaseUrl(e.target.value)}
-        style={{ display: "block", width: "100%", padding: 8, marginBottom: 8 }}
-      />
-      <input
-        type="password"
-        placeholder="clave (no se guarda)"
-        value={clave}
-        onChange={(e) => setClave(e.target.value)}
-        style={{ display: "block", width: "100%", padding: 8, marginBottom: 8 }}
-      />
-      <button type="button" onClick={() => void conectar()}>
-        Conectar
-      </button>
+      <Link to="/settings/llm" className="text-sm underline">
+        Ajustes LLM
+      </Link>
+      <ApiKeyModalBase
+        isOpen={modalAbierto}
+        title="Connect provider"
+        onClose={() => setModalAbierto(false)}
+        footer={
+          <Button color="primary" onPress={() => void conectar()}>
+            Conectar
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <Input
+            label="Nombre"
+            placeholder="nvidia"
+            value={nombre}
+            onChange={(e) => setNombre(e.target.value)}
+          />
+          <Input
+            label="base_url"
+            placeholder="https://…/v1"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+          <Input
+            label="Clave (no se guarda)"
+            type="password"
+            value={clave}
+            onChange={(e) => setClave(e.target.value)}
+          />
+        </div>
+      </ApiKeyModalBase>
     </div>
   );
 }
