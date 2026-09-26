@@ -79,6 +79,37 @@ def test_modos_malo_es_400(tmp_path, monkeypatch):
     assert body.status_code == 400
 
 
+def test_permisos_defecto_y_guardado(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    base = client.get("/api/permisos", headers=HEADERS)
+    assert base.status_code == 200
+    reglas = base.json()["reglas"]
+    assert any(
+        r["herramienta"] == "bash"
+        and r["patron"] == "rm *"
+        and r["veredicto"] == "deny"
+        for r in reglas
+    )
+    nuevas = [
+        {"herramienta": "bash", "patron": "*", "veredicto": "ask"},
+        {"herramienta": "bash", "patron": "winget install *", "veredicto": "allow"},
+    ]
+    guarda = client.put("/api/permisos", headers=HEADERS, json=nuevas)
+    assert guarda.status_code == 200
+    assert guarda.json()["reglas"] == nuevas
+
+
+def test_permisos_veredicto_malo_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    body = _client(create_app(auth_token="t")).put(
+        "/api/permisos",
+        headers=HEADERS,
+        json=[{"herramienta": "bash", "patron": "*", "veredicto": "quizas"}],
+    )
+    assert body.status_code == 400
+
+
 def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     client = _client(create_app(auth_token="t"))

@@ -150,6 +150,55 @@ def modo_hook(nombre: str) -> str:
     return "allow"
 
 
+def leer_permisos() -> list[dict[str, str]]:
+    from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
+
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("reglas", None)
+    if crudas is None:
+        return [
+            {"herramienta": r.herramienta, "patron": r.patron, "veredicto": r.veredicto}
+            for r in REGLAS_DEFECTO
+        ]
+    salida = []
+    for item in crudas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada regla debe ser tabla")
+        fila = {
+            "herramienta": str(item.get("herramienta", "")),
+            "patron": str(item.get("patron", "")),
+            "veredicto": str(item.get("veredicto", "")),
+        }
+        if not fila["herramienta"] or not fila["patron"]:
+            raise MagApiError("regla sin herramienta o patrón")
+        from multiagentg.domain.risk.reglas import VEREDICTOS
+
+        if fila["veredicto"] not in VEREDICTOS:
+            raise MagApiError(f"veredicto no válido: {fila['veredicto']!r}")
+        salida.append(fila)
+    return salida
+
+
+def guardar_permisos(reglas: list) -> list[dict[str, str]]:
+    import tomlkit
+
+    if not isinstance(reglas, list):
+        raise MagApiError("reglas debe ser lista")
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    lista = tomlkit.aot()
+    for item in reglas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada regla debe ser tabla")
+        fila = tomlkit.table()
+        fila["herramienta"] = str(item.get("herramienta", ""))
+        fila["patron"] = str(item.get("patron", ""))
+        fila["veredicto"] = str(item.get("veredicto", ""))
+        lista.append(fila)
+    doc["reglas"] = lista
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return leer_permisos()
+
+
 def leer_projects() -> list[dict[str, str]]:
     doc = _leer_toml(_base() / "projects.toml", {})
     return [
@@ -313,6 +362,16 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
         return _o_400(borrar_worktree, proyecto, rama)
+
+    @app.get("/api/permisos")
+    async def permisos_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"reglas": _o_400(leer_permisos)}
+
+    @app.put("/api/permisos")
+    async def permisos_put(request: Request, body: list[dict[str, str]]):
+        _check_bearer_or_401(request, token)
+        return {"reglas": _o_400(guardar_permisos, body)}
 
     @app.get("/api/modos")
     async def modos_get(request: Request):

@@ -332,7 +332,9 @@ def _register_brain_v1_routes(app, token):
 
     class ChatCompletionRequest(BaseModel):
         model: str | None = None
-        messages: list[dict[str, str]]
+        # content admite texto o bloques OpenAI (texto, image_url...):
+        # se reenvían tal cual al transporte (LiteLLM los entiende).
+        messages: list[dict[str, object]]
 
     def _require_bearer(request: Request) -> None:
         _check_bearer_or_401(request, token)

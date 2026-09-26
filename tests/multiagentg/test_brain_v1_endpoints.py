@@ -252,3 +252,33 @@ def test_our_v1_routes_win_over_vendor():
     assert v1.index("/v1/models") < v1.index("/v1/chat/completions")
     # ninguna otra /v1 antes que las nuestras
     assert all(p in ("/v1/models", "/v1/chat/completions") for p in v1[:2])
+
+
+def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
+    """Imagen pegada (data URL) llega intacta al transporte."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    bloques = [
+        {"type": "text", "text": "qué hay aquí"},
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+        },
+    ]
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        assert messages == [{"role": "user", "content": bloques}]
+        return {"choices": [{"message": {"content": "veo un gato"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"messages": [{"role": "user", "content": bloques}]},
+    )
+    assert response.status_code == 200
+    assert "veo un gato" in response.text
