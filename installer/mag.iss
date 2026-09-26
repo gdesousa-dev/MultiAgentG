@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.45"
+#define AppVersion "6.2.46"
 
 [Setup]
 AppName=MultiAgentG
@@ -36,13 +36,21 @@ Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
 
 [Icons]
-Name: "{autoprograms}\MultiAgentG\Desinstalar"; Filename: "{uninstallexe}"
+Name: "{group}\MultiAgentG Doctor"; Filename: "{userprofile}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{userprofile}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
+Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta del bundle instalado"
+Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\MultiAgentG Doctor"; Filename: "{userprofile}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{userprofile}\MultiAgentG"; Tasks: escritorio; Comment: "Chequeo del entorno (6 comprobaciones)"
+
+[Tasks]
+Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
 
 [Run]
+; Dentro del setup (no postinstall): consola visible e interactiva (F6 pide
+; teclado), Setup espera a que termine; Finish solo sale cuando F0-F7 acaban.
 Filename: "powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1'"""; \
-  Description: "Ejecutar la instalación ahora (F0-F7, interactiva)"; \
-  Flags: postinstall runhidden
+  Description: "Ejecutar la instalación F0-F7 (interactiva)"; \
+  Flags: waituntilterminated
 
 [UninstallDelete]
 ; El desinstalador quita el bundle; los datos (RepoDir/StateDir) se quedan.
