@@ -1,0 +1,89 @@
+"""API de cerebros para la UI: lista, catálogo, connect, toggle, use.
+
+Lleva la superficie de `mag brain` al navegador. Auth Bearer nuestra;
+la clave remota viaja solo en el body de connect y jamás se guarda.
+"""
+
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+
+HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+
+
+def _client(app):
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
+def _base_toml():
+    return (
+        'default_profile = "local"\n'
+        '[[profiles]]\nname = "local"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+        'band = "A"\napi_key_env = ""\n'
+    )
+
+
+def test_brains_list_muestra_toggles(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
+    body = _client(create_app(auth_token="t")).get("/api/brains", headers=HEADERS)
+    assert body.status_code == 200
+    datos = body.json()
+    assert datos["default"] == "local"
+    assert datos["providers"][0]["name"] == "local"
+    assert datos["providers"][0]["models"] == [
+        {"id": "qwen3:8b", "enabled": True, "status": "active", "origen": "único"}
+    ]
+    assert datos["providers"][0]["key"] == "none"
+
+
+def test_brains_providers_catalogo_con_busqueda(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
+    body = _client(create_app(auth_token="t")).get(
+        "/api/brains/providers", headers=HEADERS, params={"q": "gem"}
+    )
+    assert body.status_code == 200
+    nombres = [p["name"] for p in body.json()["providers"]]
+    assert "gemini" in nombres and "openai" not in nombres
+
+
+def test_brains_toggle_y_use(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(
+        _base_toml() + '[[profiles.models]]\nid = "qwen3:8b"\nenabled = true\n'
+        'status = "active"\norigen = "vivo"\n',
+        encoding="utf-8",
+    )
+    client = _client(create_app(auth_token="t"))
+    apaga = client.patch(
+        "/api/brains/local/qwen3:8b", headers=HEADERS, json={"enabled": False}
+    )
+    assert apaga.status_code == 200
+    assert apaga.json()["enabled"] is False
+    usa = client.post(
+        "/api/brains/use",
+        headers=HEADERS,
+        json={"perfil": "local", "modelo": "qwen3:8b"},
+    )
+    assert usa.status_code == 200
+    assert usa.json()["default"] == "local"
+
+
+def test_brains_connect_sin_modelos_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
+    body = _client(create_app(auth_token="t")).post(
+        "/api/brains/connect",
+        headers=HEADERS,
+        json={"name": "nada", "base_url": "http://127.0.0.1:1/v1", "key": "k"},
+    )
+    assert body.status_code == 400
+
+
+def test_brains_sin_bearer_es_401(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
+    body = _client(create_app(auth_token="t")).get("/api/brains")
+    assert body.status_code in (401, 403)

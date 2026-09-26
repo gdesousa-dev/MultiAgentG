@@ -285,6 +285,26 @@ def _build_vendor_config(
         return VendorConfig(session_api_keys=[auth_token])
 
 
+def _check_bearer_or_401(request, token) -> None:
+    """Bearer + loopback nuestros o 401/403 (compartido v1 + brains)."""
+    from fastapi import HTTPException
+
+    auth = request.headers.get("authorization")
+    try:
+        check_request_security(
+            request.client.host if request.client else None,
+            request.headers.get("host"),
+            request.headers.get("origin"),
+            auth,
+            token,
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=getattr(e, "status_code", 401),
+            detail=getattr(e, "detail", str(e)),
+        ) from e
+
+
 def _register_brain_v1_routes(app, token):
     """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
 
@@ -315,20 +335,7 @@ def _register_brain_v1_routes(app, token):
         messages: list[dict[str, str]]
 
     def _require_bearer(request: Request) -> None:
-        auth = request.headers.get("authorization")
-        try:
-            check_request_security(
-                request.client.host if request.client else None,
-                request.headers.get("host"),
-                request.headers.get("origin"),
-                auth,
-                token,
-            )
-        except Exception as e:
-            raise HTTPException(
-                status_code=getattr(e, "status_code", 401),
-                detail=getattr(e, "detail", str(e)),
-            ) from e
+        _check_bearer_or_401(request, token)
 
     def _load_store():
         try:
@@ -399,6 +406,161 @@ def _register_brain_v1_routes(app, token):
         return Response(content=sse, media_type="text/event-stream")
 
 
+def _register_brains_routes(app, token):
+    """Gestión de cerebros para la UI: lista, catálogo, connect, toggle, use.
+
+    La clave remota solo viaja en el body de connect y jamás se guarda.
+    Misma auth que /v1 (Bearer nuestro + loopback).
+    """
+    from fastapi import HTTPException, Request
+    from pydantic import BaseModel
+
+    from multiagentg.domain.brain import modelos_activos
+    from multiagentg.infrastructure.brain_discovery import discovery
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        conectar_perfil,
+        fijar_defecto,
+        fijar_enabled,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+
+    class ConnectBody(BaseModel):
+        name: str
+        base_url: str
+        kind: str = "openai_compatible"
+        band: str = "B"
+        catalogo: str = ""
+        key: str = ""
+
+    class ToggleBody(BaseModel):
+        enabled: bool
+
+    class UseBody(BaseModel):
+        perfil: str
+        modelo: str
+
+    def _tienda():
+        try:
+            return load_brain_profiles()
+        except BrainProfilesError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
+    def _clave(perfil) -> str:
+        if not perfil.api_key_env:
+            return "none"
+        return "ok" if resolve_api_key(perfil) is not None else "missing"
+
+    @app.get("/api/brains")
+    async def brains_list(request: Request):
+        _check_bearer_or_401(request, token)
+        tienda = _tienda()
+        lineas: list[dict[str, object]] = []
+        for nombre, perfil in tienda.profiles.items():
+            activos = set(modelos_activos(perfil))
+            if perfil.models:
+                modelos = [
+                    {
+                        "id": m.id,
+                        "enabled": m.id in activos,
+                        "status": m.status,
+                        "origen": m.origen,
+                    }
+                    for m in perfil.models
+                ]
+            else:
+                modelos = [
+                    {
+                        "id": perfil.model,
+                        "enabled": True,
+                        "status": "active",
+                        "origen": "único",
+                    }
+                ]
+            lineas.append(
+                {
+                    "name": nombre,
+                    "kind": perfil.kind,
+                    "band": perfil.band,
+                    "key": _clave(perfil),
+                    "model": perfil.model,
+                    "models": modelos,
+                }
+            )
+        return {"default": tienda.default_profile, "providers": lineas}
+
+    @app.get("/api/brains/providers")
+    async def brains_providers(request: Request):
+        _check_bearer_or_401(request, token)
+        tienda = _tienda()
+        texto = (request.query_params.get("q") or "").strip().lower()
+        return {
+            "providers": [
+                {
+                    "name": nombre,
+                    "connected": nombre in tienda.profiles,
+                    "known": len(discovery.catalogo(nombre)),
+                }
+                for nombre in discovery.proveedores_conocidos()
+                if not texto or texto in nombre
+            ],
+        }
+
+    @app.post("/api/brains/connect")
+    async def brains_connect(request: Request, body: ConnectBody):
+        _check_bearer_or_401(request, token)
+        fuente = body.catalogo or body.name
+        modelos = discovery.fusionar(
+            discovery.catalogo(fuente), discovery.vivo(body.base_url, body.key)
+        )
+        if not modelos:
+            raise HTTPException(
+                status_code=400, detail="sin modelos: revisa base_url/clave"
+            )
+        env_nombre = (
+            ""
+            if body.kind == "local"
+            else "MAG_BRAIN_"
+            + "".join(c if c.isalnum() else "_" for c in body.name.upper())
+            + "_API_KEY"
+        )
+        try:
+            conectar_perfil(
+                None,
+                name=body.name,
+                kind=body.kind,
+                base_url=body.base_url,
+                band=body.band,
+                api_key_env=env_nombre,
+                modelos=modelos,
+                modelo_por_defecto=modelos[0].id,
+            )
+        except BrainProfilesError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"name": body.name, "models": [m.id for m in modelos]}
+
+    @app.patch("/api/brains/{perfil}/{modelo}")
+    async def brains_toggle(
+        perfil: str, modelo: str, request: Request, body: ToggleBody
+    ):
+        _check_bearer_or_401(request, token)
+        try:
+            fijar_enabled(None, perfil, modelo, body.enabled)
+        except BrainProfilesError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        return {"perfil": perfil, "modelo": modelo, "enabled": body.enabled}
+
+    @app.post("/api/brains/use")
+    async def brains_use(request: Request, body: UseBody):
+        _check_bearer_or_401(request, token)
+        try:
+            fijar_defecto(None, body.perfil, body.modelo)
+        except BrainProfilesError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        return {"default": body.perfil, "model": body.modelo}
+
+
 def _mount_own_static(app, static_files_path: Path | None) -> bool:
     """Sirve el build de Canvas con fallback SPA.
 
@@ -453,6 +615,7 @@ def create_app(
         )
 
         _register_brain_v1_routes(app, token)
+        _register_brains_routes(app, token)
 
         @app.get("/api/server_info")
         async def server_info():
@@ -531,6 +694,7 @@ def create_app(
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
     _register_brain_v1_routes(app, token)
+    _register_brains_routes(app, token)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,
