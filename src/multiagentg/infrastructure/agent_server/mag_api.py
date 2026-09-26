@@ -373,6 +373,27 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         return {"reglas": _o_400(guardar_permisos, body)}
 
+    @app.post("/api/investigar")
+    async def investigar_post(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.web.investigar import (
+            InvestigacionError,
+            investigar,
+        )
+
+        _check_bearer_or_401(request, token)
+        consulta = body.get("consulta", "") if isinstance(body, dict) else ""
+        if not isinstance(consulta, str) or not consulta.strip():
+            raise HTTPException(status_code=400, detail="consulta vacía")
+        try:
+            hallados = investigar(
+                consulta.strip(), os.environ.get("TAVILY_API_KEY", "")
+            )
+        except InvestigacionError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"resultados": hallados}
+
     @app.get("/api/modos")
     async def modos_get(request: Request):
         from multiagentg.domain.risk.modes import (

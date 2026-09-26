@@ -25,6 +25,7 @@ type Seccion =
   | "shortcuts"
   | "modos"
   | "permisos"
+  | "investigar"
   | "server"
   | "about";
 
@@ -39,6 +40,7 @@ const ENTRADAS: { id: Seccion; titulo: string }[] = [
   { id: "shortcuts", titulo: "Shortcuts" },
   { id: "modos", titulo: "Modos" },
   { id: "permisos", titulo: "Permisos" },
+  { id: "investigar", titulo: "Investigar" },
   { id: "server", titulo: "Server" },
   { id: "about", titulo: "About" },
 ];
@@ -76,6 +78,12 @@ interface ReglaPermiso {
   herramienta: string;
   patron: string;
   veredicto: string;
+}
+
+interface Hallazgo {
+  titulo: string;
+  url: string;
+  resumen: string;
 }
 
 function Fila({
@@ -116,6 +124,8 @@ export default function MagPreferences() {
     patron: "",
     veredicto: "ask",
   });
+  const [consulta, setConsulta] = React.useState("");
+  const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -441,6 +451,48 @@ export default function MagPreferences() {
             <pre className="text-xs opacity-70">
               {JSON.stringify(servidor, null, 2)}
             </pre>
+          </>
+        )}
+        {seccion === "investigar" && (
+          <>
+            <h1 className="text-xl font-semibold">Investigar</h1>
+            <p className="text-sm opacity-70">
+              Requiere TAVILY_API_KEY en el servidor.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                placeholder="qué investigamos"
+                value={consulta}
+                onChange={(e) => setConsulta(e.target.value)}
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    setError("");
+                    try {
+                      const r = (await magLlamada("/api/investigar", {
+                        method: "POST",
+                        body: JSON.stringify({ consulta }),
+                      })) as { resultados: Hallazgo[] };
+                      setHallazgos(r.resultados);
+                    } catch (e) {
+                      setError(
+                        e instanceof Error ? e.message : "fallo al investigar",
+                      );
+                    }
+                  })()
+                }
+              >
+                Buscar
+              </Button>
+            </div>
+            {hallazgos.map((h) => (
+              <div key={h.url} className="border-b py-2">
+                <div className="text-sm font-medium">{h.titulo}</div>
+                <div className="text-xs opacity-60">{h.url}</div>
+                <div className="text-xs">{h.resumen}</div>
+              </div>
+            ))}
           </>
         )}
         {seccion === "modos" && modos && (
