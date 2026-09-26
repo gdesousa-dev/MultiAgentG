@@ -1,10 +1,15 @@
 """CLI loop-post-pr: ayuda, ronda ligera en repo temporal, exit codes."""
 
+import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from multiagentg.presentation import cli
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def test_help_menciona_loop_post_pr(capsys):
@@ -27,3 +32,17 @@ def test_ronda_ligera_imprime_informe(capsys, tmp_path):
     rc = cli.main(["loop-post-pr", "--repo", str(tmp_path), "--permitir-sucio"])
     assert rc in (0, 1)
     assert "loop/post-" in capsys.readouterr().out
+
+
+def test_script_suelto_delega_en_el_cli():
+    ya_este = [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x]
+    resultado = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "loop_post_pr.py"), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=str(REPO),
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(ya_este)},
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert "loop-post-pr" in resultado.stdout

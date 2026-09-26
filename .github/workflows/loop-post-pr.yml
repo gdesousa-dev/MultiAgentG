@@ -1,0 +1,53 @@
+# Loop post-PR: ronda guiada tras cada merge (vía b del spec).
+#
+# Hoy SOLO manual (`workflow_dispatch`): el trigger automático post-merge
+# queda comentado hasta que el billing vuelva y CI corra en verde (P-012).
+# Descomentar el bloque `pull_request_target` entonces, no antes.
+
+name: loop-post-pr
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "ID del PR que dispara (ej. 17)"
+        required: true
+        type: string
+      extra:
+        description: "Extra del humano (ej. prioriza auth, no toques migraciones)"
+        required: false
+        default: ""
+        type: string
+  # AUTO PENDIENTE DE P-012 — no descomentar con billing caído:
+  # pull_request_target:
+  #   types: [closed]
+
+env:
+  CI_UV_VERSION: "0.12.13"
+  UV_CACHE_DIR: /tmp/.uv-cache
+  UV_PYTHON_INSTALL_DIR: /tmp/uv-python
+  UV_PYTHON_PREFERENCE: only-managed
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ronda:
+    name: ronda guiada post-PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Ronda (informe, sin push ni merge)
+        run: |
+          uv run mag loop-post-pr \
+            --pr "${{ inputs.pr }}" \
+            --extra "${{ inputs.extra }}" \
+            --permitir-sucio
