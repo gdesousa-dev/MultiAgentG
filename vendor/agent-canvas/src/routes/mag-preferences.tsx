@@ -22,6 +22,7 @@ type Seccion =
   | "extensions"
   | "hooks"
   | "projects"
+  | "shortcuts"
   | "server"
   | "about";
 
@@ -33,6 +34,7 @@ const ENTRADAS: { id: Seccion; titulo: string }[] = [
   { id: "extensions", titulo: "Extensions" },
   { id: "hooks", titulo: "Hooks" },
   { id: "projects", titulo: "Projects" },
+  { id: "shortcuts", titulo: "Shortcuts" },
   { id: "server", titulo: "Server" },
   { id: "about", titulo: "About" },
 ];
@@ -41,6 +43,7 @@ interface Prefs {
   appearance: { theme: string };
   general: Record<string, string | boolean>;
   notifications: { enabled: boolean };
+  shortcuts: Record<string, string>;
 }
 
 interface HookFila {
@@ -410,6 +413,34 @@ export default function MagPreferences() {
             <pre className="text-xs opacity-70">
               {JSON.stringify(servidor, null, 2)}
             </pre>
+          </>
+        )}
+        {seccion === "shortcuts" && prefs && (
+          <>
+            <h1 className="text-xl font-semibold">Shortcuts</h1>
+            <p className="text-sm opacity-70">
+              Formato: ctrl, shift, alt + tecla (ej. ctrl+shift+l).
+            </p>
+            {Object.entries(prefs.shortcuts).map(([accion, combo]) => (
+              <div
+                key={accion}
+                className="flex items-center justify-between border-b py-2"
+              >
+                <span className="text-sm">{accion}</span>
+                <input
+                  defaultValue={combo}
+                  data-shortcut={accion}
+                  id={`atajo-${accion}`}
+                  className="rounded border px-2 py-1 text-sm"
+                  onBlur={(e) => {
+                    const valor = e.target.value.trim();
+                    if (valor && valor !== combo) {
+                      void guardarPrefs({ shortcuts: { [accion]: valor } });
+                    }
+                  }}
+                />
+              </div>
+            ))}
           </>
         )}
         {seccion === "about" && (

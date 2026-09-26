@@ -1,6 +1,7 @@
 import React from "react";
 import {
   Bot,
+  Brain,
   Home,
   Keyboard,
   KeyRound,
@@ -9,6 +10,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Wrench,
   Zap,
@@ -51,7 +53,9 @@ export type CommandMenuItemId =
   | "verification-settings"
   | "app-settings"
   | "secrets-settings"
-  | "toggle-sidebar";
+  | "toggle-sidebar"
+  | "mag-preferences"
+  | "mag-brains";
 
 export interface CommandMenuItemDefinition {
   id: CommandMenuItemId;
@@ -213,6 +217,25 @@ export const createCommandMenuItems = ({
       keywordsKey: I18nKey.COMMAND_MENU$TOGGLE_SIDEBAR_KEYWORDS,
       icon: <Keyboard size={ICON_SIZE} />,
       perform: toggleSidebar,
+    },
+    {
+      // MultiAgentG addition (not donor code): our pages in the palette.
+      id: "mag-preferences",
+      group: "settings",
+      title: "Preferences (MultiAgentG)",
+      description: "General, appearance, providers, hooks y proyectos",
+      keywords: "mag preferences ajustes",
+      icon: <SlidersHorizontal size={ICON_SIZE} />,
+      to: "/settings/preferences",
+    },
+    {
+      id: "mag-brains",
+      group: "settings",
+      title: "Cerebros (MultiAgentG)",
+      description: "Proveedores y toggles por modelo",
+      keywords: "mag cerebros brains modelos",
+      icon: <Brain size={ICON_SIZE} />,
+      to: "/settings/brains",
     },
   ];
 

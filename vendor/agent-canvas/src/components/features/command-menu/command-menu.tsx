@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { I18nKey } from "#/i18n/declaration";
 import { useNavigation } from "#/context/navigation-context";
 import { useCommandMenuStore } from "#/stores/command-menu-store";
+import { useMagShortcuts } from "#/routes/mag-shortcuts";
 import { useSidebarStore } from "#/stores/sidebar-store";
 import { cn } from "#/utils/utils";
 import {
@@ -65,6 +66,7 @@ export function CommandMenu() {
   const close = useCommandMenuStore((state) => state.close);
   const [query, setQuery] = React.useState(EMPTY_QUERY);
   const [activeIndex, setActiveIndex] = React.useState(0);
+  useMagShortcuts();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const optionRefs = React.useRef(new Map<string, HTMLElement>());
 

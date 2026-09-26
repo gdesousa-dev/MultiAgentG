@@ -36,6 +36,20 @@ def test_prefs_clave_desconocida_es_400(tmp_path, monkeypatch):
     assert body.status_code == 400
 
 
+def test_prefs_shortcuts_ida_y_vuelta(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    base = client.get("/api/prefs", headers=HEADERS).json()
+    assert base["shortcuts"]["toggle_theme"] == "ctrl+shift+l"
+    guarda = client.put(
+        "/api/prefs",
+        headers=HEADERS,
+        json={"shortcuts": {"toggle_theme": "alt+l"}},
+    )
+    assert guarda.status_code == 200
+    assert guarda.json()["shortcuts"]["toggle_theme"] == "alt+l"
+
+
 def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     client = _client(create_app(auth_token="t"))

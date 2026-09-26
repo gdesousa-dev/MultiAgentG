@@ -23,6 +23,7 @@ PREFS_DEFECTO = {
         "tabs": "horizontal",
     },
     "notifications": {"enabled": True},
+    "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
 }
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
@@ -114,6 +115,9 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("tabs debe ser horizontal o vertical")
     if not isinstance(actual["notifications"]["enabled"], bool):
         raise MagApiError("notifications.enabled debe ser bool")
+    for clave, valor in actual["shortcuts"].items():
+        if not isinstance(valor, str) or not valor:
+            raise MagApiError(f"shortcuts.{clave} debe ser texto no vacío")
 
 
 def leer_hooks() -> list[dict[str, str]]:
