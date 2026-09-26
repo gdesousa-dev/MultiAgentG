@@ -150,6 +150,45 @@ def modo_hook(nombre: str) -> str:
     return "allow"
 
 
+TEMAS_BUILT_IN = (
+    "openhands-deepsea",
+    "openhands-neutral",
+    "openhands-neo",
+    "mag-claro",
+)
+
+
+def leer_temas(proyecto: str = "") -> list[dict[str, object]]:
+    import json
+
+    temas: list[dict[str, object]] = [
+        {"name": nombre, "origen": "built-in", "vars": {}} for nombre in TEMAS_BUILT_IN
+    ]
+    vistos = {nombre for nombre, _, _ in [(t["name"], None, None) for t in temas]}
+    carpetas = [(_base() / "themes", "usuario")]
+    if proyecto:
+        carpetas.append((_repo_de(proyecto) / ".mag-themes", "proyecto"))
+    for carpeta, origen in carpetas:
+        try:
+            ficheros = sorted(carpeta.glob("*.json"))
+        except OSError:
+            continue
+        for ruta in ficheros:
+            try:
+                datos = json.loads(ruta.read_text(encoding="utf-8"))
+            except OSError, ValueError:
+                continue
+            nombre = datos.get("name", "") if isinstance(datos, dict) else ""
+            vars_ = datos.get("vars", {}) if isinstance(datos, dict) else {}
+            if not isinstance(nombre, str) or not nombre or not isinstance(vars_, dict):
+                continue
+            if nombre in vistos:
+                continue
+            vistos.add(nombre)
+            temas.append({"name": nombre, "origen": origen, "vars": vars_})
+    return temas
+
+
 def leer_permisos() -> list[dict[str, str]]:
     from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
 
@@ -362,6 +401,15 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
         return _o_400(borrar_worktree, proyecto, rama)
+
+    @app.get("/api/themes")
+    async def themes_get(request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        try:
+            return {"themes": leer_temas(proyecto)}
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
     @app.get("/api/permisos")
     async def permisos_get(request: Request):

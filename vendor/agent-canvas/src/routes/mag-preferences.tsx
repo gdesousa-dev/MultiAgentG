@@ -86,6 +86,12 @@ interface Hallazgo {
   resumen: string;
 }
 
+interface Tema {
+  name: string;
+  origen: string;
+  vars: Record<string, string>;
+}
+
 function Fila({
   titulo,
   descripcion,
@@ -126,6 +132,7 @@ export default function MagPreferences() {
   });
   const [consulta, setConsulta] = React.useState("");
   const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
+  const [temas, setTemas] = React.useState<Tema[]>([]);
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -145,6 +152,8 @@ export default function MagPreferences() {
       setReglas(pm.reglas);
       const s = (await magLlamada("/api/server_info")) as Record<string, unknown>;
       setServidor(s);
+      const t = (await magLlamada("/api/themes")) as { themes: Tema[] };
+      setTemas(t.themes);
     } catch (e) {
       setError(e instanceof Error ? e.message : "fallo al cargar");
     }
@@ -173,6 +182,19 @@ export default function MagPreferences() {
     })) as Prefs;
     setPrefs(p);
     aplicarTema(p.appearance.theme);
+  };
+
+  const aplicarTemaJson = (tema: Tema) => {
+    let etiqueta = document.getElementById("mag-tema-json");
+    if (!etiqueta) {
+      etiqueta = document.createElement("style");
+      etiqueta.id = "mag-tema-json";
+      document.head.appendChild(etiqueta);
+    }
+    const reglas = Object.entries(tema.vars)
+      .map(([k, v]) => `${k}: ${v};`)
+      .join("\n");
+    etiqueta.textContent = `:root {\n${reglas}\n}`;
   };
 
   const verWorktrees = async (proyecto: string) => {
@@ -301,6 +323,19 @@ export default function MagPreferences() {
               }
             />
             <p className="mt-4 text-sm opacity-70">Palettes</p>
+            <p className="text-xs opacity-50">Custom (JSON de usuario/proyecto)</p>
+            {temas
+              .filter((t) => t.origen !== "built-in")
+              .map((t) => (
+                <div key={t.name} className="flex items-center justify-between py-1">
+                  <span className="text-sm">
+                    {t.name} ({t.origen})
+                  </span>
+                  <Button size="sm" variant="flat" onPress={() => aplicarTemaJson(t)}>
+                    Apply
+                  </Button>
+                </div>
+              ))}
             {AVAILABLE_COLOR_THEMES.map((t) => (
               <div key={t.key} className="flex items-center justify-between py-1">
                 <span className="text-sm">{t.label}</span>
