@@ -175,6 +175,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limita a esquinas (coma: 6-seguridad,7-contratos-migraciones).",
     )
     loop_parser.add_argument(
+        "--comando-foto",
+        default="",
+        help="Verificación de foto base para otros proyectos "
+        '(ej. "pytest -q", "npm test"). Vacío = capas --check de MultiAgentG.',
+    )
+    loop_parser.add_argument(
         "--permitir-sucio",
         action="store_true",
         help="Arranca con árbol sucio (solo pruebas).",
@@ -519,6 +525,10 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
         "capas",
         "--check",
     ]
+    if args.comando_foto.strip():
+        import shlex
+
+        comando_foto = shlex.split(args.comando_foto, posix=False)
     informe = ejecutar_ronda(
         GitDiff(repo),
         checks,

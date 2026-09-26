@@ -34,6 +34,29 @@ def test_ronda_ligera_imprime_informe(capsys, tmp_path):
     assert "loop/post-" in capsys.readouterr().out
 
 
+def test_comando_foto_a_medida_para_otro_proyecto(capsys, tmp_path):
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
+    (tmp_path / "n.txt").write_text("hola\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "base"], cwd=tmp_path, check=True, capture_output=True
+    )
+    rc = cli.main(
+        [
+            "loop-post-pr",
+            "--repo",
+            str(tmp_path),
+            "--permitir-sucio",
+            "--comando-foto",
+            "python -c print(1)",
+        ]
+    )
+    assert rc == 0
+    assert "foto-base: verde" in capsys.readouterr().out
+
+
 def test_script_suelto_delega_en_el_cli():
     ya_este = [x for x in os.environ.get("PYTHONPATH", "").split(os.pathsep) if x]
     resultado = subprocess.run(
