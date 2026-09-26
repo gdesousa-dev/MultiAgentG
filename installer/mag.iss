@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.48"
+#define AppVersion "6.2.49"
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
@@ -34,6 +34,7 @@ FinishedLabel=La instalación terminó. Usa el acceso "MultiAgentG Doctor" para 
 Source: "..\src\*"; DestDir: "{app}\bundle\src"; Flags: recursesubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\vendor\*"; DestDir: "{app}\bundle\vendor"; Flags: recursesubdirs; Excludes: "__pycache__,*.pyc,node_modules"
 Source: "..\scripts\install-mag.ps1"; DestDir: "{app}\bundle\scripts"
+Source: "..\scripts\arrancar-mag.ps1"; DestDir: "{app}\bundle\scripts"
 Source: "..\installer\third_party.toml"; DestDir: "{app}\bundle\installer"
 Source: "..\pyproject.toml"; DestDir: "{app}\bundle"
 Source: "..\uv.lock"; DestDir: "{app}\bundle"
@@ -41,10 +42,11 @@ Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
 
 [Icons]
+Name: "{group}\MultiAgentG"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bundle\scripts\arrancar-mag.ps1"""; Comment: "Abrir MultiAgentG (servidor + navegador)"
 Name: "{group}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
 Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta del bundle instalado"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Tasks: escritorio; Comment: "Chequeo del entorno (6 comprobaciones)"
+Name: "{autodesktop}\MultiAgentG"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bundle\scripts\arrancar-mag.ps1"""; Tasks: escritorio; Comment: "Abrir MultiAgentG (servidor + navegador)"
 
 [Tasks]
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
