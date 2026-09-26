@@ -38,3 +38,6 @@ package-lock.json
 .aider*
 .superpowers/
 Microsoft/
+# Salida del setup Inno (binario local, no se commitea).
+installer/Output/
+setup-MultiAgentG-*.exe
