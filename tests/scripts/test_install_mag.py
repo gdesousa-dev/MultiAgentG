@@ -167,3 +167,29 @@ def test_ui_requires_vendored_canvas(repo_root):
     body = _braced_body(text, "function Ensure-NodeUi")
     assert "package.json" in body, "sin guarda de canvas vendido"
     assert "absorb" not in body.lower(), "absorb retirado: el canvas vive en el repo"
+
+
+def test_unattended_answers_sin_preguntas_nuevas(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "AnswersFile" in text, "sin canal de respuestas del asistente"
+    assert "MAG_LOCAL_SOURCE" in text
+    assert text.count("Read-Host") <= 3, "nueva pregunta en PowerShell"
+    body = _braced_body(text, "function Invoke-BrainWizard")
+    assert "Answers" in body, "el wizard no lee respuestas"
+
+
+def test_iss_paginas_gui_y_un_solo_exe(repo_root):
+    iss = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
+    for pieza in (
+        "CreateCustomPage",
+        "ProgramsPage",
+        "BrainPage",
+        "ProviderPage",
+        "KeyPage",
+        "mag-answers.txt",
+        "waituntilterminated",
+        "ShouldSkipPage",
+    ):
+        assert pieza in iss, f"iss sin {pieza}"
+    assert "Flags: postinstall" not in iss, "el setup no delega fuera"
+    assert "server --app" in iss, "acceso principal no abre la app"

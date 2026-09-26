@@ -9,7 +9,9 @@
 param(
     [switch] $DryRun,
     [switch] $Help,
-    [switch] $Detallado
+    [switch] $Detallado,
+    [string] $BrainChoicePref = "",
+    [string] $AnswersFile = ""
 )
 
 Set-StrictMode -Version Latest
@@ -73,6 +75,7 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 }
 $script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
+$script:Answers = @{}
 # DryRun es modo técnico: muestra todo como -Detallado.
 if ($DryRun) {
     $Detallado = $true
@@ -205,6 +208,33 @@ function Ask-BrainChoice {
     }
 }
 
+function Read-AnswersFile {
+    # Respuestas del asistente gráfico (nombre=valor por línea). Al leerlo se
+    # borra: la clave vive lo mínimo en disco. Sin fichero, @{ vacía }.
+    param([string] $Path)
+    $respuestas = @{}
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
+        return $respuestas
+    }
+    foreach ($line in (Get-Content -LiteralPath $Path)) {
+        $pos = $line.IndexOf("=")
+        if ($pos -gt 0) {
+            $respuestas[$line.Substring(0, $pos).Trim()] = $line.Substring($pos + 1)
+        }
+    }
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    return $respuestas
+}
+
+function Test-Interactivo {
+    try {
+        return [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+    }
+    catch {
+        return $false
+    }
+}
+
 function Confirm-Application {
     param(
         [string] $CommandName,
@@ -227,7 +257,7 @@ function Write-InstallMark {
     param([string] $Phase)
 
     $markPath = Join-Path (Join-Path $script:StateDir ".mag-install") ("$Phase.ok")
-    Write-Host "+ mark $Phase -> $markPath"
+    Write-Detalle "+ mark $Phase -> $markPath"
     if ($DryRun) {
         return
     }
@@ -262,7 +292,7 @@ function Test-F0Requirements {
         throw "MultiAgentG requiere red (no se pudo contactar github.com); revisa la conexion y reintenta."
     }
 
-    Write-Host "F0 ok: Windows x64, espacio en C: suficiente y red disponible."
+    Write-Host "Listo: el equipo sirve para instalar."
 }
 
 function Save-VerifiedFile {
@@ -410,7 +440,7 @@ function Ensure-Repo {
             Copy-Item -LiteralPath (Join-Path $localSource "*") -Destination $script:RepoDir -Recurse -Force
         }
         elseif (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
-            Write-Host "Checkout existente en $(Format-Argument $script:RepoDir); actualizando sin tocar el trabajo local."
+            Write-Host "Ya había una copia en $(Format-Argument $script:RepoDir); se actualiza sin tocar tu trabajo."
             Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin")
         }
         else {
@@ -486,7 +516,7 @@ function Invoke-UvSync {
         finally {
             Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "F3 ok: dependencias sincronizadas."
+        Write-Host "Listo: piezas instaladas."
     }
     Write-InstallMark -Phase "f3-sync"
 }
@@ -543,7 +573,7 @@ function Ensure-NodeUi {
         if (-not (Test-Path -LiteralPath $indexPath)) {
             throw "El build de la UI no dejo 'index.html' en '$indexPath'; revisa 'npm run build' en '$canvasDir'."
         }
-        Write-Host "F4 ok: UI construida en $(Format-Argument $indexPath)."
+        Write-Host "Listo: ventana del programa preparada."
     }
     Write-InstallMark -Phase "f4-node-ui"
 }
@@ -652,7 +682,7 @@ function Invoke-BrainWizard {
             catch {
                 throw "La pegada local contra Ollama ($localModel) fallo; revisa 'ollama list' y reintenta. ($($_.Exception.Message))"
             }
-            Write-Host "Pegada local ok: $localModel responde."
+            Write-Host "Listo: $localModel responde."
             $tomlLines += '[[profiles]]'
             $tomlLines += 'name = "local"'
             $tomlLines += 'kind = "local"'
@@ -667,20 +697,31 @@ function Invoke-BrainWizard {
             for ($index = 0; $index -lt $remoteOrder.Count; $index++) {
                 $choiceLabels += (New-Object Management.Automation.Host.ChoiceDescription ("&" + ($index + 1) + " " + $remoteOrder[$index], $remoteOrder[$index]))
             }
-            $picked = $Host.UI.PromptForChoice("Proveedor del cerebro API", "Elige un proveedor remoto:", $choiceLabels, 0)
-            $providerName = $remoteOrder[$picked]
+            if ($script:Answers.ContainsKey("provider") -and ($remoteOrder -contains $script:Answers["provider"])) {
+                $providerName = $script:Answers["provider"]
+            }
+            else {
+                $picked = $Host.UI.PromptForChoice("Proveedor del cerebro API", "Elige un proveedor remoto:", $choiceLabels, 0)
+                $providerName = $remoteOrder[$picked]
+            }
             $provider = $remoteBrains[$providerName]
             $remoteModel = $provider.Modelo
             $remoteBase = $provider.BaseUrl
             $remoteEnvVar = $provider.EnvVar
-            $secureKey = Read-Host "Pega la clave de $providerName (no se muestra; solo se guarda en el .env local)" -AsSecureString
-            $keyBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
-            $plainKey = $null
-            try {
-                $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringAuto($keyBstr)
+            if ($script:Answers.ContainsKey("key") -and -not [string]::IsNullOrWhiteSpace($script:Answers["key"])) {
+                $plainKey = $script:Answers["key"]
+                $secureKey = $null
             }
-            finally {
-                [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyBstr)
+            else {
+                $secureKey = Read-Host "Pega la clave de $providerName (no se muestra; solo se guarda en el .env local)" -AsSecureString
+                $keyBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+                $plainKey = $null
+                try {
+                    $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringAuto($keyBstr)
+                }
+                finally {
+                    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyBstr)
+                }
             }
             if ([string]::IsNullOrWhiteSpace($plainKey)) {
                 throw "La clave de $providerName esta vacia; pega una clave valida y reintenta."
@@ -727,7 +768,9 @@ function Invoke-BrainWizard {
             }
             Write-Host "Pegada $providerName ok (clave valida, no se muestra)."
             $plainKey = $null
-            $secureKey.Dispose()
+            if ($null -ne $secureKey) {
+                $secureKey.Dispose()
+            }
             $tomlLines += '[[profiles]]'
             $tomlLines += 'name = "' + $providerName + '"'
             $tomlLines += 'kind = "openai_compatible"'
@@ -749,7 +792,7 @@ function Invoke-BrainWizard {
         else {
             $script:DefaultChatModel = $remoteModel
         }
-        Write-Host "F6 ok: cerebro '$choice' configurado (perfil por defecto: $defaultProfile)."
+        Write-Host "Listo: cerebro '$choice' configurado."
     }
     Write-InstallMark -Phase "f6-wizard"
 }
@@ -834,7 +877,7 @@ function Invoke-FinalSmoke {
             if ([string]::IsNullOrWhiteSpace($chatText)) {
                 throw "El chat real del humo final devolvio 200 sin contenido; revisa el cerebro F6 y reintenta."
             }
-            Write-Host "F7 ok: chat real verificado con el perfil por defecto."
+            Write-Host "Listo: el programa arranca y conversa."
         }
         finally {
             Stop-Job -Job $serverJob -ErrorAction SilentlyContinue | Out-Null
@@ -858,7 +901,21 @@ if ($DryRun) {
     Write-Host "Cerebro (DryRun): ambos (se asume sin preguntar)"
 }
 else {
-    $script:BrainChoice = Ask-BrainChoice
+    $respuestas = Read-AnswersFile -Path $AnswersFile
+    if ($BrainChoicePref -in @("local", "api", "ambos")) {
+        $script:BrainChoice = $BrainChoicePref
+    }
+    elseif ($respuestas.ContainsKey("brain") -and ($respuestas["brain"] -in @("local", "api", "ambos"))) {
+        $script:BrainChoice = $respuestas["brain"]
+    }
+    elseif (Test-Interactivo) {
+        $script:BrainChoice = Ask-BrainChoice
+    }
+    else {
+        $script:BrainChoice = "local"
+        Write-Host "Sin respuestas ni terminal: cerebro local por defecto."
+    }
+    $script:Answers = $respuestas
 }
 
 Ensure-Repo

@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.49"
+#define AppVersion "6.2.50"
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
@@ -34,7 +34,6 @@ FinishedLabel=La instalación terminó. Usa el acceso "MultiAgentG Doctor" para 
 Source: "..\src\*"; DestDir: "{app}\bundle\src"; Flags: recursesubdirs; Excludes: "__pycache__,*.pyc"
 Source: "..\vendor\*"; DestDir: "{app}\bundle\vendor"; Flags: recursesubdirs; Excludes: "__pycache__,*.pyc,node_modules"
 Source: "..\scripts\install-mag.ps1"; DestDir: "{app}\bundle\scripts"
-Source: "..\scripts\arrancar-mag.ps1"; DestDir: "{app}\bundle\scripts"
 Source: "..\installer\third_party.toml"; DestDir: "{app}\bundle\installer"
 Source: "..\pyproject.toml"; DestDir: "{app}\bundle"
 Source: "..\uv.lock"; DestDir: "{app}\bundle"
@@ -42,21 +41,21 @@ Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
 
 [Icons]
-Name: "{group}\MultiAgentG"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bundle\scripts\arrancar-mag.ps1"""; Comment: "Abrir MultiAgentG (servidor + navegador)"
+Name: "{group}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Abrir MultiAgentG (un solo programa)"
 Name: "{group}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
 Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta del bundle instalado"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\MultiAgentG"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\bundle\scripts\arrancar-mag.ps1"""; Tasks: escritorio; Comment: "Abrir MultiAgentG (servidor + navegador)"
+Name: "{autodesktop}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Tasks: escritorio; Comment: "Abrir MultiAgentG (un solo programa)"
 
 [Tasks]
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
 
 [Run]
-; Dentro del setup (no postinstall): consola visible e interactiva (F6 pide
-; teclado), Setup espera a que termine; Finish solo sale cuando F0-F7 acaban.
+; Dentro del setup (no postinstall): sin preguntas (respuestas del asistente
+; vía -AnswersFile), consola visible de progreso; Finish sale al terminar.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1'"""; \
-  Description: "Ejecutar la instalación F0-F7 (interactiva)"; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
+  Description: "Ejecutar la instalación F0-F7"; \
   Flags: waituntilterminated
 
 [UninstallDelete]
@@ -142,5 +141,135 @@ begin
       DelTree(Estado, True, True, True);
       DelTree(Repo, True, True, True);
     end;
+  end;
+end;
+
+var
+  ProgramsPage: TWizardPage;
+  ProgramsList: TNewListBox;
+  BrainPage: TInputOptionWizardPage;
+  ProviderPage: TInputOptionWizardPage;
+  KeyPage: TInputQueryWizardPage;
+
+function DetectVersion(const Cmd, Args: String): String;
+var
+  Tmp, Contenido: String;
+  Codigo: Integer;
+begin
+  Result := '';
+  Tmp := ExpandConstant('{tmp}\mag-det.txt');
+  try
+    if Exec('cmd.exe', '/c ""' + Cmd + '" ' + Args + ' > "' + Tmp + '" 2>&1', '', SW_HIDE, ewWaitUntilTerminated, Codigo) then
+    begin
+      if LoadStringFromFile(Tmp, Contenido) then
+        Result := Trim(Copy(Contenido, 1, 80));
+    end;
+  except
+  end;
+  DeleteFile(Tmp);
+end;
+
+function EstadoPrograma(const Nombre, Cmd, Args, Minimo: String): String;
+var
+  Detectado: String;
+begin
+  Detectado := DetectVersion(Cmd, Args);
+  if (Detectado <> '') and (VersionANumeros(Detectado) >= VersionANumeros(Minimo)) then
+    Result := Nombre + ' ' + Minimo + ' — ya lo tienes (' + Detectado + ')'
+  else
+    Result := Nombre + ' ' + Minimo + ' — se instalará';
+end;
+
+procedure RellenarProgramas;
+begin
+  ProgramsList.Items.Clear;
+  ProgramsList.Items.Add(EstadoPrograma('Git', 'git', '--version', '2.47.1'));
+  ProgramsList.Items.Add(EstadoPrograma('Python', 'python', '--version', '3.14.0'));
+  ProgramsList.Items.Add(EstadoPrograma('uv', 'uv', '--version', '0.12.13'));
+  ProgramsList.Items.Add(EstadoPrograma('Node', 'node', '--version', '24.14.1'));
+  ProgramsList.Items.Add(EstadoPrograma('Ollama', 'ollama', '--version', '0.34.4'));
+end;
+
+procedure InitializeWizard;
+begin
+  ProgramsPage := CreateCustomPage(wpWelcome, 'Programas', 'Esto se revisa en tu equipo: lo que ya tienes se respeta.');
+  ProgramsList := TNewListBox.Create(WizardForm);
+  ProgramsList.Parent := ProgramsPage.Surface;
+  ProgramsList.SetBounds(0, 0, ProgramsPage.SurfaceWidth, ProgramsPage.SurfaceHeight);
+  ProgramsList.ItemHeight := 22;
+
+  BrainPage := CreateInputOptionPage(ProgramsPage.ID,
+    'Cerebro', 'Elige tu cerebro (única elección con botones).',
+    'El resto de la instalación no pregunta nada.', True, False);
+  BrainPage.Add('Local (Ollama, en tu máquina)');
+  BrainPage.Add('API remota (OpenRouter, Gemini, NVIDIA, OpenAI, Anthropic)');
+  BrainPage.Add('Ambos');
+
+  ProviderPage := CreateInputOptionPage(BrainPage.ID,
+    'Proveedor API', '¿Con qué proveedor entras?',
+    'La clave se pide en la página siguiente y jamás se muestra.', True, False);
+  ProviderPage.Add('openrouter');
+  ProviderPage.Add('gemini');
+  ProviderPage.Add('nvidia');
+  ProviderPage.Add('openai');
+  ProviderPage.Add('anthropic');
+
+  KeyPage := CreateInputQueryPage(ProviderPage.ID,
+    'Clave API', 'Pega tu clave (no se muestra, solo se guarda en tu equipo).', '');
+  KeyPage.Add('Clave:', True);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = ProgramsPage.ID then
+    RellenarProgramas();
+end;
+
+function CerebroElegido(): String;
+begin
+  if BrainPage.SelectedValueIndex = 1 then Result := 'api'
+  else if BrainPage.SelectedValueIndex = 2 then Result := 'ambos'
+  else Result := 'local';
+end;
+
+function ProveedorElegido(): String;
+begin
+  case ProviderPage.SelectedValueIndex of
+    1: Result := 'gemini';
+    2: Result := 'nvidia';
+    3: Result := 'openai';
+    4: Result := 'anthropic';
+  else
+    Result := 'openrouter';
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+var
+  Remoto: Boolean;
+begin
+  Result := False;
+  Remoto := (CerebroElegido() = 'api') or (CerebroElegido() = 'ambos');
+  if (PageID = ProviderPage.ID) or (PageID = KeyPage.ID) then
+    Result := not Remoto;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Respuestas: String;
+begin
+  Result := True;
+  if CurPageID = wpReady then
+  begin
+    if ((CerebroElegido() = 'api') or (CerebroElegido() = 'ambos')) and (Trim(KeyPage.Values[0]) = '') then
+    begin
+      MsgBox('Pega tu clave API para continuar (o elige cerebro local).', mbError, MB_OK);
+      Result := False;
+      exit;
+    end;
+    Respuestas := 'brain=' + CerebroElegido() + #13#10
+      + 'provider=' + ProveedorElegido() + #13#10
+      + 'key=' + KeyPage.Values[0] + #13#10;
+    SaveStringToFile(ExpandConstant('{tmp}\mag-answers.txt'), Respuestas, False);
   end;
 end;
