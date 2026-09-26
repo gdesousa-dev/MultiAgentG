@@ -1,4 +1,5 @@
 import React from "react";
+import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { ModelSelector } from "#/components/shared/modals/settings/model-selector";
 import { useAgentSettingsSchema } from "#/hooks/query/use-agent-settings-schema";
@@ -466,6 +467,13 @@ export function LlmSettingsScreen({
                     wrapperClassName="!flex-col !gap-6"
                     isDisabled={isDisabled}
                   />
+
+                  <Link
+                    to="/settings/brains"
+                    data-testid="mag-brains-link"
+                  >
+                    Cerebros MultiAgentG (proveedores y toggles)
+                  </Link>
 
                   {showConnectionSelector ? renderConnectionSelector() : null}
 
