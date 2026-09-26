@@ -24,6 +24,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ShowLanguageDialog=no
 DisableDirPage=no
+
+[Messages]
 FinishedHeadingLabel=MultiAgentG está listo
 FinishedLabel=La instalación terminó. Usa el acceso "MultiAgentG Doctor" para comprobarlo.
 
