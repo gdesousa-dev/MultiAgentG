@@ -99,6 +99,36 @@ def test_failover_skips_fully_disabled_profile(store_two_profiles):
     assert "apagado" not in router.transport.calls
 
 
+def test_hook_deny_bloquea_turno_sin_llamar_transporte(store_two_profiles):
+    class PuertaDeny:
+        def modo(self, nombre):
+            assert nombre == "pre_message"
+            return "deny"
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaDeny(),
+    )
+    with pytest.raises(TransportFailure) as exc:
+        router.chat([{"role": "user", "content": "hi"}])
+    assert exc.value.kind == FailureKind.PERMISSION
+    assert router.transport.calls == []
+
+
+def test_hook_allow_deja_pasar(store_two_profiles):
+    class PuertaAllow:
+        def modo(self, nombre):
+            return "allow"
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaAllow(),
+    )
+    assert router.chat([{"role": "user", "content": "hi"}]).text == "hola"
+
+
 def test_default_profile_used_without_model(store_two_profiles):
     router = BrainRouter(store_two_profiles, FakeTransport({"local": ("ok", "hola")}))
     result = router.chat([{"role": "user", "content": "hi"}])

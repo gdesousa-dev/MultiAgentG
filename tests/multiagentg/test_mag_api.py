@@ -1,0 +1,96 @@
+"""APIs mag para la UI: prefs, hooks, projects y worktrees."""
+
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+
+HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+
+
+def _client(app):
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
+def test_prefs_defaults_y_guardado(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    base = client.get("/api/prefs", headers=HEADERS)
+    assert base.status_code == 200
+    assert base.json()["appearance"]["theme"] == "dark"
+    guarda = client.put(
+        "/api/prefs", headers=HEADERS, json={"appearance": {"theme": "light"}}
+    )
+    assert guarda.status_code == 200
+    assert guarda.json()["appearance"]["theme"] == "light"
+    assert (
+        client.get("/api/prefs", headers=HEADERS).json()["appearance"]["theme"]
+        == "light"
+    )
+
+
+def test_prefs_clave_desconocida_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    body = _client(create_app(auth_token="t")).put(
+        "/api/prefs", headers=HEADERS, json={"invento": {"x": 1}}
+    )
+    assert body.status_code == 400
+
+
+def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    lista = client.get("/api/hooks", headers=HEADERS)
+    assert lista.status_code == 200
+    nombres = [h["name"] for h in lista.json()["hooks"]]
+    assert "pre_tool" in nombres and "post_tool" in nombres
+    cambia = client.patch("/api/hooks/pre_tool", headers=HEADERS, json={"mode": "deny"})
+    assert cambia.status_code == 200
+    assert cambia.json()["mode"] == "deny"
+    assert (
+        client.get("/api/hooks", headers=HEADERS).json()["hooks"][0]["mode"] == "deny"
+    )
+
+
+def test_hooks_modo_malo_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    body = _client(create_app(auth_token="t")).patch(
+        "/api/hooks/pre_tool", headers=HEADERS, json={"mode": "raro"}
+    )
+    assert body.status_code == 400
+
+
+def test_projects_y_worktrees(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("hola\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True
+    )
+    client = _client(create_app(auth_token="t"))
+    alta = client.post(
+        "/api/projects", headers=HEADERS, json={"name": "demo", "path": str(repo)}
+    )
+    assert alta.status_code == 200
+    assert (
+        client.get("/api/projects", headers=HEADERS).json()["projects"][0]["name"]
+        == "demo"
+    )
+    crea = client.post(
+        "/api/worktrees", headers=HEADERS, json={"project": "demo", "branch": "wt-1"}
+    )
+    assert crea.status_code == 200
+    assert "wt-1" in crea.json()["path"]
+    lista = client.get("/api/worktrees", headers=HEADERS, params={"project": "demo"})
+    assert lista.status_code == 200
+    assert any("wt-1" in w["path"] for w in lista.json()["worktrees"])
+    borra = client.delete(
+        "/api/worktrees/wt-1", headers=HEADERS, params={"project": "demo"}
+    )
+    assert borra.status_code == 200

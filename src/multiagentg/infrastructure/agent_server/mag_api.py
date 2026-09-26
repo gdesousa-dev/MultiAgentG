@@ -1,0 +1,299 @@
+"""APIs mag para la UI unificada: prefs, hooks, projects y worktrees.
+
+Persistencia en TOML del state dir (tomlkit, sin comentarios rotos).
+Git real para worktrees, solo dentro de proyectos registrados.
+"""
+
+import re
+import subprocess
+from pathlib import Path
+
+HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
+MODOS_HOOK = ("allow", "deny", "ask")
+TEMAS = ("dark", "light", "auto")
+
+PREFS_DEFECTO = {
+    "appearance": {"theme": "dark"},
+    "general": {
+        "auto_accept": False,
+        "wrap_lines": True,
+        "pinch_zoom": False,
+        "terminal_placement": "side",
+        "follow_up": "steer",
+        "tabs": "horizontal",
+    },
+}
+
+_NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
+
+
+class MagApiError(ValueError):
+    """Error 4xx con mensaje para la UI."""
+
+
+def _base():
+    from multiagentg.infrastructure import doctor
+
+    return doctor.default_state_dir()
+
+
+def _leer_toml(ruta: Path, defecto: dict):
+    import tomlkit
+
+    try:
+        texto = ruta.read_text(encoding="utf-8-sig")
+    except OSError:
+        return tomlkit.item(defecto)
+    try:
+        return tomlkit.parse(texto)
+    except ValueError as exc:
+        raise MagApiError(f"{ruta.name} corrupto: {exc}") from exc
+
+
+def _guardar_toml(ruta: Path, doc) -> None:
+    import tomlkit
+
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    except OSError as exc:
+        raise MagApiError(f"no se puede escribir {ruta.name}: {exc}") from exc
+
+
+def leer_prefs() -> dict:
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    salida = {}
+    for seccion, valores in PREFS_DEFECTO.items():
+        bloque = doc.get(seccion, {})
+        salida[seccion] = {
+            clave: bloque.get(clave, valor) for clave, valor in valores.items()
+        }
+    return salida
+
+
+def guardar_prefs(parche: dict) -> dict:
+    if not isinstance(parche, dict):
+        raise MagApiError("body debe ser objeto")
+    for seccion in parche:
+        if seccion not in PREFS_DEFECTO:
+            raise MagApiError(f"sección desconocida: {seccion!r}")
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    for seccion, valores in parche.items():
+        if not isinstance(valores, dict):
+            raise MagApiError(f"{seccion} debe ser objeto")
+        bloque = doc.get(seccion)
+        if bloque is None:
+            import tomlkit
+
+            bloque = tomlkit.table()
+            doc[seccion] = bloque
+        for clave, valor in valores.items():
+            if clave not in PREFS_DEFECTO[seccion]:
+                raise MagApiError(f"clave desconocida: {seccion}.{clave}")
+            bloque[clave] = valor
+    nuevo = {}
+    for seccion, valores in PREFS_DEFECTO.items():
+        bloque = doc.get(seccion, {})
+        nuevo[seccion] = {
+            clave: bloque.get(clave, valor) for clave, valor in valores.items()
+        }
+    _validar_prefs(nuevo)
+    _guardar_toml(_base() / "prefs.toml", doc)
+    return nuevo
+
+
+def _validar_prefs(actual: dict) -> None:
+    if actual["appearance"]["theme"] not in TEMAS:
+        raise MagApiError("theme debe ser dark, light o auto")
+    if actual["general"]["terminal_placement"] not in ("side", "bottom"):
+        raise MagApiError("terminal_placement debe ser side o bottom")
+    if actual["general"]["follow_up"] not in ("steer", "queue"):
+        raise MagApiError("follow_up debe ser steer o queue")
+    if actual["general"]["tabs"] not in ("horizontal", "vertical"):
+        raise MagApiError("tabs debe ser horizontal o vertical")
+
+
+def leer_hooks() -> list[dict[str, str]]:
+    doc = _leer_toml(_base() / "hooks.toml", {})
+    return [
+        {"name": nombre, "mode": doc.get(nombre, "allow")} for nombre in HOOKS_CONOCIDOS
+    ]
+
+
+def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
+    if nombre not in HOOKS_CONOCIDOS:
+        raise MagApiError(f"hook desconocido: {nombre!r}")
+    if modo not in MODOS_HOOK:
+        raise MagApiError(f"mode debe ser uno de {', '.join(MODOS_HOOK)}")
+    doc = _leer_toml(_base() / "hooks.toml", {})
+    doc[nombre] = modo
+    _guardar_toml(_base() / "hooks.toml", doc)
+    return {"name": nombre, "mode": modo}
+
+
+def modo_hook(nombre: str) -> str:
+    for hook in leer_hooks():
+        if hook["name"] == nombre:
+            return hook["mode"]
+    return "allow"
+
+
+def leer_projects() -> list[dict[str, str]]:
+    doc = _leer_toml(_base() / "projects.toml", {})
+    return [
+        {"name": item["name"], "path": item["path"]}
+        for item in doc.get("projects", [])
+        if isinstance(item, dict) and item.get("name") and item.get("path")
+    ]
+
+
+def alta_project(nombre: str, ruta: str) -> dict[str, str]:
+    if not _NOMBRE.fullmatch(nombre or ""):
+        raise MagApiError("name no válido (a-z, 0-9, _ o -, máx 32)")
+    destino = Path(ruta or "")
+    if not destino.is_dir():
+        raise MagApiError(f"path no existe: {ruta!r}")
+    doc = _leer_toml(_base() / "projects.toml", {})
+    lista = doc.get("projects")
+    if lista is None:
+        import tomlkit
+
+        lista = tomlkit.aot()
+        doc["projects"] = lista
+    for item in lista:
+        if isinstance(item, dict) and item.get("name") == nombre:
+            raise MagApiError(f"proyecto {nombre!r} ya existe")
+    import tomlkit
+
+    fila = tomlkit.table()
+    fila["name"] = nombre
+    fila["path"] = str(destino)
+    lista.append(fila)
+    _guardar_toml(_base() / "projects.toml", doc)
+    return {"name": nombre, "path": str(destino)}
+
+
+def _repo_de(proyecto: str) -> Path:
+    for item in leer_projects():
+        if item["name"] == proyecto:
+            return Path(item["path"])
+    raise MagApiError(f"proyecto {proyecto!r} no registrado")
+
+
+def _git(repo: Path, *args: str) -> str:
+    salido = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if salido.returncode != 0:
+        raise MagApiError("git falló: " + (salido.stderr.strip() or " ".join(args)))
+    return salido.stdout
+
+
+def listar_worktrees(proyecto: str) -> list[dict[str, str]]:
+    repo = _repo_de(proyecto)
+    salida = []
+    entrada = {}
+    for linea in _git(repo, "worktree", "list", "--porcelain").splitlines():
+        if linea.startswith("worktree "):
+            entrada = {"path": linea[len("worktree ") :], "branch": ""}
+        elif linea.startswith("branch ") and entrada:
+            entrada["branch"] = linea[len("branch ") :].split("/")[-1]
+            salida.append(entrada)
+            entrada = {}
+    return salida
+
+
+def crear_worktree(proyecto: str, rama: str) -> dict[str, str]:
+    if not _NOMBRE.fullmatch(rama or ""):
+        raise MagApiError("branch no válida (a-z, 0-9, _ o -, máx 32)")
+    repo = _repo_de(proyecto)
+    destino = repo / ".worktrees" / rama
+    if destino.exists():
+        raise MagApiError(f"worktree {rama!r} ya existe")
+    _git(repo, "worktree", "add", str(destino), "-b", rama)
+    return {"path": str(destino), "branch": rama}
+
+
+def borrar_worktree(proyecto: str, rama: str) -> dict[str, object]:
+    repo = _repo_de(proyecto)
+    destino = repo / ".worktrees" / rama
+    _git(repo, "worktree", "remove", "--force", str(destino))
+    return {"branch": rama, "removed": True}
+
+
+def register_mag_api(app, token) -> None:
+    """Rutas /api/prefs|hooks|projects|worktrees con Bearer nuestro."""
+    from fastapi import HTTPException, Request
+    from pydantic import BaseModel
+
+    from multiagentg.infrastructure.agent_server.agent_server import (
+        _check_bearer_or_401,
+    )
+
+    class HookBody(BaseModel):
+        mode: str
+
+    class ProjectBody(BaseModel):
+        name: str
+        path: str
+
+    class WorktreeBody(BaseModel):
+        project: str
+        branch: str
+
+    def _o_400(fn, *args):
+        try:
+            return fn(*args)
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/prefs")
+    async def prefs_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return _o_400(leer_prefs)
+
+    @app.put("/api/prefs")
+    async def prefs_put(request: Request, body: dict):
+        _check_bearer_or_401(request, token)
+        return _o_400(guardar_prefs, body)
+
+    @app.get("/api/hooks")
+    async def hooks_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"hooks": _o_400(leer_hooks)}
+
+    @app.patch("/api/hooks/{nombre}")
+    async def hooks_patch(nombre: str, request: Request, body: HookBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(fijar_hook, nombre, body.mode)
+
+    @app.get("/api/projects")
+    async def projects_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"projects": _o_400(leer_projects)}
+
+    @app.post("/api/projects")
+    async def projects_post(request: Request, body: ProjectBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(alta_project, body.name, body.path)
+
+    @app.get("/api/worktrees")
+    async def worktrees_get(request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        return {"worktrees": _o_400(listar_worktrees, proyecto)}
+
+    @app.post("/api/worktrees")
+    async def worktrees_post(request: Request, body: WorktreeBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(crear_worktree, body.project, body.branch)
+
+    @app.delete("/api/worktrees/{rama}")
+    async def worktrees_delete(rama: str, request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        return _o_400(borrar_worktree, proyecto, rama)

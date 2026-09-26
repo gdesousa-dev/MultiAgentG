@@ -616,6 +616,9 @@ def create_app(
 
         _register_brain_v1_routes(app, token)
         _register_brains_routes(app, token)
+        from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+
+        register_mag_api(app, token)
 
         @app.get("/api/server_info")
         async def server_info():
@@ -695,6 +698,9 @@ def create_app(
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
     _register_brain_v1_routes(app, token)
     _register_brains_routes(app, token)
+    from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+
+    register_mag_api(app, token)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,

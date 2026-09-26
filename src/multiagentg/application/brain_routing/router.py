@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from multiagentg.application.brain_routing.hooks import HookGate
 from multiagentg.application.brain_routing.transport import TransportFailure
 from multiagentg.application.ladder.failover import (
     HopPolicy,
@@ -11,6 +12,7 @@ from multiagentg.application.ladder.failover import (
 )
 from multiagentg.application.ladder.ranking import Band, ModelRanking
 from multiagentg.domain.brain import BrainProfile, modelos_activos
+from multiagentg.domain.failures import FailureKind
 
 
 class UnknownProfileError(LookupError):
@@ -34,10 +36,13 @@ class BrainRouter:
     salud entre peticiones queda fuera de esta v1 (explícito, no olvido).
     """
 
-    def __init__(self, store, transport, ladder=None, key_resolver=None):
+    def __init__(
+        self, store, transport, ladder=None, key_resolver=None, hook_gate=None
+    ):
         self.store = store
         self.transport = transport
         self._key_resolver: Callable[[BrainProfile], str | None] | None = key_resolver
+        self._hook_gate: HookGate | None = hook_gate
         self.last_profile: BrainProfile | None = None
         if ladder is None:
             ladder = Ladder(
@@ -70,6 +75,11 @@ class BrainRouter:
         return perfil
 
     def chat(self, messages, model=None):
+        if (
+            self._hook_gate is not None
+            and self._hook_gate.modo("pre_message") == "deny"
+        ):
+            raise TransportFailure(FailureKind.PERMISSION, "hook pre_message en deny")
         profile = self.resolve(model)
         attempt, hopped = 1, False
         while True:
