@@ -12,7 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.ladder.ranking import Band
-from multiagentg.domain.brain import BRAIN_KINDS, PROFILE_NAME, BrainProfile
+from multiagentg.domain.brain import (
+    BRAIN_KINDS,
+    MODEL_STATUS,
+    PROFILE_NAME,
+    BrainModel,
+    BrainProfile,
+)
 from multiagentg.infrastructure.doctor import default_state_dir
 
 BRAINS_FILENAME = "brains.toml"
@@ -98,7 +104,46 @@ def _parse_profile(entry: object) -> BrainProfile:
         model=model,
         band=str(band_raw),
         api_key_env=api_key_env,
+        models=_parse_models(name, entry.get("models", [])),
     )
+
+
+def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise BrainProfilesError(f"perfil {perfil!r}: models debe ser lista")
+    vistos: list[str] = []
+    modelos: list[BrainModel] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise BrainProfilesError(f"perfil {perfil!r}: cada models debe ser tabla")
+        mid = item.get("id", "")
+        enabled = item.get("enabled", True)
+        status = item.get("status", "active")
+        origen = item.get("origen", "manual")
+        if not isinstance(mid, str) or not mid:
+            raise BrainProfilesError(f"perfil {perfil!r}: modelo sin id")
+        if not isinstance(enabled, bool):
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: enabled de {mid!r} no es bool"
+            )
+        if status not in MODEL_STATUS:
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: status de {mid!r} no válido "
+                f"(esperado uno de {', '.join(MODEL_STATUS)})"
+            )
+        if not isinstance(origen, str):
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: origen de {mid!r} debe ser texto"
+            )
+        if mid in vistos:
+            raise BrainProfilesError(f"perfil {perfil!r}: modelo duplicado {mid!r}")
+        vistos.append(mid)
+        modelos.append(
+            BrainModel(id=mid, enabled=enabled, status=status, origen=origen)
+        )
+    return tuple(modelos)
 
 
 def resolve_api_key(profile: BrainProfile) -> str | None:

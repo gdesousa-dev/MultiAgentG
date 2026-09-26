@@ -75,3 +75,48 @@ def test_bom_prefixed_toml_loads(tmp_path):
     )
     store = load_brain_profiles(tmp_path)
     assert store.default_profile == "local"
+
+
+def test_perfil_con_modelos_y_toggles(tmp_path):
+    from multiagentg.domain.brain import modelos_activos
+
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "m-1"\nband = "B"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m-1"\nenabled = true\n'
+        'status = "active"\norigen = "vivo"\n'
+        '[[profiles.models]]\nid = "m-2"\nenabled = false\n'
+        'status = "active"\norigen = "catalogo"\n',
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    assert [m.id for m in perfil.models] == ["m-1", "m-2"]
+    assert modelos_activos(perfil) == ["m-1"]
+
+
+def test_perfil_sin_modelos_usa_el_modelo_unico(tmp_path):
+    from multiagentg.domain.brain import modelos_activos
+
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "l"\n[[profiles]]\nname = "l"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+        'band = "A"\napi_key_env = ""\n',
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.models == ()
+    assert modelos_activos(perfil) == ["qwen3:8b"]
+
+
+def test_modelo_con_status_malo_es_error(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "m-1"\nband = "B"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m-1"\nenabled = true\n'
+        'status = "raro"\norigen = "vivo"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainProfilesError):
+        load_brain_profiles(tmp_path)
