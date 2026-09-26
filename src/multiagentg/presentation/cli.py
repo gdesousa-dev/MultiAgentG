@@ -67,6 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
             "prefiere MAG_AUTH_TOKEN."
         ),
     )
+    server_parser.add_argument(
+        "--app",
+        action="store_true",
+        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
 
     ia_parser = subparsers.add_parser(
         "install-agent", help="Instalar un agente de código bajo demanda."
@@ -269,6 +274,22 @@ def _vendor_dir(anchor: Path | None = None) -> Path | None:
     return None
 
 
+def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
+    """Espera al servidor (sondeo) sin colgar: True si respondió 200."""
+    import time
+    import urllib.request
+
+    intentos = max(1, espera_seg // 2)
+    for _n in range(intentos):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as respuesta:
+                if respuesta.status == 200:
+                    return True
+        except Exception:
+            time.sleep(2)
+    return False
+
+
 def _run_server(args: argparse.Namespace, stream) -> int:
     # Bind lo decide el montaje batch de C11: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
@@ -358,6 +379,33 @@ def _run_server(args: argparse.Namespace, stream) -> int:
                 "En CI 3.14 arranca buque completo.\n"
             )
 
+        import threading
+        import webbrowser
+
+        if args.app:
+            url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
+            url_app = f"http://{mount.host}:{mount.port}/static/index.html"
+            hilo = threading.Thread(
+                target=uvicorn.run,
+                kwargs={
+                    "app": app,
+                    "host": mount.host,
+                    "port": mount.port,
+                    "log_level": "info",
+                },
+                daemon=True,
+            )
+            hilo.start()
+            # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
+            # esta ventana, el hilo muere y con él el servidor.
+            if _abrir_cuando_listo(url_salud):
+                stream.write(f"Abriendo {url_app}\n")
+                webbrowser.open(url_app)
+            else:
+                stream.write("El servidor no respondió a tiempo.\n")
+                return 1
+            hilo.join()
+            return 0
         uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
         return 0
     except Exception as e:
