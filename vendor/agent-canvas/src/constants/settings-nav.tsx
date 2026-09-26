@@ -1,4 +1,4 @@
-import { AppWindow, Brain, Shield } from "lucide-react";
+import { AppWindow, Brain, Shield, SlidersHorizontal } from "lucide-react";
 import KeyIcon from "#/icons/key.svg?react";
 import MemoryIcon from "#/icons/memory_icon.svg?react";
 import CircuitIcon from "#/icons/u-circuit.svg?react";
@@ -13,6 +13,13 @@ export interface SettingsNavItem {
 }
 
 export const OSS_NAV_ITEMS: SettingsNavItem[] = [
+  {
+    // MultiAgentG addition (not donor code): unified Preferences shell.
+    icon: <SlidersHorizontal className="size-4" strokeWidth={2} aria-hidden />,
+    to: "/settings/preferences",
+    text: "Preferences",
+    subtitle: "General, appearance, providers, hooks y proyectos",
+  },
   {
     // "Agent" is the Agent Profile library: it lists the user's agent profiles
     // and its create/edit view is the reused Agent settings form plus a name.

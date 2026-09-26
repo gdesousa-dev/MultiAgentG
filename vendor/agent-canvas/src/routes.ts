@@ -32,6 +32,7 @@ export default [
       route("app", "routes/app-settings.tsx"),
       route("secrets", "routes/secrets-settings.tsx"),
       route("brains", "routes/mag-brains.tsx"),
+      route("preferences", "routes/mag-preferences.tsx"),
     ]),
     route("oauth/device/verify", "routes/device-verify.tsx"),
     route("automations", "routes/automations-list.tsx"),

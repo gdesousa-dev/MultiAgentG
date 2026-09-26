@@ -22,31 +22,10 @@ interface MagProvider {
   models: MagModel[];
 }
 
-const TOKEN_KEY = "mag-brain-token";
-
-async function llamada(
-  token: string,
-  ruta: string,
-  init?: RequestInit,
-): Promise<unknown> {
-  const respuesta = await fetch(ruta, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      ...(init?.headers ?? {}),
-    },
-  });
-  if (!respuesta.ok) {
-    throw new Error(`${respuesta.status} en ${ruta}`);
-  }
-  return respuesta.json() as Promise<unknown>;
-}
+import { magLlamada as llamada, magToken, saveMagToken } from "./mag-api";
 
 export default function MagBrains() {
-  const [token, setToken] = React.useState(
-    () => window.sessionStorage.getItem(TOKEN_KEY) ?? "",
-  );
+  const [token, setToken] = React.useState(magToken);
   const [providers, setProviders] = React.useState<MagProvider[]>([]);
   const [predeterminado, setPredeterminado] = React.useState("");
   const [busqueda, setBusqueda] = React.useState("");
@@ -84,9 +63,8 @@ export default function MagBrains() {
   }, [recargar]);
 
   const guardarToken = (valor: string) => {
+    saveMagToken(valor);
     setToken(valor);
-    if (valor) window.sessionStorage.setItem(TOKEN_KEY, valor);
-    else window.sessionStorage.removeItem(TOKEN_KEY);
   };
 
   const conmutar = async (

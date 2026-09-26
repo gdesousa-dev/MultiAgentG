@@ -1,7 +1,8 @@
 export type ColorThemeKey =
   | "openhands-deepsea"
   | "openhands-neutral"
-  | "openhands-neo";
+  | "openhands-neo"
+  | "mag-claro";
 
 export interface ColorThemeDefinition {
   label: string;
@@ -176,9 +177,64 @@ export const COLOR_THEMES: Record<ColorThemeKey, ColorThemeDefinition> = {
 
   "openhands-neo": {
     label: "OpenHands-Neo",
-    scale: NEUTRAL_SCALE,
-    heroui: NEUTRAL_HEROUI,
+    scale: NEUTRAL_SCALE,    heroui: NEUTRAL_HEROUI,
     tokens: NEO_WHITE_BUTTON_TOKENS,
+  },
+
+  // MultiAgentG addition (not donor code): light palette. Luminance mirror
+  // of the neutral mapping: vars that held dark stops hold light ones.
+  "mag-claro": {
+    label: "Mag-Claro",
+    scale: {
+      "--cool-grey-50": "#101010",
+      "--cool-grey-100": "#181818",
+      "--cool-grey-200": "#202020",
+      "--cool-grey-300": "#282828",
+      "--cool-grey-400": "#313131",
+      "--cool-grey-500": "#404040",
+      "--cool-grey-600": "#565656",
+      "--cool-grey-700": "#737373",
+      "--cool-grey-800": "#979797",
+      "--cool-grey-900": "#BEBEBE",
+      "--cool-grey-925": "#DCDCDC",
+      "--cool-grey-950": "#ECECEC",
+      "--cool-grey-975": "#F7F7F7",
+    },
+    heroui: {
+      "--heroui-background": NEUTRAL_HSL[50],
+      "--heroui-background-foreground": NEUTRAL_HSL[975],
+      "--heroui-foreground-50": NEUTRAL_HSL[50],
+      "--heroui-foreground-100": NEUTRAL_HSL[100],
+      "--heroui-foreground-200": NEUTRAL_HSL[200],
+      "--heroui-foreground-300": NEUTRAL_HSL[300],
+      "--heroui-foreground-400": NEUTRAL_HSL[400],
+      "--heroui-foreground-500": NEUTRAL_HSL[500],
+      "--heroui-foreground-600": NEUTRAL_HSL[600],
+      "--heroui-foreground-700": NEUTRAL_HSL[700],
+      "--heroui-foreground-800": NEUTRAL_HSL[800],
+      "--heroui-foreground-900": NEUTRAL_HSL[850],
+      "--heroui-foreground": NEUTRAL_HSL[850],
+      "--heroui-content1": NEUTRAL_HSL[200],
+      "--heroui-content1-foreground": NEUTRAL_HSL[950],
+      "--heroui-content2": NEUTRAL_HSL[300],
+      "--heroui-content2-foreground": NEUTRAL_HSL[900],
+      "--heroui-content3": NEUTRAL_HSL[400],
+      "--heroui-content3-foreground": NEUTRAL_HSL[850],
+      "--heroui-content4": NEUTRAL_HSL[500],
+      "--heroui-content4-foreground": NEUTRAL_HSL[800],
+      "--heroui-default-50": NEUTRAL_HSL[50],
+      "--heroui-default-100": NEUTRAL_HSL[100],
+      "--heroui-default-200": NEUTRAL_HSL[200],
+      "--heroui-default-300": NEUTRAL_HSL[300],
+      "--heroui-default-400": NEUTRAL_HSL[400],
+      "--heroui-default-500": NEUTRAL_HSL[500],
+      "--heroui-default-600": NEUTRAL_HSL[600],
+      "--heroui-default-700": NEUTRAL_HSL[700],
+      "--heroui-default-800": NEUTRAL_HSL[800],
+      "--heroui-default-900": NEUTRAL_HSL[850],
+      "--heroui-default-foreground": NEUTRAL_HSL[975],
+      "--heroui-default": NEUTRAL_HSL[400],
+    },
   },
 };
 

@@ -1,0 +1,427 @@
+// MultiAgentG addition (not donor code): unified Preferences shell.
+// Sidebar like OpenCode's; entries reuse existing canvas pages by link and
+// embed OUR pages (brains, hooks, projects, appearance) inline.
+import React from "react";
+import { Link } from "react-router";
+import { Button, Input, Switch } from "@heroui/react";
+import MagBrains from "./mag-brains";
+import {
+  AVAILABLE_COLOR_THEMES,
+  applyColorTheme,
+  persistColorTheme,
+  readPersistedColorTheme,
+  type ColorThemeKey,
+} from "#/themes/color-themes";
+import { magLlamada, magToken, saveMagToken } from "./mag-api";
+
+type Seccion =
+  | "general"
+  | "appearance"
+  | "providers"
+  | "models"
+  | "extensions"
+  | "hooks"
+  | "projects"
+  | "server"
+  | "about";
+
+const ENTRADAS: { id: Seccion; titulo: string }[] = [
+  { id: "general", titulo: "Preferences" },
+  { id: "appearance", titulo: "Appearance" },
+  { id: "providers", titulo: "Providers" },
+  { id: "models", titulo: "Models" },
+  { id: "extensions", titulo: "Extensions" },
+  { id: "hooks", titulo: "Hooks" },
+  { id: "projects", titulo: "Projects" },
+  { id: "server", titulo: "Server" },
+  { id: "about", titulo: "About" },
+];
+
+interface Prefs {
+  appearance: { theme: string };
+  general: Record<string, string | boolean>;
+  notifications: { enabled: boolean };
+}
+
+interface HookFila {
+  name: string;
+  mode: string;
+}
+
+interface Proyecto {
+  name: string;
+  path: string;
+}
+
+interface Worktree {
+  path: string;
+  branch: string;
+}
+
+function Fila({
+  titulo,
+  descripcion,
+  control,
+}: {
+  titulo: string;
+  descripcion: string;
+  control: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between border-b py-3">
+      <div>
+        <div className="font-medium">{titulo}</div>
+        <div className="text-sm opacity-60">{descripcion}</div>
+      </div>
+      {control}
+    </div>
+  );
+}
+
+export default function MagPreferences() {
+  const [token, setToken] = React.useState(magToken);
+  const [seccion, setSeccion] = React.useState<Seccion>("general");
+  const [prefs, setPrefs] = React.useState<Prefs | null>(null);
+  const [hooks, setHooks] = React.useState<HookFila[]>([]);
+  const [proyectos, setProyectos] = React.useState<Proyecto[]>([]);
+  const [worktrees, setWorktrees] = React.useState<Worktree[]>([]);
+  const [servidor, setServidor] = React.useState<Record<string, unknown>>({});
+  const [busqueda, setBusqueda] = React.useState("");
+  const [nuevoProyecto, setNuevoProyecto] = React.useState({ name: "", path: "" });
+  const [nuevoWt, setNuevoWt] = React.useState({ project: "", branch: "" });
+  const [error, setError] = React.useState("");
+
+  const recargar = React.useCallback(async () => {
+    if (!magToken()) return;
+    try {
+      setError("");
+      const p = (await magLlamada("/api/prefs")) as Prefs;
+      setPrefs(p);
+      aplicarTema(p.appearance.theme);
+      const h = (await magLlamada("/api/hooks")) as { hooks: HookFila[] };
+      setHooks(h.hooks);
+      const pr = (await magLlamada("/api/projects")) as { projects: Proyecto[] };
+      setProyectos(pr.projects);
+      const s = (await magLlamada("/api/server_info")) as Record<string, unknown>;
+      setServidor(s);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "fallo al cargar");
+    }
+  }, [token]);
+
+  React.useEffect(() => {
+    void recargar();
+  }, [recargar]);
+
+  const aplicarTema = (tema: string) => {
+    if (tema === "auto") {
+      const oscuro = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const clave: ColorThemeKey = oscuro ? "openhands-neutral" : "mag-claro";
+      applyColorTheme(clave);
+      persistColorTheme(clave);
+    } else if (tema === "light") {
+      applyColorTheme("mag-claro");
+      persistColorTheme("mag-claro");
+    }
+  };
+
+  const guardarPrefs = async (parche: object) => {
+    const p = (await magLlamada("/api/prefs", {
+      method: "PUT",
+      body: JSON.stringify(parche),
+    })) as Prefs;
+    setPrefs(p);
+    aplicarTema(p.appearance.theme);
+  };
+
+  const verWorktrees = async (proyecto: string) => {
+    const w = (await magLlamada(
+      `/api/worktrees?project=${encodeURIComponent(proyecto)}`,
+    )) as { worktrees: Worktree[] };
+    setWorktrees(w.worktrees);
+  };
+
+  if (!token) {
+    return (
+      <div className="flex flex-col gap-4 p-6 max-w-md">
+        <h1 className="text-xl font-semibold">Preferences</h1>
+        <p className="text-sm opacity-70">
+          Pega el token de <code>mag server</code> (solo esta pestaña).
+        </p>
+        <Input
+          type="password"
+          placeholder="token mag"
+          onChange={(e) => {
+            saveMagToken(e.target.value);
+            setToken(e.target.value);
+          }}
+        />
+      </div>
+    );
+  }
+
+  const texto = busqueda.toLowerCase();
+  const entradas = ENTRADAS.filter((e) =>
+    e.titulo.toLowerCase().includes(texto),
+  );
+
+  return (
+    <div className="flex gap-6 p-6">
+      <div className="w-56 shrink-0">
+        <Link to="/" className="text-sm underline">
+          ← Back to app
+        </Link>
+        <Input
+          placeholder="Search"
+          value={busqueda}
+          onChange={(e) => setBusqueda(e.target.value)}
+          className="mt-4"
+        />
+        <div className="mt-2 flex flex-col">
+          {entradas.map((e) => (
+            <button
+              key={e.id}
+              type="button"
+              onClick={() => setSeccion(e.id)}
+              className={`rounded px-3 py-2 text-left text-sm ${
+                seccion === e.id ? "bg-default-200 font-medium" : ""
+              }`}
+            >
+              {e.titulo}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="max-w-2xl flex-1">
+        {error !== "" && <p className="text-sm text-danger">{error}</p>}
+        {seccion === "general" && prefs && (
+          <>
+            <h1 className="text-xl font-semibold">Preferences</h1>
+            <Fila
+              titulo="Auto-accept permissions"
+              descripcion="Permission requests will be automatically approved"
+              control={
+                <Switch
+                  size="sm"
+                  isSelected={Boolean(prefs.general.auto_accept)}
+                  onValueChange={(v) =>
+                    void guardarPrefs({ general: { auto_accept: v } })
+                  }
+                />
+              }
+            />
+            <Fila
+              titulo="Wrap lines"
+              descripcion="Wrap long lines instead of scrolling horizontally"
+              control={
+                <Switch
+                  size="sm"
+                  isSelected={Boolean(prefs.general.wrap_lines)}
+                  onValueChange={(v) =>
+                    void guardarPrefs({ general: { wrap_lines: v } })
+                  }
+                />
+              }
+            />
+            <Fila
+              titulo="Notifications"
+              descripcion="Surface server notices in the UI"
+              control={
+                <Switch
+                  size="sm"
+                  isSelected={Boolean(prefs.notifications.enabled)}
+                  onValueChange={(v) =>
+                    void guardarPrefs({ notifications: { enabled: v } })
+                  }
+                />
+              }
+            />
+          </>
+        )}
+        {seccion === "appearance" && prefs && (
+          <>
+            <h1 className="text-xl font-semibold">Appearance</h1>
+            <Fila
+              titulo="Theme"
+              descripcion="Dark, light, or system"
+              control={
+                <select
+                  value={prefs.appearance.theme}
+                  onChange={(e) =>
+                    void guardarPrefs({
+                      appearance: { theme: e.target.value },
+                    })
+                  }
+                >
+                  <option value="dark">Dark</option>
+                  <option value="light">Light</option>
+                  <option value="auto">Auto</option>
+                </select>
+              }
+            />
+            <p className="mt-4 text-sm opacity-70">Palettes</p>
+            {AVAILABLE_COLOR_THEMES.map((t) => (
+              <div key={t.key} className="flex items-center justify-between py-1">
+                <span className="text-sm">{t.label}</span>
+                <Button
+                  size="sm"
+                  variant="flat"
+                  onPress={() => {
+                    applyColorTheme(t.key);
+                    persistColorTheme(t.key);
+                  }}
+                >
+                  Apply
+                </Button>
+              </div>
+            ))}
+          </>
+        )}
+        {(seccion === "providers" || seccion === "models") && <MagBrains />}
+        {seccion === "extensions" && (
+          <>
+            <h1 className="text-xl font-semibold">Extensions</h1>
+            <p className="text-sm opacity-70">
+              <Link to="/apps" className="underline">
+                Extension hub
+              </Link>{" "}
+              · <Link to="/mcp" className="underline">MCP</Link> ·{" "}
+              <Link to="/skills" className="underline">
+                Skills
+              </Link>{" "}
+              · <Link to="/plugins" className="underline">Plugins</Link>
+            </p>
+          </>
+        )}
+        {seccion === "hooks" && (
+          <>
+            <h1 className="text-xl font-semibold">Hooks</h1>
+            {hooks.map((h) => (
+              <Fila
+                key={h.name}
+                titulo={h.name}
+                descripcion="allow: pasa · deny: bloquea el turno · ask: pasa y se marca"
+                control={
+                  <select
+                    value={h.mode}
+                    onChange={async (e) => {
+                      await magLlamada(`/api/hooks/${h.name}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ mode: e.target.value }),
+                      });
+                      await recargar();
+                    }}
+                  >
+                    <option value="allow">allow</option>
+                    <option value="deny">deny</option>
+                    <option value="ask">ask</option>
+                  </select>
+                }
+              />
+            ))}
+          </>
+        )}
+        {seccion === "projects" && (
+          <>
+            <h1 className="text-xl font-semibold">Projects</h1>
+            {proyectos.map((p) => (
+              <div key={p.name} className="border-b py-2">
+                <strong className="text-sm">{p.name}</strong>
+                <div className="text-xs opacity-60">{p.path}</div>
+                <button
+                  type="button"
+                  className="text-xs underline"
+                  onClick={() => void verWorktrees(p.name)}
+                >
+                  Worktrees
+                </button>
+              </div>
+            ))}
+            {worktrees.map((w) => (
+              <div key={w.path} className="text-xs opacity-70">
+                {w.branch} → {w.path}
+              </div>
+            ))}
+            <div className="mt-4 flex gap-2">
+              <Input
+                placeholder="nombre"
+                value={nuevoProyecto.name}
+                onChange={(e) =>
+                  setNuevoProyecto({ ...nuevoProyecto, name: e.target.value })
+                }
+              />
+              <Input
+                placeholder="ruta local"
+                value={nuevoProyecto.path}
+                onChange={(e) =>
+                  setNuevoProyecto({ ...nuevoProyecto, path: e.target.value })
+                }
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    await magLlamada("/api/projects", {
+                      method: "POST",
+                      body: JSON.stringify(nuevoProyecto),
+                    });
+                    setNuevoProyecto({ name: "", path: "" });
+                    await recargar();
+                  })()
+                }
+              >
+                Add
+              </Button>
+            </div>
+            <div className="mt-2 flex gap-2">
+              <Input
+                placeholder="proyecto"
+                value={nuevoWt.project}
+                onChange={(e) =>
+                  setNuevoWt({ ...nuevoWt, project: e.target.value })
+                }
+              />
+              <Input
+                placeholder="rama worktree"
+                value={nuevoWt.branch}
+                onChange={(e) =>
+                  setNuevoWt({ ...nuevoWt, branch: e.target.value })
+                }
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    await magLlamada("/api/worktrees", {
+                      method: "POST",
+                      body: JSON.stringify(nuevoWt),
+                    });
+                    setNuevoWt({ project: "", branch: "" });
+                    await recargar();
+                  })()
+                }
+              >
+                Create
+              </Button>
+            </div>
+          </>
+        )}
+        {seccion === "server" && (
+          <>
+            <h1 className="text-xl font-semibold">Server</h1>
+            <pre className="text-xs opacity-70">
+              {JSON.stringify(servidor, null, 2)}
+            </pre>
+          </>
+        )}
+        {seccion === "about" && (
+          <>
+            <h1 className="text-xl font-semibold">About</h1>
+            <p className="text-sm opacity-70">
+              MultiAgentG {(servidor.version as string) ?? ""} · sin telemetría ·
+              loopback + auth siempre.
+            </p>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

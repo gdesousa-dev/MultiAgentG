@@ -22,6 +22,7 @@ PREFS_DEFECTO = {
         "follow_up": "steer",
         "tabs": "horizontal",
     },
+    "notifications": {"enabled": True},
 }
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
@@ -111,6 +112,8 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("follow_up debe ser steer o queue")
     if actual["general"]["tabs"] not in ("horizontal", "vertical"):
         raise MagApiError("tabs debe ser horizontal o vertical")
+    if not isinstance(actual["notifications"]["enabled"], bool):
+        raise MagApiError("notifications.enabled debe ser bool")
 
 
 def leer_hooks() -> list[dict[str, str]]:
