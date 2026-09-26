@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.47"
+#define AppVersion "6.2.48"
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
