@@ -370,10 +370,19 @@ function Install-UvSilently {
 
 function Ensure-Repo {
     Write-Step "F1: repo MultiAgentG (git $MinGitVersion)"
+    # Fuente local (setup.exe de Inno): MAG_LOCAL_SOURCE con el árbol ya
+    # extraído evita el clone y fija la versión empaquetada, no main.
+    $localSource = $env:MAG_LOCAL_SOURCE
+    if ([string]::IsNullOrWhiteSpace($localSource)) { $localSource = "" }
     if ($DryRun) {
         Write-Host "+ git --version (pin $MinGitVersion)"
         Write-Host "+ winget install --id $GitWingetId --version $MinGitVersion --silent (solo si git falta)"
-        Write-Host "+ git clone --branch $MagReleaseRef $MagRepoUrl $(Format-Argument $script:RepoDir) (o git fetch si el checkout ya existe)"
+        if ($localSource -ne "") {
+            Write-Host "+ copiar arbol local $(Format-Argument $localSource) a $(Format-Argument $script:RepoDir) (MAG_LOCAL_SOURCE, sin clone)"
+        }
+        else {
+            Write-Host "+ git clone --branch $MagReleaseRef $MagRepoUrl $(Format-Argument $script:RepoDir) (o git fetch si el checkout ya existe)"
+        }
     }
     else {
         if (-not (Get-ApplicationCommand "git")) {
@@ -382,7 +391,12 @@ function Ensure-Repo {
         Confirm-Application -CommandName "git" -DisplayName "Git"
 
         $gitCommand = Get-ApplicationCommand "git"
-        if (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
+        if (($localSource -ne "") -and (Test-Path -LiteralPath (Join-Path $localSource "pyproject.toml"))) {
+            Write-Host "Fuente local en $(Format-Argument $localSource); copiando sin tocar la red."
+            New-Item -ItemType Directory -Force -Path $script:RepoDir | Out-Null
+            Copy-Item -LiteralPath (Join-Path $localSource "*") -Destination $script:RepoDir -Recurse -Force
+        }
+        elseif (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
             Write-Host "Checkout existente en $(Format-Argument $script:RepoDir); actualizando sin tocar el trabajo local."
             Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin")
         }
