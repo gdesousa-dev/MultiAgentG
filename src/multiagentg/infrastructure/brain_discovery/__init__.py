@@ -3,7 +3,8 @@
 from multiagentg.infrastructure.brain_discovery.discovery import (
     catalogo,
     fusionar,
+    proveedores_conocidos,
     vivo,
 )
 
-__all__ = ["catalogo", "fusionar", "vivo"]
+__all__ = ["catalogo", "fusionar", "proveedores_conocidos", "vivo"]

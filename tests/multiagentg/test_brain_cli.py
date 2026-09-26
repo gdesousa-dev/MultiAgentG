@@ -105,3 +105,15 @@ def test_connect_sin_toml_previo_hace_bootstrap(capsys, tmp_path, monkeypatch):
     tienda = load_brain_profiles(tmp_path)
     assert tienda.default_profile == "openai"
     assert tienda.profiles["openai"].models != ()
+
+
+def test_providers_muestra_catalogo_y_filtro(capsys, tmp_path, monkeypatch):
+    from multiagentg.infrastructure import doctor
+
+    monkeypatch.setattr(doctor, "default_state_dir", lambda: tmp_path)
+    assert cli.main(["brain", "providers"]) == 0
+    out = capsys.readouterr().out
+    assert "openai" in out and "gemini" in out and "connect" in out
+    assert cli.main(["brain", "providers", "--buscar", "gem"]) == 0
+    out2 = capsys.readouterr().out
+    assert "gemini" in out2 and "openai" not in out2

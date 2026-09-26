@@ -46,6 +46,11 @@ def _muestra_ruido(clave: str) -> bool:
     )
 
 
+def proveedores_conocidos() -> list[str]:
+    """Nombres prefabricados del catálogo para escoger."""
+    return sorted(_PREFIJOS)
+
+
 def catalogo(proveedor: str) -> list[str]:
     """Ids conocidos offline para un proveedor (vacío si no se conoce)."""
     prefijos = _PREFIJOS.get(proveedor, (proveedor + "/",))

@@ -198,6 +198,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     brain_sub.add_parser("list", help="Proveedores y modelos con on/off.")
 
+    providers_parser = brain_sub.add_parser(
+        "providers", help="Catálogo para escoger y conectar."
+    )
+    providers_parser.add_argument(
+        "--buscar", default="", help="Filtra por texto (ej. gemi)."
+    )
+
     connect_parser = brain_sub.add_parser(
         "connect", help="Conectar proveedor: descubre modelos solo."
     )
@@ -680,6 +687,21 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
         if args.brain_cmd == "use":
             profiles.fijar_defecto(state, args.perfil, args.modelo)
             stream.write(f"por defecto: {args.perfil}/{args.modelo}.\n")
+            return 0
+        if args.brain_cmd == "providers":
+            try:
+                tienda = profiles.load_brain_profiles(state)
+                conectados = set(tienda.profiles)
+            except BrainProfilesError:
+                conectados = set()
+            texto = args.buscar.strip().lower()
+            for nombre in discovery.proveedores_conocidos():
+                if texto and texto not in nombre:
+                    continue
+                marca = "conectado" if nombre in conectados else "nuevo"
+                total = len(discovery.catalogo(nombre))
+                stream.write(f"- {nombre} [{marca}] {total} modelos conocidos\n")
+            stream.write("conecta con: mag brain connect <nombre> --base-url <url>\n")
             return 0
     except BrainProfilesError as exc:
         stream.write(f"Error: {exc}\n")
