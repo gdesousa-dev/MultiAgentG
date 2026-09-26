@@ -8,7 +8,8 @@
 
 param(
     [switch] $DryRun,
-    [switch] $Help
+    [switch] $Help,
+    [switch] $Detallado
 )
 
 Set-StrictMode -Version Latest
@@ -72,6 +73,10 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 }
 $script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
+# DryRun es modo técnico: muestra todo como -Detallado.
+if ($DryRun) {
+    $Detallado = $true
+}
 # Modelo del perfil por defecto: lo fija F6 (Invoke-BrainWizard) y lo consume
 # F7 (Invoke-FinalSmoke) para el chat real; $null = el servidor usa su defecto.
 $script:DefaultChatModel = $null
@@ -110,6 +115,14 @@ function Write-Step {
     Write-Host "==> $Message"
 }
 
+function Write-Detalle {
+    param([string] $Message)
+
+    if ($Detallado) {
+        Write-Host $Message
+    }
+}
+
 function Format-Argument {
     param([string] $Value)
 
@@ -137,7 +150,7 @@ function Invoke-NativeCommand {
     )
 
     $commandText = Format-Command -FilePath $FilePath -Arguments $Arguments
-    Write-Host "+ $commandText"
+    Write-Detalle "+ $commandText"
     if ($DryRun) {
         return
     }
@@ -369,7 +382,7 @@ function Install-UvSilently {
 }
 
 function Ensure-Repo {
-    Write-Step "F1: repo MultiAgentG (git $MinGitVersion)"
+    Write-Step "Paso 1 de 7: preparando la carpeta del programa"
     # Fuente local (setup.exe de Inno): MAG_LOCAL_SOURCE con el árbol ya
     # extraído evita el clone y fija la versión empaquetada, no main.
     $localSource = $env:MAG_LOCAL_SOURCE
@@ -409,7 +422,7 @@ function Ensure-Repo {
 
 function Ensure-PythonUv {
     $pythonLine = $MinPythonVersion -replace '^(\d+\.\d+).*$', '$1'
-    Write-Step "F2: Python $MinPythonVersion y uv $MinUvVersion"
+    Write-Step "Paso 2 de 7: instalando Python y el gestor uv"
     if ($DryRun) {
         Write-Host "+ uv --version (pin $MinUvVersion)"
         Write-Host "+ uv python install $pythonLine (pin $MinPythonVersion)"
@@ -436,7 +449,7 @@ function Ensure-PythonUv {
 function Invoke-UvSync {
     # F3: dependencias del checkout con el lock pineado. Sin preguntas: uv resuelve
     # solo; exit != 0 = throw con el stderr para que el fallo sea diagnosticable.
-    Write-Step "F3: dependencias (uv sync --frozen en $(Format-Argument $script:RepoDir))"
+    Write-Step "Paso 3 de 7: instalando las piezas del programa"
     if ($DryRun) {
         Write-Host "+ uv sync --frozen (en $(Format-Argument $script:RepoDir))"
     }
@@ -483,7 +496,7 @@ function Ensure-NodeUi {
     # de ejecutar) + canvas vendido del repo + npm ci + npm run build con
     # VITE_BASE_PATH=/static (medido 2026-09-24: sin esto, assets 404).
     # Verifica build/index.html: sin index.html no hay UI servible.
-    Write-Step "F4: Node $MinNodeVersion y UI"
+    Write-Step "Paso 4 de 7: preparando la ventana del programa"
     $canvasDir = Join-Path $script:RepoDir "vendor\agent-canvas"
     if ($DryRun) {
         Write-Host "+ node --version (pin $MinNodeVersion)"
@@ -542,7 +555,7 @@ function Ensure-Ollama {
     # con sha256 verificado antes de ejecutar (el instalador es Inno:
     # /SILENT). `ollama --version` confirma. NO descarga modelo aqui:
     # eso es F6 (Invoke-BrainWizard).
-    Write-Step "F5: Ollama $MinOllamaVersion"
+    Write-Step "Paso 5 de 7: instalando el cerebro local (Ollama)"
     if ($DryRun) {
         Write-Host "+ ollama --version (pin $MinOllamaVersion)"
         Write-Host "+ winget install --id Ollama.Ollama --version $MinOllamaVersion --silent (solo si local/ambos y ollama falta)"
@@ -596,7 +609,7 @@ function Invoke-BrainWizard {
     # jamas a log) + pegada POST contra el perfil con timeout 120s.
     # Escribe brains.toml (default_profile + [[profiles]] del esquema que
     # valida BrainProfileStore: kind local/openai_compatible, banda A/B).
-    Write-Step "F6: cerebro ($($script:BrainChoice))"
+    Write-Step "Paso 6 de 7: eligiendo tu cerebro"
     # Espejo de installer/third_party.toml [brains] (revisado 2026-09-24):
     # solo mensajes y valores por defecto; el bump trimestral toca ambos.
     $localModel = "qwen3:8b"
@@ -746,7 +759,7 @@ function Invoke-FinalSmoke {
     # arranque de mag server, GET /v1/models con 200 y chat real contra el
     # perfil por defecto de F6. El token Bearer se genera una vez con RNG y se
     # imprime una sola vez para el usuario; al log solo viaja oculto con ***.
-    Write-Step "F7: humo final"
+    Write-Step "Paso 7 de 7: probando que todo arranca"
     $smokePort = 8082
     if ($DryRun) {
         Write-Host "+ mag doctor"
@@ -836,7 +849,7 @@ if ($Help) {
     return
 }
 
-Write-Step "F0: comprobando requisitos (Windows x64, ~12 GB en C:, red)"
+Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
 Test-F0Requirements
 Write-InstallMark -Phase "f0"
 

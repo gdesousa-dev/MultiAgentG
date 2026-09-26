@@ -8,9 +8,10 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.46"
+#define AppVersion "6.2.47"
 
 [Setup]
+AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
 AppName=MultiAgentG
 AppVersion={#AppVersion}
 AppPublisher=MultiAgentG
@@ -23,6 +24,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ShowLanguageDialog=no
 DisableDirPage=no
+FinishedHeadingLabel=MultiAgentG está listo
+FinishedLabel=La instalación terminó. Usa el acceso "MultiAgentG Doctor" para comprobarlo.
 
 [Files]
 ; Árbol mínimo para instalar (F1 lo copia a RepoDir; F3/F4 trabajan allí).
@@ -53,5 +56,87 @@ Filename: "powershell.exe"; \
   Flags: waituntilterminated
 
 [UninstallDelete]
-; El desinstalador quita el bundle; los datos (RepoDir/StateDir) se quedan.
+; El desinstalador quita el bundle; RepoDir/StateDir solo si el usuario
+; acepta borrar sus configuraciones personales (ver [Code]).
 Type: filesandordirs; Name: "{app}\bundle"
+
+[Code]
+// Versión anterior: se desinstala en silencio antes de instalar la nueva.
+// Configs personales (cerebros, hooks, skills, MCPs, claves en StateDir y
+// checkout en RepoDir): se pregunta al desinstalar, por defecto se GUARDAN.
+function VersionANumeros(V: String): String;
+var
+  I: Integer;
+  Parte: String;
+begin
+  Result := '';
+  Parte := '';
+  for I := 1 to Length(V) do
+  begin
+    if (V[I] >= '0') and (V[I] <= '9') then
+      Parte := Parte + V[I]
+    else if Parte <> '' then
+    begin
+      while Length(Parte) < 6 do Parte := '0' + Parte;
+      Result := Result + Parte;
+      Parte := '';
+    end;
+  end;
+  if Parte <> '' then
+  begin
+    while Length(Parte) < 6 do Parte := '0' + Parte;
+    Result := Result + Parte;
+  end;
+end;
+
+function VersionInstalada(var Desinstalador: String): String;
+var
+  Clave: String;
+begin
+  Result := '';
+  Desinstalador := '';
+  Clave := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1';
+  if RegQueryStringValue(HKCU, Clave, 'DisplayVersion', Result) or
+     RegQueryStringValue(HKLM, Clave, 'DisplayVersion', Result) then
+  begin
+    RegQueryStringValue(HKCU, Clave, 'UninstallString', Desinstalador);
+    if Desinstalador = '' then
+      RegQueryStringValue(HKLM, Clave, 'UninstallString', Desinstalador);
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Previa, Desinstalador, Actual: String;
+  Codigo: Integer;
+begin
+  Result := True;
+  Actual := '{#AppVersion}';
+  Previa := VersionInstalada(Desinstalador);
+  if (Previa <> '') and (VersionANumeros(Previa) < VersionANumeros(Actual)) then
+  begin
+    if MsgBox('Hay una versión anterior (' + Previa + '). Se desinstalará antes de instalar la ' + Actual + '. Tus configuraciones personales se guardan. ¿Seguir?', mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      Result := False;
+      exit;
+    end;
+    if Desinstalador <> '' then
+      Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Estado, Repo: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    Estado := ExpandConstant('{localappdata}\MultiAgentG');
+    Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');
+    if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO) = IDYES then
+    begin
+      DelTree(Estado, True, True, True);
+      DelTree(Repo, True, True, True);
+    end;
+  end;
+end;
