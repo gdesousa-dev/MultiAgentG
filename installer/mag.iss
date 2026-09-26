@@ -153,7 +153,8 @@ var
 
 function DetectVersion(const Cmd, Args: String): String;
 var
-  Tmp, Contenido: String;
+  Tmp: String;
+  Contenido: AnsiString;
   Codigo: Integer;
 begin
   Result := '';
@@ -196,7 +197,6 @@ begin
   ProgramsList := TNewListBox.Create(WizardForm);
   ProgramsList.Parent := ProgramsPage.Surface;
   ProgramsList.SetBounds(0, 0, ProgramsPage.SurfaceWidth, ProgramsPage.SurfaceHeight);
-  ProgramsList.ItemHeight := 22;
 
   BrainPage := CreateInputOptionPage(ProgramsPage.ID,
     'Cerebro', 'Elige tu cerebro (única elección con botones).',
