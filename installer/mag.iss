@@ -36,10 +36,10 @@ Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
 
 [Icons]
-Name: "{group}\MultiAgentG Doctor"; Filename: "{userprofile}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{userprofile}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
+Name: "{group}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
 Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta del bundle instalado"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\MultiAgentG Doctor"; Filename: "{userprofile}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{userprofile}\MultiAgentG"; Tasks: escritorio; Comment: "Chequeo del entorno (6 comprobaciones)"
+Name: "{autodesktop}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Tasks: escritorio; Comment: "Chequeo del entorno (6 comprobaciones)"
 
 [Tasks]
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
