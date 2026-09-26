@@ -633,7 +633,12 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
                     stream.write(f"    [on] {perfil.model} (único)\n")
             return 0
         if args.brain_cmd == "connect":
-            clave = args.key or getpass.getpass("clave (no se muestra, no se guarda): ")
+            if args.key:
+                clave = args.key
+            elif args.kind == "local":
+                clave = ""
+            else:
+                clave = getpass.getpass("clave (no se muestra, no se guarda): ")
             fuente = args.catalogo or args.nombre
             vivos = discovery.vivo(args.base_url, clave)
             modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)

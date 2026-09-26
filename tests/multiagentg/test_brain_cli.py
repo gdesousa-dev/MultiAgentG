@@ -83,3 +83,25 @@ def test_connect_rellena_modelos_del_catalogo(capsys, tmp_path, monkeypatch):
     assert rc == 0
     out = capsys.readouterr().out
     assert "openai" in out and "modelos" in out
+
+
+def test_connect_sin_toml_previo_hace_bootstrap(capsys, tmp_path, monkeypatch):
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+
+    monkeypatch.setattr(doctor, "default_state_dir", lambda: tmp_path)
+    rc = cli.main(
+        [
+            "brain",
+            "connect",
+            "openai",
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--key",
+            "k-falsa",
+        ]
+    )
+    assert rc == 0
+    tienda = load_brain_profiles(tmp_path)
+    assert tienda.default_profile == "openai"
+    assert tienda.profiles["openai"].models != ()

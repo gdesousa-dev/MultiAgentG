@@ -172,6 +172,7 @@ def _guardar_documento(state_dir: Path | None, doc) -> None:
     base = state_dir if state_dir is not None else doctor.default_state_dir()
     path = base / BRAINS_FILENAME
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(tomlkit.dumps(doc), encoding="utf-8")
     except OSError as exc:
         raise BrainProfilesError(f"no se puede escribir {path}: {exc}") from exc
@@ -195,10 +196,15 @@ def conectar_perfil(
     modelos: list[BrainModel],
     modelo_por_defecto: str,
 ) -> None:
-    """Crea o sustituye un perfil con sus modelos (nunca toca la clave)."""
+    """Crea un perfil con sus modelos (nunca toca la clave)."""
     import tomlkit
 
-    doc = _documento(state_dir)
+    try:
+        doc = _documento(state_dir)
+    except BrainProfilesError:
+        doc = tomlkit.document()
+        doc["default_profile"] = name
+        doc["profiles"] = tomlkit.aot()
     if _tabla_perfil(doc, name) is not None:
         raise BrainProfilesError(f"perfil {name!r} ya existe: usa toggle/use")
     perfiles = doc.get("profiles")
