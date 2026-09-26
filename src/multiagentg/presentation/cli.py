@@ -1,5 +1,5 @@
 """Command-line interface for MultiAgentG (mag: doctor, server, bench,
-ladder, modules, capas, install-agent, uninstall, health)."""
+ladder, modules, capas, loop-post-pr, install-agent, uninstall, health)."""
 
 import argparse
 import asyncio
@@ -150,6 +150,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--puertos",
         action="store_true",
         help="Inventario de puertos: qué contrato y quién lo implementa.",
+    )
+
+    loop_parser = subparsers.add_parser(
+        "loop-post-pr",
+        help="Ronda guiada post-PR: foto base, refactor, hardening, tareas e informe.",
+    )
+    loop_parser.add_argument(
+        "--repo", default=".", help="Repo sobre el que corre la ronda."
+    )
+    loop_parser.add_argument("--pr", default="", help="ID del PR que dispara.")
+    loop_parser.add_argument("--base", default="", help="Base del diff (ej. main).")
+    loop_parser.add_argument("--head", default="", help="Head del diff.")
+    loop_parser.add_argument("--extra", default="", help="Extra del humano.")
+    loop_parser.add_argument(
+        "--intentos", type=int, default=3, help="Reintentos por fase y lote."
+    )
+    loop_parser.add_argument(
+        "--full", action="store_true", help="Fuerza las 10 esquinas."
+    )
+    loop_parser.add_argument(
+        "--solo",
+        default="",
+        help="Limita a esquinas (coma: 6-seguridad,7-contratos-migraciones).",
+    )
+    loop_parser.add_argument(
+        "--permitir-sucio",
+        action="store_true",
+        help="Arranca con árbol sucio (solo pruebas).",
     )
 
     return parser
@@ -449,6 +477,60 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
+    import subprocess
+
+    from multiagentg.application.postpr.orquestador import ejecutar_ronda
+    from multiagentg.domain.postpr import Severidad
+    from multiagentg.infrastructure.postpr import (
+        EscanerTareas,
+        GitDiff,
+        ProcesoChecks,
+    )
+
+    if args.intentos < 1:
+        stream.write("Error: --intentos debe ser >= 1.\n")
+        return 2
+    repo = str(Path(args.repo).resolve())
+    if not args.permitir_sucio:
+        sucio = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        if sucio.returncode != 0 or sucio.stdout.strip():
+            stream.write("Error: árbol sucio; commitea antes o usa --permitir-sucio.\n")
+            return 2
+    etiqueta = args.pr or args.head[:7] or "local"
+    rama = "loop/post-" + etiqueta
+    solo = tuple(s.strip() for s in args.solo.split(",") if s.strip())
+    informe = ejecutar_ronda(
+        GitDiff(repo),
+        ProcesoChecks(),
+        EscanerTareas(repo),
+        pr=args.pr or etiqueta,
+        rama=rama,
+        extra=args.extra,
+        intentos=args.intentos,
+        full=args.full,
+        solo=solo,
+    )
+    stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
+    for fase, estado in informe.por_fase.items():
+        stream.write(f"  {fase}: {estado}\n")
+    bloqueantes = [
+        h for h in informe.no_resueltos if h.severidad == Severidad.BLOQUEANTE
+    ]
+    for hallazgo in informe.no_resueltos:
+        stream.write(
+            f"  [{hallazgo.severidad}] {hallazgo.esquina}: {hallazgo.detalle}\n"
+        )
+    stream.write("siguiente: " + informe.siguiente_prompt + "\n")
+    return 1 if bloqueantes else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -474,6 +556,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_layers(args, sys.stdout)
     if args.command == "modules":
         return _run_chips(args, sys.stdout)
+    if args.command == "loop-post-pr":
+        return _run_loop_postpr(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
