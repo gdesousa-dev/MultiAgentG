@@ -19,7 +19,7 @@ from multiagentg.domain.brain import (
     BrainModel,
     BrainProfile,
 )
-from multiagentg.infrastructure.doctor import default_state_dir
+from multiagentg.infrastructure import doctor
 
 BRAINS_FILENAME = "brains.toml"
 
@@ -35,7 +35,7 @@ class BrainProfileStore:
 
 
 def load_brain_profiles(state_dir: Path | None = None) -> BrainProfileStore:
-    base = state_dir if state_dir is not None else default_state_dir()
+    base = state_dir if state_dir is not None else doctor.default_state_dir()
     path = base / BRAINS_FILENAME
     try:
         raw = path.read_bytes()
@@ -151,3 +151,102 @@ def resolve_api_key(profile: BrainProfile) -> str | None:
     if not profile.api_key_env:
         return None
     return os.environ.get(profile.api_key_env)
+
+
+def _documento(state_dir: Path | None):
+    import tomlkit
+
+    base = state_dir if state_dir is not None else doctor.default_state_dir()
+    path = base / BRAINS_FILENAME
+    try:
+        return tomlkit.parse(path.read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        raise BrainProfilesError(f"no se puede leer {path}: {exc}") from exc
+    except ValueError as exc:
+        raise BrainProfilesError(f"{path} no es TOML válido: {exc}") from exc
+
+
+def _guardar_documento(state_dir: Path | None, doc) -> None:
+    import tomlkit
+
+    base = state_dir if state_dir is not None else doctor.default_state_dir()
+    path = base / BRAINS_FILENAME
+    try:
+        path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    except OSError as exc:
+        raise BrainProfilesError(f"no se puede escribir {path}: {exc}") from exc
+
+
+def _tabla_perfil(doc, name: str):
+    for tabla in doc.get("profiles", []):
+        if tabla.get("name") == name:
+            return tabla
+    return None
+
+
+def conectar_perfil(
+    state_dir: Path | None,
+    *,
+    name: str,
+    kind: str,
+    base_url: str,
+    band: str,
+    api_key_env: str,
+    modelos: list[BrainModel],
+    modelo_por_defecto: str,
+) -> None:
+    """Crea o sustituye un perfil con sus modelos (nunca toca la clave)."""
+    import tomlkit
+
+    doc = _documento(state_dir)
+    if _tabla_perfil(doc, name) is not None:
+        raise BrainProfilesError(f"perfil {name!r} ya existe: usa toggle/use")
+    perfiles = doc.get("profiles")
+    if perfiles is None:
+        perfiles = tomlkit.aot()
+        doc["profiles"] = perfiles
+    tabla = tomlkit.table()
+    tabla["name"] = name
+    tabla["kind"] = kind
+    tabla["base_url"] = base_url
+    tabla["model"] = modelo_por_defecto
+    tabla["band"] = band
+    tabla["api_key_env"] = api_key_env
+    lista = tomlkit.aot()
+    for modelo in modelos:
+        fila = tomlkit.table()
+        fila["id"] = modelo.id
+        fila["enabled"] = modelo.enabled
+        fila["status"] = modelo.status
+        fila["origen"] = modelo.origen
+        lista.append(fila)
+    tabla["models"] = lista
+    perfiles.append(tabla)
+    _guardar_documento(state_dir, doc)
+
+
+def fijar_enabled(
+    state_dir: Path | None, perfil: str, modelo: str, enabled: bool
+) -> None:
+    """Enciende o apaga un modelo del bloque models."""
+    doc = _documento(state_dir)
+    tabla = _tabla_perfil(doc, perfil)
+    if tabla is None:
+        raise BrainProfilesError(f"perfil {perfil!r} no existe")
+    for fila in tabla.get("models", []):
+        if fila.get("id") == modelo:
+            fila["enabled"] = enabled
+            _guardar_documento(state_dir, doc)
+            return
+    raise BrainProfilesError(f"modelo {modelo!r} no está en {perfil!r}")
+
+
+def fijar_defecto(state_dir: Path | None, perfil: str, modelo: str) -> None:
+    """Default = perfil + su modelo principal."""
+    doc = _documento(state_dir)
+    tabla = _tabla_perfil(doc, perfil)
+    if tabla is None:
+        raise BrainProfilesError(f"perfil {perfil!r} no existe")
+    tabla["model"] = modelo
+    doc["default_profile"] = perfil
+    _guardar_documento(state_dir, doc)

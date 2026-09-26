@@ -186,6 +186,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Arranca con árbol sucio (solo pruebas).",
     )
 
+    brain_parser = subparsers.add_parser(
+        "brain", help="Cerebros: listar, conectar, toggles y por defecto."
+    )
+    brain_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml (por defecto el del doctor).",
+    )
+    brain_sub = brain_parser.add_subparsers(dest="brain_cmd")
+
+    brain_sub.add_parser("list", help="Proveedores y modelos con on/off.")
+
+    connect_parser = brain_sub.add_parser(
+        "connect", help="Conectar proveedor: descubre modelos solo."
+    )
+    connect_parser.add_argument("nombre", help="Nombre del perfil (ej. nvidia).")
+    connect_parser.add_argument("--base-url", required=True)
+    connect_parser.add_argument(
+        "--kind",
+        default="openai_compatible",
+        choices=["local", "openai_compatible"],
+    )
+    connect_parser.add_argument("--band", default="B")
+    connect_parser.add_argument(
+        "--catalogo",
+        default="",
+        help="Clave del catálogo (por defecto el nombre).",
+    )
+    connect_parser.add_argument(
+        "--key", default="", help="Clave para descubrir (no se guarda)."
+    )
+
+    toggle_parser = brain_sub.add_parser("toggle", help="on/off a un modelo.")
+    toggle_parser.add_argument("perfil")
+    toggle_parser.add_argument("modelo")
+    toggle_grupo = toggle_parser.add_mutually_exclusive_group(required=True)
+    toggle_grupo.add_argument("--on", action="store_true")
+    toggle_grupo.add_argument("--off", action="store_true")
+
+    use_parser = brain_sub.add_parser("use", help="Modelo por defecto.")
+    use_parser.add_argument("perfil")
+    use_parser.add_argument("modelo")
+
     return parser
 
 
@@ -555,6 +598,90 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     return 1 if bloqueantes else 0
 
 
+def _run_brain(args: argparse.Namespace, stream) -> int:
+    import getpass
+    import re
+
+    from multiagentg.domain.brain import modelos_activos
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_discovery import discovery
+    from multiagentg.infrastructure.brain_profiles import profiles
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfilesError
+
+    state = Path(args.state_dir) if args.state_dir else None
+
+    def estado_clave(perfil) -> str:
+        if not perfil.api_key_env:
+            return "sin clave (no pide)"
+        if doctor is not None and profiles.resolve_api_key(perfil) is not None:
+            return "clave ok"
+        return "falta clave"
+
+    try:
+        if args.brain_cmd == "list" or args.brain_cmd is None:
+            tienda = profiles.load_brain_profiles(state)
+            stream.write(f"default: {tienda.default_profile}\n")
+            for nombre, perfil in tienda.profiles.items():
+                stream.write(
+                    f"- {nombre} [{perfil.kind}/{perfil.band}] {estado_clave(perfil)}\n"
+                )
+                activos = modelos_activos(perfil)
+                for modelo in perfil.models or ():
+                    marca = "on" if modelo.id in activos else "off"
+                    stream.write(f"    [{marca}] {modelo.id} ({modelo.origen})\n")
+                if not perfil.models:
+                    stream.write(f"    [on] {perfil.model} (único)\n")
+            return 0
+        if args.brain_cmd == "connect":
+            clave = args.key or getpass.getpass("clave (no se muestra, no se guarda): ")
+            fuente = args.catalogo or args.nombre
+            vivos = discovery.vivo(args.base_url, clave)
+            modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
+            if not modelos:
+                stream.write("sin modelos: revisa base_url/clave.\n")
+                return 1
+            env_nombre = (
+                ""
+                if args.kind == "local"
+                else "MAG_BRAIN_"
+                + re.sub(r"[^A-Z0-9]", "_", args.nombre.upper())
+                + "_API_KEY"
+            )
+            profiles.conectar_perfil(
+                state,
+                name=args.nombre,
+                kind=args.kind,
+                base_url=args.base_url,
+                band=args.band,
+                api_key_env=env_nombre,
+                modelos=modelos,
+                modelo_por_defecto=modelos[0].id,
+            )
+            stream.write(
+                f"conectado {args.nombre}: {len(modelos)} modelos "
+                f"({sum(1 for m in modelos if m.origen == 'vivo')} en vivo).\n"
+            )
+            if env_nombre:
+                stream.write(
+                    f"persiste la clave: setx {env_nombre} *** (nueva terminal).\n"
+                )
+            return 0
+        if args.brain_cmd == "toggle":
+            profiles.fijar_enabled(state, args.perfil, args.modelo, bool(args.on))
+            stream.write(
+                f"{args.perfil}/{args.modelo}: {'on' if args.on else 'off'}.\n"
+            )
+            return 0
+        if args.brain_cmd == "use":
+            profiles.fijar_defecto(state, args.perfil, args.modelo)
+            stream.write(f"por defecto: {args.perfil}/{args.modelo}.\n")
+            return 0
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 1
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -582,6 +709,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_chips(args, sys.stdout)
     if args.command == "loop-post-pr":
         return _run_loop_postpr(args, sys.stdout)
+    if args.command == "brain":
+        return _run_brain(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
