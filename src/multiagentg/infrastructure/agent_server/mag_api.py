@@ -24,6 +24,7 @@ PREFS_DEFECTO = {
     },
     "notifications": {"enabled": True},
     "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
+    "agent": {"mode": "build", "permission": "preguntar"},
 }
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
@@ -118,6 +119,10 @@ def _validar_prefs(actual: dict) -> None:
     for clave, valor in actual["shortcuts"].items():
         if not isinstance(valor, str) or not valor:
             raise MagApiError(f"shortcuts.{clave} debe ser texto no vacío")
+    if actual["agent"]["mode"] not in ("plan", "build"):
+        raise MagApiError("agent.mode debe ser plan o build")
+    if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
+        raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
 
 
 def leer_hooks() -> list[dict[str, str]]:
@@ -252,6 +257,10 @@ def register_mag_api(app, token) -> None:
         project: str
         branch: str
 
+    class ModosBody(BaseModel):
+        agent: str = ""
+        permission: str = ""
+
     def _o_400(fn, *args):
         try:
             return fn(*args)
@@ -304,3 +313,37 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
         return _o_400(borrar_worktree, proyecto, rama)
+
+    @app.get("/api/modos")
+    async def modos_get(request: Request):
+        from multiagentg.domain.risk.modes import (
+            AgentMode,
+            PermissionMode,
+            politica_vendor,
+            puede_ejecutar,
+        )
+
+        _check_bearer_or_401(request, token)
+        actual = _o_400(leer_prefs)["agent"]
+        return {
+            "agent": actual["mode"],
+            "permission": actual["permission"],
+            "puede_ejecutar": puede_ejecutar(AgentMode(actual["mode"])),
+            "politica_vendor": politica_vendor(PermissionMode(actual["permission"])),
+        }
+
+    @app.put("/api/modos")
+    async def modos_put(request: Request, body: ModosBody):
+        _check_bearer_or_401(request, token)
+        parche = {}
+        if body.agent:
+            parche["agent"] = {"mode": body.agent}
+        if body.permission:
+            parche["agent"] = {
+                **parche.get("agent", {}),
+                "permission": body.permission,
+            }
+        actual = _o_400(leer_prefs)["agent"]
+        if parche:
+            actual = _o_400(guardar_prefs, parche)["agent"]
+        return {"agent": actual["mode"], "permission": actual["permission"]}

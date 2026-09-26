@@ -50,6 +50,35 @@ def test_prefs_shortcuts_ida_y_vuelta(tmp_path, monkeypatch):
     assert guarda.json()["shortcuts"]["toggle_theme"] == "alt+l"
 
 
+def test_modos_defecto_y_cambio(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    base = client.get("/api/modos", headers=HEADERS)
+    assert base.status_code == 200
+    assert base.json() == {
+        "agent": "build",
+        "permission": "preguntar",
+        "puede_ejecutar": True,
+        "politica_vendor": "AlwaysConfirm",
+    }
+    cambia = client.put(
+        "/api/modos",
+        headers=HEADERS,
+        json={"agent": "plan", "permission": "bypass"},
+    )
+    assert cambia.status_code == 200
+    assert cambia.json() == {"agent": "plan", "permission": "bypass"}
+    assert client.get("/api/modos", headers=HEADERS).json()["puede_ejecutar"] is False
+
+
+def test_modos_malo_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    body = _client(create_app(auth_token="t")).put(
+        "/api/modos", headers=HEADERS, json={"agent": "turbo"}
+    )
+    assert body.status_code == 400
+
+
 def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     client = _client(create_app(auth_token="t"))
