@@ -23,6 +23,8 @@ type Seccion =
   | "hooks"
   | "projects"
   | "shortcuts"
+  | "modos"
+  | "permisos"
   | "server"
   | "about";
 
@@ -35,6 +37,8 @@ const ENTRADAS: { id: Seccion; titulo: string }[] = [
   { id: "hooks", titulo: "Hooks" },
   { id: "projects", titulo: "Projects" },
   { id: "shortcuts", titulo: "Shortcuts" },
+  { id: "modos", titulo: "Modos" },
+  { id: "permisos", titulo: "Permisos" },
   { id: "server", titulo: "Server" },
   { id: "about", titulo: "About" },
 ];
@@ -59,6 +63,19 @@ interface Proyecto {
 interface Worktree {
   path: string;
   branch: string;
+}
+
+interface Modos {
+  agent: string;
+  permission: string;
+  puede_ejecutar?: boolean;
+  politica_vendor?: string;
+}
+
+interface ReglaPermiso {
+  herramienta: string;
+  patron: string;
+  veredicto: string;
 }
 
 function Fila({
@@ -92,6 +109,13 @@ export default function MagPreferences() {
   const [busqueda, setBusqueda] = React.useState("");
   const [nuevoProyecto, setNuevoProyecto] = React.useState({ name: "", path: "" });
   const [nuevoWt, setNuevoWt] = React.useState({ project: "", branch: "" });
+  const [modos, setModos] = React.useState<Modos | null>(null);
+  const [reglas, setReglas] = React.useState<ReglaPermiso[]>([]);
+  const [nuevaRegla, setNuevaRegla] = React.useState({
+    herramienta: "bash",
+    patron: "",
+    veredicto: "ask",
+  });
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -105,6 +129,10 @@ export default function MagPreferences() {
       setHooks(h.hooks);
       const pr = (await magLlamada("/api/projects")) as { projects: Proyecto[] };
       setProyectos(pr.projects);
+      const md = (await magLlamada("/api/modos")) as Modos;
+      setModos(md);
+      const pm = (await magLlamada("/api/permisos")) as { reglas: ReglaPermiso[] };
+      setReglas(pm.reglas);
       const s = (await magLlamada("/api/server_info")) as Record<string, unknown>;
       setServidor(s);
     } catch (e) {
@@ -413,6 +441,130 @@ export default function MagPreferences() {
             <pre className="text-xs opacity-70">
               {JSON.stringify(servidor, null, 2)}
             </pre>
+          </>
+        )}
+        {seccion === "modos" && modos && (
+          <>
+            <h1 className="text-xl font-semibold">Modos</h1>
+            <Fila
+              titulo="Agente"
+              descripcion={
+                modos.puede_ejecutar
+                  ? "build: ejecuta"
+                  : "plan: propone, no ejecuta"
+              }
+              control={
+                <select
+                  value={modos.agent}
+                  onChange={async (e) => {
+                    await magLlamada("/api/modos", {
+                      method: "PUT",
+                      body: JSON.stringify({ agent: e.target.value }),
+                    });
+                    await recargar();
+                  }}
+                >
+                  <option value="plan">plan</option>
+                  <option value="build">build</option>
+                </select>
+              }
+            />
+            <Fila
+              titulo="Permisos"
+              descripcion={`política vendor: ${modos.politica_vendor ?? ""}`}
+              control={
+                <select
+                  value={modos.permission}
+                  onChange={async (e) => {
+                    await magLlamada("/api/modos", {
+                      method: "PUT",
+                      body: JSON.stringify({ permission: e.target.value }),
+                    });
+                    await recargar();
+                  }}
+                >
+                  <option value="preguntar">preguntar</option>
+                  <option value="automatico">automático</option>
+                  <option value="bypass">bypass</option>
+                </select>
+              }
+            />
+          </>
+        )}
+        {seccion === "permisos" && (
+          <>
+            <h1 className="text-xl font-semibold">Permisos</h1>
+            <p className="text-sm opacity-70">
+              Gana la última coincidente; sin coincidencia, ask.
+            </p>
+            {reglas.map((r, i) => (
+              <div key={i} className="flex items-center gap-2 border-b py-1">
+                <span className="w-20 text-sm">{r.herramienta}</span>
+                <span className="flex-1 font-mono text-xs">{r.patron}</span>
+                <select
+                  value={r.veredicto}
+                  onChange={async (e) => {
+                    const copia = reglas.map((x, j) =>
+                      j === i ? { ...x, veredicto: e.target.value } : x,
+                    );
+                    const g = (await magLlamada("/api/permisos", {
+                      method: "PUT",
+                      body: JSON.stringify(copia),
+                    })) as { reglas: ReglaPermiso[] };
+                    setReglas(g.reglas);
+                  }}
+                >
+                  <option value="allow">allow</option>
+                  <option value="ask">ask</option>
+                  <option value="deny">deny</option>
+                </select>
+                <button
+                  type="button"
+                  className="text-xs underline"
+                  onClick={() =>
+                    void (async () => {
+                      const g = (await magLlamada("/api/permisos", {
+                        method: "PUT",
+                        body: JSON.stringify(reglas.filter((_, j) => j !== i)),
+                      })) as { reglas: ReglaPermiso[] };
+                      setReglas(g.reglas);
+                    })()
+                  }
+                >
+                  Quitar
+                </button>
+              </div>
+            ))}
+            <div className="mt-2 flex gap-2">
+              <Input
+                placeholder="herramienta"
+                value={nuevaRegla.herramienta}
+                onChange={(e) =>
+                  setNuevaRegla({ ...nuevaRegla, herramienta: e.target.value })
+                }
+              />
+              <Input
+                placeholder="patrón (ej. winget install *)"
+                value={nuevaRegla.patron}
+                onChange={(e) =>
+                  setNuevaRegla({ ...nuevaRegla, patron: e.target.value })
+                }
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    const g = (await magLlamada("/api/permisos", {
+                      method: "PUT",
+                      body: JSON.stringify([...reglas, nuevaRegla]),
+                    })) as { reglas: ReglaPermiso[] };
+                    setReglas(g.reglas);
+                    setNuevaRegla({ herramienta: "bash", patron: "", veredicto: "ask" });
+                  })()
+                }
+              >
+                Añadir
+              </Button>
+            </div>
           </>
         )}
         {seccion === "shortcuts" && prefs && (
