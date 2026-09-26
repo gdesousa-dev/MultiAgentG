@@ -22,8 +22,12 @@ def redactar(salida: str) -> str:
 
 
 class ProcesoChecks:
-    def __init__(self, timeout_seg: int = 120) -> None:
+    def __init__(
+        self, timeout_seg: int = 120, cwd: str = "", env: dict[str, str] | None = None
+    ) -> None:
         self._timeout = timeout_seg
+        self._cwd = cwd or None
+        self._env = env
 
     def ejecutar(self, nombre: str, comando: list[str]) -> tuple[bool, str]:
         try:
@@ -33,6 +37,8 @@ class ProcesoChecks:
                 text=True,
                 check=False,
                 timeout=self._timeout,
+                cwd=self._cwd,
+                env=self._env,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return (False, redactar("check " + nombre + " sin ejecutar: " + str(exc)))

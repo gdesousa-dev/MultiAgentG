@@ -506,9 +506,22 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     etiqueta = args.pr or args.head[:7] or "local"
     rama = "loop/post-" + etiqueta
     solo = tuple(s.strip() for s in args.solo.split(",") if s.strip())
+    aqui_src = str(Path(__file__).resolve().parents[2])
+    entorno = dict(os.environ)
+    ya_este = [x for x in entorno.get("PYTHONPATH", "").split(os.pathsep) if x]
+    if aqui_src not in ya_este:
+        entorno["PYTHONPATH"] = os.pathsep.join([aqui_src, *ya_este])
+    checks = ProcesoChecks(cwd=repo, env=entorno)
+    comando_foto = [
+        sys.executable,
+        "-m",
+        "multiagentg.presentation.cli",
+        "capas",
+        "--check",
+    ]
     informe = ejecutar_ronda(
         GitDiff(repo),
-        ProcesoChecks(),
+        checks,
         EscanerTareas(repo),
         pr=args.pr or etiqueta,
         rama=rama,
@@ -516,6 +529,7 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
         intentos=args.intentos,
         full=args.full,
         solo=solo,
+        comando_foto=comando_foto,
     )
     stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
     for fase, estado in informe.por_fase.items():

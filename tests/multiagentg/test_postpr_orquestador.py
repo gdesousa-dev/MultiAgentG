@@ -65,6 +65,25 @@ def test_agota_intentos_y_marca_no_resuelto():
     assert "loop/post-43" in informe.siguiente_prompt
 
 
+def test_comando_foto_a_medida_llega_al_check():
+    vistos = []
+
+    class Espia(ChecksFalso):
+        def ejecutar(self, nombre, comando):
+            vistos.append((nombre, comando))
+            return (True, "verde")
+
+    orquestador.ejecutar_ronda(
+        DiffFalso(["src/a.py"]),
+        Espia(),
+        TasksFalso(),
+        pr="9",
+        rama="loop/post-9",
+        comando_foto=["mag", "capas", "--check"],
+    )
+    assert vistos and vistos[0] == ("foto-base", ["mag", "capas", "--check"])
+
+
 def test_nunca_pide_push_ni_main():
     vistos = []
 

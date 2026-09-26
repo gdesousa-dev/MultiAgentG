@@ -31,11 +31,12 @@ def ejecutar_ronda(
     intentos: int = 3,
     full: bool = False,
     solo: tuple[str, ...] = (),
+    comando_foto: list[str] | None = None,
 ) -> InformeRonda:
     ficheros = diff.diferencias("base", "head")
     activas = esquinas_activas(ficheros, full=full, solo=solo)
     estado_foto, salida_foto = _con_reintento(
-        checks, "foto-base", ["verificar"], intentos
+        checks, "foto-base", comando_foto if comando_foto else ["verificar"], intentos
     )
     por_fase = {"foto-base": estado_foto}
     no_resueltos: list[Hallazgo] = []
@@ -51,15 +52,13 @@ def ejecutar_ronda(
     pendientes = tasks.pendientes(extra)
     if pendientes:
         por_fase["tareas"] = "propuestas: " + str(len(pendientes))
-    siguiente = (
-        "en "
-        + rama
-        + " dale "
-        + str(intentos)
-        + " intentos a "
-        + ("foto-base" if estado_foto == "rojo" else "la fase en rojo")
-        + (", extra: " + extra if extra else "")
-    )
+    if no_resueltos:
+        objetivo = "foto-base" if estado_foto == "rojo" else "la fase en rojo"
+        siguiente = "en " + rama + " dale " + str(intentos) + " intentos a " + objetivo
+    else:
+        siguiente = "en " + rama + " todo verde: pide refactor/harden o cierra"
+    if extra:
+        siguiente += ", extra: " + extra
     return InformeRonda(
         pr=pr,
         rama=rama,

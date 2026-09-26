@@ -39,6 +39,16 @@ def test_checks_redacta_tokens():
     assert "abc123" not in salida
 
 
+def test_checks_respeta_cwd(tmp_path):
+    (tmp_path / "marca.txt").write_text("aqui\n", encoding="utf-8")
+    ok, salida = checks.ProcesoChecks(timeout_seg=30, cwd=str(tmp_path)).ejecutar(
+        "lee",
+        ["python", "-c", "print(open('marca.txt', encoding='utf-8').read())"],
+    )
+    assert ok is True
+    assert "aqui" in salida
+
+
 def test_tareas_sin_gh_no_falla(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     (tmp_path / "PROBLEMAS.md").write_text("## P-099 · Algo\n", encoding="utf-8")
