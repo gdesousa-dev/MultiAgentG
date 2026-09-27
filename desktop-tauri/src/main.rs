@@ -1,6 +1,6 @@
 //! Ventana única MultiAgentG: sidecar Python + ciclo de vida.
 //!
-//! Patrones previos a ExternalAgent desktop: protocolo start/ready/stop del
+//! Patrón de ExternalAgent desktop, implementación propia: protocolo start/ready/stop del
 //! sidecar, NO_PROXY loopback, logs por arranque y matar todo al cerrar.
 //! La UI es la canvas compilada (frontendDist); el motor es `mag server`
 //! como hijo sin ventanas (CREATE_NO_WINDOW).
@@ -108,7 +108,7 @@ fn main() {
                         let _ = std::env::set_current_dir(&repo);
                     }
                 }
-                // Sin proxy para loopback (previo al sidecar de ExternalAgent).
+                // Sin proxy para loopback (como el sidecar de ExternalAgent).
                 for clave in ["NO_PROXY", "no_proxy"] {
                     let actual = std::env::var(clave).unwrap_or_default();
                     let mut partes: Vec<&str> = actual
