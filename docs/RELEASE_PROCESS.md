@@ -2,7 +2,7 @@
 
 ## Resumen
 
-MultiAgentG Desktop se distribuye como un instalador `.exe` profesional (Inno Setup) similar a Devin Desktop:
+MultiAgentG Desktop se distribuye como un instalador `.exe` profesional (Inno Setup):
 - La app Tauri se compila en GitHub Actions
 - Se sube a GitHub releases como `MultiAgentG_VERSION_x64-setup.exe`
 - El instalador Inno descarga el .exe precompilado y lo instala
@@ -87,6 +87,5 @@ Configura estos secrets en el repo (Settings → Secrets and variables → Actio
 ## Notas
 
 - El workflow solo compila para Windows x64 (la plataforma actual)
-- Para firmar el .exe con certificado, necesitas configurar `TAURI_PRIVATE_KEY`
 - El instalador Inno descarga el .exe desde GitHub releases, no lo empaqueta
 - Esto mantiene el instalador pequeño (~1MB) y el .exe de la app grande (~100-200MB)
