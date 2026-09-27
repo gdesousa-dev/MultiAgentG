@@ -1,6 +1,13 @@
 """Formato adaptable: detecta herramienta o salta con honestidad."""
 
+import os
+from pathlib import Path
+
 from multiagentg.infrastructure import formato
+
+
+def _nombre_binario(ruta: str) -> str:
+    return os.path.splitext(os.path.basename(ruta))[0].lower()
 
 
 def test_herramienta_para_py_con_ruff():
@@ -9,9 +16,8 @@ def test_herramienta_para_py_con_ruff():
     if shutil.which("ruff") is None:
         assert formato.herramienta_para.__doc__ is not None
         return
-    from pathlib import Path
 
-    assert formato.herramienta_para(Path("a.py"))[0] == "ruff"
+    assert _nombre_binario(formato.herramienta_para(Path("a.py"))[0]) == "ruff"
 
 
 def test_extension_rara_salta(tmp_path):
