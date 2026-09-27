@@ -76,9 +76,13 @@ El usuario descarga `MultiAgentG-Setup.exe` desde:
 
 Configura estos secrets en el repo (Settings → Secrets and variables → Actions):
 
-- `TAURI_PRIVATE_KEY`: Clave privada para firmar el .exe (opcional, recomendado)
-- `TAURI_KEY_PASSWORD`: Contraseña de la clave privada (si usas clave)
 - `GITHUB_TOKEN`: Ya provisto automáticamente por GitHub Actions
+
+**Nota sobre firma de código:**
+- Actualmente **no se firma** el .exe (proyecto open source)
+- Windows puede mostrar advertencia "editor desconocido" al ejecutar
+- Si se desea firma en el futuro, requeriría certificado de firma de código
+- Para agregar firma: configurar `TAURI_PRIVATE_KEY` y `TAURI_KEY_PASSWORD`
 
 ## Notas
 
