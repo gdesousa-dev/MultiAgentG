@@ -6,6 +6,16 @@ export function magToken(): string {
   return window.sessionStorage.getItem(MAG_TOKEN_KEY) ?? "";
 }
 
+export function borrador(clave: string, valor?: string): string {
+  const k = `mag-borrador-${clave}`;
+  if (valor !== undefined) {
+    if (valor) window.localStorage.setItem(k, valor);
+    else window.localStorage.removeItem(k);
+    return valor;
+  }
+  return window.localStorage.getItem(k) ?? "";
+}
+
 export function saveMagToken(valor: string): void {
   if (valor) window.sessionStorage.setItem(MAG_TOKEN_KEY, valor);
   else window.sessionStorage.removeItem(MAG_TOKEN_KEY);

@@ -12,7 +12,7 @@ import {
   readPersistedColorTheme,
   type ColorThemeKey,
 } from "#/themes/color-themes";
-import { magLlamada, magToken, saveMagToken } from "./mag-api";
+import { magLlamada, borrador, magToken, saveMagToken } from "./mag-api";
 
 type Seccion =
   | "general"
@@ -130,7 +130,7 @@ export default function MagPreferences() {
     patron: "",
     veredicto: "ask",
   });
-  const [consulta, setConsulta] = React.useState("");
+  const [consulta, setConsulta] = React.useState(() => borrador("investigar-q"));
   const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
   const [temas, setTemas] = React.useState<Tema[]>([]);
   const [actualizacion, setActualizacion] = React.useState("");
@@ -526,7 +526,10 @@ export default function MagPreferences() {
               <Input
                 placeholder="qué investigamos"
                 value={consulta}
-                onChange={(e) => setConsulta(e.target.value)}
+                onChange={(e) => {
+                  setConsulta(e.target.value);
+                  borrador("investigar-q", e.target.value);
+                }}
               />
               <Button
                 onPress={() =>

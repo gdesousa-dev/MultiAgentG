@@ -22,7 +22,7 @@ interface MagProvider {
   models: MagModel[];
 }
 
-import { magLlamada as llamada, magToken, saveMagToken } from "./mag-api";
+import { magLlamada as llamada, borrador, magToken, saveMagToken } from "./mag-api";
 
 export default function MagBrains() {
   const [token, setToken] = React.useState(magToken);
@@ -31,8 +31,8 @@ export default function MagBrains() {
   const [busqueda, setBusqueda] = React.useState("");
   const [abiertos, setAbiertos] = React.useState<Record<string, boolean>>({});
   const [modalAbierto, setModalAbierto] = React.useState(false);
-  const [nombre, setNombre] = React.useState("");
-  const [baseUrl, setBaseUrl] = React.useState("");
+  const [nombre, setNombre] = React.useState(() => borrador("connect-nombre"));
+  const [baseUrl, setBaseUrl] = React.useState(() => borrador("connect-url"));
   const [clave, setClave] = React.useState("");
   const [error, setError] = React.useState("");
 
@@ -100,6 +100,8 @@ export default function MagBrains() {
       setNombre("");
       setBaseUrl("");
       setClave("");
+      borrador("connect-nombre", "");
+      borrador("connect-url", "");
       setModalAbierto(false);
       await recargar();
     } catch (e) {
@@ -224,13 +226,19 @@ export default function MagBrains() {
             label="Nombre"
             placeholder="nvidia"
             value={nombre}
-            onChange={(e) => setNombre(e.target.value)}
+            onChange={(e) => {
+              setNombre(e.target.value);
+              borrador("connect-nombre", e.target.value);
+            }}
           />
           <Input
             label="base_url"
             placeholder="https://…/v1"
             value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
+            onChange={(e) => {
+              setBaseUrl(e.target.value);
+              borrador("connect-url", e.target.value);
+            }}
           />
           <Input
             label="Clave (no se guarda)"

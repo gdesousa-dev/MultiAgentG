@@ -294,7 +294,11 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def listar_worktrees(proyecto: str) -> list[dict[str, str]]:
+    import contextlib
+
     repo = _repo_de(proyecto)
+    with contextlib.suppress(MagApiError):
+        _git(repo, "worktree", "prune")
     salida = []
     entrada = {}
     for linea in _git(repo, "worktree", "list", "--porcelain").splitlines():
