@@ -1,0 +1,59 @@
+"""Pool .env: leer, preview enmascarado y fusión sin duplicar claves."""
+
+from pathlib import Path
+
+
+def leer_env(ruta) -> list:
+    """[(clave, valor)] ignorando blancos, comentarios y `export `."""
+    pares = []
+    try:
+        lineas = Path(ruta).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for linea in lineas:
+        linea = linea.strip()
+        if not linea or linea.startswith("#"):
+            continue
+        if linea.lower().startswith("export "):
+            linea = linea[7:].strip()
+        clave, igual, valor = linea.partition("=")
+        clave = clave.strip()
+        if not igual or not clave or not clave.replace("_", "").isalnum():
+            continue
+        valor = valor.strip().strip("'\"")
+        pares.append((clave, valor))
+    return pares
+
+
+def vista_previa(pares: list) -> list:
+    """Líneas CLAVE=abc*** sin mostrar valores (para confirmar antes)."""
+    return [f"{clave}={valor[:3]}***" for clave, valor in pares]
+
+
+def fusionar(destino, pares: list) -> int:
+    """Mezcla en destino: sustituye claves repetidas, añade nuevas.
+
+    Devuelve cuántas claves quedaron. Nunca borra líneas ajenas.
+    """
+    destino = Path(destino)
+    try:
+        actuales = destino.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        actuales = []
+    nuevos = dict(pares)
+    salida = []
+    for linea in actuales:
+        desnuda = linea.strip()
+        prefijo = (
+            desnuda[7:].strip() if desnuda.lower().startswith("export ") else desnuda
+        )
+        clave = prefijo.partition("=")[0].strip()
+        if clave in nuevos:
+            salida.append(f"{clave}={nuevos.pop(clave)}")
+        else:
+            salida.append(linea)
+    for clave, valor in nuevos.items():
+        salida.append(f"{clave}={valor}")
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text("\n".join(salida) + "\n", encoding="utf-8")
+    return len(pares)

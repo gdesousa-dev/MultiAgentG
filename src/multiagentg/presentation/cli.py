@@ -283,6 +283,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--check", action="store_true", help="No escribe, solo informa."
     )
 
+    env_parser = subparsers.add_parser(
+        "env", help="Pool de claves: preview, importar y exportar .env."
+    )
+    env_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con .env (por defecto el del doctor).",
+    )
+    env_sub = env_parser.add_subparsers(dest="env_cmd")
+
+    import_parser = env_sub.add_parser("import", help="Preview (y --apply).")
+    import_parser.add_argument("fichero")
+    import_parser.add_argument(
+        "--apply", action="store_true", help="Fusiona de verdad."
+    )
+    export_parser = env_sub.add_parser("export", help="Vuelca claves a fichero.")
+    export_parser.add_argument("fichero")
+
     return parser
 
 
@@ -943,6 +961,37 @@ def _run_formato(args: argparse.Namespace, stream) -> int:
     return 1 if fallos else 0
 
 
+def _run_env(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import doctor, env_pool
+
+    base = _Ruta(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    destino = base / ".env"
+    if args.env_cmd == "export":
+        pares = env_pool.leer_env(destino)
+        if not pares:
+            stream.write("sin claves que exportar.\n")
+            return 1
+        _Ruta(args.fichero).write_text(
+            "".join(f"{k}={v}\n" for k, v in pares), encoding="utf-8"
+        )
+        stream.write(f"exportadas {len(pares)} a {args.fichero}.\n")
+        return 0
+    pares = env_pool.leer_env(args.fichero)
+    if not pares:
+        stream.write("el fichero no trae claves.\n")
+        return 1
+    for linea in env_pool.vista_previa(pares):
+        stream.write(linea + "\n")
+    if not args.apply:
+        stream.write("preview: repite con --apply para fusionar.\n")
+        return 0
+    n = env_pool.fusionar(destino, pares)
+    stream.write(f"fusionadas {n} en {destino}.\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -978,6 +1027,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_deshacer(args, sys.stdout)
     if args.command == "formato":
         return _run_formato(args, sys.stdout)
+    if args.command == "env":
+        return _run_env(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
