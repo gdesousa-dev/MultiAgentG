@@ -85,9 +85,19 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 $script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
 $script:Answers = @{}
+$script:ProgressTotal = 8
+$script:ProgressCurrent = 0
 # DryRun es modo técnico: muestra todo como -Detallado.
 if ($DryRun) {
     $Detallado = $true
+}
+
+function Write-InstallProgress {
+    param([string] $Message)
+
+    $script:ProgressCurrent++
+    $percentComplete = [math]::Round(($script:ProgressCurrent / $script:ProgressTotal) * 100)
+    Write-Progress -Activity "Instalando MultiAgentG" -Status $Message -PercentComplete $percentComplete
 }
 # Modelo del perfil por defecto: lo fija F6 (Invoke-BrainWizard) y lo consume
 # F7 (Invoke-FinalSmoke) para el chat real; $null = el servidor usa su defecto.
@@ -479,7 +489,8 @@ function Install-UvSilently {
 }
 
 function Ensure-Repo {
-    Write-Step "Paso 1 de 7: preparando la carpeta del programa"
+    Write-InstallProgress "Preparando carpeta del programa"
+    Write-Step "Paso 1 de 8: preparando la carpeta del programa"
     # Fuente local (setup.exe de Inno): MAG_LOCAL_SOURCE con el árbol ya
     # extraído evita el clone y fija la versión empaquetada, no main.
     $localSource = $env:MAG_LOCAL_SOURCE
@@ -519,7 +530,8 @@ function Ensure-Repo {
 
 function Ensure-PythonUv {
     $pythonLine = $MinPythonVersion -replace '^(\d+\.\d+).*$', '$1'
-    Write-Step "Paso 2 de 7: instalando Python y el gestor uv"
+    Write-InstallProgress "Instalando Python y el gestor uv"
+    Write-Step "Paso 2 de 8: instalando Python y el gestor uv"
     if ($DryRun) {
         Write-Host "+ uv --version (pin $MinUvVersion)"
         Write-Host "+ uv python install $pythonLine (pin $MinPythonVersion)"
@@ -546,7 +558,8 @@ function Ensure-PythonUv {
 function Invoke-UvSync {
     # F3: dependencias del checkout con el lock pineado. Sin preguntas: uv resuelve
     # solo; exit != 0 = throw con el stderr para que el fallo sea diagnosticable.
-    Write-Step "Paso 3 de 7: instalando las piezas del programa"
+    Write-InstallProgress "Instalando las piezas del programa"
+    Write-Step "Paso 3 de 8: instalando las piezas del programa"
     if ($DryRun) {
         Write-Host "+ uv sync --frozen (en $(Format-Argument $script:RepoDir))"
     }
@@ -593,7 +606,8 @@ function Ensure-NodeUi {
     # de ejecutar) + canvas vendido del repo + npm ci + npm run build con
     # VITE_BASE_PATH=/static (medido 2026-09-24: sin esto, assets 404).
     # Verifica build/index.html: sin index.html no hay UI servible.
-    Write-Step "Paso 4 de 7: preparando la ventana del programa"
+    Write-InstallProgress "Preparando la ventana del programa"
+    Write-Step "Paso 4 de 8: preparando la ventana del programa"
     $canvasDir = Join-Path $script:RepoDir "vendor\agent-canvas"
     if ($DryRun) {
         Write-Host "+ node --version (pin $MinNodeVersion)"
@@ -671,7 +685,8 @@ function Ensure-Ollama {
     # con sha256 verificado antes de ejecutar (el instalador es Inno:
     # /SILENT). `ollama --version` confirma. NO descarga modelo aqui:
     # eso es F6 (Invoke-BrainWizard).
-    Write-Step "Paso 5 de 7: instalando el cerebro local (Ollama)"
+    Write-InstallProgress "Instalando el cerebro local (Ollama)"
+    Write-Step "Paso 5 de 8: instalando el cerebro local (Ollama)"
     if ($DryRun) {
         Write-Host "+ ollama --version (pin $MinOllamaVersion)"
         Write-Host "+ winget install --id Ollama.Ollama --version $MinOllamaVersion --silent (solo si local/ambos y ollama falta)"
@@ -725,7 +740,8 @@ function Invoke-BrainWizard {
     # jamas a log) + pegada POST contra el perfil con timeout 120s.
     # Escribe brains.toml (default_profile + [[profiles]] del esquema que
     # valida BrainProfileStore: kind local/openai_compatible, banda A/B).
-    Write-Step "Paso 6 de 7: eligiendo tu cerebro"
+    Write-InstallProgress "Configurando tu cerebro"
+    Write-Step "Paso 6 de 8: eligiendo tu cerebro"
     # Espejo de installer/third_party.toml [brains] (revisado 2026-09-24):
     # solo mensajes y valores por defecto; el bump trimestral toca ambos.
     $localModel = "qwen3:8b"
@@ -888,7 +904,8 @@ function Invoke-FinalSmoke {
     # arranque de mag server, GET /v1/models con 200 y chat real contra el
     # perfil por defecto de F6. El token Bearer se genera una vez con RNG y se
     # imprime una sola vez para el usuario; al log solo viaja oculto con ***.
-    Write-Step "Paso 7 de 7: probando que todo arranca"
+    Write-InstallProgress "Probando que todo arranca"
+    Write-Step "Paso 7 de 8: probando que todo arranca"
     $smokePort = 8082
     if ($DryRun) {
         Write-Host "+ mag doctor"
@@ -978,6 +995,7 @@ function Build-TauriApp {
     # accesos directos. Requiere Rust (instalado al principio) y Node.js
     # (ya en F4). El bundle NSIS genera un .exe que contiene la UI canvas
     # y arranca mag server como proceso hijo con cleanup al cerrar.
+    Write-InstallProgress "Construyendo la aplicación de escritorio"
     Write-Step "Paso 8 de 8: construyendo la aplicación de escritorio"
     $tauriDir = Join-Path $script:RepoDir "desktop-tauri"
     if ($DryRun) {
@@ -1016,6 +1034,9 @@ function Build-TauriApp {
         }
 
         $bundleDir = Join-Path $tauriDir "src-tauri\target\release\bundle\nsis"
+        if (-not (Test-Path -LiteralPath $bundleDir)) {
+            $bundleDir = Join-Path $tauriDir "target\release\bundle\nsis"
+        }
         $exeFile = Get-ChildItem -LiteralPath $bundleDir -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $exeFile) {
             throw "No se encontro el .exe generado por Tauri en '$bundleDir'; revisa 'cargo tauri build'."
