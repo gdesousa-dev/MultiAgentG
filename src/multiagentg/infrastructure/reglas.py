@@ -24,9 +24,15 @@ def _techo_git(base: Path):
 
 
 def descubrir(base) -> list:
-    """[(ruta, texto)] de la base hacia arriba, sin salir del repo."""
+    """[(ruta, texto)] de la base hacia arriba, sin salir del repo.
+
+    Fuera de un repo git, solo la base: subir hasta la raíz tragaria
+    ficheros ajenos al proyecto (y al prompt).
+    """
     actual = Path(base).resolve()
     techo = _techo_git(actual)
+    if techo is None:
+        techo = actual
     halladas = []
     for _n in range(MAX_NIVELES):
         candidatas = [
