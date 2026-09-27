@@ -418,6 +418,20 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         return comprobar()
 
+    @app.get("/api/logs")
+    async def logs_get(request: Request):
+        from multiagentg.infrastructure.logs import bitacora
+
+        _check_bearer_or_401(request, token)
+        raiz = _base() / "logs"
+        runs = sorted(
+            [p for p in raiz.glob("*") if p.is_dir()],
+            key=lambda p: p.name,
+        )
+        if not runs:
+            return {"tail": ""}
+        return {"tail": bitacora.cola(runs[-1], lineas=200)}
+
     @app.get("/api/permisos")
     async def permisos_get(request: Request):
         _check_bearer_or_401(request, token)

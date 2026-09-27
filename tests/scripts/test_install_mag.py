@@ -193,3 +193,11 @@ def test_iss_paginas_gui_y_un_solo_exe(repo_root):
         assert pieza in iss, f"iss sin {pieza}"
     assert "Flags: postinstall" not in iss, "el setup no delega fuera"
     assert "server --app" in iss, "acceso principal no abre la app"
+    for pieza in (
+        "ParametrosApp",
+        "SufijoArchivo",
+        "SufijoCanal",
+        "mag://",
+        "mag-answers.txt",
+    ):
+        assert pieza in iss, f"iss sin {pieza}"

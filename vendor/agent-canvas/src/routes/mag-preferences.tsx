@@ -134,6 +134,7 @@ export default function MagPreferences() {
   const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
   const [temas, setTemas] = React.useState<Tema[]>([]);
   const [actualizacion, setActualizacion] = React.useState("");
+  const [colaLogs, setColaLogs] = React.useState("");
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -153,6 +154,12 @@ export default function MagPreferences() {
       setReglas(pm.reglas);
       const s = (await magLlamada("/api/server_info")) as Record<string, unknown>;
       setServidor(s);
+      try {
+        const l = (await magLlamada("/api/logs")) as { tail: string };
+        setColaLogs(l.tail);
+      } catch {
+        setColaLogs("");
+      }
       const t = (await magLlamada("/api/themes")) as { themes: Tema[] };
       setTemas(t.themes);
       try {
@@ -502,6 +509,10 @@ export default function MagPreferences() {
             <h1 className="text-xl font-semibold">Server</h1>
             <pre className="text-xs opacity-70">
               {JSON.stringify(servidor, null, 2)}
+            </pre>
+            <h2 className="mt-4 text-sm font-semibold">Logs</h2>
+            <pre className="max-h-64 overflow-auto text-xs opacity-70">
+              {colaLogs || "(sin arranques registrados)"}
             </pre>
           </>
         )}

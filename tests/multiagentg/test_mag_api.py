@@ -168,3 +168,14 @@ def test_projects_y_worktrees(tmp_path, monkeypatch):
         "/api/worktrees/wt-1", headers=HEADERS, params={"project": "demo"}
     )
     assert borra.status_code == 200
+
+
+def test_api_logs_cola_vacia_y_con_contenido(tmp_path, monkeypatch):
+    from multiagentg.infrastructure.logs import bitacora
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    assert client.get("/api/logs", headers=HEADERS).json() == {"tail": ""}
+    run = bitacora.iniciar(tmp_path)
+    bitacora.escribir(run, "server", "arranque-ok")
+    assert "arranque-ok" in client.get("/api/logs", headers=HEADERS).json()["tail"]
