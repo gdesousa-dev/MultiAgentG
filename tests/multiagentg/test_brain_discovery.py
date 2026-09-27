@@ -25,7 +25,7 @@ class _Modelos(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(cuerpo)
 
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass
 
 

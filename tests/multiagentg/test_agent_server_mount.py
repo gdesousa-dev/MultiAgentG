@@ -17,6 +17,7 @@ import socket
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
 from multiagentg.infrastructure.agent_server import (
@@ -278,14 +279,14 @@ def test_no_hardcoded_provider_in_execution_path():
     assert "base_url" in text.lower() or "litellm" in text.lower()
 
 
-def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> object:
+def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> FastAPI:
     import asyncio
 
     import uvicorn
 
     import multiagentg.infrastructure.store.sqlite as sqlite_module
 
-    seen: dict[str, object] = {}
+    seen: dict[str, FastAPI] = {}
     opened: list = []
 
     def fake_run(app, **kwargs):

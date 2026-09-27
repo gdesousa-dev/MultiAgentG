@@ -78,13 +78,12 @@ def test_connection_down_maps_to_upstream():
 
 
 def test_rate_limit_lleva_retry_after_ms():
-    from types import SimpleNamespace
-
+    import httpx
     import litellm
 
     def fake_complete(**kwargs):
         err = litellm.RateLimitError("lento", "openai", "m")
-        err.response = SimpleNamespace(headers={"retry-after": "120"})
+        err.response = httpx.Response(429, headers={"retry-after": "120"})
         raise err
 
     transport = LiteLLMTransport(complete_fn=fake_complete)

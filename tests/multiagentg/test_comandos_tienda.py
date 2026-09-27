@@ -7,7 +7,8 @@ def test_cargar_y_path_traversal_no(tmp_path):
     (tmp_path / "hola.md").write_text(
         "---\ndescription: H\n---\nCuerpo", encoding="utf-8"
     )
-    assert tienda.cargar("hola", [str(tmp_path)]).endswith("Cuerpo")
+    cuerpo = tienda.cargar("hola", [str(tmp_path)])
+    assert cuerpo is not None and cuerpo.endswith("Cuerpo")
     assert tienda.cargar("../x", [str(tmp_path)]) is None
     assert tienda.cargar("nope", [str(tmp_path)]) is None
 
