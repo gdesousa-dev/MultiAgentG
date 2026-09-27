@@ -26,6 +26,9 @@ type Seccion =
   | "modos"
   | "permisos"
   | "investigar"
+  | "login"
+  | "github"
+  | "comandos"
   | "server"
   | "about";
 
@@ -41,6 +44,9 @@ const ENTRADAS: { id: Seccion; titulo: string }[] = [
   { id: "modos", titulo: "Modos" },
   { id: "permisos", titulo: "Permisos" },
   { id: "investigar", titulo: "Investigar" },
+  { id: "login", titulo: "Login" },
+  { id: "github", titulo: "GitHub" },
+  { id: "comandos", titulo: "Comandos" },
   { id: "server", titulo: "Server" },
   { id: "about", titulo: "About" },
 ];
@@ -135,6 +141,12 @@ export default function MagPreferences() {
   const [temas, setTemas] = React.useState<Tema[]>([]);
   const [actualizacion, setActualizacion] = React.useState("");
   const [colaLogs, setColaLogs] = React.useState("");
+  const [boveda, setBoveda] = React.useState({ existe: false, desbloqueada: false });
+  const [maestra, setMaestra] = React.useState("");
+  const [ghStatus, setGhStatus] = React.useState("");
+  const [ghCid, setGhCid] = React.useState("");
+  const [ghPaso, setGhPaso] = React.useState<Record<string, string>>({});
+  const [listaComandos, setListaComandos] = React.useState<string[]>([]);
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -159,6 +171,15 @@ export default function MagPreferences() {
         setColaLogs(l.tail);
       } catch {
         setColaLogs("");
+      }
+      try {
+        const b = (await magLlamada("/api/boveda")) as {
+          existe: boolean;
+          desbloqueada: boolean;
+        };
+        setBoveda(b);
+      } catch {
+        setBoveda({ existe: false, desbloqueada: false });
       }
       const t = (await magLlamada("/api/themes")) as { themes: Tema[] };
       setTemas(t.themes);
@@ -514,6 +535,154 @@ export default function MagPreferences() {
             <pre className="max-h-64 overflow-auto text-xs opacity-70">
               {colaLogs || "(sin arranques registrados)"}
             </pre>
+          </>
+        )}
+        {seccion === "login" && (
+          <>
+            <h1 className="text-xl font-semibold">Login</h1>
+            <p className="text-sm opacity-70">
+              {boveda.existe
+                ? boveda.desbloqueada
+                  ? "Bóveda desbloqueada."
+                  : "Bóveda creada: pega tu maestra."
+                : "Sin bóveda: crea tu maestra (mínimo 8 caracteres)."}
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                type="password"
+                placeholder="maestra"
+                value={maestra}
+                onChange={(e) => setMaestra(e.target.value)}
+              />
+              {!boveda.existe && (
+                <Button
+                  onPress={() =>
+                    void (async () => {
+                      await magLlamada("/api/boveda/crear", {
+                        method: "POST",
+                        body: JSON.stringify({ clave: maestra }),
+                      });
+                      setMaestra("");
+                      await recargar();
+                    })()
+                  }
+                >
+                  Crear
+                </Button>
+              )}
+              {boveda.existe && !boveda.desbloqueada && (
+                <Button
+                  onPress={() =>
+                    void (async () => {
+                      try {
+                        await magLlamada("/api/boveda/desbloquear", {
+                          method: "POST",
+                          body: JSON.stringify({ clave: maestra }),
+                        });
+                        setMaestra("");
+                      } catch (e) {
+                        setError(
+                          e instanceof Error ? e.message : "maestra incorrecta",
+                        );
+                      }
+                      await recargar();
+                    })()
+                  }
+                >
+                  Desbloquear
+                </Button>
+              )}
+              {boveda.desbloqueada && (
+                <Button
+                  onPress={() =>
+                    void (async () => {
+                      await magLlamada("/api/boveda/bloquear", { method: "POST" });
+                      await recargar();
+                    })()
+                  }
+                >
+                  Bloquear
+                </Button>
+              )}
+            </div>
+          </>
+        )}
+        {seccion === "github" && (
+          <>
+            <h1 className="text-xl font-semibold">GitHub</h1>
+            <p className="text-sm opacity-70">
+              Sin backend: autoriza en github.com y el token queda en tu bóveda.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                placeholder="client_id (OAuth App) o vacío si hay env"
+                value={ghCid}
+                onChange={(e) => setGhCid(e.target.value)}
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    const p = (await magLlamada("/api/github/iniciar", {
+                      method: "POST",
+                      body: JSON.stringify({ client_id: ghCid }),
+                    })) as Record<string, string>;
+                    setGhPaso(p);
+                    setGhStatus(`Abre ${p.verification_uri} y mete ${p.user_code}`);
+                  })()
+                }
+              >
+                Empezar
+              </Button>
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    const r = (await magLlamada("/api/github/sondear", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        client_id: ghCid,
+                        device_code: ghPaso.device_code ?? "",
+                      }),
+                    })) as Record<string, unknown>;
+                    setGhStatus(
+                      r.pendiente
+                        ? "Pendiente: autoriza y reintenta."
+                        : `Conectado como ${String(r.login ?? "")}.`,
+                    );
+                  })()
+                }
+              >
+                Ya autoricé
+              </Button>
+            </div>
+            {ghStatus !== "" && <p className="text-sm">{ghStatus}</p>}
+          </>
+        )}
+        {seccion === "comandos" && (
+          <>
+            <h1 className="text-xl font-semibold">Comandos</h1>
+            <p className="text-sm opacity-70">
+              Custom (/test…) + <code>init</code>. Se ejecutan con{" "}
+              <code>mag comando run</code>.
+            </p>
+            <Button
+              size="sm"
+              variant="flat"
+              onPress={() =>
+                void (async () => {
+                  const r = (await magLlamada("/api/comandos")) as {
+                    comandos: string[];
+                  };
+                  setListaComandos(r.comandos);
+                })()
+              }
+            >
+              Recargar
+            </Button>
+            {listaComandos.map((c) => (
+              <div key={c} className="border-b py-1 text-sm">
+                /{c}
+              </div>
+            ))}
           </>
         )}
         {seccion === "investigar" && (

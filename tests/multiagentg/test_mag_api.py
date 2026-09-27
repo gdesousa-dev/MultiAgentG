@@ -110,6 +110,15 @@ def test_permisos_veredicto_malo_es_400(tmp_path, monkeypatch):
     assert body.status_code == 400
 
 
+def test_api_comandos_lista_init_y_custom(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "comandos").mkdir()
+    (tmp_path / "comandos" / "eco.md").write_text("Repite", encoding="utf-8")
+    body = _client(create_app(auth_token="t")).get("/api/comandos", headers=HEADERS)
+    assert body.status_code == 200
+    assert body.json() == {"comandos": ["init", "eco"]}
+
+
 def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     client = _client(create_app(auth_token="t"))

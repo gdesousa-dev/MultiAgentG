@@ -82,6 +82,9 @@ dependencies = [
     "tenacity>=9.1.2",
     "tree-sitter-bash>=0.25",
     "websockets>=12",
+    # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
+    # como transitiva; se declara directa para usarla en producto.
+    "cryptography>=44",
 ]
 
 [project.scripts]

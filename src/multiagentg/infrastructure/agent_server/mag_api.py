@@ -150,6 +150,48 @@ def modo_hook(nombre: str) -> str:
     return "allow"
 
 
+def boveda_existe() -> bool:
+    from multiagentg.infrastructure.boveda import boveda
+
+    return boveda.existe(_base())
+
+
+def boveda_clave_activa(app_state) -> bytes | None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if not isinstance(claves, dict):
+        return None
+    return claves.get(str(_base()))
+
+
+def _recordar_clave(app_state, clave: bytes) -> None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if not isinstance(claves, dict):
+        claves = {}
+        app_state.boveda_clave = claves
+    claves[str(_base())] = clave
+
+
+def _olvidar_clave(app_state) -> None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if isinstance(claves, dict):
+        claves.pop(str(_base()), None)
+
+
+def resolver_clave_con_boveda(app_state, perfil):
+    from multiagentg.infrastructure.boveda import boveda
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    clave = resolve_api_key(perfil)
+    if clave:
+        return clave
+    if not perfil.api_key_env:
+        return None
+    activa = boveda_clave_activa(app_state)
+    if activa is None:
+        return None
+    return boveda.leer(_base(), activa, perfil.api_key_env)
+
+
 TEMAS_BUILT_IN = (
     "openhands-deepsea",
     "openhands-neutral",
@@ -405,6 +447,138 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
         return _o_400(borrar_worktree, proyecto, rama)
+
+    @app.get("/api/comandos")
+    async def comandos_get(request: Request):
+        _check_bearer_or_401(request, token)
+        nombres: list = ["init"]
+        carpeta = _base() / "comandos"
+        try:
+            for ruta in sorted(carpeta.glob("*.md")):
+                if ruta.stem not in nombres:
+                    nombres.append(ruta.stem)
+        except OSError:
+            pass
+        return {"comandos": nombres}
+
+    @app.post("/api/github/iniciar")
+    async def github_iniciar(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.github import dispositivo
+        from multiagentg.infrastructure.github.dispositivo import GitHubError
+
+        _check_bearer_or_401(request, token)
+        cid = ""
+        if isinstance(body, dict) and body.get("client_id"):
+            cid = str(body["client_id"])
+        cid = cid or os.environ.get("MAG_GITHUB_CLIENT_ID", "")
+        if not cid:
+            raise HTTPException(
+                status_code=400,
+                detail="falta client_id (OAuth App) o MAG_GITHUB_CLIENT_ID",
+            )
+        try:
+            paso = dispositivo.iniciar(cid)
+        except GitHubError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        return paso
+
+    @app.post("/api/github/sondear")
+    async def github_sondear(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.boveda import boveda
+        from multiagentg.infrastructure.github import dispositivo
+        from multiagentg.infrastructure.github.dispositivo import GitHubError
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        cid = ""
+        codigo = ""
+        if isinstance(body, dict):
+            cid = str(body.get("client_id", "") or "")
+            codigo = str(body.get("device_code", "") or "")
+        cid = cid or os.environ.get("MAG_GITHUB_CLIENT_ID", "")
+        try:
+            hallado = dispositivo.sondear(cid, codigo)
+        except GitHubError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        if hallado is None:
+            return {"pendiente": True}
+        boveda.guardar(_base(), activa, "MAG_GITHUB_TOKEN", hallado)
+        try:
+            login = dispositivo.quien_soy(hallado)
+        except GitHubError:
+            login = ""
+        return {"pendiente": False, "login": login}
+
+    @app.get("/api/boveda")
+    async def boveda_estado(request: Request):
+        _check_bearer_or_401(request, token)
+        return {
+            "existe": boveda_existe(),
+            "desbloqueada": boveda_clave_activa(request.app.state) is not None,
+        }
+
+    @app.post("/api/boveda/crear")
+    async def boveda_crear(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        clave = body.get("clave", "") if isinstance(body, dict) else ""
+        try:
+            boveda.crear_maestra(_base(), clave)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"existe": True}
+
+    @app.post("/api/boveda/desbloquear")
+    async def boveda_desbloquear(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        clave = body.get("clave", "") if isinstance(body, dict) else ""
+        try:
+            activa = boveda.desbloquear(_base(), clave)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=401, detail=str(e)) from e
+        _recordar_clave(request.app.state, activa)
+        return {"desbloqueada": True}
+
+    @app.post("/api/boveda/bloquear")
+    async def boveda_bloquear(request: Request):
+        _check_bearer_or_401(request, token)
+        _olvidar_clave(request.app.state)
+        return {"desbloqueada": False}
+
+    @app.get("/api/boveda/secretos")
+    async def boveda_secretos(request: Request):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        return {"nombres": boveda.nombres(_base(), activa)}
+
+    @app.post("/api/boveda/secretos")
+    async def boveda_guardar(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        nombre = body.get("nombre", "") if isinstance(body, dict) else ""
+        valor = body.get("valor", "") if isinstance(body, dict) else ""
+        try:
+            boveda.guardar(_base(), activa, nombre, valor)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"guardado": nombre}
 
     @app.get("/api/themes")
     async def themes_get(request: Request):

@@ -247,6 +247,24 @@ def build_parser() -> argparse.ArgumentParser:
     use_parser.add_argument("perfil")
     use_parser.add_argument("modelo")
 
+    comando_parser = subparsers.add_parser(
+        "comando", help="Comandos custom (/test...) y /init del repo."
+    )
+    comando_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y comandos/ (por defecto el del doctor).",
+    )
+    comando_sub = comando_parser.add_subparsers(dest="comando_cmd")
+
+    comando_sub.add_parser("list", help="Comandos disponibles.")
+    run_parser = comando_sub.add_parser("run", help="Renderiza y ejecuta uno.")
+    run_parser.add_argument("nombre")
+    run_parser.add_argument("args", nargs="*")
+    run_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+    init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
+    init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+
     return parser
 
 
@@ -786,6 +804,73 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
     return 2
 
 
+def _run_comando(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.application import comandos as motor
+    from multiagentg.infrastructure import comandos_tienda as tienda
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    base_estado = _Ruta(args.state_dir) if args.state_dir else None
+    dirs = []
+    try:
+        estado = base_estado or doctor.default_state_dir()
+        dirs = [estado / "comandos"]
+    except Exception:
+        pass
+
+    if args.comando_cmd == "list" or args.comando_cmd is None:
+        vistos = []
+        for d in dirs:
+            try:
+                for f in sorted(_Ruta(d).glob("*.md")):
+                    if f.stem not in vistos:
+                        vistos.append(f.stem)
+            except OSError:
+                continue
+        vistos.append("init")
+        for nombre in sorted(set(vistos)):
+            stream.write(f"- {nombre}\n")
+        return 0
+    if args.comando_cmd == "init":
+        repo = _Ruta(args.repo)
+        perfil = tienda.analizar_repo(repo)
+        stream.write(tienda.PLANTILLA_INIT.format(**perfil))
+        return 0
+    # run
+    texto = tienda.cargar(args.nombre, [str(d) for d in dirs])
+    if texto is None:
+        stream.write(f"Error: comando {args.nombre!r} no existe.\n")
+        return 1
+    _desc, _agente, _modelo, cuerpo = motor.parsear_frontal(texto)
+    repo = _Ruta(args.repo)
+    prompt = tienda.renderizar(cuerpo, list(args.args), repo)
+    try:
+        tienda_store = load_brain_profiles(base_estado)
+    except BrainProfilesError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    from multiagentg.application.brain_routing.router import BrainRouter
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    try:
+        resultado = BrainRouter(
+            tienda_store, LiteLLMTransport(), key_resolver=resolve_api_key
+        ).chat([{"role": "user", "content": prompt}])
+    except Exception as e:
+        stream.write(f"Error ejecutando: {e}\n")
+        return 1
+    stream.write(resultado.text + "\n")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -815,6 +900,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_loop_postpr(args, sys.stdout)
     if args.command == "brain":
         return _run_brain(args, sys.stdout)
+    if args.command == "comando":
+        return _run_comando(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
