@@ -210,3 +210,29 @@ def test_iss_paginas_gui_y_un_solo_exe(repo_root):
     assert "instalar-ok.txt" in text, "ps1 sin marcador de fin real"
     assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
     assert "wpFinished" in iss, "sin puerta de mag.exe al terminar"
+
+
+def test_offline_mode_sin_red_ni_preguntas(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "MAG_OFFLINE_DEPS" in text, "sin canal offline"
+    assert "Find-OfflinePiece" in text, "sin buscador offline"
+    assert "OfflineEstricto" in text, "sin modo estricto"
+    for fn in ("Save-VerifiedFile", "Install-GitSilently", "Ensure-Ollama"):
+        body = _braced_body(text, f"function {fn}")
+        assert "Offline" in body, f"{fn} no contempla offline"
+    assert text.count("Read-Host") <= 3, "el modo offline no puede preguntar"
+
+
+def test_stage_script_mirrors_manifest(repo_root):
+    stage = (repo_root / "scripts" / "stage_offline_deps.py").read_text(
+        encoding="utf-8"
+    )
+    assert "third_party.toml" in stage, "stage sin manifiesto"
+    assert "deps" in stage, "stage sin destino deps"
+    assert "sha256" in stage.lower(), "stage sin verificacion"
+
+
+def test_iss_empaqueta_deps_offline(repo_root):
+    iss = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
+    assert "stage\\deps" in iss or "stage/deps" in iss, "iss sin bundle deps"
+    assert "MAG_OFFLINE_DEPS" in iss, "iss no pasa deps al ps1"

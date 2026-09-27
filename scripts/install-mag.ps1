@@ -110,6 +110,16 @@ if ([string]::IsNullOrWhiteSpace($checkoutBase)) {
 }
 $script:RepoDir = Join-Path $checkoutBase "MultiAgentG"
 
+# Piezas sin red (setup.exe monolito): MAG_OFFLINE_DEPS con los instaladores
+# ya descargados evita cualquier descarga de programas. Si la carpeta no
+# existe, se descarga de la red como siempre; si existe, es estricta: pieza
+# que falte o con sha256 distinto = throw honesto, nada de red a escondidas.
+$script:OfflineDepsDir = $env:MAG_OFFLINE_DEPS
+$script:OfflineEstricto = (-not [string]::IsNullOrWhiteSpace($script:OfflineDepsDir)) -and (Test-Path -LiteralPath $script:OfflineDepsDir)
+if ((-not [string]::IsNullOrWhiteSpace($script:OfflineDepsDir)) -and (-not $script:OfflineEstricto) -and (-not $DryRun)) {
+    Write-Host "Aviso: MAG_OFFLINE_DEPS apunta a '$($script:OfflineDepsDir)' que no existe; se descargara de la red."
+}
+
 function Show-Usage {
     @"
 Usage: install-mag.ps1 [-DryRun] [-Help]
@@ -384,12 +394,28 @@ function Save-VerifiedFile {
         [string] $Destination
     )
 
+    $offline = Find-OfflinePiece -Piece $Piece -Urls $Urls -Sha256 $Sha256
     if ($DryRun) {
-        foreach ($url in $Urls) {
-            Write-Host "+ download $Piece from $url (verifica sha256 del manifiesto)"
+        if (-not $offline) {
+            if ($script:OfflineEstricto) {
+                Write-Host "+ throw offline: falta '$Piece' verificado (modo estricto, sin red)"
+            }
+            else {
+                foreach ($url in $Urls) {
+                    Write-Host "+ download $Piece from $url (verifica sha256 del manifiesto)"
+                }
+            }
         }
         Write-Host "+ save verified $Piece -> $(Format-Argument $Destination)"
         return
+    }
+    if ($offline) {
+        Copy-Item -LiteralPath $offline -Destination $Destination -Force -ErrorAction Stop
+        Write-Host "Verified $Piece sha256 offline."
+        return
+    }
+    if ($script:OfflineEstricto) {
+        throw "Modo offline (MAG_OFFLINE_DEPS='$($script:OfflineDepsDir)'): falta la pieza '$Piece' verificada; sin red no se puede seguir."
     }
 
     $lastError = $null
@@ -423,6 +449,42 @@ function Save-VerifiedFile {
     throw "No se pudo descargar '$Piece': el manifiesto no trae origenes para esta pieza."
 }
 
+function Find-OfflinePiece {
+    # Busca la pieza en la carpeta offline por nombre de fichero de sus URLs
+    # y verifica el sha256 del manifiesto. Devuelve la ruta o $null (sin la
+    # carpeta, o fuera de modo estricto, no hay nada que buscar).
+    param(
+        [string] $Piece,
+        [string[]] $Urls,
+        [string] $Sha256
+    )
+
+    if (-not $script:OfflineEstricto) {
+        return $null
+    }
+    foreach ($url in $Urls) {
+        $fileName = [IO.Path]::GetFileName(($url -split '\?')[0])
+        if ([string]::IsNullOrWhiteSpace($fileName)) {
+            continue
+        }
+        $candidate = Join-Path $script:OfflineDepsDir $fileName
+        if (-not (Test-Path -LiteralPath $candidate)) {
+            continue
+        }
+        if ($DryRun) {
+            Write-Host "+ offline $Piece <- $(Format-Argument $candidate) (verifica sha256 del manifiesto)"
+            return $candidate
+        }
+        $actualHash = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($actualHash -ne $Sha256) {
+            throw "La pieza offline '$Piece' en '$candidate' no coincide con el sha256 del manifiesto."
+        }
+        Write-Host "Offline $Piece verificado: $(Format-Argument $candidate)."
+        return $candidate
+    }
+    return $null
+}
+
 function Install-GitSilently {
     # git silencioso si falta: winget Git.Git pineado a la version del manifiesto;
     # si winget falta o falla, exe pineado con sha256 verificado antes de ejecutar.
@@ -433,6 +495,10 @@ function Install-GitSilently {
     }
 
     $wingetCommand = Get-ApplicationCommand "winget"
+    if ($script:OfflineEstricto) {
+        Write-Host "Modo offline: sin winget, exe pineado de git del manifiesto."
+        $wingetCommand = $null
+    }
     if ($wingetCommand) {
         try {
             Invoke-NativeCommand -FilePath $wingetCommand.Source -Arguments @("install", "--id", $GitWingetId, "--version", $MinGitVersion, "--silent", "--accept-package-agreements", "--accept-source-agreements")
@@ -698,6 +764,10 @@ function Ensure-Ollama {
     else {
         if (-not (Get-ApplicationCommand "ollama")) {
             $wingetCommand = Get-ApplicationCommand "winget"
+            if ($script:OfflineEstricto) {
+                Write-Host "Modo offline: sin winget, exe pineado de ollama del manifiesto."
+                $wingetCommand = $null
+            }
             $ollamaInstalled = $false
             if ($wingetCommand) {
                 try {
