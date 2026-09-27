@@ -8,12 +8,18 @@ MultiAgentG Desktop se distribuye como un instalador `.exe` profesional (Inno Se
 - El instalador Inno descarga el setup precompilado y lo ejecuta en silencio
 - Instalación en ~30 segundos (sin compilación en máquina del usuario)
 
-> **Requiere repo público.** Con repo privado la descarga anónima del release
-> devuelve 404 y el instalador Inno no funciona. En privado hay dos vías:
-> `gh release download <tag> -R gdesousa-dev/MultiAgentG` (autenticado con
-> cuenta con acceso, luego ejecutar el setup a mano) o
-> `scripts/install-mag.ps1` (clona con tus credenciales y compila la app
-> en local, fase F8).
+> **Descarga anónima = URL pública.** El instalador Inno descarga por HTTPS sin
+> credenciales: con repo privado, `releases/download` devuelve 404. El código
+> puede seguir privado; lo que debe estar en una URL pública es el binario
+> (quien instala el programa lo recibe igual: el `.exe` no protege el código,
+> el repo privado sí). Dos vías:
+> - **Repo privado, solo colaboradores**: `gh release download <tag>
+>   -R gdesousa-dev/MultiAgentG` (autenticado con cuenta con acceso, luego
+>   ejecutar el setup a mano) o `scripts/install-mag.ps1` (clona con tus
+>   credenciales y compila la app en local, fase F8).
+> - **Terceros sin acceso al código**: publica el setup en un host público
+>   (otro repo público solo con releases, S3/R2, tu servidor) y cambia la URL
+>   en `scripts/install-mag.iss` (`DownloadPage.Add`). El código sigue privado.
 
 ## Paso 1: Crear release en GitHub
 
