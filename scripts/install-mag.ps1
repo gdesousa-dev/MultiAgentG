@@ -73,7 +73,7 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 if ([string]::IsNullOrWhiteSpace($stateBase)) {
     throw "No se pudo determinar el directorio de estado (LOCALAPPDATA y USERPROFILE estan vacios)."
 }
-$script:StateDir = Join-Path $stateBase ("MultiAgentG" + $env:MAG_DIR_SUFFIX)
+$script:StateDir = Join-Path $stateBase "MultiAgentG"
 $script:BrainChoice = $null
 $script:Answers = @{}
 # DryRun es modo técnico: muestra todo como -Detallado.
@@ -85,12 +85,11 @@ if ($DryRun) {
 $script:DefaultChatModel = $null
 
 # Checkout del repo en la maquina destino (F1 lo clona; F3 y F4 trabajan en el).
-# MAG_DIR_SUFFIX (" Beta"/" Dev"/"") separa canales lado a lado.
 $checkoutBase = $env:USERPROFILE
 if ([string]::IsNullOrWhiteSpace($checkoutBase)) {
     $checkoutBase = $stateBase
 }
-$script:RepoDir = Join-Path $checkoutBase ("MultiAgentG" + $env:MAG_DIR_SUFFIX)
+$script:RepoDir = Join-Path $checkoutBase "MultiAgentG"
 
 function Show-Usage {
     @"

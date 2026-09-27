@@ -192,18 +192,11 @@ def check_ollama(host: str = "127.0.0.1", port: int = 11434) -> Check:
 
 
 def default_state_dir() -> Path:
-    """Resolve the state directory, honouring ``MULTIAGENTG_HOME``.
-
-    ``MAG_DIR_SUFFIX`` (" Beta", " Dev", "") separa canales lado a lado.
-    """
+    """Resolve the state directory, honouring ``MULTIAGENTG_HOME``."""
     override = os.environ.get("MULTIAGENTG_HOME")
     if override:
         return Path(override).expanduser()
-    sufijo = os.environ.get("MAG_DIR_SUFFIX", "")
-    if sufijo and not all(c.isalnum() or c in " -_" for c in sufijo):
-        sufijo = ""
-    cola = "-" + sufijo.strip().lower() if sufijo.strip() else ""
-    return Path.home() / (".multiagentg" + cola)
+    return Path.home() / ".multiagentg"
 
 
 def run_all(

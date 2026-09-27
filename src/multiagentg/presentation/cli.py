@@ -72,12 +72,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
     )
-    server_parser.add_argument(
-        "--canal",
-        default="prod",
-        choices=["prod", "beta", "dev"],
-        help="Canal instalado (lado a lado con su estado propio).",
-    )
 
     ia_parser = subparsers.add_parser(
         "install-agent", help="Instalar un agente de código bajo demanda."
@@ -363,12 +357,6 @@ def _run_server(args: argparse.Namespace, stream) -> int:
     if vendor is not None and str(vendor) not in sys.path:
         sys.path.insert(0, str(vendor))
     from multiagentg.infrastructure.agent_server import resolve_bind_host
-
-    # Canal antes que nada que toque disco/estado (doctor, data_dir).
-    if args.canal == "beta":
-        os.environ["MAG_DIR_SUFFIX"] = " Beta"
-    elif args.canal == "dev":
-        os.environ["MAG_DIR_SUFFIX"] = " Dev"
 
     try:
         host = resolve_bind_host(args.host, auth_enabled=True)

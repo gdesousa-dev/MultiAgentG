@@ -8,35 +8,16 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.53"
-#ifndef Channel
-  #define Channel "prod"
-#endif
-#if Channel == "beta"
-  #define SufijoCanal " Beta"
-  #define SufijoArchivo "-beta"
-  #define ParametrosApp "server --app --canal beta"
-  #define AppIdCanal "BF6A7776-354C-4771-B477-CAD58E1D1B80"
-#elif Channel == "dev"
-  #define SufijoCanal " Dev"
-  #define SufijoArchivo "-dev"
-  #define ParametrosApp "server --app --canal dev"
-  #define AppIdCanal "E605F57B-8E6A-4869-942A-05ABE66CF11B"
-#else
-  #define SufijoCanal ""
-  #define SufijoArchivo ""
-  #define ParametrosApp "server --app"
-  #define AppIdCanal "D0334E99-01AA-4BAE-A882-61C4C96FE09D"
-#endif
+#define AppVersion "6.2.54"
 
 [Setup]
-AppId={#AppIdCanal}
-AppName=MultiAgentG{#SufijoCanal}
+AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
+AppName=MultiAgentG
 AppVersion={#AppVersion}
 AppPublisher=MultiAgentG
-DefaultDirName={localappdata}\MultiAgentG{#SufijoCanal}\setup
+DefaultDirName={localappdata}\MultiAgentG\setup
 OutputDir=Output
-OutputBaseFilename=setup-MultiAgentG-{#AppVersion}{#SufijoArchivo}
+OutputBaseFilename=setup-MultiAgentG-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -60,17 +41,17 @@ Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
 
 [Icons]
-Name: "{group}\MultiAgentG{#SufijoCanal}"; Filename: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}\.venv\Scripts\mag.exe"; Parameters: "{#ParametrosApp}"; WorkingDir: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}"; Comment: "Abrir MultiAgentG (un solo programa)"
-Name: "{group}\MultiAgentG Doctor{#SufijoCanal}"; Filename: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}"; Comment: "Chequeo del entorno (6 comprobaciones)"
+Name: "{group}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Abrir MultiAgentG (un solo programa)"
+Name: "{group}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
 Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta del bundle instalado"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\MultiAgentG{#SufijoCanal}"; Filename: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}\.venv\Scripts\mag.exe"; Parameters: "{#ParametrosApp}"; WorkingDir: "{%USERPROFILE}\MultiAgentG{#SufijoCanal}"; Tasks: escritorio; Comment: "Abrir MultiAgentG (un solo programa)"
+Name: "{autodesktop}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Tasks: escritorio; Comment: "Abrir MultiAgentG (un solo programa)"
 
 [Registry]
-; Deep links mag:// (mag-beta://, mag-dev://): abren la app instalada.
-Root: HKCU; Subkey: "Software\Classes\mag{#SufijoArchivo}"; ValueType: string; ValueName: ""; ValueData: "URL:MultiAgentG{#SufijoCanal}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\mag{#SufijoArchivo}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\mag{#SufijoArchivo}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{%USERPROFILE}\MultiAgentG{#SufijoCanal}\.venv\Scripts\mag.exe"" {#ParametrosApp}"; Flags: uninsdeletekey
+; Deep link mag://: abre la app instalada.
+Root: HKCU; Subkey: "Software\Classes\mag"; ValueType: string; ValueName: ""; ValueData: "URL:MultiAgentG"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\mag"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\mag\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"" server --app"; Flags: uninsdeletekey
 
 [Tasks]
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
@@ -79,7 +60,7 @@ Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDes
 ; Dentro del setup (no postinstall): sin preguntas (respuestas del asistente
 ; vía -AnswersFile), consola visible de progreso; Finish sale al terminar.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; $env:MAG_DIR_SUFFIX='{#SufijoCanal}'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
   Description: "Ejecutar la instalación F0-F7"; \
   Flags: waituntilterminated
 
@@ -159,8 +140,8 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    Estado := ExpandConstant('{localappdata}\MultiAgentG{#SufijoCanal}');
-    Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG{#SufijoCanal}');
+    Estado := ExpandConstant('{localappdata}\MultiAgentG');
+    Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');
     if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO) = IDYES then
     begin
       DelTree(Estado, True, True, True);

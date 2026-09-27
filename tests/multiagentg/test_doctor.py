@@ -181,18 +181,3 @@ def test_the_python_floor_is_declared_once_and_repeated_the_same_way() -> None:
     assert len(set(declarado.values())) == 1, (
         f"la versión de Python se dice de varias formas: {declarado}"
     )
-
-
-def test_state_dir_sufijo_por_canal(monkeypatch) -> None:
-    monkeypatch.delenv("MULTIAGENTG_HOME", raising=False)
-    monkeypatch.setenv("MAG_DIR_SUFFIX", " Beta")
-    assert doctor.default_state_dir().name == ".multiagentg-beta"
-    monkeypatch.setenv("MAG_DIR_SUFFIX", "../../x")
-    assert doctor.default_state_dir().name == ".multiagentg"
-
-
-def test_cli_canal_valido():
-    from multiagentg.presentation.cli import build_parser
-
-    assert build_parser().parse_args(["server", "--canal", "beta"]).canal == "beta"
-    assert build_parser().parse_args(["server"]).canal == "prod"
