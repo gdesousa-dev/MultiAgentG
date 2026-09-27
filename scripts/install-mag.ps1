@@ -11,7 +11,8 @@ param(
     [switch] $Help,
     [switch] $Detallado,
     [string] $BrainChoicePref = "",
-    [string] $AnswersFile = ""
+    [string] $AnswersFile = "",
+    [string] $Phase = ""
 )
 
 Set-StrictMode -Version Latest
@@ -135,6 +136,8 @@ Fases:
   F1  Repo (Ensure-Repo), F2 Python/uv (Ensure-PythonUv), F3 sync (Invoke-UvSync),
   F4  Node/UI (Ensure-NodeUi), F5 Ollama (Ensure-Ollama), F6 cerebro (Invoke-BrainWizard),
   F7  humo final (Invoke-FinalSmoke), F8 app desktop (Build-TauriApp).
+  -Phase F0..F8 ejecuta una sola fase (el instalador online lanza una por
+  entrada [Run], cada una con su mensaje en la GUI; sin -Phase corre todo).
 
 El instalador hace UNA sola pregunta (cerebro: local, API o ambos) antes de las fases.
 "@
@@ -145,6 +148,15 @@ function Write-Step {
 
     Write-Host ""
     Write-Host "==> $Message"
+    # Instalador online: espeja la fase en el fichero de estado para la GUI.
+    if (-not [string]::IsNullOrWhiteSpace($env:MAG_STATUS_FILE)) {
+        try {
+            Set-Content -LiteralPath $env:MAG_STATUS_FILE -Value $Message -Encoding UTF8 -ErrorAction Stop
+        }
+        catch {
+            Write-Detalle "Sin espejo de fase ($($_.Exception.Message))."
+        }
+    }
 }
 
 function Write-Detalle {
@@ -1158,9 +1170,29 @@ if ($Help) {
     return
 }
 
-Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
-Test-F0Requirements
-Write-InstallMark -Phase "f0"
+function Invoke-Fase {
+    # Una fase por nombre (F0-F8) para el instalador online: cada entrada
+    # [Run] de Inno ejecuta la suya con su StatusMsg en la GUI. Sin -Phase
+    # se corre todo como siempre (monolito y manual).
+    param([string] $Id)
+
+    switch ($Id) {
+        "F0" {
+            Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
+            Test-F0Requirements
+            Write-InstallMark -Phase "f0"
+        }
+        "F1" { Ensure-Repo }
+        "F2" { Ensure-PythonUv }
+        "F3" { Invoke-UvSync }
+        "F4" { Ensure-NodeUi }
+        "F5" { Ensure-Ollama }
+        "F6" { Invoke-BrainWizard }
+        "F7" { Invoke-FinalSmoke }
+        "F8" { Build-TauriApp }
+        default { throw "Fase desconocida: '$Id' (F0-F8)." }
+    }
+}
 
 if ($DryRun) {
     $script:BrainChoice = "ambos"
@@ -1181,6 +1213,12 @@ else {
         $script:MarcaOk = Join-Path (Split-Path -Parent $env:MAG_LOCAL_SOURCE) "instalar-ok.txt"
         Remove-Item -LiteralPath $script:MarcaOk -Force -ErrorAction SilentlyContinue
     }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:MAG_STATUS_FILE)) {
+        # Instalador online: sin MAG_LOCAL_SOURCE no hay {app}\bundle; la
+        # marca cae junto al fichero de estado, en {tmp}.
+        $script:MarcaOk = Join-Path (Split-Path -Parent $env:MAG_STATUS_FILE) "instalar-ok.txt"
+        Remove-Item -LiteralPath $script:MarcaOk -Force -ErrorAction SilentlyContinue
+    }
     $respuestas = Read-AnswersFile -Path $AnswersFile
     if ($BrainChoicePref -in @("local", "api", "ambos")) {
         $script:BrainChoice = $BrainChoicePref
@@ -1198,24 +1236,27 @@ else {
     $script:Answers = $respuestas
 }
 
-Ensure-Repo
-Ensure-PythonUv
-Invoke-UvSync
-Ensure-NodeUi
-Ensure-Ollama
-Invoke-BrainWizard
-Invoke-FinalSmoke
-Build-TauriApp
+if ([string]::IsNullOrWhiteSpace($Phase)) {
+    foreach ($id in @("F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8")) {
+        Invoke-Fase $id
+    }
+}
+else {
+    Invoke-Fase $Phase
+}
 
 Write-Host ""
 if ($DryRun) {
     Write-Host "Dry run complete. No changes were made."
 }
 else {
-    Write-Host "MultiAgentG instalado y verificado (cerebro: $($script:BrainChoice))."
-    Sync-AccesosAlPerfilReal
-    if (-not [string]::IsNullOrWhiteSpace($script:MarcaOk)) {
-        Set-Content -LiteralPath $script:MarcaOk -Value ("ok " + (Get-Date -Format "o")) -Encoding Ascii
+    # Cierre real solo al final: todo junto, o F8 en modo por fases.
+    if ([string]::IsNullOrWhiteSpace($Phase) -or ($Phase -eq "F8")) {
+        Write-Host "MultiAgentG instalado y verificado (cerebro: $($script:BrainChoice))."
+        Sync-AccesosAlPerfilReal
+        if (-not [string]::IsNullOrWhiteSpace($script:MarcaOk)) {
+            Set-Content -LiteralPath $script:MarcaOk -Value ("ok " + (Get-Date -Format "o")) -Encoding Ascii
+        }
     }
     if ($script:Transcribiendo) {
         try { Stop-Transcript | Out-Null } catch { }

@@ -236,3 +236,55 @@ def test_iss_empaqueta_deps_offline(repo_root):
     iss = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
     assert "stage\\deps" in iss or "stage/deps" in iss, "iss sin bundle deps"
     assert "MAG_OFFLINE_DEPS" in iss, "iss no pasa deps al ps1"
+
+
+def test_online_iss_gui_autonoma_sin_bundle(repo_root):
+    iss = (repo_root / "installer" / "install-mag-online.iss").read_text(
+        encoding="utf-8"
+    )
+    for pieza in (
+        "CreateCustomPage",
+        "ProgramsPage",
+        "BrainPage",
+        "ProviderPage",
+        "KeyPage",
+        "mag-answers.txt",
+        "waituntilterminated",
+        "ShouldSkipPage",
+        "CreateDownloadPage",
+        "MAG_STATUS_FILE",
+        "mag-phase.txt",
+        "raw.githubusercontent.com",
+        "CheckF1",
+        "CheckF8",
+        "MarcaFase",
+        "Paso 1 de 8",
+        "Paso 8 de 8",
+    ):
+        assert pieza in iss, f"online iss sin {pieza}"
+    assert "Flags: postinstall" not in iss, "el setup no delega fuera"
+    assert "{app}\\bundle" not in iss and "{app}/bundle" not in iss, (
+        "el online no empaqueta arbol"
+    )
+    assert "{tmp}\\instalar-ok.txt" in iss or "{tmp}/instalar-ok.txt" in iss, (
+        "sin puerta de fin real en tmp"
+    )
+    assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
+    # Mismo producto que el monolito: mismo AppId.
+    mono = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
+    appid = "AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}"
+    assert appid in iss and appid in mono, "online y monolito no son el mismo producto"
+
+
+def test_ps1_espeja_fase_y_marca_online(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    step = _braced_body(text, "function Write-Step")
+    assert "MAG_STATUS_FILE" in step, "Write-Step no espeja fase a la GUI"
+    assert text.count("$env:MAG_STATUS_FILE") >= 2, "sin marca de fin online"
+
+
+def test_ps1_fases_individuales_para_online(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "Invoke-Fase" in text, "sin despacho por fases"
+    assert '"F0"' in text and '"F8"' in text, "fases incompletas"
+    assert "$Phase" in text, "sin parametro -Phase"
