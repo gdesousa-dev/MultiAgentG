@@ -1,12 +1,13 @@
 ; mag.iss — Setup.exe de MultiAgentG con Inno Setup 6 (vía a, sin firmar).
 ;
-; v1: el setup lleva el árbol empaquetado en {app}\bundle y lanza
-; scripts/install-mag.ps1 con MAG_LOCAL_SOURCE (F1 copia en vez de clonar
-; main; F2–F7 sin cambios). Sin certificado: SmartScreen avisa en máquinas
-; ajenas ("Más información → Ejecutar de todas formas"); por USB/carpeta
-; compartida suele no avisar (sin Mark of the Web).
+; v2 monolito offline: el setup lleva el árbol empaquetado en {app}\bundle
+; MÁS los instaladores pineados en {app}\bundle\deps (scripts/
+; stage_offline_deps.py los descarga y verifica contra
+; installer/third_party.toml). Con MAG_OFFLINE_DEPS apuntando ahí, el ps1
+; no descarga programas ni usa winget: pieza que falte o con sha256
+; distinto = throw honesto. Sin carpeta deps, descarga de la red como antes.
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
-; El exe NO se commitea (ver .gitignore).
+; El exe NO se commitea (ver .gitignore); installer/stage/ tampoco.
 
 #define AppVersion "6.2.56"
 
@@ -35,6 +36,7 @@ Source: "..\src\*"; DestDir: "{app}\bundle\src"; Flags: recursesubdirs; Excludes
 Source: "..\vendor\*"; DestDir: "{app}\bundle\vendor"; Flags: recursesubdirs; Excludes: "__pycache__,*.pyc,node_modules"
 Source: "..\scripts\install-mag.ps1"; DestDir: "{app}\bundle\scripts"
 Source: "..\installer\third_party.toml"; DestDir: "{app}\bundle\installer"
+Source: "stage\deps\*"; DestDir: "{app}\bundle\deps"; Flags: recursesubdirs skipifsourcedoesntexist
 Source: "..\pyproject.toml"; DestDir: "{app}\bundle"
 Source: "..\uv.lock"; DestDir: "{app}\bundle"
 Source: "..\README.md"; DestDir: "{app}\bundle"
@@ -61,7 +63,7 @@ Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDes
 ; Dentro del setup, sin consola azul: oculto con mensaje en el asistente.
 ; Respuestas del GUI vía -AnswersFile; transcript en install.log.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; $env:MAG_OFFLINE_DEPS='{app}\bundle\deps'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
   Description: "Ejecutar la instalación"; \
   Flags: runhidden waituntilterminated; \
   StatusMsg: "Instalando MultiAgentG (descargas y compilación, varios minutos)…"
