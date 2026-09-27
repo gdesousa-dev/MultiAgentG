@@ -359,14 +359,22 @@ def _register_brain_v1_routes(app, token):
 
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
+        from multiagentg.infrastructure.agent_server.mag_api import (
+            resolver_clave_con_boveda,
+        )
+
         _require_bearer(request)
         store = _load_store()
-        router = BrainRouter(store, LiteLLMTransport(), key_resolver=resolve_api_key)
+
+        def _clave(perfil):
+            return resolver_clave_con_boveda(request.app.state, perfil)
+
+        router = BrainRouter(store, LiteLLMTransport(), key_resolver=_clave)
         try:
             profile = router.resolve(body.model)
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
-        if profile.api_key_env and not resolve_api_key(profile):
+        if profile.api_key_env and not _clave(profile):
             raise HTTPException(
                 status_code=500,
                 detail=(

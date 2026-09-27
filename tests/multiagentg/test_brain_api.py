@@ -87,3 +87,64 @@ def test_brains_sin_bearer_es_401(tmp_path, monkeypatch):
     (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
     body = _client(create_app(auth_token="t")).get("/api/brains")
     assert body.status_code in (401, 403)
+
+
+def test_boveda_ciclo_y_v1_usa_boveda(tmp_path, monkeypatch):
+    import litellm
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "x"\n'
+        '[[profiles]]\nname = "x"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = "MAG_BRAIN_X"\n',
+        encoding="utf-8",
+    )
+    client = _client(create_app(auth_token="t"))
+    assert client.get("/api/boveda", headers=HEADERS).json() == {
+        "existe": False,
+        "desbloqueada": False,
+    }
+    assert (
+        client.post(
+            "/api/boveda/crear", headers=HEADERS, json={"clave": "maestra-larga-1"}
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/boveda/desbloquear", headers=HEADERS, json={"clave": "mal"}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/boveda/desbloquear",
+            headers=HEADERS,
+            json={"clave": "maestra-larga-1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/boveda/secretos",
+            headers=HEADERS,
+            json={"nombre": "MAG_BRAIN_X", "valor": "sk-boveda"},
+        ).status_code
+        == 200
+    )
+
+    vistos = []
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        vistos.append(api_key)
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    respuesta = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert respuesta.status_code == 200
+    assert vistos == ["sk-boveda"]
