@@ -12,7 +12,7 @@ Aquí se verifica el parche de dos formas, de menos a más fuerte:
    importa solo el que lo define, y que no se imprime nada.
 
 La equivalencia con el `__all__` del original se verificó al tallar el module
-(historial del C1); los árboles de componentes ya no viven en el repo.
+(historial del C1); esos árboles ya no viven en el repo.
 """
 
 import ast

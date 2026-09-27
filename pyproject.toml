@@ -136,10 +136,10 @@ dev = [
 [tool.ruff]
 target-version = "py314"
 line-length = 88
-# La cantera queda fuera de ruff, y no por comodidad: `componentes/` es código ajeno
-# pinneado por commit y verificado con manifiestos sha256, y `vendor/` se genera a
-# partir de él. Reformatearlos rompería los manifiestos, que son la prueba de que
-# el material está intacto. Nuestro código y nuestros tests sí se comprueban.
+# Los árboles externos quedan fuera de ruff, y no por comodidad: su código es
+# ajeno pinneado por commit y verificado con manifiestos sha256, y `vendor/` se
+# genera a partir de él. Reformatearlos rompería los manifiestos, que son la
+# prueba de que el material está intacto. Nuestro código y tests sí se comprueban.
 extend-exclude = ["componentes", "vendor"]
 
 [tool.ruff.lint]
@@ -205,7 +205,7 @@ markers = [
 ]
 
 [tool.ty.src]
-# La cantera queda fuera del analizador por el mismo motivo que de ruff: es
+# Los árboles externos quedan fuera del analizador por el mismo motivo que de ruff: es
 # código ajeno pinneado por commit y verificado con manifiestos sha256 (y aquí
 # suponen 6.354 de los 6.383 diagnósticos del repo). Nuestro código se analiza.
 exclude = ["componentes", "vendor"]

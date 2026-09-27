@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     chips_parser = subparsers.add_parser(
         "modules",
-        help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación.",
+        help="Cortes atómicos verificados: estado, siguiente corte y verificación.",
     )
     chips_parser.add_argument(
         "--next", action="store_true", help="Orden de trabajo del siguiente module."
@@ -629,7 +629,7 @@ def _run_chips(args: argparse.Namespace, stream) -> int:
     if args.next:
         upcoming = ledger.next_chip()
         if upcoming is None:
-            stream.write("No queda ningún module: las piedras están terminadas.\n")
+            stream.write("No queda ningún module: el creado está terminado.\n")
             return 0
         module, state = upcoming
         stream.write(ledger.render_work_order(module, state) + "\n")

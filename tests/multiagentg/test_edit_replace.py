@@ -194,7 +194,7 @@ def test_no_imports_of_the_vendored_tree_left():
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Ni el propio `aider`: cortar la piedra es dejar de necesitarla."""
+    """Ni el propio `aider`: copiar es dejar de necesitar el original."""
     probe = subprocess.run(
         [
             sys.executable,

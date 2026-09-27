@@ -595,8 +595,8 @@ def test_el_corte_se_puede_repetir() -> None:
     if not ruff:
         pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
 
-    # La cantera completa no va en git; el fragmento que necesita C9 vive
-    # como fixture en tests/componentes (Apache-2.0, atribuido en NOTICES.md).
+    # Los árboles completos no van en git; el fragmento que necesita C9 vive
+    # como fixture en tests/fixtures (Apache-2.0, atribuido en NOTICES.md).
     result = subprocess.run(
         [sys.executable, str(REPO / "scripts" / "tool"), "C9", "--check"],
         capture_output=True,
@@ -606,7 +606,6 @@ def test_el_corte_se_puede_repetir() -> None:
         env={
             **os.environ,
             "RUFF": ruff,
-            "MAG_components_DIR": str(REPO / "tests" / "componentes"),
             "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
         },
         timeout=900,

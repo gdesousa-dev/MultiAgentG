@@ -1,6 +1,6 @@
 # MultiAgentG — Arquitectura por capas
 
-**Estado:** en vigor desde 2026-09-18. Se aplicó **mientras** se tallaba el código
+**Estado:** en vigor desde 2026-09-18. Se aplicó mientras se tallaba código
 en su capa (ver §4). El código que ya
 que hubiera capas, se mudó a `infrastructure/git/` sin volver a cortarlo.
 

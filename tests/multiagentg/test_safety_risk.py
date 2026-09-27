@@ -236,7 +236,7 @@ def test_no_imports_of_the_vendored_tree_left():
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Traerse la piedra no es traer la cantera: ni `openhands` ni `rich` se cargan."""
+    """Copiar unas reglas no es copiar el proyecto: ni `openhands` ni `rich` se cargan."""
     probe = subprocess.run(
         [
             sys.executable,

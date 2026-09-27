@@ -431,7 +431,7 @@ def test_el_corte_no_estrena_dependencias():
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Traerse la piedra no es traer la cantera; la gramática sí es la del pack."""
+    """Copiar unas consultas no es copiar el proyecto; la gramática sí es la del pack."""
     probe = subprocess.run(
         [
             sys.executable,
