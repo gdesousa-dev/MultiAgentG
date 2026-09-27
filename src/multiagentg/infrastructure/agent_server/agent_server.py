@@ -603,23 +603,27 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     return True
 
 
+def _server_info_payload(vendor_disponible: bool) -> dict:
+    return {
+        "title": "MultiAgentG Agent Server",
+        "version": _get_version(),
+        "vendor_available": vendor_disponible,
+        # Solo presencia, nunca el texto: el error crudo puede traer
+        # rutas locales y esta ruta es pública por diseño.
+        "vendor_error": bool(_vendor_error),
+        "bind": LOOPBACK_HOST,
+        "auth": "bearer+loopback",
+        "telemetry": "none",
+        "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
+    }
+
+
 def _register_server_info(app, vendor_disponible: bool):
     """GET /api/server_info público en ambas ramas (stub y buque)."""
 
     @app.get("/api/server_info")
     async def server_info():
-        return {
-            "title": "MultiAgentG Agent Server",
-            "version": _get_version(),
-            "vendor_available": vendor_disponible,
-            # Solo presencia, nunca el texto: el error crudo puede traer
-            # rutas locales y esta ruta es pública por diseño.
-            "vendor_error": bool(_vendor_error),
-            "bind": LOOPBACK_HOST,
-            "auth": "bearer+loopback",
-            "telemetry": "none",
-            "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
-        }
+        return _server_info_payload(vendor_disponible)
 
 
 def create_app(
@@ -660,7 +664,7 @@ def create_app(
 
             @app.get("/")
             async def root():
-                return await server_info()
+                return _server_info_payload(False)
 
         app.state.__dict__["auth_token"] = token
         app.state.__dict__["vendor_available"] = False
