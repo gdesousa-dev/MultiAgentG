@@ -292,6 +292,11 @@ function Test-F0Requirements {
         throw "MultiAgentG requiere red (no se pudo contactar github.com); revisa la conexion y reintenta."
     }
 
+    $esAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($esAdmin) {
+        throw "No ejecutes como administrador: instala con doble clic normal. Como admin, los ficheros caen en otro perfil y los accesos no los encuentran."
+    }
+
     Write-Host "Listo: el equipo sirve para instalar."
 }
 

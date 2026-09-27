@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.54"
+#define AppVersion "6.2.55"
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
@@ -39,6 +39,7 @@ Source: "..\pyproject.toml"; DestDir: "{app}\bundle"
 Source: "..\uv.lock"; DestDir: "{app}\bundle"
 Source: "..\README.md"; DestDir: "{app}\bundle"
 Source: "..\LICENSE"; DestDir: "{app}\bundle"
+Source: "..\installer\launcher\MultiAgentG.exe"; DestDir: "{app}"; Flags: skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Abrir MultiAgentG (un solo programa)"
@@ -114,6 +115,19 @@ begin
   end;
 end;
 
+procedure DesinstalarResto(ClaveCorta: String);
+var
+  Clave, Desinstalador: String;
+  Codigo: Integer;
+begin
+  Clave := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + ClaveCorta;
+  Desinstalador := '';
+  if not RegQueryStringValue(HKCU, Clave, 'UninstallString', Desinstalador) then
+    RegQueryStringValue(HKLM, Clave, 'UninstallString', Desinstalador);
+  if Desinstalador <> '' then
+    Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+end;
+
 function InitializeSetup(): Boolean;
 var
   Previa, Desinstalador, Actual: String;
@@ -121,6 +135,11 @@ var
 begin
   Result := True;
   Actual := '{#AppVersion}';
+  // Restos de AppIds viejos (sin AppId fijo, canales beta/dev): una sola
+  // entrada en "Agregar o quitar programas", se limpian en silencio.
+  DesinstalarResto('MultiAgentG_is1');
+  DesinstalarResto('{BF6A7776-354C-4771-B477-CAD58E1D1B80}_is1');
+  DesinstalarResto('{E605F57B-8E6A-4869-942A-05ABE66CF11B}_is1');
   Previa := VersionInstalada(Desinstalador);
   if (Previa <> '') and (VersionANumeros(Previa) < VersionANumeros(Actual)) then
   begin
@@ -277,5 +296,15 @@ begin
       + 'provider=' + ProveedorElegido() + #13#10
       + 'key=' + KeyPage.Values[0] + #13#10;
     SaveStringToFile(ExpandConstant('{tmp}\mag-answers.txt'), Respuestas, False);
+  end;
+  if CurPageID = wpFinished then
+  begin
+    // F0-F7 debió dejar mag.exe; si no, no se finge el éxito.
+    if not FileExists(ExpandConstant('{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe')) then
+    begin
+      MsgBox('La instalación no completó (falta mag.exe). Reinstala dejando que F0-F7 termine, sin cerrar su ventana.', mbError, MB_OK);
+      Result := False;
+      exit;
+    end;
   end;
 end;

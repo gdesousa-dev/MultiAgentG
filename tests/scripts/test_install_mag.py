@@ -169,6 +169,13 @@ def test_ui_requires_vendored_canvas(repo_root):
     assert "absorb" not in body.lower(), "absorb retirado: el canvas vive en el repo"
 
 
+def test_no_admin_sin_perfil_dividido(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Test-F0Requirements")
+    assert "Administrator" in body, "F0 no rechaza admin"
+    assert "administrador" in body.lower()
+
+
 def test_unattended_answers_sin_preguntas_nuevas(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     assert "AnswersFile" in text, "sin canal de respuestas del asistente"
@@ -195,3 +202,5 @@ def test_iss_paginas_gui_y_un_solo_exe(repo_root):
     assert "server --app" in iss, "acceso principal no abre la app"
     for pieza in ("mag://", "mag-answers.txt"):
         assert pieza in iss, f"iss sin {pieza}"
+    assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
+    assert "wpFinished" in iss, "sin puerta de mag.exe al terminar"
