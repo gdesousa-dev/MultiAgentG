@@ -49,7 +49,9 @@ Si necesitas recompilar sin crear nuevo tag:
 
 ## Paso 3: Compilar instalador Inno Setup
 
-Una vez que el .exe de Tauri está en el release, compila el instalador Inno:
+1. Sube `AppVersion` en `scripts/install-mag.iss` a la versión del release
+   (la URL de descarga se forma con ese valor).
+2. Una vez que el setup de Tauri está en el release, compila el instalador Inno:
 
 ```bash
 # Requiere Inno Setup instalado (https://jrsoftware.org/isdl.php)
@@ -57,7 +59,8 @@ cd scripts
 iscc install-mag.iss
 ```
 
-Esto genera `MultiAgentG-Setup.exe` en `scripts/Output/`.
+Esto genera `MultiAgentG-Setup.exe` en `scripts/Output/`. Al instalar,
+descarga el setup de Tauri del release y lo ejecuta en silencio (`/S`).
 
 ## Paso 4: Subir instalador Inno al release
 
@@ -87,5 +90,7 @@ Configura estos secrets en el repo (Settings → Secrets and variables → Actio
 ## Notas
 
 - El workflow solo compila para Windows x64 (la plataforma actual)
-- El instalador Inno descarga el .exe desde GitHub releases, no lo empaqueta
+- El workflow sube solo el bundle NSIS (`desktop-tauri/target/release/bundle/nsis/`)
+- El instalador Inno descarga el setup desde GitHub releases y lo ejecuta en
+  silencio: no lo empaqueta
 - Esto mantiene el instalador pequeño (~1MB) y el .exe de la app grande (~100-200MB)
