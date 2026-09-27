@@ -993,18 +993,23 @@ function Invoke-FinalSmoke {
 function Build-TauriApp {
     # F8: compila la app Tauri (ventana única con sidecar Python) y crea
     # accesos directos. Requiere Rust (instalado al principio) y Node.js
-    # (ya en F4). El bundle NSIS genera un .exe que contiene la UI canvas
+    # (ya en F4). La config vive plana en desktop-tauri/tauri.conf.json
+    # (--config). El bundle NSIS genera un .exe que contiene la UI canvas
     # y arranca mag server como proceso hijo con cleanup al cerrar.
+    # Fija MAG_TAURI_REPO/MAG_TAURI_PYTHON (P-025) para que el .exe
+    # instalado encuentre el motor.
     Write-InstallProgress "Construyendo la aplicación de escritorio"
     Write-Step "Paso 8 de 8: construyendo la aplicación de escritorio"
     $tauriDir = Join-Path $script:RepoDir "desktop-tauri"
     if ($DryRun) {
         Write-Host "+ rustc --version"
         Write-Host "+ cargo --version"
-        Write-Host "+ cargo tauri build (en $(Format-Argument $tauriDir))"
+        Write-Host "+ cargo tauri build --config tauri.conf.json (en $(Format-Argument $tauriDir))"
         Write-Host "+ copiar .exe generado a $(Format-Argument $script:StateDir)"
         Write-Host "+ crear acceso directo en Desktop"
         Write-Host "+ crear acceso directo en Start Menu"
+        Write-Host "+ setx MAG_TAURI_REPO (repo instalado, para el sidecar)"
+        Write-Host "+ setx MAG_TAURI_PYTHON (python del venv, para el sidecar)"
     }
     else {
         if (-not (Get-ApplicationCommand "rustc")) {
@@ -1021,8 +1026,8 @@ function Build-TauriApp {
         $previousLocation = (Get-Location).Path
         try {
             Set-Location -LiteralPath $tauriDir
-            Write-Host "+ cargo tauri build (esto puede tardar varios minutos)"
-            & $cargoCommand.Source tauri build
+            Write-Host "+ cargo tauri build --config tauri.conf.json (esto puede tardar varios minutos)"
+            & $cargoCommand.Source tauri build --config tauri.conf.json
             $buildExit = $LASTEXITCODE
         }
         finally {
@@ -1062,6 +1067,18 @@ function Build-TauriApp {
         $startMenuShortcut.Save()
 
         Write-Host "Listo: accesos directos creados en Desktop y Start Menu."
+
+        # P-025: la app instalada arranca el sidecar con MAG_TAURI_REPO (chdir)
+        # y MAG_TAURI_PYTHON (`python -m multiagentg...`). Sin estas variables
+        # el .exe no encuentra el motor. Rutas, no secretos: setx en usuario.
+        $sidecarPython = Join-Path $script:RepoDir ".venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $sidecarPython)) {
+            throw "No se encontro el python del venv en '$sidecarPython': F3 (uv sync) debe completarse antes de F8."
+        }
+        Write-Host "+ setx MAG_TAURI_REPO (repo instalado, para el sidecar)"
+        & setx MAG_TAURI_REPO $script:RepoDir | Out-Null
+        Write-Host "+ setx MAG_TAURI_PYTHON (python del venv, para el sidecar)"
+        & setx MAG_TAURI_PYTHON $sidecarPython | Out-Null
     }
     Write-InstallMark -Phase "f8-tauri"
 }
