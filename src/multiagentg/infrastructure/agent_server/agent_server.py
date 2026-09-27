@@ -603,6 +603,25 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     return True
 
 
+def _register_server_info(app, vendor_disponible: bool):
+    """GET /api/server_info público en ambas ramas (stub y buque)."""
+
+    @app.get("/api/server_info")
+    async def server_info():
+        return {
+            "title": "MultiAgentG Agent Server",
+            "version": _get_version(),
+            "vendor_available": vendor_disponible,
+            # Solo presencia, nunca el texto: el error crudo puede traer
+            # rutas locales y esta ruta es pública por diseño.
+            "vendor_error": bool(_vendor_error),
+            "bind": LOOPBACK_HOST,
+            "auth": "bearer+loopback",
+            "telemetry": "none",
+            "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
+        }
+
+
 def create_app(
     *,
     auth_token: str | None = None,
@@ -628,21 +647,7 @@ def create_app(
         from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
 
         register_mag_api(app, token)
-
-        @app.get("/api/server_info")
-        async def server_info():
-            return {
-                "title": "MultiAgentG Agent Server",
-                "version": _get_version(),
-                "vendor_available": False,
-                # Solo presencia, nunca el texto: el error crudo puede traer
-                # rutas locales y esta ruta es pública por diseño.
-                "vendor_error": bool(_vendor_error),
-                "bind": LOOPBACK_HOST,
-                "auth": "bearer+loopback",
-                "telemetry": "none",
-                "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
-            }
+        _register_server_info(app, vendor_disponible=False)
 
         ui_built = _mount_own_static(app, static_files_path)
         if ui_built:
@@ -710,6 +715,7 @@ def create_app(
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
 
     register_mag_api(app, token)
+    _register_server_info(app, vendor_disponible=True)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,

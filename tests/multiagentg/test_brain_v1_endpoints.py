@@ -81,6 +81,13 @@ def test_v1_without_toml_is_500_but_server_info_is_200(tmp_path, monkeypatch):
     assert client.get("/api/server_info", headers=HEADERS).status_code == 200
 
 
+def test_server_info_existe_en_cualquier_rama(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    rutas = [r.path for r in create_app(auth_token="t").routes]
+    assert "/api/server_info" in rutas
+
+
 def test_v1_chat_missing_key_names_the_var(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     monkeypatch.delenv("MAG_BRAIN_X", raising=False)
