@@ -327,7 +327,6 @@ def _register_brain_v1_routes(app, token):
     from multiagentg.infrastructure.brain_profiles.profiles import (
         BrainProfilesError,
         load_brain_profiles,
-        resolve_api_key,
     )
 
     class ChatCompletionRequest(BaseModel):
