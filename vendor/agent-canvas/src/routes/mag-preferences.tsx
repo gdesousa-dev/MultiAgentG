@@ -29,6 +29,7 @@ type Seccion =
   | "login"
   | "github"
   | "comandos"
+  | "deshacer"
   | "server"
   | "about";
 
@@ -47,6 +48,7 @@ const ENTRADAS: { id: Seccion; titulo: string }[] = [
   { id: "login", titulo: "Login" },
   { id: "github", titulo: "GitHub" },
   { id: "comandos", titulo: "Comandos" },
+  { id: "deshacer", titulo: "Deshacer" },
   { id: "server", titulo: "Server" },
   { id: "about", titulo: "About" },
 ];
@@ -147,6 +149,11 @@ export default function MagPreferences() {
   const [ghCid, setGhCid] = React.useState("");
   const [ghPaso, setGhPaso] = React.useState<Record<string, string>>({});
   const [listaComandos, setListaComandos] = React.useState<string[]>([]);
+  const [proyectoUndo, setProyectoUndo] = React.useState("");
+  const [mensajeUndo, setMensajeUndo] = React.useState("");
+  const [instants, setInstants] = React.useState<{ ref: string; mensaje: string }[]>(
+    [],
+  );
   const [error, setError] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -535,6 +542,113 @@ export default function MagPreferences() {
             <pre className="max-h-64 overflow-auto text-xs opacity-70">
               {colaLogs || "(sin arranques registrados)"}
             </pre>
+            <button
+              type="button"
+              className="text-xs underline"
+              onClick={() =>
+                void (async () => {
+                  if (!magToken()) {
+                    setError("pega el token mag primero (sección Login).");
+                    return;
+                  }
+                  const r = await fetch("/api/diagnostico", {
+                    headers: { Authorization: `Bearer ${magToken()}` },
+                  });
+                  if (!r.ok) {
+                    setError(`diagnóstico: ${r.status}`);
+                    return;
+                  }
+                  const url = URL.createObjectURL(await r.blob());
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "mag-diagnostico.zip";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                })()
+              }
+            >
+              Descargar diagnóstico (zip)
+            </button>
+          </>
+        )}
+        {seccion === "deshacer" && (
+          <>
+            <h1 className="text-xl font-semibold">Deshacer</h1>
+            <p className="text-sm opacity-70">
+              Instantáneas git del proyecto. Restaurar vuelve al estado exacto.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                placeholder="proyecto"
+                value={proyectoUndo}
+                onChange={(e) => setProyectoUndo(e.target.value)}
+              />
+              <Input
+                placeholder="mensaje foto"
+                value={mensajeUndo}
+                onChange={(e) => setMensajeUndo(e.target.value)}
+              />
+              <Button
+                onPress={() =>
+                  void (async () => {
+                    await magLlamada("/api/deshacer/foto", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        project: proyectoUndo,
+                        mensaje: mensajeUndo || "turno",
+                      }),
+                    });
+                    const l = (await magLlamada(
+                      `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                    )) as { instantaneas: { ref: string; mensaje: string }[] };
+                    setInstants(l.instantaneas);
+                  })()
+                }
+              >
+                Foto
+              </Button>
+              <Button
+                variant="flat"
+                onPress={() =>
+                  void (async () => {
+                    const l = (await magLlamada(
+                      `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                    )) as { instantaneas: { ref: string; mensaje: string }[] };
+                    setInstants(l.instantaneas);
+                  })()
+                }
+              >
+                Listar
+              </Button>
+            </div>
+            {instants.map((ins) => (
+              <div key={ins.ref} className="flex items-center justify-between border-b py-1">
+                <span className="font-mono text-xs">
+                  {ins.ref} {ins.mensaje}
+                </span>
+                <button
+                  type="button"
+                  className="text-xs underline"
+                  onClick={() =>
+                    void (async () => {
+                      await magLlamada("/api/deshacer/volver", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          project: proyectoUndo,
+                          ref: ins.ref,
+                        }),
+                      });
+                      const l = (await magLlamada(
+                        `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                      )) as { instantaneas: { ref: string; mensaje: string }[] };
+                      setInstants(l.instantaneas);
+                    })()
+                  }
+                >
+                  Restaurar
+                </button>
+              </div>
+            ))}
           </>
         )}
         {seccion === "login" && (

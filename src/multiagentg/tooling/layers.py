@@ -637,7 +637,10 @@ def check(root: Path | None = None) -> int:
     if problems:
         print(f"[fail] {len(problems)} violaciones de capas")
         for problem in problems:
-            print(f"  {problem}")
+            try:
+                print(f"  {problem}")
+            except UnicodeEncodeError:
+                print("  " + str(problem).encode("ascii", "replace").decode("ascii"))
         return 1
     print("[ ok ] capas: R1..R6 se cumplen")
     return 0

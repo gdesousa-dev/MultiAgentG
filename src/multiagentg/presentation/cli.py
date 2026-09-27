@@ -265,6 +265,24 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
     init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
 
+    deshacer_parser = subparsers.add_parser(
+        "deshacer", help="Undo total del repo (instantáneas git)."
+    )
+    deshacer_parser.add_argument("--repo", default=".")
+    deshacer_parser.add_argument("--foto", default="", help="Congelar con mensaje.")
+    deshacer_parser.add_argument("--volver", default="", help="Ref a restaurar.")
+    deshacer_parser.add_argument(
+        "--listar", action="store_true", help="Instantáneas disponibles."
+    )
+
+    formato_parser = subparsers.add_parser(
+        "formato", help="Formatea por lenguaje (ruff, prettier, rustfmt, gofmt)."
+    )
+    formato_parser.add_argument("rutas", nargs="*", help="Ficheros o dirs.")
+    formato_parser.add_argument(
+        "--check", action="store_true", help="No escribe, solo informa."
+    )
+
     return parser
 
 
@@ -850,6 +868,12 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
     repo = _Ruta(args.repo)
     prompt = tienda.renderizar(cuerpo, list(args.args), repo)
     try:
+        from multiagentg.infrastructure import reglas as reglas_repo
+
+        prompt = reglas_repo.contexto(repo) + prompt
+    except Exception:
+        pass
+    try:
         tienda_store = load_brain_profiles(base_estado)
     except BrainProfilesError as e:
         stream.write(f"Error: {e}\n")
@@ -869,6 +893,54 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         return 1
     stream.write(resultado.text + "\n")
     return 0
+
+
+def _run_deshacer(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import ops_historial as ops
+
+    repo = str(_Ruta(args.repo).resolve())
+    try:
+        if args.foto:
+            ref = ops.instantanea(repo, args.foto)
+            stream.write(f"congelado {ref}.\n")
+            return 0
+        if args.volver:
+            ref = ops.deshacer(repo, args.volver)
+            stream.write(f"restaurado {ref}.\n")
+            return 0
+        for ref, mensaje in ops.lista(repo):
+            stream.write(f"{ref} {mensaje}\n")
+        return 0
+    except ops.OpsError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+
+
+def _run_formato(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import formato
+
+    objetivos = [str(r) for r in args.rutas] or ["."]
+    fallos = 0
+    for objetivo in objetivos:
+        ruta = _Ruta(objetivo)
+        if ruta.is_dir():
+            trabajos = formato.paseo(ruta, check=args.check)
+        elif ruta.is_file():
+            estado, detalle = formato.formatear(ruta, check=args.check)
+            trabajos = [(str(ruta), estado, detalle)]
+        else:
+            stream.write(f"no existe: {objetivo}\n")
+            fallos += 1
+            continue
+        for cual, estado, detalle in trabajos:
+            stream.write(f"{estado}: {cual} ({detalle})\n")
+            if estado == "error":
+                fallos += 1
+    return 1 if fallos else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -902,6 +974,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_brain(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
+    if args.command == "deshacer":
+        return _run_deshacer(args, sys.stdout)
+    if args.command == "formato":
+        return _run_formato(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

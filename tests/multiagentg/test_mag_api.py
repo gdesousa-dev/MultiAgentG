@@ -1,5 +1,7 @@
 """APIs mag para la UI: prefs, hooks, projects y worktrees."""
 
+import io
+
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server.agent_server import create_app
@@ -119,6 +121,62 @@ def test_api_comandos_lista_init_y_custom(tmp_path, monkeypatch):
     assert body.json() == {"comandos": ["init", "eco"]}
 
 
+def _repo_git(destino):
+    import subprocess
+
+    destino.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init"], cwd=destino, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=destino, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=destino, check=True)
+    (destino / "a.txt").write_text("v1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=destino, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "base"], cwd=destino, check=True, capture_output=True
+    )
+
+
+def test_api_deshacer_foto_lista_y_volver(tmp_path, monkeypatch):
+    _repo_git(tmp_path / "proj")
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    client = _client(create_app(auth_token="t"))
+    assert (
+        client.post(
+            "/api/projects",
+            headers=HEADERS,
+            json={"name": "demo", "path": str(tmp_path / "proj")},
+        ).status_code
+        == 200
+    )
+    (tmp_path / "proj" / "a.txt").write_text("cambio\n", encoding="utf-8")
+    foto = client.post(
+        "/api/deshacer/foto",
+        headers=HEADERS,
+        json={"project": "demo", "mensaje": "t1"},
+    )
+    assert foto.status_code == 200
+    assert foto.json()["ref"].startswith("stash@{")
+    lista = client.get(
+        "/api/deshacer", headers=HEADERS, params={"project": "demo"}
+    ).json()["instantaneas"]
+    assert any(i["mensaje"] == "t1" for i in lista)
+    (tmp_path / "proj" / "a.txt").write_text("roto\n", encoding="utf-8")
+    volver = client.post(
+        "/api/deshacer/volver",
+        headers=HEADERS,
+        json={"project": "demo", "ref": "stash@{0}"},
+    )
+    assert volver.status_code == 200
+    assert (tmp_path / "proj" / "a.txt").read_text(encoding="utf-8") == "cambio\n"
+
+
+def test_api_deshacer_proyecto_fantasma_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    body = _client(create_app(auth_token="t")).get(
+        "/api/deshacer", headers=HEADERS, params={"project": "nadie"}
+    )
+    assert body.status_code == 400
+
+
 def test_hooks_lista_y_toggle(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     client = _client(create_app(auth_token="t"))
@@ -188,3 +246,18 @@ def test_api_logs_cola_vacia_y_con_contenido(tmp_path, monkeypatch):
     run = bitacora.iniciar(tmp_path)
     bitacora.escribir(run, "server", "arranque-ok")
     assert "arranque-ok" in client.get("/api/logs", headers=HEADERS).json()["tail"]
+
+
+def test_api_diagnostico_es_zip_con_manifiesto(tmp_path, monkeypatch):
+    import zipfile
+
+    from multiagentg.infrastructure.logs import bitacora
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    run = bitacora.iniciar(tmp_path)
+    bitacora.escribir(run, "server", "hola")
+    body = _client(create_app(auth_token="t")).get("/api/diagnostico", headers=HEADERS)
+    assert body.status_code == 200
+    assert body.headers["content-type"] == "application/zip"
+    nombres = zipfile.ZipFile(io.BytesIO(body.content)).namelist()
+    assert "manifest.json" in nombres

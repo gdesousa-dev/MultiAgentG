@@ -448,6 +448,53 @@ def register_mag_api(app, token) -> None:
         proyecto = request.query_params.get("project") or ""
         return _o_400(borrar_worktree, proyecto, rama)
 
+    @app.get("/api/deshacer")
+    async def deshacer_get(request: Request):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        try:
+            repo = str(_repo_de(proyecto))
+            items = [
+                {"ref": ref, "mensaje": mensaje} for ref, mensaje in ops.lista(repo)
+            ]
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return {"instantaneas": items}
+
+    @app.post("/api/deshacer/foto")
+    async def deshacer_foto(request: Request, body: dict):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        datos = body if isinstance(body, dict) else {}
+        try:
+            repo = str(_repo_de(str(datos.get("project", ""))))
+            ref = ops.instantanea(repo, str(datos.get("mensaje", "turno")))
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"ref": ref}
+
+    @app.post("/api/deshacer/volver")
+    async def deshacer_volver(request: Request, body: dict):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        datos = body if isinstance(body, dict) else {}
+        try:
+            repo = str(_repo_de(str(datos.get("project", ""))))
+            ref = ops.deshacer(repo, str(datos.get("ref", "stash@{0}")))
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return {"restaurado": ref}
+
     @app.get("/api/comandos")
     async def comandos_get(request: Request):
         _check_bearer_or_401(request, token)
@@ -609,6 +656,24 @@ def register_mag_api(app, token) -> None:
         if not runs:
             return {"tail": ""}
         return {"tail": bitacora.cola(runs[-1], lineas=200)}
+
+    @app.get("/api/diagnostico")
+    async def diagnostico_get(request: Request):
+        import tempfile
+        import time
+
+        from fastapi.responses import FileResponse
+
+        from multiagentg.infrastructure.logs import bitacora
+
+        _check_bearer_or_401(request, token)
+        destino = (
+            Path(tempfile.gettempdir()) / f"mag-diagnostico-{int(time.time())}.zip"
+        )
+        bitacora.exportar(_base(), destino)
+        return FileResponse(
+            destino, media_type="application/zip", filename=destino.name
+        )
 
     @app.get("/api/permisos")
     async def permisos_get(request: Request):

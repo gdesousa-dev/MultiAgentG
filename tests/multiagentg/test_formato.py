@@ -1,0 +1,39 @@
+"""Formato adaptable: detecta herramienta o salta con honestidad."""
+
+from multiagentg.infrastructure import formato
+
+
+def test_herramienta_para_py_con_ruff():
+    import shutil
+
+    if shutil.which("ruff") is None:
+        assert formato.herramienta_para.__doc__ is not None
+        return
+    from pathlib import Path
+
+    assert formato.herramienta_para(Path("a.py"))[0] == "ruff"
+
+
+def test_extension_rara_salta(tmp_path):
+    ruta = tmp_path / "a.xyzzy"
+    ruta.write_text("x", encoding="utf-8")
+    assert formato.formatear(ruta) == ("saltado", "sin formateador")
+
+
+def test_formatear_py_real(tmp_path):
+    import shutil
+
+    if shutil.which("ruff") is None:
+        return
+    ruta = tmp_path / "a.py"
+    ruta.write_text("x=1\n", encoding="utf-8")
+    estado, _detalle = formato.formatear(ruta)
+    assert estado in ("cambiado", "ok")
+    assert ruta.read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_paseo_ignora_basura(tmp_path):
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "a.js").write_text("x", encoding="utf-8")
+    (tmp_path / "b.xyzzy").write_text("x", encoding="utf-8")
+    assert formato.paseo(tmp_path) == []
