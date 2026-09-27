@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.52"
+#define AppVersion "6.2.53"
 #ifndef Channel
   #define Channel "prod"
 #endif
