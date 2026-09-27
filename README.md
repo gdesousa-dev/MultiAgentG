@@ -91,7 +91,7 @@ agente es un estado normal.
 ## Desarrollo
 
 ```bash
-uv run pytest          # ambas suites: la heredada y la nueva
+uv run pytest          # suites multiagentg y scripts
 uv run ruff check .
 uv run ty check src
 ```
@@ -105,7 +105,7 @@ Arquitectura por capas estándar de la industria:
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                   Presentation Layer                        │
-│  (UI Web + Electron Desktop + CLI Entry Points)              │
+│  (UI Web Canvas + Tauri Desktop + CLI)                            │
 ├─────────────────────────────────────────────────────────────┤
 │                    Application Layer                         │
 │  (Business Logic, Session Management, Task Orchestration)   │
@@ -132,11 +132,9 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Deuda conocida
 
-  ficheros**. Pendiente de migración según plan en `docs/plans/PLAN_CAPAS.md`.
-- **`REPO_ARCHIVE_URL`** apunta a `gdesousa-dev/MultiAgentG` (owner desde el
-  2026-09-19). El repo es privado: el instalador por `zip` solo funciona con
-  acceso al repositorio.
-- **Electron Desktop** está en desarrollo, ver [`electron/`](electron/) para estado actual.
+- **App de escritorio**: la ventana Tauri (`desktop-tauri/`) se compila en CI y
+  se distribuye con instalador Inno; proceso en
+  [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md).
 
 ## Licencia
 
