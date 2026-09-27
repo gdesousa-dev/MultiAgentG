@@ -1,4 +1,4 @@
-"""Sidecar: hijo gestionado (start, ready, stop). Patrón de ExternalAgent, motor propio."""
+"""Sidecar: hijo gestionado (start, ready, stop)."""
 
 from dataclasses import dataclass
 

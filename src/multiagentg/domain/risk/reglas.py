@@ -1,4 +1,4 @@
-"""Reglas de permiso por herramienta (sobres en ExternalAgent, motor nuestro).
+"""Reglas de permiso por herramienta (motor nuestro).
 
 Cada regla dice allow/ask/deny para una herramienta y un patrón fnmatch
 (`*`, `?`) sobre la entrada. Gana la ÚLTIMA que coincida; sin coincidencia,

@@ -1,4 +1,4 @@
-"""Sidecar: hijo gestionado (start, ready, stop). Patrón de ExternalAgent, motor propio.
+"""Sidecar: hijo gestionado (start, ready, stop).
 
 El padre manda start; el hijo avisa ready; al cerrar, stop lo mata.
 Sin ventanas: CREATE_NO_WINDOW en Windows. Sin red salvo loopback.
