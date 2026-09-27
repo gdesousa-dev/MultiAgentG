@@ -5,8 +5,15 @@
 MultiAgentG Desktop se distribuye como un instalador `.exe` profesional (Inno Setup):
 - La app Tauri se compila en GitHub Actions
 - Se sube a GitHub releases como `MultiAgentG_VERSION_x64-setup.exe`
-- El instalador Inno descarga el .exe precompilado y lo instala
+- El instalador Inno descarga el setup precompilado y lo ejecuta en silencio
 - Instalación en ~30 segundos (sin compilación en máquina del usuario)
+
+> **Requiere repo público.** Con repo privado la descarga anónima del release
+> devuelve 404 y el instalador Inno no funciona. En privado hay dos vías:
+> `gh release download <tag> -R gdesousa-dev/MultiAgentG` (autenticado con
+> cuenta con acceso, luego ejecutar el setup a mano) o
+> `scripts/install-mag.ps1` (clona con tus credenciales y compila la app
+> en local, fase F8).
 
 ## Paso 1: Crear release en GitHub
 

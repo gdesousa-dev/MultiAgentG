@@ -134,7 +134,8 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 - **App de escritorio**: la ventana Tauri (`desktop-tauri/`) se compila en CI y
   se distribuye con instalador Inno; proceso en
-  [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md).
+  [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) (exige repo público
+  para la descarga; en privado se instala con `scripts/install-mag.ps1`).
 
 ## Licencia
 
