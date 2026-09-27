@@ -14,10 +14,13 @@ class TextChunk:
 
 
 class TransportFailure(Exception):
-    def __init__(self, kind: FailureKind, message: str = "") -> None:
+    def __init__(
+        self, kind: FailureKind, message: str = "", retry_after_ms: int | None = None
+    ) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.retry_after_ms = retry_after_ms
 
 
 class LLMTransport(Protocol):

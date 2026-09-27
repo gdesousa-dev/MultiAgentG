@@ -129,6 +129,23 @@ def test_hook_allow_deja_pasar(store_two_profiles):
     assert router.chat([{"role": "user", "content": "hi"}]).text == "hola"
 
 
+def test_fallo_queda_anotado_con_retry_after(store_two_profiles):
+    from multiagentg.application.ladder.health import HealthState
+
+    class Falla429:
+        def complete(self, profile, messages, api_key):
+            raise TransportFailure(
+                FailureKind.RATE_LIMIT, "limite", retry_after_ms=90_000
+            )
+
+    router = BrainRouter(store_two_profiles, Falla429())
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    anotado = router.ladder.health["local"]
+    assert anotado.state == HealthState.COOLING
+    assert anotado.last_error == "limite"
+
+
 def test_default_profile_used_without_model(store_two_profiles):
     router = BrainRouter(store_two_profiles, FakeTransport({"local": ("ok", "hola")}))
     result = router.chat([{"role": "user", "content": "hi"}])

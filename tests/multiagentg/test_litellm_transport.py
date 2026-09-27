@@ -74,6 +74,52 @@ def test_connection_down_maps_to_upstream():
             )
         )
     assert caught.value.kind is FailureKind.UPSTREAM
+    assert caught.value.retry_after_ms is None
+
+
+def test_rate_limit_lleva_retry_after_ms():
+    from types import SimpleNamespace
+
+    import litellm
+
+    def fake_complete(**kwargs):
+        err = litellm.RateLimitError("lento", "openai", "m")
+        err.response = SimpleNamespace(headers={"retry-after": "120"})
+        raise err
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(TransportFailure) as caught:
+        list(
+            transport.complete(
+                BrainProfile(
+                    "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+                ),
+                [],
+                "K",
+            )
+        )
+    assert caught.value.kind is FailureKind.RATE_LIMIT
+    assert caught.value.retry_after_ms == 120_000
+
+
+def test_rate_limit_sin_cabecera_es_none():
+    import litellm
+
+    def fake_complete(**kwargs):
+        raise litellm.RateLimitError("lento", "openai", "m")
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(TransportFailure) as caught:
+        list(
+            transport.complete(
+                BrainProfile(
+                    "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+                ),
+                [],
+                "K",
+            )
+        )
+    assert caught.value.retry_after_ms is None
 
 
 def test_full_litellm_ref_passes_through_unchanged():

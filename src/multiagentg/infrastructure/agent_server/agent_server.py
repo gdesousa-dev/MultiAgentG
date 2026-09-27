@@ -305,12 +305,20 @@ def _check_bearer_or_401(request, token) -> None:
         ) from e
 
 
-def _register_brain_v1_routes(app, token):
+def _db_junto_a(conversations_path) -> Path | None:
+    """mag.db vive junto a conversations/; None si no se sabe dónde."""
+    if conversations_path is None:
+        return None
+    return Path(conversations_path).parent / "mag.db"
+
+
+def _register_brain_v1_routes(app, token, db_path=None):
     """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
 
     Misma función en las dos ramas de create_app (stub sin vendor y buque
     con vendor): en la rama con vendor se llama ANTES de
     _vendor_add_api_routes para ganar al match por orden de registro.
+    db_path activa el ledger persistido (Fase B); sin él, solo memoria.
     """
     from fastapi import HTTPException, Request
     from fastapi.responses import Response
@@ -368,7 +376,14 @@ def _register_brain_v1_routes(app, token):
         def _clave(perfil):
             return resolver_clave_con_boveda(request.app.state, perfil)
 
-        router = BrainRouter(store, LiteLLMTransport(), key_resolver=_clave)
+        salud = None
+        if db_path is not None:
+            from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
+
+            salud = SaludSqlite(db_path)
+        router = BrainRouter(
+            store, LiteLLMTransport(), key_resolver=_clave, salud=salud
+        )
         try:
             profile = router.resolve(body.model)
         except UnknownProfileError as e:
@@ -412,7 +427,11 @@ def _register_brain_v1_routes(app, token):
             ],
         }
         sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
-        return Response(content=sse, media_type="text/event-stream")
+        return Response(
+            content=sse,
+            media_type="text/event-stream",
+            headers={"X-Routed-Via": f"{profile.name}/{result.responded_model}"},
+        )
 
 
 def _register_brains_routes(app, token):
@@ -646,7 +665,7 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _register_brain_v1_routes(app, token)
+        _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
         _register_brains_routes(app, token)
         from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
 
@@ -714,7 +733,7 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _register_brain_v1_routes(app, token)
+    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
     _register_brains_routes(app, token)
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
 

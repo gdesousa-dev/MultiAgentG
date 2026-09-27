@@ -34,7 +34,9 @@ class LiteLLMTransport(LLMTransport):
         except litellm.AuthenticationError as e:
             raise TransportFailure(FailureKind.AUTHENTICATION, str(e)) from e
         except litellm.RateLimitError as e:
-            raise TransportFailure(FailureKind.RATE_LIMIT, str(e)) from e
+            raise TransportFailure(
+                FailureKind.RATE_LIMIT, str(e), _retry_after_ms(e)
+            ) from e
         except litellm.ContextWindowExceededError as e:
             raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
         except litellm.InternalServerError as e:
@@ -45,6 +47,22 @@ class LiteLLMTransport(LLMTransport):
         except litellm.APIError as e:
             raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
         return (TextChunk(_text_of(choice)) for choice in _choices_of(response))
+
+
+def _retry_after_ms(exc: Exception) -> int | None:
+    """Segundos de la cabecera Retry-After a ms; None si ausente o mala."""
+    try:
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        valor = headers.get("retry-after") if headers else None
+    except Exception:
+        return None
+    if valor is None:
+        return None
+    try:
+        segundos = int(str(valor).strip())
+    except ValueError, TypeError:
+        return None
+    return max(0, segundos) * 1000 if segundos >= 0 else None
 
 
 def _choices_of(response):

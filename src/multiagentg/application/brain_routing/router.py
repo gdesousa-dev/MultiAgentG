@@ -10,6 +10,10 @@ from multiagentg.application.ladder.failover import (
     Ladder,
     TurnPhase,
 )
+from multiagentg.application.ladder.health import (
+    ProviderHealth,
+    failure_to_health_update,
+)
 from multiagentg.application.ladder.ranking import Band, ModelRanking
 from multiagentg.domain.brain import BrainProfile, modelos_activos
 from multiagentg.domain.failures import FailureKind
@@ -37,14 +41,22 @@ class BrainRouter:
     """
 
     def __init__(
-        self, store, transport, ladder=None, key_resolver=None, hook_gate=None
+        self,
+        store,
+        transport,
+        ladder=None,
+        key_resolver=None,
+        hook_gate=None,
+        salud=None,
     ):
         self.store = store
         self.transport = transport
         self._key_resolver: Callable[[BrainProfile], str | None] | None = key_resolver
         self._hook_gate: HookGate | None = hook_gate
+        self._salud = salud
         self.last_profile: BrainProfile | None = None
         if ladder is None:
+            salud_previa = dict(salud.cargar()) if salud is not None else {}
             ladder = Ladder(
                 rankings=[
                     ModelRanking(
@@ -55,7 +67,7 @@ class BrainRouter:
                     for p in store.profiles.values()
                     if modelos_activos(p)
                 ],
-                health={},
+                health=salud_previa,
                 hop_policy=HopPolicy.TURN_BOUNDARY,
                 max_attempts_per_request=3,
             )
@@ -93,6 +105,7 @@ class BrainRouter:
                 text = "".join(c.text for c in chunks)
                 return RouterResult(text, profile.model, profile.name, hopped)
             except TransportFailure as e:
+                self._anotar_fallo(profile, e)
                 decision = self.ladder.next_model_after_failure(
                     profile.name, e.kind, TurnPhase.BEFORE_ANY, attempt
                 )
@@ -101,3 +114,22 @@ class BrainRouter:
                 hopped = True
                 profile = self.store.profiles[decision.next_model]
                 attempt += 1
+
+    def _anotar_fallo(self, profile, error: TransportFailure) -> None:
+        """Registra el fallo en el ledger del turno y lo persiste si hay store."""
+        previo = self.ladder.health.get(
+            profile.name,
+            ProviderHealth(provider_id=profile.name, model_id=profile.model),
+        )
+        actual = failure_to_health_update(
+            previo,
+            error.kind,
+            retry_after_ms=error.retry_after_ms,
+            error_message=error.message,
+        )
+        self.ladder.health[profile.name] = actual
+        if self._salud is not None:
+            import contextlib
+
+            with contextlib.suppress(Exception):
+                self._salud.guardar(actual)

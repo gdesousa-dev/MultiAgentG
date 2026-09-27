@@ -136,6 +136,7 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     )
     assert response.status_code == 200
     assert "text/event-stream" in response.headers["content-type"]
+    assert response.headers["x-routed-via"] == "local/qwen3:8b"
     body = response.text
     assert "hola" in body
     assert "qwen3:8b" in body
