@@ -39,7 +39,7 @@ $UvInstallerUrls = @(
     "https://astral.sh/uv/install.ps1",
     "https://releases.astral.sh/installers/uv/latest/uv-installer.ps1"
 )
-$UvInstallerSha256 = "452b97dba048fd153b697a4d612bacdb6f1a29085f9691fd2bf869aeb9cca9eb"
+$UvInstallerSha256 = "f44cf87798d181653f4c160ee28df6353ccf0ac4efea16c9a32abff694c8f45b"
 
 # Pins espejados para las fases siguientes (los consume Task 4; F2 resuelve Python
 # via `uv python install`, el exe queda como pin espejado fijado por el test).
