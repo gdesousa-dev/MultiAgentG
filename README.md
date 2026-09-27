@@ -132,11 +132,9 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Deuda conocida
 
-- **App de escritorio**: la ventana Tauri (`desktop-tauri/`) se compila en CI y
-  se distribuye con instalador Inno; proceso en
-  [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md) (la descarga anónima
-  exige URL pública para el binario; con repo privado se instala con
-  `scripts/install-mag.ps1`).
+- **App de escritorio**: la ventana Tauri (`desktop-tauri/`) la construye F8
+  del instalador; se distribuye con `installer/install-mag-online.iss`
+  (setup de ~2 MB, GUI única que descarga e instala pieza a pieza).
 
 ## Licencia
 

@@ -1,8 +1,7 @@
 ; install-mag-online.iss — Setup PEQUEÑO online de MultiAgentG con Inno Setup 6.
 ;
-; Gemelo de installer/mag.iss (mismo producto: mismo AppId y versión, misma
-; UX de páginas). Diferencias: NO empaqueta nada (pesa ~1 MB); descarga el
-; motor scripts/install-mag.ps1 de main (igual que F1 clona main) y lo
+; Instalador único del producto (mismo AppId siempre). NO empaqueta nada
+; (pesa ~2 MB); descarga el motor scripts/install-mag.ps1 de main (igual que F1 clona main) y lo
 ; ejecuta oculto; el ps1 detecta lo que falta y descarga+instala pieza a
 ; pieza (versiones pineadas y sha256 de installer/third_party.toml: nada
 ; flota a "latest"). Cada fase es una entrada [Run] con su StatusMsg en

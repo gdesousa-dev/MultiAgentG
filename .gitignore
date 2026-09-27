@@ -42,8 +42,6 @@ Microsoft/
 installer/Output/
 scripts/Output/
 setup-MultiAgentG-*.exe
-# Staging offline del monolito (binarios de terceros, los baja stage_offline_deps.py).
-installer/stage/
 # Lanzador compilado local (la fuente .cs sí se commitea).
 installer/launcher/*.exe
 # Build de Rust (gigas regenerables; el lock sí se commitea).

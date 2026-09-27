@@ -187,31 +187,6 @@ def test_unattended_answers_sin_preguntas_nuevas(repo_root):
     assert "Answers" in body, "el wizard no lee respuestas"
 
 
-def test_iss_paginas_gui_y_un_solo_exe(repo_root):
-    iss = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
-    for pieza in (
-        "CreateCustomPage",
-        "ProgramsPage",
-        "BrainPage",
-        "ProviderPage",
-        "KeyPage",
-        "mag-answers.txt",
-        "waituntilterminated",
-        "ShouldSkipPage",
-    ):
-        assert pieza in iss, f"iss sin {pieza}"
-    assert "Flags: postinstall" not in iss, "el setup no delega fuera"
-    assert "server --app" in iss, "acceso principal no abre la app"
-    for pieza in ("mag://", "mag-answers.txt"):
-        assert pieza in iss, f"iss sin {pieza}"
-    assert "instalar-ok.txt" in iss, "sin prueba fresca de fin real"
-    assert "F0-F7 termine" not in iss, "jerga interna visible"
-    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    assert "instalar-ok.txt" in text, "ps1 sin marcador de fin real"
-    assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
-    assert "wpFinished" in iss, "sin puerta de mag.exe al terminar"
-
-
 def test_offline_mode_sin_red_ni_preguntas(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     assert "MAG_OFFLINE_DEPS" in text, "sin canal offline"
@@ -221,21 +196,6 @@ def test_offline_mode_sin_red_ni_preguntas(repo_root):
         body = _braced_body(text, f"function {fn}")
         assert "Offline" in body, f"{fn} no contempla offline"
     assert text.count("Read-Host") <= 3, "el modo offline no puede preguntar"
-
-
-def test_stage_script_mirrors_manifest(repo_root):
-    stage = (repo_root / "scripts" / "stage_offline_deps.py").read_text(
-        encoding="utf-8"
-    )
-    assert "third_party.toml" in stage, "stage sin manifiesto"
-    assert "deps" in stage, "stage sin destino deps"
-    assert "sha256" in stage.lower(), "stage sin verificacion"
-
-
-def test_iss_empaqueta_deps_offline(repo_root):
-    iss = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
-    assert "stage\\deps" in iss or "stage/deps" in iss, "iss sin bundle deps"
-    assert "MAG_OFFLINE_DEPS" in iss, "iss no pasa deps al ps1"
 
 
 def test_online_iss_gui_autonoma_sin_bundle(repo_root):
@@ -270,10 +230,13 @@ def test_online_iss_gui_autonoma_sin_bundle(repo_root):
         "sin puerta de fin real en tmp"
     )
     assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
-    # Mismo producto que el monolito: mismo AppId.
-    mono = (repo_root / "installer" / "mag.iss").read_text(encoding="utf-8")
-    appid = "AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}"
-    assert appid in iss and appid in mono, "online y monolito no son el mismo producto"
+    assert "server --app" in iss, "acceso principal no abre la app"
+    assert "mag://" in iss, "sin deep link"
+    assert "wpFinished" in iss, "sin puerta al terminar"
+    assert "F0-F7 termine" not in iss, "jerga interna visible"
+    assert "AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}" in iss, "AppId cambiado"
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "instalar-ok.txt" in text, "ps1 sin marcador de fin real"
 
 
 def test_ps1_espeja_fase_y_marca_online(repo_root):
