@@ -31,7 +31,6 @@ CreateAppDir=yes
 
 [Languages]
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
-Name: "english"; MessagesFile: "compiler:Languages\English.isl"
 
 [Files]
 ; Sin ficheros propios: el instalador de la app se descarga a {tmp}
@@ -54,7 +53,7 @@ var
 
 procedure InitializeWizard;
 begin
-  ; Crear página de descarga para la app precompilada
+  // Crear página de descarga para la app precompilada
   DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
@@ -63,11 +62,11 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
   
-  ; Antes de la instalación, descargar la app precompilada desde GitHub releases
+  // Antes de la instalación, descargar la app precompilada desde GitHub releases
   if CurPageID = wpReady then begin
     DownloadPage.Clear;
     
-    ; Descargar la app precompilada desde GitHub releases
+    // Descargar la app precompilada desde GitHub releases
     DownloadPage.Add(
       'https://github.com/{#GitHubRepo}/releases/download/v{#AppVersion}/MultiAgentG_{#AppVersion}_x64-setup.exe',
       'MultiAgentG_{#AppVersion}_x64-setup.exe',
@@ -80,8 +79,9 @@ begin
         DownloadPage.Download;
         Result := True;
       except
-        SuppressExceptionMsg;
+        MsgBox('No se pudo descargar la app. Revisa tu conexion y reintenta.', mbError, MB_OK);
         Result := False;
+        exit;
       end;
     finally
       DownloadPage.Hide;

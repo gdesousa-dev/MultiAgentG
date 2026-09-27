@@ -40,6 +40,7 @@ package-lock.json
 Microsoft/
 # Salida del setup Inno (binario local, no se commitea).
 installer/Output/
+scripts/Output/
 setup-MultiAgentG-*.exe
 # Staging offline del monolito (binarios de terceros, los baja stage_offline_deps.py).
 installer/stage/
