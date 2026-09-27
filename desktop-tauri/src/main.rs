@@ -6,7 +6,7 @@
 //! como hijo sin ventanas (CREATE_NO_WINDOW).
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,7 +28,7 @@ fn dir_estado() -> PathBuf {
     base.join("MultiAgentG")
 }
 
-fn bitacora(dir_logs: &PathBuf, ambito: &str, mensaje: &str) {
+fn bitacora(dir_logs: &Path, ambito: &str, mensaje: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -57,7 +57,7 @@ fn esperar_listo(host: &str, puerto: u16) -> bool {
     false
 }
 
-fn matar(hijo: &mut Option<Child>, dir_logs: &PathBuf) {
+fn matar(hijo: &mut Option<Child>, dir_logs: &Path) {
     if let Some(mut p) = hijo.take() {
         bitacora(dir_logs, "shell", "cerrando sidecar");
         let _ = p.kill();
