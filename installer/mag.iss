@@ -8,7 +8,7 @@
 ; Compilar: ISCC installer\mag.iss  →  installer\Output\setup-MultiAgentG-*.exe
 ; El exe NO se commitea (ver .gitignore).
 
-#define AppVersion "6.2.55"
+#define AppVersion "6.2.56"
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
@@ -58,12 +58,13 @@ Root: HKCU; Subkey: "Software\Classes\mag\shell\open\command"; ValueType: string
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
 
 [Run]
-; Dentro del setup (no postinstall): sin preguntas (respuestas del asistente
-; vía -AnswersFile), consola visible de progreso; Finish sale al terminar.
+; Dentro del setup, sin consola azul: oculto con mensaje en el asistente.
+; Respuestas del GUI vía -AnswersFile; transcript en install.log.
 Filename: "powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_LOCAL_SOURCE='{app}\bundle'; & '{app}\bundle\scripts\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt'"""; \
-  Description: "Ejecutar la instalación F0-F7"; \
-  Flags: waituntilterminated
+  Description: "Ejecutar la instalación"; \
+  Flags: runhidden waituntilterminated; \
+  StatusMsg: "Instalando MultiAgentG (descargas y compilación, varios minutos)…"
 
 [UninstallDelete]
 ; El desinstalador quita el bundle; RepoDir/StateDir solo si el usuario
@@ -299,10 +300,13 @@ begin
   end;
   if CurPageID = wpFinished then
   begin
-    // F0-F7 debió dejar mag.exe; si no, no se finge el éxito.
-    if not FileExists(ExpandConstant('{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe')) then
+    // Prueba fresca: el marcador lo escribe esta misma instalación al final.
+    // Un mag.exe viejo no cuela.
+    if not FileExists(ExpandConstant('{app}\instalar-ok.txt')) then
     begin
-      MsgBox('La instalación no completó (falta mag.exe). Reinstala dejando que F0-F7 termine, sin cerrar su ventana.', mbError, MB_OK);
+      WizardForm.FinishedHeadingLabel.Caption := 'La instalación no se completó';
+      WizardForm.FinishedLabel.Caption := 'Algo falló a mitad del proceso y el programa no quedó instalado. Vuelve a instalar sin cerrar ninguna ventana hasta el final. Detalle técnico en install.log de la carpeta de datos.';
+      MsgBox('La instalación no se completó: el programa no quedó instalado. Vuelve a instalar sin cerrar ninguna ventana hasta el final.', mbError, MB_OK);
       Result := False;
       exit;
     end;

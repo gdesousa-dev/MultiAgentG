@@ -172,8 +172,10 @@ def test_ui_requires_vendored_canvas(repo_root):
 def test_no_admin_sin_perfil_dividido(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     body = _braced_body(text, "function Test-F0Requirements")
-    assert "Administrator" in body, "F0 no rechaza admin"
-    assert "administrador" in body.lower()
+    assert "PerfilDestino" in body, "F0 no resuelve el perfil real con admin"
+    assert "throw" not in body or "administrador" not in body.lower(), (
+        "F0 no debe rechazar admin, debe resolver el perfil"
+    )
 
 
 def test_unattended_answers_sin_preguntas_nuevas(repo_root):
@@ -202,5 +204,9 @@ def test_iss_paginas_gui_y_un_solo_exe(repo_root):
     assert "server --app" in iss, "acceso principal no abre la app"
     for pieza in ("mag://", "mag-answers.txt"):
         assert pieza in iss, f"iss sin {pieza}"
+    assert "instalar-ok.txt" in iss, "sin prueba fresca de fin real"
+    assert "F0-F7 termine" not in iss, "jerga interna visible"
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "instalar-ok.txt" in text, "ps1 sin marcador de fin real"
     assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
     assert "wpFinished" in iss, "sin puerta de mag.exe al terminar"

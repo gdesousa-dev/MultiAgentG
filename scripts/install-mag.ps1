@@ -66,6 +66,9 @@ $MagReleaseRef = "main"
 
 $RequiredFreeBytesOnC = 12GB
 
+# Perfil destino: el usuario real (F0 lo refina si hay elevación).
+$script:PerfilDestino = $env:USERPROFILE
+
 $stateBase = $env:LOCALAPPDATA
 if ([string]::IsNullOrWhiteSpace($stateBase)) {
     $stateBase = $env:USERPROFILE
@@ -266,6 +269,38 @@ function Write-InstallMark {
     Set-Content -LiteralPath $markPath -Value ("$Phase ok " + (Get-Date -Format "o")) -Encoding Ascii
 }
 
+function Sync-AccesosAlPerfilReal {
+    # Instalación elevada: Inno dejó los accesos en el perfil del admin.
+    # Se replican al usuario real (solo los nuestros, *.lnk MultiAgentG*).
+    if ($script:PerfilDestino -eq $env:USERPROFILE) {
+        return
+    }
+    $origenes = @(
+        (Join-Path ([Environment]::GetFolderPath("Desktop")) "MultiAgentG*.lnk"),
+        (Join-Path ([Environment]::GetFolderPath("Programs")) "MultiAgentG")
+    )
+    $destinos = @(
+        (Join-Path $script:PerfilDestino "Desktop"),
+        (Join-Path $script:PerfilDestino "AppData\Roaming\Microsoft\Windows\Start Menu\Programs")
+    )
+    for ($i = 0; $i -lt $origenes.Count; $i++) {
+        try {
+            $ficheros = @(Get-ChildItem -LiteralPath (Split-Path $origenes[$i]) -Filter (Split-Path -Leaf $origenes[$i]) -ErrorAction Stop)
+        }
+        catch {
+            continue
+        }
+        if ($ficheros.Count -eq 0) {
+            continue
+        }
+        New-Item -ItemType Directory -Force -Path $destinos[$i] | Out-Null
+        foreach ($f in $ficheros) {
+            Copy-Item -LiteralPath $f.FullName -Destination $destinos[$i] -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host "Accesos replicados al perfil real."
+}
+
 function Test-F0Requirements {
     if ($DryRun) {
         Write-Host "+ check Windows x64"
@@ -293,8 +328,29 @@ function Test-F0Requirements {
     }
 
     $esAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $script:PerfilDestino = $env:USERPROFILE
     if ($esAdmin) {
-        throw "No ejecutes como administrador: instala con doble clic normal. Como admin, los ficheros caen en otro perfil y los accesos no los encuentran."
+        # Elevado o no, todo cae en el usuario real de la consola: así los
+        # accesos encuentran mag.exe se instale como se instale.
+        try {
+            $consola = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName
+        }
+        catch {
+            $consola = ""
+        }
+        if (-not [string]::IsNullOrWhiteSpace($consola)) {
+            try {
+                $sid = (New-Object System.Security.Principal.NTAccount($consola)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+                $ruta = (Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + $sid) -ErrorAction Stop)."ProfileImagePath"
+                if (-not [string]::IsNullOrWhiteSpace($ruta) -and (Test-Path -LiteralPath $ruta)) {
+                    $script:PerfilDestino = $ruta
+                    Write-Host "Instalación elevada: se usa el perfil real ($ruta)."
+                }
+            }
+            catch {
+                Write-Host "No se pudo resolver el usuario de consola; se usa el perfil actual."
+            }
+        }
     }
 
     Write-Host "Listo: el equipo sirve para instalar."
@@ -906,6 +962,20 @@ if ($DryRun) {
     Write-Host "Cerebro (DryRun): ambos (se asume sin preguntar)"
 }
 else {
+    try {
+        New-Item -ItemType Directory -Force -Path $script:StateDir | Out-Null
+        Start-Transcript -LiteralPath (Join-Path $script:StateDir "install.log") -Append | Out-Null
+        $script:Transcribiendo = $true
+    }
+    catch {
+        $script:Transcribiendo = $false
+    }
+    # Marcador fresco: se borra al empezar y solo se escribe al final real.
+    $script:MarcaOk = ""
+    if (-not [string]::IsNullOrWhiteSpace($env:MAG_LOCAL_SOURCE)) {
+        $script:MarcaOk = Join-Path (Split-Path -Parent $env:MAG_LOCAL_SOURCE) "instalar-ok.txt"
+        Remove-Item -LiteralPath $script:MarcaOk -Force -ErrorAction SilentlyContinue
+    }
     $respuestas = Read-AnswersFile -Path $AnswersFile
     if ($BrainChoicePref -in @("local", "api", "ambos")) {
         $script:BrainChoice = $BrainChoicePref
@@ -937,4 +1007,11 @@ if ($DryRun) {
 }
 else {
     Write-Host "MultiAgentG instalado y verificado (cerebro: $($script:BrainChoice))."
+    Sync-AccesosAlPerfilReal
+    if (-not [string]::IsNullOrWhiteSpace($script:MarcaOk)) {
+        Set-Content -LiteralPath $script:MarcaOk -Value ("ok " + (Get-Date -Format "o")) -Encoding Ascii
+    }
+    if ($script:Transcribiendo) {
+        try { Stop-Transcript | Out-Null } catch { }
+    }
 }
