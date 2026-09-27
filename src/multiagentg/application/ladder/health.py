@@ -7,9 +7,17 @@ and reset_at handling.
 import time
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TypeAlias
+from typing import Protocol, TypeAlias
 
 from multiagentg.domain.failures import FailureKind
+
+
+class HealthStore(Protocol):
+    """Puerto de salud persistida: el router lee al nacer y escribe al fallar."""
+
+    def cargar(self) -> dict[str, ProviderHealth]: ...
+    def guardar(self, salud: ProviderHealth) -> None: ...
+
 
 JsonObject: TypeAlias = dict[str, object]
 
