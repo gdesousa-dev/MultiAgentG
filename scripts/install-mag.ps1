@@ -1,6 +1,6 @@
 # install-mag.ps1 — Instalador autocontenido de MultiAgentG para maquinas Windows limpias.
 #
-# Fases: F0 (requisitos) + F1-F7 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final).
+# Fases: F0 (requisitos) + F1-F8 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final, app desktop).
 # Fuente de verdad de las versiones pineadas: installer/third_party.toml (bump trimestral por PR).
 # Autocontenido a proposito: NO hace dot-source de scripts/install.ps1 (ese fichero se ejecuta
 # al cargarse). Los helpers copian sus patrones probados (echo "+ ...", respeto a $DryRun,
@@ -61,6 +61,12 @@ $OllamaInstallerUrls = @(
 )
 $OllamaInstallerSha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
 
+$RustInstallerUrls = @(
+    "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe",
+    "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
+)
+$RustInstallerSha256 = "6f4bef66261261fcb43131be8720bab817d403a09edec7455c371974b90bdb7e"
+
 $MagRepoUrl = "https://github.com/gdesousa-dev/MultiAgentG.git"
 $MagReleaseRef = "main"
 
@@ -108,7 +114,7 @@ Fases:
   F0  Requisitos: Windows x64, ~12 GB libres en C:, red a github.com.
   F1  Repo (Ensure-Repo), F2 Python/uv (Ensure-PythonUv), F3 sync (Invoke-UvSync),
   F4  Node/UI (Ensure-NodeUi), F5 Ollama (Ensure-Ollama), F6 cerebro (Invoke-BrainWizard),
-  F7  humo final (Invoke-FinalSmoke).
+  F7  humo final (Invoke-FinalSmoke), F8 app desktop (Build-TauriApp).
 
 El instalador hace UNA sola pregunta (cerebro: local, API o ambos) antes de las fases.
 "@
@@ -639,6 +645,25 @@ function Ensure-NodeUi {
     Write-InstallMark -Phase "f4-node-ui"
 }
 
+function Install-RustSilently {
+    # Rust via rustup-init.exe: descarga con sha256 verificado ANTES de
+    # ejecutar, instalación silenciosa con defaults (stable toolchain).
+    if ($DryRun) {
+        Write-Host "+ download rustup-init.exe (verifica sha256 del manifiesto)"
+        Write-Host "+ rustup-init.exe -y --default-toolchain stable --profile default"
+        return
+    }
+
+    $installerPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-rustup-" + [guid]::NewGuid().ToString("N") + ".exe")
+    try {
+        Save-VerifiedFile -Piece "rust" -Urls $RustInstallerUrls -Sha256 $RustInstallerSha256 -Destination $installerPath
+        Invoke-NativeCommand -FilePath $installerPath -Arguments @("-y", "--default-toolchain", "stable", "--profile", "default")
+    }
+    finally {
+        Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Ensure-Ollama {
     # F5: Ollama SOLO si la pregunta unica incluyo local (local/ambos).
     # Con "api" no hay nada que instalar: se salta dejando marca. winget
@@ -948,6 +973,78 @@ function Invoke-FinalSmoke {
     Write-InstallMark -Phase "f7-smoke"
 }
 
+function Build-TauriApp {
+    # F8: compila la app Tauri (ventana única con sidecar Python) y crea
+    # accesos directos. Requiere Rust (instalado al principio) y Node.js
+    # (ya en F4). El bundle NSIS genera un .exe que contiene la UI canvas
+    # y arranca mag server como proceso hijo con cleanup al cerrar.
+    Write-Step "Paso 8 de 8: construyendo la aplicación de escritorio"
+    $tauriDir = Join-Path $script:RepoDir "desktop-tauri"
+    if ($DryRun) {
+        Write-Host "+ rustc --version"
+        Write-Host "+ cargo --version"
+        Write-Host "+ cargo tauri build (en $(Format-Argument $tauriDir))"
+        Write-Host "+ copiar .exe generado a $(Format-Argument $script:StateDir)"
+        Write-Host "+ crear acceso directo en Desktop"
+        Write-Host "+ crear acceso directo en Start Menu"
+    }
+    else {
+        if (-not (Get-ApplicationCommand "rustc")) {
+            Install-RustSilently
+        }
+        Confirm-Application -CommandName "rustc" -DisplayName "Rust"
+        Confirm-Application -CommandName "cargo" -DisplayName "Cargo"
+
+        if (-not (Test-Path -LiteralPath (Join-Path $tauriDir "Cargo.toml"))) {
+            throw "No se encontro 'desktop-tauri/Cargo.toml' en '$tauriDir': el repo debe traer el proyecto Tauri."
+        }
+
+        $cargoCommand = Get-ApplicationCommand "cargo"
+        $previousLocation = (Get-Location).Path
+        try {
+            Set-Location -LiteralPath $tauriDir
+            Write-Host "+ cargo tauri build (esto puede tardar varios minutos)"
+            & $cargoCommand.Source tauri build
+            $buildExit = $LASTEXITCODE
+        }
+        finally {
+            Set-Location -LiteralPath $previousLocation
+        }
+
+        if ($buildExit -ne 0) {
+            throw "cargo tauri build fallo con exit $buildExit en '$tauriDir'; revisa el log de Tauri y reintenta."
+        }
+
+        $bundleDir = Join-Path $tauriDir "src-tauri\target\release\bundle\nsis"
+        $exeFile = Get-ChildItem -LiteralPath $bundleDir -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $exeFile) {
+            throw "No se encontro el .exe generado por Tauri en '$bundleDir'; revisa 'cargo tauri build'."
+        }
+
+        $installDir = Join-Path $script:StateDir "app"
+        New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+        $targetExe = Join-Path $installDir $exeFile.Name
+        Copy-Item -LiteralPath $exeFile.FullName -Destination $targetExe -Force
+        Write-Host "Listo: aplicacion construida en $(Format-Argument $targetExe)."
+
+        $shell = New-Object -ComObject WScript.Shell
+        $desktopShortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "MultiAgentG.lnk"))
+        $desktopShortcut.TargetPath = $targetExe
+        $desktopShortcut.WorkingDirectory = $installDir
+        $desktopShortcut.Save()
+
+        $startMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "MultiAgentG"
+        New-Item -ItemType Directory -Force -Path $startMenuDir | Out-Null
+        $startMenuShortcut = $shell.CreateShortcut((Join-Path $startMenuDir "MultiAgentG.lnk"))
+        $startMenuShortcut.TargetPath = $targetExe
+        $startMenuShortcut.WorkingDirectory = $installDir
+        $startMenuShortcut.Save()
+
+        Write-Host "Listo: accesos directos creados en Desktop y Start Menu."
+    }
+    Write-InstallMark -Phase "f8-tauri"
+}
+
 if ($Help) {
     Show-Usage
     return
@@ -1000,6 +1097,7 @@ Ensure-NodeUi
 Ensure-Ollama
 Invoke-BrainWizard
 Invoke-FinalSmoke
+Build-TauriApp
 
 Write-Host ""
 if ($DryRun) {
