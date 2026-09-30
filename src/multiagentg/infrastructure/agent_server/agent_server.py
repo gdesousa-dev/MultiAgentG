@@ -667,6 +667,20 @@ def _register_brains_routes(app, token):
         return {"default": body.perfil, "model": body.modelo}
 
 
+def _ui_construida(static_files_path: Path | None) -> bool:
+    """True si hay un build de Canvas que servir (un `index.html` en la carpeta)."""
+    return (
+        static_files_path is not None and (static_files_path / "index.html").is_file()
+    )
+
+
+async def _raiz_hacia_la_ui():
+    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`."""
+    from fastapi.responses import RedirectResponse
+
+    return RedirectResponse(url="/static/index.html", status_code=302)
+
+
 def _mount_own_static(app, static_files_path: Path | None) -> bool:
     """Sirve el build de Canvas con fallback SPA.
 
@@ -676,9 +690,7 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     Registrado DESPUÉS de las rutas (propias y vendidas): solo responde a
     lo que nadie reclamó.
     """
-    if static_files_path is None:
-        return False
-    if not (static_files_path / "index.html").is_file():
+    if static_files_path is None or not _ui_construida(static_files_path):
         return False
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException
@@ -726,14 +738,22 @@ def _register_server_info(app, vendor_disponible: bool):
         return _server_info_payload(vendor_disponible)
 
 
-def _register_vendor_server_info(app, vendor_config) -> None:
-    """`/server_info` (y `/` si no hay UI vendida) con título y versión de mag.
+def _register_vendor_server_info(
+    app, vendor_config, static_files_path: Path | None = None
+) -> None:
+    """`/server_info` y `/` con título y versión de mag.
 
     El servidor vendido los contesta con su propio título y la versión de su
     distribución: una cifra más del producto (P-037). Se registran antes que
     los suyos (gana el primero, igual que /v1) y reutilizan su constructor, así
     que el resto de campos que lee el canvas sigue siendo el suyo. Sin auth,
     como los del vendor.
+
+    `/` lleva a la interfaz cuando está construida (P-072), igual que en la
+    rama sin vendor. El vendor no recibe `static_files_path` (ver
+    `_build_vendor_config`), así que su propio redirect de `/` nunca se
+    registra: la interfaz la monta `_mount_own_static`. Sin interfaz construida
+    (ni vendida), `/` es el JSON de `/server_info`.
     """
     from fastapi import Request
     from openhands.agent_server.server_details_router import (
@@ -749,7 +769,11 @@ def _register_vendor_server_info(app, vendor_config) -> None:
 
     app.get("/server_info", tags=["Server Details"])(server_info)
     estaticos = vendor_config.static_files_path
-    if not (estaticos and estaticos.exists() and estaticos.is_dir()):
+    if estaticos and estaticos.exists() and estaticos.is_dir():
+        return
+    if _ui_construida(static_files_path):
+        app.get("/", tags=["Server Details"])(_raiz_hacia_la_ui)
+    else:
         app.get("/", tags=["Server Details"])(server_info)
 
 
@@ -782,11 +806,7 @@ def create_app(
 
         ui_built = _mount_own_static(app, static_files_path)
         if ui_built:
-            from fastapi.responses import RedirectResponse
-
-            @app.get("/")
-            async def root_redirect():
-                return RedirectResponse(url="/static/index.html", status_code=302)
+            app.get("/")(_raiz_hacia_la_ui)
         else:
 
             @app.get("/")
@@ -852,7 +872,7 @@ def create_app(
 
     register_mag_api(app, token)
     _register_server_info(app, vendor_disponible=True)
-    _register_vendor_server_info(app, vendor_config)
+    _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
         instalar_gate_ejecucion,
     )
