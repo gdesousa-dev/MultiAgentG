@@ -529,28 +529,30 @@ def _register_brains_routes(app, token):
         perfil: str
         modelo: str
 
-    def _tienda():
-        try:
-            return load_brain_profiles()
-        except BrainProfilesError as e:
-            raise HTTPException(status_code=500, detail=str(e)) from e
-
     def _clave(perfil) -> str:
         if not perfil.api_key_env:
             return "none"
         return "ok" if resolve_api_key(perfil) is not None else "missing"
 
+    def _tienda_si_hay():
+        """La tienda de perfiles, o None si aún no hay brains.toml.
+
+        Sin brains.toml (primer arranque) la UI recibe «ninguno», no un 500:
+        connect crea el fichero. Uno roto sí sigue siendo 500.
+        """
+        try:
+            return load_brain_profiles()
+        except BrainProfilesError as e:
+            if isinstance(e.__cause__, FileNotFoundError):
+                return None
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
     @app.get("/api/brains")
     async def brains_list(request: Request):
         _check_bearer_or_401(request, token)
-        try:
-            tienda = load_brain_profiles()
-        except BrainProfilesError as e:
-            # Sin brains.toml (primer arranque) la UI recibe «ninguno», no un
-            # 500: connect crea el fichero. Uno roto sí sigue siendo 500.
-            if isinstance(e.__cause__, FileNotFoundError):
-                return {"default": "", "providers": []}
-            raise HTTPException(status_code=500, detail=str(e)) from e
+        tienda = _tienda_si_hay()
+        if tienda is None:
+            return {"default": "", "providers": []}
         lineas: list[dict[str, object]] = []
         for nombre, perfil in tienda.profiles.items():
             activos = set(modelos_activos(perfil))
@@ -588,13 +590,14 @@ def _register_brains_routes(app, token):
     @app.get("/api/brains/providers")
     async def brains_providers(request: Request):
         _check_bearer_or_401(request, token)
-        tienda = _tienda()
+        tienda = _tienda_si_hay()
+        conectados = tienda.profiles if tienda is not None else {}
         texto = (request.query_params.get("q") or "").strip().lower()
         return {
             "providers": [
                 {
                     "name": nombre,
-                    "connected": nombre in tienda.profiles,
+                    "connected": nombre in conectados,
                     "known": len(discovery.catalogo(nombre)),
                 }
                 for nombre in discovery.proveedores_conocidos()
