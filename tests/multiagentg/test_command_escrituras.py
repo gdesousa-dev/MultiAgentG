@@ -324,6 +324,26 @@ def test_chmod_chown_y_chgrp_devuelven_lo_que_sigue_al_modo_o_al_dueno(guion, es
         ("git restore -S f", []),
         ("git status f", []),
         ("git diff -- f", []),
+        # git rm: los operandos, tras opciones y tras `--`
+        ("git rm f", ["f"]),
+        ("git rm -r d", ["d"]),
+        ("git rm -rf f g", ["f", "g"]),
+        ("git rm -- f", ["f"]),
+        ("git rm -f -- -raro", ["-raro"]),
+        ("git -C d rm f", ["d/f"]),
+        ("git -C d -C e rm -r f", ["d/e/f"]),
+        ("git rm --cached f", []),
+        ("git rm -r --cached d", []),
+        ("git rm -n f", []),
+        ("git rm --dry-run f", []),
+        ("git rm", []),
+        # git mv: origen, destino y lo que caerá dentro del destino
+        ("git mv a b", ["b", "b/a", "a"]),
+        ("git mv -f a dir/", ["dir/", "dir/a", "a"]),
+        ("git mv a b c dir", ["dir", "dir/a", "dir/b", "dir/c", "a", "b", "c"]),
+        ("git -C d mv a b", ["d/b", "d/b/a", "d/a"]),
+        ("git mv -n a b", []),
+        ("git mv a", ["a"]),
     ],
 )
 def test_git_checkout_y_restore_devuelven_las_rutas_que_reescriben(guion, esperado):
