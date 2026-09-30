@@ -94,6 +94,34 @@ export function mensajeDeEspera(e: unknown): string | null {
     : `Demasiados intentos: reintenta en ${e.retryAfter} s.`;
 }
 
+// El texto de un fallo para enseñárselo a la persona: la espera si es un 429;
+// si no, el mensaje (con el `detail` del servidor, si lo dio) y, cuando ni eso
+// hay, `respaldo`.
+export function mensajeDeFallo(e: unknown, respaldo: string): string {
+  return (
+    mensajeDeEspera(e) ??
+    (e instanceof Error && e.message !== "" ? e.message : respaldo)
+  );
+}
+
+// Corre una acción contra el servidor sin dejar un rechazo sin capturar: si
+// falla, deja el motivo en `mostrar` (la zona de error de la pantalla). Borra
+// el aviso anterior al empezar. Devuelve si salió bien.
+export async function intentar(
+  accion: () => Promise<unknown>,
+  mostrar: (texto: string) => void,
+  respaldo: string,
+): Promise<boolean> {
+  mostrar("");
+  try {
+    await accion();
+    return true;
+  } catch (e) {
+    mostrar(mensajeDeFallo(e, respaldo));
+    return false;
+  }
+}
+
 // El `kind` con que conectar un cerebro (BRAIN_KINDS del servidor). `local` es
 // el que no lleva clave: Ollama o cualquier servidor en esta máquina, siempre
 // que no se dé clave. Con clave, el perfil la espera en una variable de

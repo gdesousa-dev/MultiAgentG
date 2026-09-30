@@ -3,9 +3,11 @@ import {
   MAG_TOKEN_KEY,
   MagError,
   borrador,
+  intentar,
   magDescarga,
   magLlamada,
   mensajeDeEspera,
+  mensajeDeFallo,
   saveMagToken,
   tipoDeCerebro,
 } from "./mag-api";
@@ -274,6 +276,108 @@ describe("mensajeDeEspera", () => {
     expect(mensajeDeEspera(new MagError(401, "/api/x", null))).toBeNull();
     expect(mensajeDeEspera(new Error("429 en /api/x"))).toBeNull();
     expect(mensajeDeEspera("429")).toBeNull();
+  });
+});
+
+describe("mensajeDeFallo", () => {
+  it("un fallo de nuestro servidor da su mensaje, con el motivo", () => {
+    expect(
+      mensajeDeFallo(
+        new MagError(400, "/api/x", null, "sin modelos"),
+        "respaldo",
+      ),
+    ).toBe("400 en /api/x: sin modelos");
+  });
+
+  it("el 429 manda con su espera", () => {
+    expect(
+      mensajeDeFallo(new MagError(429, "/api/x", 9, "da igual"), "respaldo"),
+    ).toBe("Demasiados intentos: reintenta en 9 s.");
+  });
+
+  it("cualquier otro Error da su mensaje", () => {
+    expect(mensajeDeFallo(new TypeError("Failed to fetch"), "respaldo")).toBe(
+      "Failed to fetch",
+    );
+  });
+
+  it.each([
+    ["algo que no es un Error", "cortado"],
+    ["un Error sin mensaje", new Error("")],
+    ["undefined", undefined],
+  ])("%s da el texto de respaldo", (_caso, lanzado) => {
+    expect(mensajeDeFallo(lanzado, "fallo al guardar")).toBe(
+      "fallo al guardar",
+    );
+  });
+});
+
+describe("intentar", () => {
+  it("si sale bien devuelve true y solo borra el aviso anterior", async () => {
+    const mostrar = vi.fn();
+    const accion = vi.fn().mockResolvedValue("ok");
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(true);
+
+    expect(accion).toHaveBeenCalledTimes(1);
+    expect(mostrar.mock.calls).toEqual([[""]]);
+  });
+
+  it("si falla devuelve false, deja el motivo y no rechaza", async () => {
+    const mostrar = vi.fn();
+    const accion = () =>
+      Promise.reject(new MagError(400, "/api/x", null, "sin modelos"));
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(false);
+
+    expect(mostrar.mock.calls).toEqual([[""], ["400 en /api/x: sin modelos"]]);
+  });
+
+  it("un fallo sin mensaje da el texto de respaldo", async () => {
+    const mostrar = vi.fn();
+
+    await intentar(
+      () => Promise.reject(new Error("")),
+      mostrar,
+      "fallo al guardar",
+    );
+
+    expect(mostrar).toHaveBeenLastCalledWith("fallo al guardar");
+  });
+
+  it("un fallo al ejecutar la acción, no solo al esperarla, también se captura", async () => {
+    const mostrar = vi.fn();
+    const accion = (): Promise<void> => {
+      throw new Error("antes de esperar nada");
+    };
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(false);
+
+    expect(mostrar).toHaveBeenLastCalledWith("antes de esperar nada");
+  });
+
+  it("con una llamada real al servidor deja el detail en pantalla", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "maestra demasiado corta" }), {
+          status: 400,
+        }),
+      ),
+    );
+    saveMagToken("tok");
+    const mostrar = vi.fn();
+
+    try {
+      await intentar(() => magLlamada("/api/boveda/crear"), mostrar, "fallo");
+    } finally {
+      vi.unstubAllGlobals();
+      window.sessionStorage.clear();
+    }
+
+    expect(mostrar).toHaveBeenLastCalledWith(
+      "400 en /api/boveda/crear: maestra demasiado corta",
+    );
   });
 });
 

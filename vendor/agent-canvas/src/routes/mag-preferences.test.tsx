@@ -137,3 +137,530 @@ describe("MagPreferences — desbloquear la bóveda", () => {
     expect(screen.queryByTestId("mag-boveda-error")).toBeNull();
   });
 });
+
+// Un 4xx/5xx del servidor en cualquier manejador tiene que verse en pantalla,
+// con el `detail` que el servidor explica, y no terminar en un rechazo de
+// promesa sin capturar.
+
+type Usuario = ReturnType<typeof userEvent.setup>;
+
+interface Caso {
+  nombre: string;
+  metodo: string;
+  // La ruta tal como se pide, con su consulta: es la del mensaje de error.
+  ruta: string;
+  estado: number;
+  // Respuestas de lectura que este caso cambia respecto de RESPUESTAS.
+  respuestas?: Record<string, unknown>;
+  accion: (user: Usuario) => Promise<void>;
+  // Dónde se enseña el fallo: la zona general o la de la bóveda.
+  zona?: "mag-error" | "mag-boveda-error";
+  // Lo que antepone la pantalla al mensaje del servidor, si antepone algo.
+  prefijo?: string;
+}
+
+async function irA(user: Usuario, seccion: string) {
+  await user.click(await screen.findByRole("button", { name: seccion }));
+}
+
+async function pulsar(user: Usuario, nombre: string) {
+  await user.click(await screen.findByRole("button", { name: nombre }));
+}
+
+async function escribir(user: Usuario, marcador: string, texto: string) {
+  await user.type(await screen.findByPlaceholderText(marcador), texto);
+}
+
+const CASOS: Caso[] = [
+  {
+    nombre: "cargar la pantalla",
+    metodo: "GET",
+    ruta: "/api/prefs",
+    estado: 500,
+    accion: async () => undefined,
+  },
+  {
+    nombre: "guardar una preferencia con su interruptor",
+    metodo: "PUT",
+    ruta: "/api/prefs",
+    estado: 500,
+    accion: async (user) => {
+      await user.click((await screen.findAllByRole("switch"))[0]);
+    },
+  },
+  {
+    nombre: "guardar el tema",
+    metodo: "PUT",
+    ruta: "/api/prefs",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Appearance");
+      await user.selectOptions(await screen.findByRole("combobox"), "light");
+    },
+  },
+  {
+    nombre: "guardar un atajo",
+    metodo: "PUT",
+    ruta: "/api/prefs",
+    estado: 400,
+    respuestas: {
+      "/api/prefs": {
+        appearance: { theme: "dark" },
+        general: {},
+        notifications: { enabled: false },
+        shortcuts: { command_menu: "ctrl+k" },
+      },
+    },
+    accion: async (user) => {
+      await irA(user, "Shortcuts");
+      const campo = await screen.findByDisplayValue("ctrl+k");
+      await user.clear(campo);
+      await user.type(campo, "ctrl+j");
+      await user.tab();
+    },
+  },
+  {
+    nombre: "cambiar el modo de un hook",
+    metodo: "PATCH",
+    ruta: "/api/hooks/pre_tool",
+    estado: 400,
+    respuestas: {
+      "/api/hooks": { hooks: [{ name: "pre_tool", mode: "ask" }] },
+    },
+    accion: async (user) => {
+      await irA(user, "Hooks");
+      await user.selectOptions(await screen.findByRole("combobox"), "deny");
+    },
+  },
+  {
+    nombre: "añadir un proyecto",
+    metodo: "POST",
+    ruta: "/api/projects",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Projects");
+      await escribir(user, "nombre", "demo");
+      await escribir(user, "ruta local", "/no/existe");
+      await pulsar(user, "Add");
+    },
+  },
+  {
+    nombre: "listar los worktrees de un proyecto",
+    metodo: "GET",
+    ruta: "/api/worktrees?project=demo",
+    estado: 500,
+    respuestas: {
+      "/api/projects": { projects: [{ name: "demo", path: "/x/demo" }] },
+    },
+    accion: async (user) => {
+      await irA(user, "Projects");
+      await pulsar(user, "Worktrees");
+    },
+  },
+  {
+    nombre: "crear un worktree",
+    metodo: "POST",
+    ruta: "/api/worktrees",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Projects");
+      await escribir(user, "proyecto", "demo");
+      await escribir(user, "rama worktree", "rama-x");
+      await pulsar(user, "Create");
+    },
+  },
+  {
+    nombre: "cambiar el modo del agente",
+    metodo: "PUT",
+    ruta: "/api/modos",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Modos");
+      await user.selectOptions(
+        (await screen.findAllByRole("combobox"))[0],
+        "plan",
+      );
+    },
+  },
+  {
+    nombre: "cambiar el modo de permisos",
+    metodo: "PUT",
+    ruta: "/api/modos",
+    estado: 500,
+    accion: async (user) => {
+      await irA(user, "Modos");
+      await user.selectOptions(
+        (await screen.findAllByRole("combobox"))[1],
+        "bypass",
+      );
+    },
+  },
+  {
+    nombre: "cambiar el veredicto de una regla",
+    metodo: "PUT",
+    ruta: "/api/permisos",
+    estado: 400,
+    respuestas: {
+      "/api/permisos": {
+        reglas: [{ herramienta: "bash", patron: "ls *", veredicto: "ask" }],
+      },
+    },
+    accion: async (user) => {
+      await irA(user, "Permisos");
+      await user.selectOptions(await screen.findByRole("combobox"), "deny");
+    },
+  },
+  {
+    nombre: "quitar una regla",
+    metodo: "PUT",
+    ruta: "/api/permisos",
+    estado: 500,
+    respuestas: {
+      "/api/permisos": {
+        reglas: [{ herramienta: "bash", patron: "ls *", veredicto: "ask" }],
+      },
+    },
+    accion: async (user) => {
+      await irA(user, "Permisos");
+      await pulsar(user, "Quitar");
+    },
+  },
+  {
+    nombre: "añadir una regla",
+    metodo: "PUT",
+    ruta: "/api/permisos",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Permisos");
+      await escribir(user, "patrón (ej. winget install *)", "rm *");
+      await pulsar(user, "Añadir");
+    },
+  },
+  {
+    nombre: "hacer una foto",
+    metodo: "POST",
+    ruta: "/api/deshacer/foto",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Deshacer");
+      await escribir(user, "proyecto", "demo");
+      await pulsar(user, "Foto");
+    },
+  },
+  {
+    nombre: "listar las instantáneas",
+    metodo: "GET",
+    ruta: "/api/deshacer?project=demo",
+    estado: 500,
+    accion: async (user) => {
+      await irA(user, "Deshacer");
+      await escribir(user, "proyecto", "demo");
+      await pulsar(user, "Listar");
+    },
+  },
+  {
+    nombre: "restaurar una instantánea",
+    metodo: "POST",
+    ruta: "/api/deshacer/volver",
+    estado: 400,
+    respuestas: {
+      "/api/deshacer": { instantaneas: [{ ref: "abc123", mensaje: "turno" }] },
+    },
+    accion: async (user) => {
+      await irA(user, "Deshacer");
+      await escribir(user, "proyecto", "demo");
+      await pulsar(user, "Listar");
+      await pulsar(user, "Restaurar");
+    },
+  },
+  {
+    nombre: "crear la bóveda",
+    metodo: "POST",
+    ruta: "/api/boveda/crear",
+    estado: 400,
+    respuestas: { "/api/boveda": { existe: false, desbloqueada: false } },
+    zona: "mag-boveda-error",
+    accion: async (user) => {
+      await irA(user, "Login");
+      await escribir(user, "maestra", "corta");
+      await pulsar(user, "Crear");
+    },
+  },
+  {
+    nombre: "desbloquear la bóveda",
+    metodo: "POST",
+    ruta: "/api/boveda/desbloquear",
+    estado: 401,
+    zona: "mag-boveda-error",
+    accion: async (user) => {
+      await irA(user, "Login");
+      await escribir(user, "maestra", "mi-maestra");
+      await pulsar(user, "Desbloquear");
+    },
+  },
+  {
+    nombre: "bloquear la bóveda",
+    metodo: "POST",
+    ruta: "/api/boveda/bloquear",
+    estado: 500,
+    respuestas: { "/api/boveda": { existe: true, desbloqueada: true } },
+    zona: "mag-boveda-error",
+    accion: async (user) => {
+      await irA(user, "Login");
+      await pulsar(user, "Bloquear");
+    },
+  },
+  {
+    nombre: "empezar la autorización de GitHub",
+    metodo: "POST",
+    ruta: "/api/github/iniciar",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "GitHub");
+      await pulsar(user, "Empezar");
+    },
+  },
+  {
+    nombre: "sondear la autorización de GitHub",
+    metodo: "POST",
+    ruta: "/api/github/sondear",
+    estado: 502,
+    accion: async (user) => {
+      await irA(user, "GitHub");
+      await pulsar(user, "Ya autoricé");
+    },
+  },
+  {
+    nombre: "recargar los comandos",
+    metodo: "GET",
+    ruta: "/api/comandos",
+    estado: 500,
+    accion: async (user) => {
+      await irA(user, "Comandos");
+      await pulsar(user, "Recargar");
+    },
+  },
+  {
+    nombre: "investigar",
+    metodo: "POST",
+    ruta: "/api/investigar",
+    estado: 400,
+    accion: async (user) => {
+      await irA(user, "Investigar");
+      await pulsar(user, "Buscar");
+    },
+  },
+  {
+    nombre: "descargar el diagnóstico",
+    metodo: "GET",
+    ruta: "/api/diagnostico",
+    estado: 500,
+    prefijo: "diagnóstico: ",
+    accion: async (user) => {
+      await irA(user, "Server");
+      await pulsar(user, "Descargar diagnóstico (zip)");
+    },
+  },
+];
+
+describe("MagPreferences — los fallos del servidor se ven", () => {
+  const fetchMock = vi.fn();
+  // Claves "MÉTODO ruta" que responden con un fallo, y con qué cuerpo.
+  let fallos: Map<string, { estado: number; cuerpo: unknown }>;
+  let respuestas: Record<string, unknown>;
+  let rechazos: unknown[];
+  const alRechazar = (motivo: unknown) => {
+    rechazos.push(motivo);
+  };
+
+  const clave = (metodo: string, ruta: string) => `${metodo} ${ruta}`;
+
+  function llamadas(metodo: string, ruta: string) {
+    return (fetchMock.mock.calls as [string, RequestInit | undefined][]).filter(
+      ([r, init]) => clave(init?.method ?? "GET", r) === clave(metodo, ruta),
+    );
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(MAG_TOKEN_KEY, "token-de-prueba");
+    fallos = new Map();
+    respuestas = { ...RESPUESTAS };
+    rechazos = [];
+    process.on("unhandledRejection", alRechazar);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) => {
+      const fallo = fallos.get(clave(init?.method ?? "GET", ruta));
+      if (fallo !== undefined) {
+        return Promise.resolve(json(fallo.cuerpo, { status: fallo.estado }));
+      }
+      return Promise.resolve(json(respuestas[ruta.split("?")[0]] ?? {}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    process.off("unhandledRejection", alRechazar);
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+  });
+
+  function preparar(caso: Caso) {
+    respuestas = { ...respuestas, ...caso.respuestas };
+    fallos.set(clave(caso.metodo, caso.ruta), {
+      estado: caso.estado,
+      cuerpo: { detail: `detalle de «${caso.nombre}»` },
+    });
+  }
+
+  function pintar() {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <MagPreferences />
+      </MemoryRouter>,
+    );
+    return user;
+  }
+
+  // Un rechazo sin capturar se anuncia cuando la cola de microtareas se vacía:
+  // hay que dejar pasar un turno del bucle de eventos antes de mirar.
+  async function dejarPasarUnTurno() {
+    await new Promise((resolver) => {
+      setTimeout(resolver, 20);
+    });
+  }
+
+  it.each(CASOS)(
+    "$nombre: un $estado enseña su detail en pantalla",
+    async (caso) => {
+      preparar(caso);
+      const user = pintar();
+
+      await caso.accion(user);
+
+      expect(
+        await screen.findByTestId(caso.zona ?? "mag-error"),
+      ).toHaveTextContent(
+        `${caso.prefijo ?? ""}${caso.estado} en ${caso.ruta}: detalle de «${caso.nombre}»`,
+      );
+    },
+  );
+
+  it.each(CASOS)(
+    "$nombre: un $estado no deja un rechazo sin capturar",
+    async (caso) => {
+      preparar(caso);
+      const user = pintar();
+
+      await caso.accion(user);
+      await vi.waitFor(() => {
+        expect(llamadas(caso.metodo, caso.ruta).length).toBeGreaterThan(0);
+      });
+      await dejarPasarUnTurno();
+
+      expect(rechazos).toEqual([]);
+    },
+  );
+
+  it("el detail de la puerta de ejecución (un objeto) sale legible", async () => {
+    fallos.set(clave("PUT", "/api/modos"), {
+      estado: 409,
+      cuerpo: {
+        detail: {
+          error: "requiere_confirmacion",
+          motivo: "el comando necesita confirmación",
+          comando: "rm -rf x",
+        },
+      },
+    });
+    const user = pintar();
+
+    await irA(user, "Modos");
+    await user.selectOptions(
+      (await screen.findAllByRole("combobox"))[0],
+      "plan",
+    );
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "409 en /api/modos: requiere confirmacion: el comando necesita confirmación",
+    );
+  });
+
+  it("un fallo de red, sin respuesta del servidor, también se ve", async () => {
+    const user = pintar();
+    await irA(user, "Comandos");
+    fetchMock.mockImplementation(() =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+
+    await pulsar(user, "Recargar");
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "Failed to fetch",
+    );
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
+  it("el fallo es un aviso accesible (role=alert)", async () => {
+    preparar(CASOS[1]);
+    const user = pintar();
+
+    await CASOS[1].accion(user);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "500 en /api/prefs",
+    );
+  });
+
+  it("el mensaje se va cuando la siguiente acción sale bien", async () => {
+    const hooks = CASOS.find((c) => c.nombre === "cambiar el modo de un hook");
+    if (hooks === undefined) throw new Error("falta el caso de los hooks");
+    preparar(hooks);
+    const user = pintar();
+    await hooks.accion(user);
+    await screen.findByTestId("mag-error");
+
+    fallos.clear();
+    await user.selectOptions(await screen.findByRole("combobox"), "allow");
+
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("mag-error")).toBeNull();
+    });
+  });
+
+  it("si la bóveda no se crea, el mensaje no lo borra la recarga y lo dice el servidor", async () => {
+    const crear = CASOS.find((c) => c.nombre === "crear la bóveda");
+    if (crear === undefined) throw new Error("falta el caso de la bóveda");
+    preparar(crear);
+    fallos.set(clave("POST", "/api/boveda/crear"), {
+      estado: 400,
+      cuerpo: { detail: "la maestra necesita al menos 8 caracteres" },
+    });
+    const user = pintar();
+
+    await crear.accion(user);
+
+    expect(await screen.findByTestId("mag-boveda-error")).toHaveTextContent(
+      "400 en /api/boveda/crear: la maestra necesita al menos 8 caracteres",
+    );
+    expect(screen.getByPlaceholderText("maestra")).toHaveValue("corta");
+  });
+
+  it("si la bóveda se crea, no deja mensaje y recarga su estado", async () => {
+    respuestas["/api/boveda"] = { existe: false, desbloqueada: false };
+    const user = pintar();
+    await irA(user, "Login");
+    await escribir(user, "maestra", "una-maestra-larga");
+
+    await pulsar(user, "Crear");
+
+    await vi.waitFor(() => {
+      expect(llamadas("POST", "/api/boveda/crear")).toHaveLength(1);
+      expect(llamadas("GET", "/api/boveda").length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.queryByTestId("mag-boveda-error")).toBeNull();
+    expect(screen.getByPlaceholderText("maestra")).toHaveValue("");
+  });
+});
