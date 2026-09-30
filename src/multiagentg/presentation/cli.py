@@ -944,7 +944,7 @@ def _run_formato(args: argparse.Namespace, stream) -> int:
             continue
         for cual, estado, detalle in trabajos:
             stream.write(f"{estado}: {cual} ({detalle})\n")
-            if estado == "error":
+            if estado == "error" or (args.check and estado == "cambiado"):
                 fallos += 1
     return 1 if fallos else 0
 

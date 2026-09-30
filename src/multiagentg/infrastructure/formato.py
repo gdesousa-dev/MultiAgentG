@@ -29,6 +29,14 @@ HERRAMIENTAS = (
     (".go", "gofmt", ["-w"]),
 )
 
+# Modo solo-lectura de cada herramienta. gofmt no tiene uno con código de
+# salida (-l lista y sale 0), así que en `check` se salta en vez de escribir.
+CHECK = {
+    "ruff": ["format", "--check"],
+    "prettier": ["--check"],
+    "rustfmt": ["--check"],
+}
+
 
 def _binario(nombre: str):
     """En PATH o junto al intérprete (venv); None si no existe."""
@@ -70,10 +78,11 @@ def formatear(ruta, check: bool = False) -> tuple:
     if hallada is None:
         return ("saltado", "sin formateador")
     binario, args = hallada
-    comando = [binario, *args]
-    if check and binario == "ruff":
-        comando = [binario, "format", "--check"]
-    comando.append(str(ruta))
+    if check:
+        args = CHECK.get(Path(binario).stem.lower())
+        if args is None:
+            return ("saltado", "sin modo --check")
+    comando = [binario, *args, str(ruta)]
     try:
         salido = subprocess.run(
             comando, capture_output=True, text=True, check=False, timeout=120
@@ -81,7 +90,7 @@ def formatear(ruta, check: bool = False) -> tuple:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return ("error", str(exc))
     if salido.returncode != 0:
-        if check and "would be reformatted" in (salido.stdout or ""):
+        if check and salido.returncode == 1:
             return ("cambiado", "pendiente de formato")
         return ("error", (salido.stderr or "").strip()[:200] or "falló")
     if check:

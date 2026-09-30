@@ -3,12 +3,20 @@
 from multiagentg.presentation import cli
 
 
-def test_formato_check_sobre_py(capsys, tmp_path):
-    (tmp_path / "a.py").write_text("x=1\n", encoding="utf-8")
-    rc = cli.main(["formato", "--check", str(tmp_path / "a.py")])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "cambiado" in out or "ok" in out
+def test_formato_check_avisa_sin_escribir(capsys, tmp_path):
+    ruta = tmp_path / "a.py"
+    ruta.write_text("x=1\n", encoding="utf-8")
+    rc = cli.main(["formato", "--check", str(ruta)])
+    assert rc == 1
+    assert "pendiente de formato" in capsys.readouterr().out
+    assert ruta.read_text(encoding="utf-8") == "x=1\n"
+
+
+def test_formato_check_de_lo_ya_formateado_es_ok(capsys, tmp_path):
+    ruta = tmp_path / "a.py"
+    ruta.write_text("x = 1\n", encoding="utf-8")
+    assert cli.main(["formato", "--check", str(ruta)]) == 0
+    assert capsys.readouterr().out.startswith("ok:")
 
 
 def test_formato_escribe(capsys, tmp_path):
