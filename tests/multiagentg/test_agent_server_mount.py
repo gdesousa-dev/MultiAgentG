@@ -13,13 +13,16 @@ Criterios:
 """
 
 import ast
+import os
 import socket
+import sys
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
+from multiagentg.infrastructure import proceso_privado
 from multiagentg.infrastructure.agent_server import (
     LOOPBACK_HOST,
     AgentServerMount,
@@ -250,7 +253,13 @@ def test_no_hardcoded_provider_in_execution_path():
     assert "base_url" in text.lower() or "litellm" in text.lower()
 
 
-def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> FastAPI:
+#: Lo que devolvió cada llamada a `no_volcable` durante el arranque de la prueba.
+_NO_VOLCABLE: list[bool] = []
+
+
+def _run_server_capture_app(
+    argv: list[str], tmp_path: Path, monkeypatch, *, no_volcable: bool = True
+) -> FastAPI:
     import asyncio
 
     import uvicorn
@@ -269,6 +278,14 @@ def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> Fas
         opened.append(self)
         return await real_start(self)
 
+    def registrar() -> bool:
+        # Marcar de verdad al proceso de pruebas como no volcable le quitaría
+        # `/proc/self/*` para el resto de la suite.
+        _NO_VOLCABLE.append(no_volcable)
+        return no_volcable
+
+    _NO_VOLCABLE.clear()
+    monkeypatch.setattr(proceso_privado, "no_volcable", registrar)
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
     try:
@@ -298,6 +315,61 @@ def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
         ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
     )
     assert app.state.auth_token == "secreto-flag"
+
+
+def test_el_servidor_se_marca_no_volcable_al_arrancar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # P-075: otro proceso del mismo usuario (el bash del agente) no debe poder leer
+    # /proc/<pid>/environ del servidor, que lleva el token.
+    _run_server_capture_app(["server", "--auth-token", "t"], tmp_path, monkeypatch)
+    assert _NO_VOLCABLE == [True]
+
+
+def test_si_no_se_puede_marcar_no_volcable_avisa_en_linux_y_arranca(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "t"], tmp_path, monkeypatch, no_volcable=False
+    )
+    assert app.state.auth_token == "t"
+    salida = capsys.readouterr().out
+    assert ("prctl" in salida) is sys.platform.startswith("linux")
+
+
+def test_el_servidor_saca_el_token_del_entorno_tras_leerlo(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Lo que el servidor lance después (MCP, hooks, terminal) heredaría el entorno.
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-env"
+    assert "MAG_AUTH_TOKEN" not in os.environ
+
+
+def test_el_token_del_entorno_tambien_se_quita_si_gana_el_flag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-flag"
+    assert "MAG_AUTH_TOKEN" not in os.environ
+
+
+def test_un_hijo_del_servidor_no_hereda_el_token(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    salida = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('MAG_AUTH_TOKEN'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert salida.stdout.strip() == "None"
 
 
 def test_stub_serves_built_ui(tmp_path: Path) -> None:

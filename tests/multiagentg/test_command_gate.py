@@ -82,7 +82,7 @@ def test_el_borrado_recursivo_forzado_es_high_y_confirma_aunque_no_haya_reglas()
 def test_una_regla_allow_dispensa_la_confirmacion_de_un_comando_simple():
     decision = decidir_comando("git status", _ctx())
     assert decision.accion is Accion.PERMITIR
-    assert "git *" in decision.motivo
+    assert "git status*" in decision.motivo
 
 
 def test_sin_la_regla_allow_el_mismo_comando_pide_confirmar():
@@ -103,9 +103,12 @@ def test_sin_la_regla_allow_el_mismo_comando_pide_confirmar():
     ],
 )
 def test_la_regla_allow_solo_vale_para_un_comando_simple_entero(comando):
-    # El patrón `git *` coincide con la cadena entera de todos estos; lo que
-    # dispensa es un comando simple, no cualquier texto que empiece por `git `.
+    # El patrón `git status*` (o el `git *` de un `permisos.toml` antiguo) coincide
+    # con la cadena entera de todos estos; lo que dispensa es un comando simple,
+    # no cualquier texto que empiece por `git `.
+    ancha = (Regla("bash", "git *", "allow"),)
     assert _accion(comando) is Accion.CONFIRMAR
+    assert _accion(comando, reglas=ancha) is Accion.CONFIRMAR
 
 
 def test_la_regla_allow_no_dispensa_un_high():

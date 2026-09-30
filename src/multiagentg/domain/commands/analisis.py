@@ -458,6 +458,9 @@ def _redirecciones(raiz: Node, datos: bytes, acumulado: _Acumulado) -> None:
             acumulado.lecturas.append(palabra)
         if operador in (">", ">>", ">|", "&>", "&>>", "<>"):
             acumulado.escrituras.append(palabra)
+        elif operador == ">&" and not palabra.texto.isdigit() and palabra.texto != "-":
+            # `2>&1` copia un descriptor; `>& fichero` escribe el fichero.
+            acumulado.escrituras.append(palabra)
 
 
 def _analizar(guion: str, acumulado: _Acumulado, profundidad: int) -> None:
