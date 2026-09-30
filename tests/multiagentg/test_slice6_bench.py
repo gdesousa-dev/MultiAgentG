@@ -1,20 +1,60 @@
-"""Slice 6 — mag bench: medir, no opinar."""
+"""Slice 6 — mag bench: medir, no opinar.
+
+El ejecutor pasa las tareas a un transporte LLM y puntúa lo que contesta. Aquí se
+prueba con un transporte de prueba (el puerto es de la aplicación) y, para el
+camino por HTTP real, con el servidor falso y el transporte LiteLLM del producto.
+"""
 
 import asyncio
-import tempfile
+import json
+import time
 from pathlib import Path
 
 import pytest
 
-from multiagentg.application.bench import BenchSuite, get_suite, run_bench
+from multiagentg.application.bench import (
+    BenchSuite,
+    BenchTarget,
+    UnknownTargetError,
+    band_for,
+    get_suite,
+    max_tokens_suite,
+    resolve_targets,
+    run_bench,
+)
 from multiagentg.application.bench.bench import TaskCategory
+from multiagentg.application.brain_routing.transport import TextChunk, TransportFailure
+from multiagentg.domain.brain import BrainModel, BrainProfile
+from multiagentg.domain.failures import FailureKind
+from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
+    transporte_acotado,
+)
+from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
+
+PERFIL = BrainProfile("p", "openai_compatible", "http://x.example/v1", "m-1", "B", "")
+OBJETIVO = BenchTarget("p/m-1", PERFIL)
 
 
-def test_suite_has_30_tasks():
+class Transporte:
+    """Un transporte LLM de prueba: contesta cada prompt con `responder(prompt)`."""
+
+    def __init__(self, responder) -> None:
+        self.responder = responder
+        self.llamadas: list[tuple[str, str | None, str]] = []
+
+    def complete(self, profile, messages, api_key):
+        self.llamadas.append((profile.model, api_key, messages[-1]["content"]))
+        return [TextChunk(self.responder(messages[-1]["content"]))]
+
+
+def _referencias():
+    por_prompt = {t.prompt: t for t in get_suite()}
+    return lambda prompt: por_prompt[prompt].reference
+
+
+def test_suite_has_30_tasks() -> None:
     suite = get_suite()
     assert len(suite) == 30
-
-    # Check distribution
     cats = [t.category for t in suite]
     assert cats.count(TaskCategory.TOOL_CALLING) == 10
     assert cats.count(TaskCategory.MULTI_FILE_EDIT) == 6
@@ -23,53 +63,239 @@ def test_suite_has_30_tasks():
     assert cats.count(TaskCategory.REASONING) == 4
 
 
-def test_tasks_are_deterministic():
-    suite1 = get_suite()
-    suite2 = get_suite()
-    # IDs should be same, prompts deterministic except needle which uses uuid
-    # Check at least IDs match
-    assert [t.id for t in suite1] == [t.id for t in suite2]
+def test_tasks_are_deterministic() -> None:
+    assert [t.id for t in get_suite()] == [t.id for t in get_suite()]
 
 
-@pytest.mark.asyncio
-async def test_bench_runs_and_produces_score():
-    suite = BenchSuite()
-    result = await suite.run_all("test-model")
-
-    assert result.model_ref == "test-model"
-    assert 0.0 <= result.total_score <= 1.0
-    assert result.band in ("S", "A", "B", "C")
-    assert len(result.task_results) == 30
-    assert result.source == "bench"
-
-    ranking = result.to_ranking()
-    assert ranking["model_ref"] == "test-model"
-    assert ranking["source"] == "bench"
+@pytest.mark.parametrize(
+    ("puntuacion", "banda"),
+    [(1.0, "S"), (0.9, "S"), (0.89, "A"), (0.75, "A"), (0.74, "B"), (0.5, "B"),
+     (0.49, "C"), (0.0, "C")],
+)  # fmt: skip
+def test_la_banda_sale_de_la_puntuacion(puntuacion, banda) -> None:
+    assert band_for(puntuacion) == banda
 
 
-@pytest.mark.asyncio
-async def test_bench_saves_to_file():
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "results.json"
-        results = await run_bench(["model-a", "model-b"], output_path=out)
-
-        assert len(results) == 2
-        assert out.exists()
-
-        import json
-
-        data = json.loads(out.read_text())
-        assert len(data) == 2
-        assert data[0]["model_ref"] == "model-a"
-        assert data[0]["source"] == "bench"
+def test_un_modelo_que_responde_bien_todo_puntua_uno_y_banda_s() -> None:
+    transporte = Transporte(_referencias())
+    resultado = asyncio.run(BenchSuite(transporte).run_all(OBJETIVO))
+    assert resultado.total_score == 1.0 and resultado.band == "S"
+    assert resultado.source == "bench" and resultado.measured
+    assert len(resultado.task_results) == 30 and resultado.errors == 0
+    assert resultado.to_ranking()["source"] == "bench"
+    assert {m for m, _k, _p in transporte.llamadas} == {"m-1"}
 
 
-def test_bench_measures_not_opinates():
-    """Critical: bench must measure, not opinionate — source must be bench."""
-    suite = BenchSuite()
-    # Seed rankings have source=manual or unmeasured, bench has source=bench
-    # This ensures we don't confuse opinionated ranking with measured
+def test_un_modelo_que_responde_mal_no_puntua_nada() -> None:
+    resultado = asyncio.run(
+        BenchSuite(Transporte(lambda p: "No lo sé.")).run_all(OBJETIVO)
+    )
+    assert resultado.total_score == 0.0 and resultado.band == "C"
+    assert resultado.passed == 0 and resultado.errors == 0
+    assert all(r.reasons for r in resultado.task_results)
 
-    result = asyncio.run(suite.run_all("test-model"))
-    assert result.source == "bench"
-    assert result.to_ranking()["source"] == "bench"
+
+def test_la_puntuacion_es_la_fraccion_de_tareas_acertadas() -> None:
+    referencias = _referencias()
+    tareas = get_suite()
+    acertadas = {t.prompt for t in tareas[:23]}
+    transporte = Transporte(lambda p: referencias(p) if p in acertadas else "nada")
+    resultado = asyncio.run(BenchSuite(transporte).run_all(OBJETIVO))
+    assert resultado.total_score == pytest.approx(23 / 30)
+    assert resultado.band == "A"
+    assert resultado.by_category()["tool_calling"] == 1.0
+    assert resultado.by_category()["reasoning"] == 0.0
+
+
+def test_las_tareas_reciben_la_clave_del_objetivo() -> None:
+    transporte = Transporte(lambda p: "x")
+    objetivo = BenchTarget("p/m-1", PERFIL, api_key="sk-prueba")
+    asyncio.run(BenchSuite(transporte, get_suite()[:2]).run_all(objetivo))
+    assert {k for _m, k, _p in transporte.llamadas} == {"sk-prueba"}
+
+
+def test_un_fallo_del_transporte_cuenta_como_tarea_fallida_y_no_para_nada() -> None:
+    referencias = _referencias()
+
+    def responder(prompt: str) -> str:
+        if prompt.startswith("Below are two files"):
+            raise TransportFailure(FailureKind.UPSTREAM, "caído")
+        if "SECRET" in prompt:
+            raise RuntimeError("explotó " + "x" * 500)
+        return referencias(prompt)
+
+    resultado = asyncio.run(BenchSuite(Transporte(responder)).run_all(OBJETIVO))
+    assert len(resultado.task_results) == 30
+    assert resultado.errors == 11 and resultado.passed == 19
+    assert resultado.total_score == pytest.approx(19 / 30)
+    assert resultado.measured and resultado.band == "B"
+    error_edicion = next(
+        r.error for r in resultado.task_results if r.task_id == "edit-1"
+    )
+    error_largo = next(r.error for r in resultado.task_results if r.task_id == "long-1")
+    assert error_edicion is not None and "TransportFailure" in error_edicion
+    assert error_largo is not None and "RuntimeError" in error_largo
+    assert len(error_largo) <= 200
+
+
+def test_si_ninguna_tarea_obtiene_respuesta_no_se_midio_nada() -> None:
+    def cae(prompt: str) -> str:
+        raise TransportFailure(FailureKind.AUTHENTICATION, "clave inválida")
+
+    resultado = asyncio.run(BenchSuite(Transporte(cae)).run_all(OBJETIVO))
+    assert resultado.total_score is None and not resultado.measured
+    assert resultado.band == "unmeasured" and resultado.source == "unmeasured"
+    assert resultado.errors == 30 and "clave inválida" in resultado.note
+    ranking = resultado.to_ranking()
+    assert ranking["score"] is None and ranking["band"] == "unmeasured"
+
+
+def test_un_objetivo_bloqueado_no_hace_ninguna_peticion() -> None:
+    transporte = Transporte(lambda p: "x")
+    bloqueado = BenchTarget("p/m-1", PERFIL, blocked="falta la clave: VAR")
+    resultado = asyncio.run(BenchSuite(transporte).run_all(bloqueado))
+    assert transporte.llamadas == []
+    assert resultado.band == "unmeasured" and resultado.note == "falta la clave: VAR"
+
+
+def test_un_transporte_que_ignora_su_timeout_no_cuelga_la_medicion() -> None:
+    def lento(prompt: str) -> str:
+        time.sleep(0.6)
+        return "x"
+
+    suite = BenchSuite(Transporte(lento), get_suite()[:2], timeout_s=0.1)
+    inicio = time.monotonic()
+    resultado = asyncio.run(suite.run_all(OBJETIVO))
+    assert time.monotonic() - inicio < 3
+    assert resultado.errors == 2
+    assert all("sin respuesta" in (r.error or "") for r in resultado.task_results)
+
+
+def test_on_task_avisa_de_cada_tarea_en_cuanto_termina() -> None:
+    vistas = []
+    asyncio.run(
+        BenchSuite(Transporte(lambda p: "x"), get_suite()[:3]).run_all(
+            OBJETIVO, on_task=vistas.append
+        )
+    )
+    assert [r.task_id for r in vistas] == ["tool-1", "tool-2", "tool-3"]
+
+
+def test_run_bench_guarda_el_informe_con_lo_medido(tmp_path: Path) -> None:
+    salida = tmp_path / "sub" / "results.json"
+    objetivos = [BenchTarget("a/m", PERFIL), BenchTarget("b/m", PERFIL)]
+    resultados = asyncio.run(
+        run_bench(objetivos, Transporte(_referencias()), output_path=salida)
+    )
+    assert [r.model_ref for r in resultados] == ["a/m", "b/m"]
+    datos = json.loads(salida.read_text(encoding="utf-8"))
+    assert [d["model_ref"] for d in datos] == ["a/m", "b/m"]
+    assert datos[0]["source"] == "bench" and datos[0]["score"] == 1.0
+    assert datos[0]["band"] == "S" and len(datos[0]["tasks"]) == 30
+    assert "raw_output" not in datos[0]["tasks"][0]
+
+
+def _perfiles():
+    return {
+        "uno": BrainProfile(
+            "uno",
+            "openai_compatible",
+            "http://x/v1",
+            "m-1",
+            "A",
+            "CLAVE_UNO",
+            models=(
+                BrainModel("m-1", True, "active", "manual"),
+                BrainModel("m-2", True, "active", "manual"),
+            ),
+        ),
+        "dos": BrainProfile("dos", "local", "http://y/v1", "solo", "C", ""),
+    }
+
+
+def test_resolve_targets_por_defecto_mide_el_modelo_principal_del_defecto() -> None:
+    objetivos = resolve_targets(_perfiles(), "dos", [], lambda p: None)
+    assert [(o.model_ref, o.profile.model) for o in objetivos] == [("dos/solo", "solo")]
+
+
+def test_resolve_targets_acepta_perfil_y_perfil_barra_modelo_sin_repetir() -> None:
+    objetivos = resolve_targets(
+        _perfiles(), "dos", ["uno", "uno/m-2", "uno/m-1", "dos"], lambda p: "k"
+    )
+    assert [o.model_ref for o in objetivos] == ["uno/m-1", "uno/m-2", "dos/solo"]
+    assert [o.profile.model for o in objetivos] == ["m-1", "m-2", "solo"]
+    assert objetivos[0].api_key == "k" and not objetivos[0].blocked
+
+
+def test_resolve_targets_bloquea_lo_que_pide_clave_y_no_la_tiene() -> None:
+    objetivos = resolve_targets(_perfiles(), "dos", ["uno", "dos"], lambda p: None)
+    assert "CLAVE_UNO" in objetivos[0].blocked
+    assert objetivos[1].blocked == ""
+
+
+def test_resolve_targets_rechaza_lo_que_no_existe() -> None:
+    with pytest.raises(UnknownTargetError, match=r"mock-model.*dos.*uno"):
+        resolve_targets(_perfiles(), "dos", ["mock-model"], lambda p: None)
+    with pytest.raises(UnknownTargetError, match="m-9"):
+        resolve_targets(_perfiles(), "dos", ["uno/m-9"], lambda p: None)
+    with pytest.raises(UnknownTargetError, match="otro"):
+        resolve_targets(_perfiles(), "dos", ["dos/otro"], lambda p: None)
+
+
+def test_max_tokens_de_la_suite_es_el_de_la_tarea_mas_larga() -> None:
+    assert max_tokens_suite() == max(t.max_tokens for t in get_suite()) >= 1000
+
+
+def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() -> None:
+    """Servidor con cinco comportamientos: bien, mal, 500, colgado y caído."""
+    tareas = get_suite()[:5]
+    por_prompt = {t.prompt: t for t in tareas}
+    orden = [t.prompt for t in tareas]
+
+    def responder(prompt: str) -> Respuesta:
+        posicion = orden.index(por_prompt[prompt].prompt)
+        if posicion == 0:
+            return ok(por_prompt[prompt].reference)
+        if posicion == 1:
+            return ok("respuesta equivocada")
+        if posicion == 2:
+            return Respuesta(estado=500)
+        if posicion == 3:
+            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=10.0)
+        return ok(por_prompt[prompt].reference)
+
+    with ServidorFalso(responder=responder) as srv:
+        perfil = BrainProfile("p", "openai_compatible", srv.url, "modelo-a", "B", "")
+        transporte = transporte_acotado(timeout_s=2.0, max_tokens=max_tokens_suite())
+        inicio = time.monotonic()
+        resultado = asyncio.run(
+            BenchSuite(transporte, tareas, timeout_s=2.0).run_all(
+                BenchTarget("p/modelo-a", perfil)
+            )
+        )
+        duracion = time.monotonic() - inicio
+    por_id = {r.task_id: r for r in resultado.task_results}
+    assert por_id["tool-1"].passed and por_id["tool-1"].error is None
+    assert not por_id["tool-2"].passed and por_id["tool-2"].error is None
+    assert por_id["tool-3"].error is not None and "500" in por_id["tool-3"].error
+    assert por_id["tool-4"].error is not None
+    assert por_id["tool-5"].passed
+    assert resultado.passed == 2 and resultado.errors == 2
+    assert resultado.total_score == pytest.approx(2 / 5) and resultado.band == "C"
+    assert duracion < 6
+    assert len(srv.chats()) == 5
+    cuerpo = srv.chats()[0].cuerpo
+    assert cuerpo["max_tokens"] == max_tokens_suite() and cuerpo["temperature"] == 0
+
+
+def test_por_http_real_un_servidor_caido_da_error_en_cada_tarea() -> None:
+    perfil = BrainProfile(
+        "p", "openai_compatible", f"http://127.0.0.1:{puerto_libre()}/v1", "m", "B", ""
+    )
+    transporte = transporte_acotado(timeout_s=2, max_tokens=100)
+    resultado = asyncio.run(
+        BenchSuite(transporte, get_suite()[:3], timeout_s=2).run_all(
+            BenchTarget("p/m", perfil)
+        )
+    )
+    assert resultado.errors == 3 and resultado.band == "unmeasured"

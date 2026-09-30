@@ -1,0 +1,212 @@
+"""Servidor HTTP falso con la API de OpenAI, en 127.0.0.1, solo para los tests.
+
+Habla `GET /v1/models` y `POST /v1/chat/completions` por un socket de verdad:
+el código de producción lo llama por HTTP igual que llamaría a un proveedor.
+Lo único falso es quien contesta. Lo que contesta lo decide cada test con
+`responder(prompt) -> Respuesta`, y cada petición queda anotada en `peticiones`.
+"""
+
+import json
+import socket
+import threading
+import time
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Self
+
+
+def calentar_litellm() -> None:
+    """Construye ya el esquema pydantic de litellm, con sus avisos silenciados.
+
+    La primera respuesta que litellm construye en un proceso emite un
+    `UserWarning` de pydantic (un TypedDict con `ReadOnly`). La configuración de
+    pytest convierte los avisos en errores, y esa primera petición de un test
+    acabaría en fallo por algo ajeno al código probado; con el esquema ya
+    construido, las siguientes no avisan.
+    """
+    import litellm
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        litellm.ModelResponse()
+
+
+calentar_litellm()
+
+
+@dataclass(frozen=True, slots=True)
+class Respuesta:
+    """Qué contesta el servidor a un chat: texto con estado 200, o un error."""
+
+    texto: str = ""
+    estado: int = 200
+    retraso_s: float = 0.0
+
+
+@dataclass(slots=True)
+class Peticion:
+    metodo: str
+    ruta: str
+    autorizacion: str
+    cuerpo: dict[str, object] = field(default_factory=dict)
+
+
+def ok(texto: str) -> Respuesta:
+    return Respuesta(texto=texto)
+
+
+def puerto_libre() -> int:
+    """Un puerto en el que, en este instante, no escucha nadie."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sonda:
+        sonda.bind(("127.0.0.1", 0))
+        return sonda.getsockname()[1]
+
+
+class _Servidor(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Un cliente que se cansa y cuelga no es un error del servidor falso."""
+
+
+class ServidorFalso:
+    def __init__(
+        self,
+        *,
+        modelos: tuple[str, ...] = ("modelo-a",),
+        responder: Callable[[str], Respuesta] | None = None,
+        clave: str | None = None,
+        estado_modelos: int = 200,
+        cuerpo_modelos: bytes | None = None,
+        retraso_modelos_s: float = 0.0,
+        redireccion_modelos: str | None = None,
+    ) -> None:
+        self.modelos = modelos
+        self.responder = responder or (lambda prompt: ok("hola"))
+        self.clave = clave
+        self.estado_modelos = estado_modelos
+        self.cuerpo_modelos = cuerpo_modelos
+        self.retraso_modelos_s = retraso_modelos_s
+        self.redireccion_modelos = redireccion_modelos
+        self.peticiones: list[Peticion] = []
+        servidor = self
+
+        class Manejador(BaseHTTPRequestHandler):
+            def log_message(self, format, *args) -> None:
+                return None
+
+            def _enviar(self, estado: int, cuerpo: bytes = b"") -> None:
+                self.send_response(estado)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+
+            def _autorizado(self) -> bool:
+                if servidor.clave is None:
+                    return True
+                return self.headers.get("Authorization") == f"Bearer {servidor.clave}"
+
+            def do_GET(self) -> None:
+                servidor.peticiones.append(
+                    Peticion("GET", self.path, self.headers.get("Authorization", ""))
+                )
+                if servidor.retraso_modelos_s:
+                    time.sleep(servidor.retraso_modelos_s)
+                if servidor.redireccion_modelos:
+                    self.send_response(302)
+                    self.send_header("Location", servidor.redireccion_modelos)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if not self._autorizado():
+                    self._enviar(401, b'{"error": "clave"}')
+                    return
+                if self.path.rstrip("/") != "/v1/models":
+                    self._enviar(404, b'{"error": "no existe"}')
+                    return
+                if servidor.estado_modelos != 200:
+                    self._enviar(servidor.estado_modelos, b"{}")
+                    return
+                if servidor.cuerpo_modelos is not None:
+                    self._enviar(200, servidor.cuerpo_modelos)
+                    return
+                datos = [{"id": m, "object": "model"} for m in servidor.modelos]
+                self._enviar(
+                    200, json.dumps({"object": "list", "data": datos}).encode()
+                )
+
+            def do_POST(self) -> None:
+                largo = int(self.headers.get("Content-Length", 0))
+                cuerpo = json.loads(self.rfile.read(largo) or b"{}")
+                servidor.peticiones.append(
+                    Peticion(
+                        "POST",
+                        self.path,
+                        self.headers.get("Authorization", ""),
+                        cuerpo,
+                    )
+                )
+                if self.path != "/v1/chat/completions":
+                    self._enviar(404, b"{}")
+                    return
+                if not self._autorizado():
+                    self._enviar(401, b'{"error": "clave"}')
+                    return
+                prompt = cuerpo["messages"][-1]["content"]
+                respuesta = servidor.responder(prompt)
+                if respuesta.retraso_s:
+                    time.sleep(respuesta.retraso_s)
+                if respuesta.estado != 200:
+                    self._enviar(respuesta.estado, b'{"error": "fallo simulado"}')
+                    return
+                completado = {
+                    "id": "chatcmpl-falso",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": cuerpo.get("model", ""),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": respuesta.texto,
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                }
+                self._enviar(200, json.dumps(completado).encode())
+
+        self._http = _Servidor(("127.0.0.1", 0), Manejador)
+        self._hilo = threading.Thread(
+            target=self._http.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+
+    @property
+    def puerto(self) -> int:
+        return self._http.server_address[1]
+
+    @property
+    def url(self) -> str:
+        """La base_url que se pone en brains.toml (termina en /v1)."""
+        return f"http://127.0.0.1:{self.puerto}/v1"
+
+    def chats(self) -> list[Peticion]:
+        return [p for p in self.peticiones if p.metodo == "POST"]
+
+    def __enter__(self) -> Self:
+        self._hilo.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+        self._hilo.join(timeout=5)

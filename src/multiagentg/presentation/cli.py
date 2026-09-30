@@ -121,12 +121,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     bench_parser = subparsers.add_parser(
-        "bench", help="Medir inteligencia de modelos (30 tareas)."
+        "bench",
+        help="Medir un cerebro con 30 tareas de verdad (hace 30 peticiones reales).",
+        description=(
+            "Manda 30 tareas deterministas al cerebro por HTTP, puntúa lo que "
+            "contesta (1 si cumple sus comprobaciones, 0 si no) y saca la banda "
+            "de la media. Cada tarea consume cuota o saldo del proveedor. Un "
+            "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
+            "medición; si ninguna tarea obtiene respuesta, el modelo queda "
+            "'no medido'. Las llamadas a herramienta se piden como JSON en el "
+            "texto y el código del modelo no se ejecuta. El resultado solo se "
+            "imprime y se guarda en el informe: no cambia brains.toml ni la "
+            "escalera."
+        ),
     )
     bench_parser.add_argument(
-        "--models", nargs="+", default=["mock-model"], help="Modelos a medir"
+        "--models",
+        nargs="+",
+        default=None,
+        metavar="PERFIL[/MODELO]",
+        help=(
+            "Perfiles de brains.toml a medir: su modelo principal, o uno de sus "
+            "modelos con PERFIL/MODELO (por defecto, el perfil por defecto)."
+        ),
     )
-    bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
+    bench_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml (por defecto el del doctor).",
+    )
+    bench_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="Segundos máximos por tarea (por defecto 60).",
+    )
+    bench_parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("bench_results.json"),
+        help="Informe JSON con lo medido (por defecto bench_results.json).",
+    )
 
     ladder_parser = subparsers.add_parser(
         "ladder", help="Mostrar escalera de modelos por bandas."
@@ -136,10 +171,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     health_parser = subparsers.add_parser(
-        "health", help="Mostrar estado de salud de proveedores."
+        "health",
+        help="Sondear los cerebros configurados: alcanzable, latencia y modelos en vivo.",
+        description=(
+            "Pide GET {base_url}/models a cada perfil de brains.toml y dice si "
+            "responde, cuánto tarda, si acepta la clave y qué modelos sirve en "
+            "vivo. No gasta tokens. Después muestra el registro de fallos que "
+            "deja el router en mag.db. Sale con 1 si falta la configuración o "
+            "algún cerebro falla, como `mag doctor`; los avisos no fallan."
+        ),
     )
     health_parser.add_argument(
-        "--purge-expired", action="store_true", help="Purgar entradas expiradas"
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y mag.db (por defecto el del doctor).",
+    )
+    health_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="Segundos máximos por cerebro (por defecto 5).",
+    )
+    health_parser.add_argument(
+        "--purge-expired",
+        action="store_true",
+        help="Devolver a ok las entradas vencidas del registro de fallos (mag.db).",
     )
 
     layers_parser = subparsers.add_parser(
@@ -611,18 +667,95 @@ def _run_uninstall(args: argparse.Namespace, stream) -> int:
 
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
-    from multiagentg.application.bench import run_bench
+    from multiagentg.application.bench import (
+        UnknownTargetError,
+        get_suite,
+        max_tokens_suite,
+        resolve_targets,
+        run_bench,
+        save_results,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+    from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
+        transporte_acotado,
+    )
 
-    async def _bench():
-        results = await run_bench(args.models, output_path=args.output)
-        for r in results:
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        stream.write(
+            "Conecta un cerebro con: mag brain connect <nombre> --base-url <url>\n"
+        )
+        return 1
+    try:
+        objetivos = resolve_targets(
+            tienda.profiles, tienda.default_profile, args.models or [], resolve_api_key
+        )
+    except UnknownTargetError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
+
+    tareas = get_suite()
+    transporte = transporte_acotado(
+        timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
+    )
+    for objetivo in objetivos:
+        if not objetivo.blocked:
             stream.write(
-                f"{r.model_ref}: score={r.total_score:.2f} band={r.band} tasks={len(r.task_results)}\n"
+                f"Midiendo {objetivo.model_ref}: {len(tareas)} tareas reales, "
+                f"hasta {args.timeout:g} s cada una.\n"
             )
-        stream.write(f"Resultados guardados en {args.output}\n")
 
-    asyncio.run(_bench())
-    return 0
+    def por_tarea(objetivo, resultado) -> None:
+        if resultado.error:
+            estado = f"sin respuesta: {resultado.error}"
+        elif resultado.passed:
+            estado = "ok"
+        else:
+            estado = "falla: " + "; ".join(resultado.reasons)
+        stream.write(
+            f"  {objetivo.model_ref} {resultado.task_id:<9}"
+            f"{resultado.latency_ms:>6} ms  {estado}\n"
+        )
+        stream.flush()
+
+    resultados = asyncio.run(
+        run_bench(
+            objetivos,
+            transporte,
+            tasks=tareas,
+            timeout_s=args.timeout,
+            on_task=por_tarea,
+        )
+    )
+    sin_medir = 0
+    for r in resultados:
+        if r.total_score is None:
+            sin_medir += 1
+            stream.write(f"{r.model_ref}: no medido ({r.note})\n")
+            continue
+        stream.write(
+            f"{r.model_ref}: score={r.total_score:.2f} band={r.band} "
+            f"tasks={len(r.task_results)} ok={r.passed} errores={r.errors}\n"
+        )
+        categorias = " ".join(f"{c}={s:.2f}" for c, s in r.by_category().items())
+        stream.write(f"  por categoría: {categorias}\n")
+    try:
+        save_results(resultados, args.output)
+    except OSError as exc:
+        stream.write(f"Error: no se pudo guardar {args.output}: {exc}\n")
+        return 1
+    stream.write(f"Resultados guardados en {args.output}\n")
+    return 1 if sin_medir else 0
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
@@ -644,34 +777,89 @@ def _run_ladder(args: argparse.Namespace, stream) -> int:
 def _run_health(args: argparse.Namespace, stream) -> int:
     import time
 
-    from multiagentg.application.ladder import (
-        HealthState,
-        ProviderHealth,
-        purge_expired,
+    from multiagentg.application.brain_routing.sonda import Nivel, comprobar_cerebros
+    from multiagentg.infrastructure.brain_health import SondaHttp
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BRAINS_FILENAME,
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
     )
+    from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 
-    now = int(time.time() * 1000)
-    health_list = [
-        ProviderHealth("groq", "llama-3.3-70b", HealthState.OK, last_seen_at=now),
-        ProviderHealth(
-            "deepseek",
-            "deepseek-chat",
-            HealthState.COOLING,
-            reset_at=now + 60_000,
-            fails=1,
-        ),
-    ]
-
-    if args.purge_expired:
-        health_list = purge_expired(health_list, now_ms_val=now)
-        stream.write("Purgados expirados\n")
-
-    for h in health_list:
-        status = "available" if h.is_available(now) else "unavailable"
-        stream.write(
-            f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n"
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        falta = not (base / BRAINS_FILENAME).exists()
+        checks = (
+            doctor.Check(
+                "cerebros",
+                doctor.Status.FAIL,
+                f"no hay {BRAINS_FILENAME} en {base}" if falta else str(exc),
+                "Conecta uno con `mag brain connect <nombre> --base-url <url>`.",
+            ),
         )
-    return 0
+        stream.write(checks[0].render() + "\n")
+        stream.write(f"\n{len(checks)} comprobaciones, 1 con error.\n")
+        return doctor.exit_code(checks)
+
+    estados = comprobar_cerebros(
+        tienda.profiles,
+        tienda.default_profile,
+        SondaHttp(),
+        resolve_api_key,
+        timeout_s=args.timeout,
+    )
+    nivel_a_estado = {
+        Nivel.OK: doctor.Status.OK,
+        Nivel.AVISO: doctor.Status.WARN,
+        Nivel.FALLO: doctor.Status.FAIL,
+    }
+    checks = tuple(
+        doctor.Check(
+            e.perfil,
+            nivel_a_estado[e.nivel],
+            f"{e.modelo}: {e.detalle}" + (" [por defecto]" if e.es_defecto else ""),
+            e.pista,
+        )
+        for e in estados
+    )
+    for check in checks:
+        stream.write(check.render() + "\n")
+    errores = sum(1 for c in checks if c.status is doctor.Status.FAIL)
+    stream.write(f"\n{len(checks)} comprobaciones, {errores} con error.\n")
+
+    db = base / "mag.db"
+    if args.purge_expired:
+        if db.exists():
+            purgadas = SaludSqlite(db).purgar_expirados()
+            stream.write(f"Purgadas {purgadas} entradas expiradas del registro.\n")
+        else:
+            stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
+    if db.exists():
+        ahora = int(time.time() * 1000)
+        caidos = SaludSqlite(db).cargar()
+        if not caidos:
+            stream.write("Registro de fallos (mag.db): ningún fallo activo.\n")
+        else:
+            stream.write("Registro de fallos (mag.db):\n")
+            for h in caidos.values():
+                espera = (
+                    f", reintento en {max(0, h.reset_at - ahora) // 1000} s"
+                    if h.reset_at is not None
+                    else ""
+                )
+                causa = f", último error: {h.last_error[:80]}" if h.last_error else ""
+                stream.write(
+                    f"- {h.provider_id}/{h.model_id}: {h.state} "
+                    f"(fallos={h.fails}{espera}{causa})\n"
+                )
+    return doctor.exit_code(checks)
 
 
 def _run_layers(args: argparse.Namespace, stream) -> int:

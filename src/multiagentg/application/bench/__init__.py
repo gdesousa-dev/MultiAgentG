@@ -3,8 +3,27 @@
 from multiagentg.application.bench.bench import (
     BenchResult,
     BenchSuite,
+    BenchTarget,
+    TaskResult,
+    UnknownTargetError,
+    band_for,
     get_suite,
+    max_tokens_suite,
+    resolve_targets,
     run_bench,
+    save_results,
 )
 
-__all__ = ["BenchResult", "BenchSuite", "get_suite", "run_bench"]
+__all__ = [
+    "BenchResult",
+    "BenchSuite",
+    "BenchTarget",
+    "TaskResult",
+    "UnknownTargetError",
+    "band_for",
+    "get_suite",
+    "max_tokens_suite",
+    "resolve_targets",
+    "run_bench",
+    "save_results",
+]

@@ -142,6 +142,11 @@ PORTS: dict[str, str] = {
     "multiagentg.application.agent_install:EntornoAgentes": (
         "multiagentg.infrastructure.installer.entorno:EntornoLocal"
     ),
+    # `mag health` decide el veredicto (application) y pide la sonda por este
+    # puerto; el adaptador hace el GET de verdad.
+    "multiagentg.application.brain_routing.sonda:SondaCerebro": (
+        "multiagentg.infrastructure.brain_health.sonda:SondaHttp"
+    ),
 }
 
 
