@@ -321,6 +321,22 @@ def _sin_precarga_de_herramientas(vendor_config: "VendorConfig") -> "VendorConfi
     return vendor_config.model_copy(update={"preload_tools": False})
 
 
+def _sin_servidor_vscode(vendor_config: "VendorConfig") -> "VendorConfig":
+    """Apaga el servidor VS Code del vendor (P-052).
+
+    `Config.enable_vscode` vale True por defecto. Sin su binario, cada arranque
+    registraba dos advertencias de fallo; con él, el vendor lo lanza con
+    `--host 0.0.0.0` y `create_subprocess_shell`, contra la decisión de escuchar
+    solo en 127.0.0.1, y usa la clave de sesión como token de conexión, que
+    `GET /api/vscode/url` devolvía en la URL. `mag` no ofrece editor: se fuerza
+    aquí, sobre la config final, para que ni el entorno (`OH_ENABLE_VSCODE`), ni
+    el fichero de configuración del vendor, ni una config que llegue ya hecha lo
+    reactiven. El canvas lo trata bien: `/api/vscode/status` responde
+    `enabled: false` y la interfaz oculta el botón.
+    """
+    return vendor_config.model_copy(update={"enable_vscode": False})
+
+
 def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
     """Hace de `vendor_config` la config global del vendor (P-027).
 
@@ -995,6 +1011,7 @@ def create_app(
 
     vendor_config = _blindar_config(vendor_config, token)
     vendor_config = _sin_precarga_de_herramientas(vendor_config)
+    vendor_config = _sin_servidor_vscode(vendor_config)
     _fijar_config_vendor(vendor_config)
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
