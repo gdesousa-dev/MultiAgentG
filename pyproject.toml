@@ -238,4 +238,7 @@ allowed-unresolved-imports = [
     "openhands.agent_server.api",
     "openhands.agent_server.config",
     "openhands.agent_server.middleware",
+    "openhands.agent_server.bash_service",
+    "openhands.agent_server.conversation_service",
+    "openhands.agent_server.persistence",
 ]

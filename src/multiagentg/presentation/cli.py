@@ -7,7 +7,7 @@ import asyncio
 import os
 import platform
 import sys
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from multiagentg import __version__
@@ -300,6 +300,21 @@ def _vendor_dir(anchor: Path | None = None) -> Path | None:
     return None
 
 
+def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> Path:
+    """Fija dónde guarda el vendor perfiles, ajustes y caché de skills (P-027).
+
+    Sin `OH_PERSISTENCE_DIR` el vendor usa `~/.openhands`, fuera del estado de
+    `mag`. Lo lee al importarse, así que se fija antes. Si el usuario ya lo
+    eligió, se respeta.
+    """
+    elegida = entorno.get("OH_PERSISTENCE_DIR")
+    if elegida:
+        return Path(elegida)
+    ruta = (data_dir / "agente").resolve()
+    entorno["OH_PERSISTENCE_DIR"] = str(ruta)
+    return ruta
+
+
 def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     """Espera al servidor (sondeo) sin colgar: True si respondió 200."""
     import time
@@ -328,6 +343,10 @@ def _run_server(args: argparse.Namespace, stream) -> int:
     vendor = _vendor_dir()
     if vendor is not None and str(vendor) not in sys.path:
         sys.path.insert(0, str(vendor))
+    _persistencia_vendor(
+        Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
+        os.environ,
+    )
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:

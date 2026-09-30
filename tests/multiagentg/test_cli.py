@@ -170,3 +170,17 @@ def test_vendor_dir_finds_materialized_tree(tmp_path: Path) -> None:
 
 def test_vendor_dir_none_when_absent(tmp_path: Path) -> None:
     assert cli._vendor_dir(tmp_path / "lonely" / "place.py") is None
+
+
+def test_persistencia_vendor_cuelga_del_estado(tmp_path: Path) -> None:
+    """P-027: perfiles, ajustes y caché de skills del vendor no van a ~/.openhands."""
+    entorno: dict[str, str] = {}
+    ruta = cli._persistencia_vendor(tmp_path / "estado", entorno)
+    assert ruta == (tmp_path / "estado" / "agente").resolve()
+    assert entorno["OH_PERSISTENCE_DIR"] == str(ruta)
+
+
+def test_persistencia_vendor_respeta_la_elegida(tmp_path: Path) -> None:
+    entorno = {"OH_PERSISTENCE_DIR": str(tmp_path / "mia")}
+    assert cli._persistencia_vendor(tmp_path / "estado", entorno) == tmp_path / "mia"
+    assert entorno["OH_PERSISTENCE_DIR"] == str(tmp_path / "mia")

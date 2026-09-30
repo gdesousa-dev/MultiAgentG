@@ -272,12 +272,34 @@ def _build_vendor_config(
         data["conversations_path"] = conversations_path
     if workspace_path is not None:
         data["workspace_path"] = workspace_path
+    if conversations_path is not None:
+        data["bash_events_dir"] = conversations_path.parent / "bash_events"
     # static_files_path NO se pasa al vendido: su montaje no tiene fallback
     # SPA (html=True) y su / redirigiría. Lo montamos nosotros después.
     try:
         return base.model_copy(update=data)
     except Exception:
         return VendorConfig(session_api_keys=[auth_token])
+
+
+def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
+    """Hace de `vendor_config` la config global del vendor (P-027).
+
+    El vendor construye sus servicios con `get_default_config()` y no con
+    `app.state.config`, y `sockets.py` los crea ya al importarse con rutas
+    relativas al cwd. Se fija la global y se vacían los singletons para que el
+    lifespan los reconstruya con la config de `mag`; es lo mismo que hace el
+    propio vendor al recibir `POST /api/init`.
+    """
+    import openhands.agent_server.bash_service as bash_vendor
+    import openhands.agent_server.config as config_vendor
+    import openhands.agent_server.conversation_service as conversaciones_vendor
+    from openhands.agent_server.persistence import reset_stores
+
+    config_vendor._default_config = vendor_config
+    conversaciones_vendor._conversation_service = None
+    bash_vendor._bash_event_service = None
+    reset_stores()
 
 
 def _check_bearer_or_401(request, token) -> None:
@@ -711,6 +733,8 @@ def create_app(
                 conversations_path=conversations_path,
                 workspace_path=workspace_path,
             )
+
+    _fijar_config_vendor(vendor_config)
 
     app = FastAPI(
         title="MultiAgentG Agent Server",
