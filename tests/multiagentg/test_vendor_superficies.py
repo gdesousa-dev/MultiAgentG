@@ -294,7 +294,10 @@ def resultado(tmp_path_factory):
         cwd=tmp,
         env=entorno,
         capture_output=True,
-        text=True,
+        # La salida mezcla la de `sh` y los servidores MCP: en Windows trae bytes
+        # que cp1252 no decodifica y el hilo lector moría. `RESULTADO` es ASCII.
+        encoding="utf-8",
+        errors="replace",
         timeout=600,
     )
     lineas = [x for x in proceso.stdout.splitlines() if x.startswith("RESULTADO ")]
