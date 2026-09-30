@@ -34,6 +34,7 @@ Variables = tuple[tuple[str, str], ...]
 _VARIABLE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)|%(\w+)%", re.IGNORECASE)
 _UNIDAD = re.compile(r"[A-Za-z]:/")
 _INCIERTA = re.compile(r"[$*?\[`{]")
+_TILDE = re.compile(r"(?<![\w~])~(?=[/\\])")
 
 
 def es_incierta(ruta: str) -> bool:
@@ -69,6 +70,23 @@ def forma_canonica(texto: str, variables: Variables, cwd: str | None) -> str:
     return posixpath.normpath(ruta)
 
 
+def _nombrada_en(texto: str, objetivo: str, variables: Variables) -> bool:
+    """True si `texto` lleva escrita entera la ruta `objetivo` (canónica y en minúsculas).
+
+    Es lo que ve la puerta de un programa que lee el fichero por dentro:
+    `python -c "open('/ruta/.env')"`, `awk 'BEGIN{getline < "/ruta/.env"}'`. Solo
+    vale para la ruta completa tal como se escribió (con `~` o variables
+    conocidas): una que el programa arma al ejecutar no se ve.
+    """
+    tabla = {nombre.upper(): valor for nombre, valor in variables}
+    plano = _expandir(texto, tabla)
+    hogar = tabla.get("HOME")
+    if hogar:
+        plano = _TILDE.sub(lambda _: hogar, plano)
+    plano = plano.replace("\\", "/").casefold()
+    return re.search(re.escape(objetivo) + r"(?![\w.-])", plano) is not None
+
+
 def _fragmentos(texto: str) -> Iterator[str]:
     """El operando y lo que puede esconder tras un `=` o un `@`.
 
@@ -86,10 +104,16 @@ def ruta_protegida_tocada(
     variables: Variables,
     cwd: str | None,
 ) -> str | None:
-    """La ruta protegida que `texto` nombra (o contiene, si es un directorio), si hay."""
+    """La ruta protegida que `texto` nombra (o contiene, si es un directorio), si hay.
+
+    Se mira el operando como ruta (`./.env`, `--file=RUTA`, relativo al cwd) y
+    también si lleva la ruta entera escrita dentro de un guion de otro lenguaje.
+    """
     for protegida in protegidas:
         objetivo = forma_canonica(protegida, variables, None).casefold()
         raiz = objetivo.rstrip("/") + "/"
+        if _nombrada_en(texto, objetivo, variables):
+            return protegida
         for fragmento in _fragmentos(texto):
             forma = forma_canonica(fragmento, variables, cwd).casefold()
             if forma == objetivo or forma.startswith(raiz):

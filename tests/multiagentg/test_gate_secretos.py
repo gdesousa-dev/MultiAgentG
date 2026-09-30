@@ -244,6 +244,14 @@ FORMAS_DEL_TOKEN = [
     f"echo $(cat {TOKEN})",
     f"xargs cat < {TOKEN}",
     f"ls && cat {TOKEN}",
+    # La ruta entera escrita dentro de un guion de otro lenguaje
+    f"python3 -c \"print(open('{TOKEN}').read())\"",
+    "python3 -c \"print(open('~/.multiagentg/.env').read())\"",
+    f"python3 -c 'print(open(\"{TOKEN}\").read())'",
+    f"awk 'BEGIN {{ getline l < \"{TOKEN}\"; print l }}'",
+    f"node -e \"console.log(require('fs').readFileSync('{TOKEN}', 'utf8'))\"",
+    f"perl -e 'open(F, \"{TOKEN}\"); print <F>'",
+    f'echo "{TOKEN}"',
 ]
 
 
@@ -290,6 +298,8 @@ FORMAS_DEL_TOKEN_EN_WINDOWS = [
     "type ~\\.multiagentg\\.env",
     f"pwsh -NoProfile -Command \"Get-Content '{WTOKEN}'\"",
     f'cmd /c "type {WTOKEN}"',
+    f"python -c \"print(open(r'{WTOKEN}').read())\"",
+    "python -c \"print(open(r'%USERPROFILE%\\.multiagentg\\.env').read())\"",
 ]
 
 
@@ -317,6 +327,10 @@ def test_el_env_del_estado_tambien_esta_protegido_con_rutas_de_windows(
         "cat .env",
         f"cat {HOGAR}/.env",
         f"cat {ESTADO}x/.env",
+        'python3 -c "print(1)"',
+        f"python3 -c \"print(open('{TOKEN}.bak').read())\"",
+        f"python3 -c \"print(open('{ESTADO}/.envrc').read())\"",
+        f"echo {ESTADO}x/.env",
     ],
 )
 def test_solo_esta_protegido_el_env_del_estado_y_no_lo_que_se_le_parece(comando):
