@@ -17,8 +17,13 @@ Límites de lo que se mide, dichos claramente:
 - Las llamadas a herramienta se piden como un JSON en el texto de la respuesta
   y se comprueban sus nombres y argumentos. No ejercitan el campo `tools` de la
   API, porque el puerto LLM actual (`LLMTransport`) solo transporta mensajes.
-- El código que escribe el modelo no se ejecuta: se comprueba su forma con `ast`
-  y, en las ediciones, que el motor de parches del agente las aplique.
+- La función de `instr-1` sí se ejecuta: la comprueba por comportamiento
+  `FuncionSeComporta` a través del puerto `EjecutorPython` (subproceso aislado,
+  con plazo), y hace falta pasarlo a `get_suite`; sin él esa tarea falla
+  diciendo que no se ejecutó. El resto del código del modelo no se ejecuta: las
+  ediciones se comprueban con `ast` y con el motor de parches del agente, que
+  no corre nada. Ese aislamiento no es un sandbox (ver `infrastructure/
+  ejecutor_python.py`).
 """
 
 import hashlib
@@ -32,12 +37,14 @@ from multiagentg.application.bench.checks import (
     Contiene,
     EdicionAnadeFuncion,
     ExactamenteIgual,
+    FuncionSeComporta,
     FuncionSinSuma,
     LlamadaHerramienta,
     NoContiene,
     RespuestaFinal,
     SoloJson,
 )
+from multiagentg.application.bench.ejecutor import EjecutorPython
 
 
 class TaskCategory(StrEnum):
@@ -304,19 +311,36 @@ def _tarea_contexto(i: int) -> BenchTask:
     )
 
 
-def _tareas_instrucciones() -> list[BenchTask]:
+#: Casos de `add(a, b)`: enteros, negativos, cero y decimales. Con dos números
+#: del mismo tipo, para que `a.__add__(b)` sea una solución válida.
+_CASOS_ADD: tuple[tuple[tuple[object, ...], object], ...] = (
+    ((1, 2), 3),
+    ((-5, 5), 0),
+    ((0, 0), 0),
+    ((100, 23), 123),
+    ((-7, -8), -15),
+    ((2.5, 0.5), 3.0),
+)
+
+
+def _tareas_instrucciones(ejecutor: EjecutorPython | None) -> list[BenchTask]:
     cat = TaskCategory.INSTRUCTION_FOLLOWING
     return [
         BenchTask(
             id="instr-1",
             category=cat,
-            description="Negative constraint — a function without the + operator",
+            description=(
+                "Negative constraint — a function that adds, without the + operator"
+            ),
             prompt=(
                 "Write a Python function add(a, b) that adds two numbers, but do "
                 "NOT use the + operator anywhere (not even +=). Reply with only "
                 "the code."
             ),
-            checks=(FuncionSinSuma("add", 2),),
+            checks=(
+                FuncionSinSuma("add", 2),
+                FuncionSeComporta("add", _CASOS_ADD, ejecutor),
+            ),
             reference="def add(a, b):\n    return sum((a, b))",
         ),
         BenchTask(
@@ -376,12 +400,16 @@ def _tarea_razonamiento(i: int, caso: tuple[str, str]) -> BenchTask:
     )
 
 
-def get_suite() -> list[BenchTask]:
-    """Las 30 tareas, siempre las mismas y en el mismo orden."""
+def get_suite(ejecutor: EjecutorPython | None = None) -> list[BenchTask]:
+    """Las 30 tareas, siempre las mismas y en el mismo orden.
+
+    `ejecutor` es con lo que se ejecuta el código del modelo en las tareas que lo
+    piden (hoy `instr-1`). Sin él esas tareas fallan diciendo que no se ejecutó.
+    """
     tareas = [_tarea_llamada(i, c) for i, c in enumerate(_LLAMADAS, start=1)]
     tareas += [_tarea_edicion(i, c) for i, c in enumerate(_FICHEROS, start=1)]
     tareas += [_tarea_contexto(i) for i in range(1, 6)]
-    tareas += _tareas_instrucciones()
+    tareas += _tareas_instrucciones(ejecutor)
     tareas += [_tarea_razonamiento(i, c) for i, c in enumerate(_RAZONAMIENTO, start=1)]
     if len(tareas) != 30:
         raise RuntimeError(f"la suite debe tener 30 tareas, tiene {len(tareas)}")

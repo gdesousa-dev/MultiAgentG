@@ -254,3 +254,136 @@ def test_timeout_real_corta_la_espera_y_es_fallo_timeout():
         servidor.server_close()
     assert caught.value.kind is FailureKind.TIMEOUT
     assert espera < 20
+
+
+def _perfil_remoto():
+    return BrainProfile("r", "openai_compatible", "https://x.example/v1", "m", "B", "K")
+
+
+def _peticion_http():
+    import httpx
+
+    return httpx.Request("POST", "https://x.example/v1/chat/completions")
+
+
+def _respuesta_http(estado, cabeceras=None):
+    import httpx
+
+    return httpx.Response(estado, headers=cabeceras or {}, request=_peticion_http())
+
+
+# Una fila por excepción de litellm que puede salir de completion(): `esperado`
+# es el fallo con el que decide el router (P-067). Las subclases de BadRequest
+# se prueban una a una porque en el adaptador van antes que su padre.
+_EXCEPCIONES_DE_LITELLM = [
+    ("AuthenticationError", FailureKind.AUTHENTICATION),
+    ("PermissionDeniedError", FailureKind.PERMISSION),
+    ("RateLimitError", FailureKind.RATE_LIMIT),
+    ("ContextWindowExceededError", FailureKind.CONTEXT_WINDOW_EXCEEDED),
+    ("ContentPolicyViolationError", FailureKind.INVALID_REQUEST),
+    ("BadRequestError", FailureKind.INVALID_REQUEST),
+    ("UnprocessableEntityError", FailureKind.INVALID_REQUEST),
+    ("NotFoundError", FailureKind.INVALID_REQUEST),
+    ("Timeout", FailureKind.TIMEOUT),
+    ("ServiceUnavailableError", FailureKind.OVERLOADED),
+    ("BadGatewayError", FailureKind.UPSTREAM),
+    ("InternalServerError", FailureKind.UPSTREAM),
+    ("APIConnectionError", FailureKind.UPSTREAM),
+    ("APIError", FailureKind.UPSTREAM),
+    ("APIResponseValidationError", FailureKind.UPSTREAM),
+]
+
+
+def _construir_excepcion(nombre):
+    import litellm
+
+    clase = getattr(litellm, nombre)
+    if nombre == "APIError":
+        return clase(500, "roto", "openai", "m")
+    if nombre == "APIConnectionError":
+        return clase("sin conexión", "openai", "m", request=_peticion_http())
+    if nombre == "Timeout":
+        return clase("sin respuesta", "m", "openai")
+    if nombre == "PermissionDeniedError":
+        return clase("prohibido", "openai", "m", response=_respuesta_http(403))
+    if nombre == "UnprocessableEntityError":
+        return clase("no procesable", "openai", "m", response=_respuesta_http(422))
+    return clase("falla", "openai", "m")
+
+
+@pytest.mark.parametrize(("nombre", "esperado"), _EXCEPCIONES_DE_LITELLM)
+def test_cada_excepcion_de_litellm_se_mapea_a_su_fallo(nombre, esperado):
+    """P-067: nada de litellm escapa del adaptador sin categoría.
+
+    El router solo hace failover ante TransportFailure; una excepción de
+    litellm sin mapear se saltaría el failover y acabaría en un 500 pelado.
+    """
+    excepcion = _construir_excepcion(nombre)
+
+    def fake_complete(**kwargs):
+        raise excepcion
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(TransportFailure) as caught:
+        list(transport.complete(_perfil_remoto(), [], "K"))
+    assert caught.value.kind is esperado
+    assert caught.value.__cause__ is excepcion
+
+
+def test_servicio_no_disponible_lleva_retry_after_ms():
+    import litellm
+
+    def fake_complete(**kwargs):
+        raise litellm.ServiceUnavailableError(
+            "saturado",
+            "openai",
+            "m",
+            response=_respuesta_http(503, {"retry-after": "7"}),
+        )
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(TransportFailure) as caught:
+        list(transport.complete(_perfil_remoto(), [], "K"))
+    assert caught.value.kind is FailureKind.OVERLOADED
+    assert caught.value.retry_after_ms == 7_000
+
+
+def test_un_error_que_no_es_de_litellm_no_se_traga():
+    """Un fallo de programación (aquí un ValueError) sube tal cual, sin disfraz."""
+
+    def fake_complete(**kwargs):
+        raise ValueError("bug nuestro")
+
+    transport = LiteLLMTransport(complete_fn=fake_complete)
+    with pytest.raises(ValueError, match="bug nuestro"):
+        list(transport.complete(_perfil_remoto(), [], "K"))
+
+
+# Estados HTTP reales de un servidor por socket con litellm real, sin falsear
+# la frontera: prueba que el mapa cubre lo que litellm levanta de verdad (con
+# 400, 404, 422, 502 y 503 sus excepciones escapaban sin mapear).
+@pytest.mark.parametrize(
+    ("estado", "esperado"),
+    [
+        (400, FailureKind.INVALID_REQUEST),
+        (401, FailureKind.AUTHENTICATION),
+        (404, FailureKind.INVALID_REQUEST),
+        (422, FailureKind.INVALID_REQUEST),
+        (429, FailureKind.RATE_LIMIT),
+        (500, FailureKind.UPSTREAM),
+        (502, FailureKind.UPSTREAM),
+        (503, FailureKind.OVERLOADED),
+    ],
+)
+def test_estado_http_real_se_mapea_a_fallo(estado, esperado):
+    from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso
+
+    with ServidorFalso(responder=lambda prompt: Respuesta(estado=estado)) as servidor:
+        perfil = BrainProfile("l", "local", servidor.url, "m", "A", "")
+        with pytest.raises(TransportFailure) as caught:
+            list(
+                LiteLLMTransport().complete(
+                    perfil, [{"role": "user", "content": "hi"}], None
+                )
+            )
+    assert caught.value.kind is esperado

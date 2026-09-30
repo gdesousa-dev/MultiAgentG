@@ -130,7 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
             "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
-            "texto y el código del modelo no se ejecuta. El resultado solo se "
+            "texto. La tarea que pide una función la EJECUTA en un subproceso "
+            "aislado (intérprete aparte, entorno vacío, directorio temporal, "
+            "sin red ni procesos hijos, plazo de 10 s); el aislamiento reduce "
+            "riesgos pero no es un sandbox. El resultado solo se "
             "imprime y se guarda en el informe: no cambia brains.toml ni la "
             "escalera."
         ),
@@ -683,6 +686,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
         transporte_acotado,
     )
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
@@ -704,7 +708,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {exc}\n")
         return 2
 
-    tareas = get_suite()
+    tareas = get_suite(EjecutorPythonLocal())
     transporte = transporte_acotado(
         timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
     )
@@ -785,7 +789,10 @@ def _run_health(args: argparse.Namespace, stream) -> int:
         load_brain_profiles,
         resolve_api_key,
     )
-    from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
+    from multiagentg.infrastructure.store.salud_sqlite import (
+        SaludNoDisponible,
+        SaludSqlite,
+    )
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
@@ -837,13 +844,32 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     db = base / "mag.db"
     if args.purge_expired:
         if db.exists():
-            purgadas = SaludSqlite(db).purgar_expirados()
-            stream.write(f"Purgadas {purgadas} entradas expiradas del registro.\n")
+            try:
+                purga = SaludSqlite(db).purgar_expirados()
+            except SaludNoDisponible as exc:
+                stream.write(
+                    f"Aviso: no se pudo leer el registro de fallos de mag.db ({exc}); "
+                    "no se purgó nada.\n"
+                )
+            else:
+                stream.write(
+                    f"Purgadas {purga.persistidas} entradas expiradas del registro.\n"
+                )
+                if purga.sin_persistir:
+                    stream.write(
+                        f"Aviso: {purga.sin_persistir} entrada(s) expirada(s) no se "
+                        f"pudieron guardar en mag.db ({purga.motivo}) y siguen en "
+                        "el registro.\n"
+                    )
         else:
             stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
     if db.exists():
         ahora = int(time.time() * 1000)
-        caidos = SaludSqlite(db).cargar()
+        try:
+            caidos = SaludSqlite(db).fallos_activos(ahora)
+        except SaludNoDisponible as exc:
+            stream.write(f"Registro de fallos (mag.db): no se pudo leer ({exc}).\n")
+            return doctor.exit_code(checks)
         if not caidos:
             stream.write("Registro de fallos (mag.db): ningún fallo activo.\n")
         else:
@@ -1136,6 +1162,7 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
     from multiagentg.application.brain_routing.router import BrainRouter
+    from multiagentg.infrastructure.brain_hooks import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -1143,7 +1170,10 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
 
     try:
         resultado = BrainRouter(
-            tienda_store, LiteLLMTransport(), key_resolver=resolve_api_key
+            tienda_store,
+            LiteLLMTransport(),
+            key_resolver=resolve_api_key,
+            hook_gate=TomlHookGate(base_estado),
         ).chat([{"role": "user", "content": prompt}])
     except Exception as e:
         stream.write(f"Error ejecutando: {e}\n")

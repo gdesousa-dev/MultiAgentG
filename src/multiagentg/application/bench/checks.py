@@ -1,17 +1,20 @@
 """Comprobaciones deterministas de lo que contesta un modelo.
 
 Cada comprobación recibe el texto de la respuesta y devuelve `None` si lo
-cumple, o el motivo por el que no. Son puras: leen texto, lo parsean (JSON,
-`ast`, bloques SEARCH/REPLACE) y comparan. Ninguna ejecuta código del modelo ni
-llama a un segundo modelo para que opine.
+cumple, o el motivo por el que no. Leen texto, lo parsean (JSON, `ast`, bloques
+SEARCH/REPLACE) y comparan; ninguna llama a un segundo modelo para que opine. La
+única que ejecuta código del modelo es `FuncionSeComporta`, y lo hace por el
+puerto `EjecutorPython` (nada de procesos aquí: R4), no por su cuenta.
 """
 
 import ast
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Protocol
 
+from multiagentg.application.bench.ejecutor import EjecutorPython
 from multiagentg.application.patching import (
     apply_search_replace,
     find_original_update_blocks,
@@ -153,7 +156,8 @@ class RespuestaFinal:
 class FuncionSinSuma:
     """Una `def nombre(...)` con `parametros` parámetros, sin el operador +.
 
-    Mira la forma y la restricción negativa: no ejecuta el código del modelo.
+    Mira la forma y la restricción negativa, sin ejecutar nada. Que la función
+    además haga lo que debe lo comprueba `FuncionSeComporta`.
     """
 
     nombre: str
@@ -191,6 +195,117 @@ class FuncionSinSuma:
         if not any(isinstance(n, ast.Return) and n.value for n in ast.walk(funcion)):
             return "la función no devuelve nada"
         return None
+
+
+#: Programa que se añade al código del modelo para llamar a su función con los
+#: casos y escribir el veredicto en una línea que solo él sabe marcar. Los
+#: marcadores `__…__` los sustituye `FuncionSeComporta`.
+_ARNES = """
+
+def _mag_igual(obtenido, esperado):
+    if isinstance(esperado, bool) or isinstance(obtenido, bool):
+        return obtenido is esperado
+    if isinstance(esperado, (int, float)):
+        return isinstance(obtenido, (int, float)) and obtenido == esperado
+    return obtenido == esperado
+
+
+def _mag_comprobar():
+    import json
+
+    nombre = __NOMBRE__
+    fallos = []
+    funcion = globals().get(nombre)
+    if not callable(funcion):
+        fallos.append("no define " + nombre)
+    else:
+        for argumentos, esperado in json.loads(__CASOS__):
+            llamada = nombre + "(" + ", ".join(map(repr, argumentos)) + ")"
+            try:
+                obtenido = funcion(*argumentos)
+            except BaseException as exc:
+                fallos.append(llamada + " lanzó " + type(exc).__name__)
+                continue
+            if not _mag_igual(obtenido, esperado):
+                fallos.append(
+                    llamada + " devolvió " + repr(obtenido)[:60]
+                    + " en vez de " + repr(esperado)
+                )
+    print(__MARCA__ + json.dumps(fallos), flush=True)
+
+
+_mag_comprobar()
+"""
+
+#: Cuántos fallos se nombran en el motivo (con dos se entiende lo que pasa).
+_FALLOS_EN_EL_MOTIVO = 2
+
+
+@dataclass(frozen=True, slots=True)
+class FuncionSeComporta:
+    """Ejecuta la `def nombre(...)` del modelo y compara lo que devuelve (P-070).
+
+    `casos` son `((argumentos…), esperado)`. El código del modelo (el primer
+    bloque entre vallas, o la respuesta entera) corre con sus casos por el
+    `EjecutorPython`, que lo aísla y lo corta a los `plazo_s` segundos: un bucle
+    infinito es una comprobación fallada, no una medición colgada. Es la
+    contrapartida de `FuncionSinSuma`, que mira la forma y deja pasar
+    `def add(a, b): return 0`.
+
+    Sin ejecutor no se comprueba nada: falla diciendo que no se ejecutó, en vez
+    de dar por buena una función que no ha corrido.
+    """
+
+    nombre: str
+    casos: tuple[tuple[tuple[object, ...], object], ...]
+    ejecutor: EjecutorPython | None = None
+    plazo_s: float = 10.0
+
+    def revisar(self, respuesta: str) -> str | None:
+        if self.ejecutor is None:
+            return "sin ejecutor: no se ejecutó el código para comprobarlo"
+        marca = f"MAG-CHECK-{secrets.token_hex(8)}:"
+        arnes = (
+            _ARNES.replace("__NOMBRE__", repr(self.nombre))
+            .replace("__CASOS__", repr(json.dumps([list(c) for c in self.casos])))
+            .replace("__MARCA__", repr(marca))
+        )
+        programa = _codigo(respuesta) + arnes
+        try:
+            ejecucion = self.ejecutor.ejecutar(programa, self.plazo_s)
+        except OSError as exc:
+            return f"no se pudo ejecutar el código: {exc}"
+        if ejecucion.agotado:
+            return f"el código no terminó en {self.plazo_s:g} s (¿bucle infinito?)"
+        if ejecucion.truncado:
+            return "el código escribe demasiada salida"
+        veredicto = next(
+            (
+                linea.removeprefix(marca)
+                for linea in reversed(ejecucion.salida.splitlines())
+                if linea.startswith(marca)
+            ),
+            None,
+        )
+        if veredicto is None:
+            ultima = next(
+                (
+                    linea
+                    for linea in reversed(ejecucion.errores.splitlines())
+                    if linea.strip()
+                ),
+                "",
+            )
+            if ejecucion.codigo != 0 and ultima:
+                return f"el código falló al ejecutarse: {ultima.strip()[:200]}"
+            return "el código terminó sin llegar a comprobar la función"
+        try:
+            fallos = json.loads(veredicto)
+        except ValueError:
+            return "el código terminó sin llegar a comprobar la función"
+        if not fallos:
+            return None
+        return "; ".join(fallos[:_FALLOS_EN_EL_MOTIVO])
 
 
 def _conserva_lineas(antes: str, despues: str) -> bool:

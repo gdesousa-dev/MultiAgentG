@@ -18,6 +18,7 @@ from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     LiteLLMTransport,
 )
+from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
@@ -400,3 +401,79 @@ def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
     )
     assert response.status_code == 200
     assert "veo un gato" in response.text
+
+
+def _chat_con_hooks(tmp_path, monkeypatch, hooks):
+    """POST /v1/chat/completions contra un servidor por socket, con hooks.toml.
+
+    Devuelve la respuesta y cuántos chats llegaron al servidor del cerebro:
+    `hooks` None es sin hooks.toml. Nada se falsea salvo quien contesta.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    if hooks is not None:
+        (tmp_path / "hooks.toml").write_text(hooks, encoding="utf-8")
+    with ServidorFalso() as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        client = _client(create_app(auth_token="t"))
+        response = client.post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        return response, len(servidor.chats())
+
+
+def test_v1_chat_con_pre_message_en_deny_se_rechaza_sin_llamar_al_cerebro(
+    tmp_path, monkeypatch
+):
+    """P-043: el hook `pre_message: deny` de hooks.toml gobierna /v1 de verdad.
+
+    Antes nadie instanciaba la puerta de hooks: el deny se guardaba y se
+    mostraba en la interfaz, pero el mensaje llegaba al cerebro igual.
+    """
+    response, chats = _chat_con_hooks(tmp_path, monkeypatch, 'pre_message = "deny"\n')
+    assert response.status_code == 403
+    assert "pre_message" in response.json()["detail"]
+    assert chats == 0
+
+
+def test_v1_chat_con_pre_message_en_allow_o_sin_hooks_responde(tmp_path, monkeypatch):
+    for hooks in ('pre_message = "allow"\n', None):
+        respuesta, chats = _chat_con_hooks(tmp_path, monkeypatch, hooks)
+        assert respuesta.status_code == 200
+        assert respuesta.json()["choices"][0]["message"]["content"] == "hola"
+        assert chats == 1
+
+
+def test_v1_chat_con_hooks_toml_roto_se_rechaza_y_dice_por_que(tmp_path, monkeypatch):
+    """Una puerta que no se puede leer no deja pasar el mensaje."""
+    response, chats = _chat_con_hooks(tmp_path, monkeypatch, "pre_message = [\n")
+    assert response.status_code == 500
+    assert "hooks.toml" in response.json()["detail"]
+    assert chats == 0
+
+
+def test_v1_chat_403_del_proveedor_no_se_confunde_con_el_hook(tmp_path, monkeypatch):
+    """Un 403 del cerebro sigue siendo un fallo del perfil (502), no un deny."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(responder=lambda prompt: Respuesta(estado=403)) as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert response.status_code == 502
+    assert "pre_message" not in response.text

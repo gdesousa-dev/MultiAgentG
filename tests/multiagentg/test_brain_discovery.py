@@ -1,10 +1,8 @@
 """Descubrimiento: catálogo LiteLLM + /v1/models vivo + fusión."""
 
-import contextlib
 import json
 import threading
-import time
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -48,149 +46,9 @@ def test_vivo_caido_devuelve_vacio():
     assert discovery.vivo("http://127.0.0.1:1/v1", api_key="k") == []
 
 
-@contextlib.contextmanager
-def _servir(manejador):
-    servidor = ThreadingHTTPServer(("127.0.0.1", 0), manejador)
-    servidor.daemon_threads = True
-    threading.Thread(target=servidor.serve_forever, daemon=True).start()
-    try:
-        yield servidor
-    finally:
-        servidor.shutdown()
-        servidor.server_close()
-
-
-def _json_ok(manejador, datos):
-    cuerpo = json.dumps(datos).encode()
-    manejador.send_response(200)
-    manejador.send_header("Content-Type", "application/json")
-    manejador.send_header("Content-Length", str(len(cuerpo)))
-    manejador.end_headers()
-    manejador.wfile.write(cuerpo)
-
-
-def test_vivo_solo_habla_http_y_https(tmp_path):
-    """file:// leería un fichero local como si fuera la lista de modelos."""
-    (tmp_path / "models").write_text(
-        json.dumps({"data": [{"id": "fichero-local"}]}), encoding="utf-8"
-    )
-    assert discovery.vivo(tmp_path.as_uri()) == []
-    assert discovery.vivo("ftp://127.0.0.1:1/v1") == []
-    assert discovery.vivo("127.0.0.1:1/v1") == []
-
-
-def test_vivo_no_sigue_redirecciones_a_otro_host():
-    """Ni el destino recibe la petición ni, menos, la clave (SSRF)."""
-    llegadas: list[str | None] = []
-
-    class Destino(BaseHTTPRequestHandler):
-        def do_GET(self):
-            llegadas.append(self.headers.get("Authorization"))
-            _json_ok(self, {"data": [{"id": "interno"}]})
-
-        def log_message(self, format, *args):
-            pass
-
-    with _servir(Destino) as destino:
-
-        class Origen(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(302)
-                self.send_header(
-                    "Location", f"http://127.0.0.1:{destino.server_port}/v1/models"
-                )
-                self.end_headers()
-
-            def log_message(self, format, *args):
-                pass
-
-        with _servir(Origen) as origen:
-            ids = discovery.vivo(
-                f"http://127.0.0.1:{origen.server_port}/v1", api_key="secreta"
-            )
-    assert ids == []
-    assert llegadas == []
-
-
-def test_vivo_no_sigue_redirecciones_ni_en_el_mismo_host():
-    llegadas: list[tuple[str, str | None]] = []
-
-    class Servidor(BaseHTTPRequestHandler):
-        def do_GET(self):
-            llegadas.append((self.path, self.headers.get("Authorization")))
-            if self.path == "/v1/models":
-                self.send_response(301)
-                self.send_header("Location", "/v1/otro")
-                self.end_headers()
-                return
-            _json_ok(self, {"data": [{"id": "m-redirigido"}]})
-
-        def log_message(self, format, *args):
-            pass
-
-    with _servir(Servidor) as servidor:
-        ids = discovery.vivo(
-            f"http://127.0.0.1:{servidor.server_port}/v1", api_key="secreta"
-        )
-    assert ids == []
-    assert [ruta for ruta, _ in llegadas] == ["/v1/models"]
-
-
-def test_vivo_limita_el_tamano_de_la_respuesta(monkeypatch):
-    class Grande(BaseHTTPRequestHandler):
-        def do_GET(self):
-            _json_ok(self, {"data": [{"id": f"m-{n:05d}"} for n in range(2000)]})
-
-        def log_message(self, format, *args):
-            pass
-
-    monkeypatch.setattr(discovery, "MAX_BYTES_RESPUESTA", 2048)
-    with _servir(Grande) as servidor:
-        assert discovery.vivo(f"http://127.0.0.1:{servidor.server_port}/v1") == []
-    monkeypatch.setattr(discovery, "MAX_BYTES_RESPUESTA", 1_000_000)
-    with _servir(Grande) as servidor:
-        assert (
-            len(discovery.vivo(f"http://127.0.0.1:{servidor.server_port}/v1")) == 2000
-        )
-
-
-def test_vivo_corta_a_un_servidor_que_gotea():
-    """Un byte cada 0,3 s no dispara el timeout de cada lectura: hace falta un
-    plazo total."""
-    parar = threading.Event()
-
-    class Gotea(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            try:
-                self.wfile.write(b'{"data": [')
-                self.wfile.flush()
-                # Acaba solo a los 8 s: el test no se cuelga aunque falle.
-                for _ in range(26):
-                    if parar.wait(0.3):
-                        return
-                    self.wfile.write(b" ")
-                    self.wfile.flush()
-                self.wfile.write(b"]}")
-            except OSError:
-                return
-
-        def log_message(self, format, *args):
-            pass
-
-    with _servir(Gotea) as servidor:
-        inicio = time.monotonic()
-        try:
-            ids = discovery.vivo(
-                f"http://127.0.0.1:{servidor.server_port}/v1", timeout_seg=1
-            )
-            espera = time.monotonic() - inicio
-        finally:
-            parar.set()
-    assert ids == []
-    assert espera < 4
+# Los límites de la petición (esquemas, redirecciones, tope de bytes, plazo
+# total) los prueban, contra `vivo` y contra la sonda de `mag health` a la vez,
+# los tests de `test_modelos_en_vivo.py` (P-071).
 
 
 @pytest.mark.parametrize(

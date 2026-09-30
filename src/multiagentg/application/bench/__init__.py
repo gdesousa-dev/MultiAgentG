@@ -13,11 +13,14 @@ from multiagentg.application.bench.bench import (
     run_bench,
     save_results,
 )
+from multiagentg.application.bench.ejecutor import EjecutorPython, ResultadoEjecucion
 
 __all__ = [
     "BenchResult",
     "BenchSuite",
     "BenchTarget",
+    "EjecutorPython",
+    "ResultadoEjecucion",
     "TaskResult",
     "UnknownTargetError",
     "band_for",
