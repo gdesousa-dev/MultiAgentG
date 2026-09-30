@@ -1259,9 +1259,7 @@ def _run_env(args: argparse.Namespace, stream) -> int:
         if not pares:
             stream.write("sin claves que exportar.\n")
             return 1
-        _Ruta(args.fichero).write_text(
-            "".join(f"{k}={v}\n" for k, v in pares), encoding="utf-8"
-        )
+        env_pool.escribir_privado(args.fichero, "".join(f"{k}={v}\n" for k, v in pares))
         stream.write(f"exportadas {len(pares)} a {args.fichero}.\n")
         return 0
     pares = env_pool.leer_env(args.fichero)

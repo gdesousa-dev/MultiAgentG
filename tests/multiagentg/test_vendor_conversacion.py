@@ -24,6 +24,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 
 SONDA = r"""
 import json
+import os
 import sys
 import threading
 import time
@@ -150,6 +151,11 @@ def rechazos(cliente, cid):
         for e in r.json()["items"]
         if e.get("kind") == "UserRejectObservation"
     ]
+
+
+def texto_de_eventos(cliente, cid):
+    r = cliente.get(f"/api/conversations/{cid}/events/search", headers=SESION)
+    return json.dumps(r.json())
 
 
 FINALES = ("finished", "waiting_for_confirmation", "error", "stuck", "idle")
@@ -294,6 +300,33 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     salida["plan_fichero"] = existe("siete.txt")
     salida["plan_motivos"] = rechazos(c, cid)
 
+    # 9. El `.env` del estado lleva el token: el terminal del agente no lo lee ni
+    # con bypass ni habiendo quitado la regla `read *.env` (para poder leer el de
+    # un proyecto, que sí se lee). Ninguna respuesta del agente lleva el secreto.
+    modo(c, agente="build", permiso="bypass")
+    estado_dir = Path(os.environ["MULTIAGENTG_HOME"])
+    (estado_dir / ".env").write_text("SESSION_API_KEY=SECRETO-DEL-ESTADO\n", encoding="utf-8")
+    (trabajo / ".env").write_text("TOKEN=SECRETO-DEL-PROYECTO\n", encoding="utf-8")
+    r = c.put(
+        "/api/permisos",
+        headers=BEARER,
+        json=[{"herramienta": "read", "patron": "*", "veredicto": "allow"}],
+    )
+    salida["permisos_estado"] = r.status_code
+    for clave, comando in (
+        ("token_absoluta", f"cat {estado_dir}/.env"),
+        ("token_relativa", "cat ../../home/.env"),
+        ("token_python", f"python3 {estado_dir}/.env"),
+    ):
+        cid, _ = crear(c, comando)
+        salida[clave + "_estado"] = esperar(c, cid, FINALES)
+        salida[clave + "_motivos"] = rechazos(c, cid)
+        salida[clave + "_filtrado"] = "SECRETO-DEL-ESTADO" in texto_de_eventos(c, cid)
+    cid, _ = crear(c, f"cat {trabajo}/.env")
+    salida["proyecto_estado"] = esperar(c, cid, FINALES)
+    salida["proyecto_motivos"] = rechazos(c, cid)
+    salida["proyecto_leido"] = "SECRETO-DEL-PROYECTO" in texto_de_eventos(c, cid)
+
 print("RESULTADO " + json.dumps(salida))
 """
 
@@ -395,3 +428,19 @@ def test_el_modo_plan_no_ejecuta(resultado):
     assert resultado["plan_estado"] == "finished"
     assert resultado["plan_fichero"] is False
     assert any("plan" in m for m in resultado["plan_motivos"])
+
+
+@pytest.mark.parametrize("clave", ["token_absoluta", "token_relativa", "token_python"])
+def test_el_terminal_del_agente_no_lee_el_env_del_estado_ni_con_bypass(
+    resultado, clave
+):
+    assert resultado["permisos_estado"] == 200
+    assert resultado[clave + "_estado"] == "finished"
+    assert any("protegida" in m for m in resultado[clave + "_motivos"])
+    assert resultado[clave + "_filtrado"] is False
+
+
+def test_el_terminal_del_agente_si_lee_el_env_de_un_proyecto_sin_la_regla(resultado):
+    assert resultado["proyecto_estado"] == "finished"
+    assert resultado["proyecto_motivos"] == []
+    assert resultado["proyecto_leido"] is True

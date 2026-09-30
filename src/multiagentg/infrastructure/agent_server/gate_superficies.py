@@ -1,0 +1,167 @@
+"""La puerta de ejecución en las demás superficies que lanzan un comando (P-040).
+
+`gate_ejecucion` corta la ruta bash y las acciones del agente. El servidor
+vendido lanza procesos por otros sitios a partir de lo que le dice un cliente (o
+un fichero del proyecto), y ninguno pasaba por la puerta: con `mag server` real en
+modo `preguntar`, `POST /api/mcp/test` con un servidor stdio `sh -c '…'` respondió
+200 y ejecutó el comando. Aquí se engancha, en tiempo de ejecución y sin tocar
+`vendor/`, lo que tiene un punto donde cortar:
+
+- Servidores MCP de tipo stdio. `POST /api/mcp/test` responde 403 o 409, igual que
+  la ruta bash, antes de lanzar nada (la confirmación se aprueba con
+  `POST /api/confirmaciones/<id>` y se repite la misma petición). Y al crear las
+  herramientas MCP de una conversación (`create_mcp_tools`, por donde pasan los
+  servidores de la petición, de los ajustes y de los plugins) se corta antes de
+  lanzarlos: el envío del primer mensaje, que es cuando arranca el agente,
+  responde 403 o 409 con el mismo JSON y, aprobado, se repite.
+- Hooks de tipo comando (`hook_config` de la petición, `.openhands/hooks.json` del
+  espacio de trabajo y hooks de plugins). Un hook no puede preguntar: si la
+  puerta no lo permite, no se ejecuta y el resultado dice por qué (con el id de
+  confirmación, que se aprueba como cualquier otro). No bloquea la operación.
+- Comandos en línea de las skills (`!`comando`` en su contenido, que se ejecutan
+  al renderizarlas: el contenido sale del espacio de trabajo o de un cliente). Sin
+  permiso, el texto de la skill lleva el error en lugar de la salida del comando.
+
+Lo que no se corta aquí, y por qué:
+
+- Los agentes ACP: `acp_command` llega en la petición de la conversación y sí habría
+  un punto donde cortarlo, pero es el comando con que la interfaz lanza la CLI del
+  agente elegido (Claude Code, Codex…), que ejecuta después sus propias
+  herramientas fuera de esta puerta. Pasarlo por la decisión de comandos pediría
+  confirmar cada arranque de un agente de código con `preguntar`: es decisión del
+  dueño (lista de proveedores conocidos, o la decisión de comandos solo para los
+  personalizados).
+- El contenedor Docker de cada conversación y el servidor VS Code: los lanza el
+  servidor vendido con un comando que sale de su configuración, no de la
+  petición; no hay comando de un cliente que cortar.
+"""
+
+import contextvars
+import functools
+import shlex
+from collections.abc import Mapping
+
+from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    EjecucionNoAutorizada,
+    autorizar_comando,
+)
+
+_MARCA = "_mag_puerta_de_superficies"
+
+#: Verdadero mientras una petición ya autorizó sus servidores MCP: la creación de
+#: las herramientas que sigue no vuelve a preguntar por los mismos comandos (la
+#: aprobación es de un solo uso).
+_YA_AUTORIZADO: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mag_mcp_ya_autorizado", default=False
+)
+
+
+def comando_de_servidor_mcp(servidor) -> str | None:
+    """El comando que lanza un servidor MCP stdio, o None si es remoto o está apagado."""
+    comando = getattr(servidor, "command", None)
+    if not comando or getattr(servidor, "enabled", True) is False:
+        return None
+    return shlex.join([comando, *(getattr(servidor, "args", None) or [])])
+
+
+def autorizar_servidores_mcp(servidores: Mapping) -> None:
+    """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos."""
+    for servidor in servidores.values():
+        comando = comando_de_servidor_mcp(servidor)
+        if comando is not None:
+            autorizar_comando(comando, getattr(servidor, "cwd", None) or "")
+
+
+def _envolver_prueba_mcp(modulo) -> None:
+    """`POST /api/mcp/test` pasa por la puerta y responde 403 o 409 (idempotente)."""
+    original = modulo._probe_mcp_server
+    if getattr(original, _MARCA, False):
+        return
+
+    @functools.wraps(original)
+    def _probe_mcp_server(request, *args, **kwargs):
+        autorizar_servidores_mcp({request.name: request.resolved_server})
+        marca = _YA_AUTORIZADO.set(True)
+        try:
+            return original(request, *args, **kwargs)
+        finally:
+            _YA_AUTORIZADO.reset(marca)
+
+    setattr(_probe_mcp_server, _MARCA, True)
+    modulo._probe_mcp_server = _probe_mcp_server
+
+
+def _envolver_servidores_mcp(modulo) -> None:
+    """Toda creación de herramientas MCP pasa por la puerta (idempotente)."""
+    original = modulo._prepare_mcp_config
+    if getattr(original, _MARCA, False):
+        return
+
+    @functools.wraps(original)
+    def _prepare_mcp_config(mcp_config, *args, **kwargs):
+        if not _YA_AUTORIZADO.get():
+            autorizar_servidores_mcp(mcp_config)
+        return original(mcp_config, *args, **kwargs)
+
+    setattr(_prepare_mcp_config, _MARCA, True)
+    modulo._prepare_mcp_config = _prepare_mcp_config
+
+
+def _envolver_hooks(modulo) -> None:
+    """Los hooks de comando pasan por la puerta antes de lanzarse (idempotente)."""
+    ejecutor = modulo.HookExecutor
+    original = ejecutor.execute
+    if getattr(original, _MARCA, False):
+        return
+    de_otro_tipo = {modulo.HookType.AGENT, modulo.HookType.PROMPT}
+
+    @functools.wraps(original)
+    def execute(self, hook, event, env=None):
+        if hook.type not in de_otro_tipo and hook.command:
+            try:
+                autorizar_comando(hook.command, self.working_dir or "")
+            except EjecucionNoAutorizada as e:
+                return modulo.HookResult(
+                    success=False,
+                    exit_code=-1,
+                    error=f"hook de comando no ejecutado por la puerta: {e}",
+                )
+        return original(self, hook, event, env)
+
+    setattr(execute, _MARCA, True)
+    ejecutor.execute = execute
+
+
+def _envolver_skills(modulo) -> None:
+    """Los comandos en línea de una skill pasan por la puerta (idempotente)."""
+    original = modulo._execute_inline_command
+    if getattr(original, _MARCA, False):
+        return
+
+    @functools.wraps(original)
+    def _execute_inline_command(command, working_dir=None, *args, **kwargs):
+        try:
+            autorizar_comando(command, str(working_dir) if working_dir else "")
+        except EjecucionNoAutorizada as e:
+            return f"[Error: comando de skill no ejecutado por la puerta: {e}]"
+        return original(command, working_dir, *args, **kwargs)
+
+    setattr(_execute_inline_command, _MARCA, True)
+    modulo._execute_inline_command = _execute_inline_command
+
+
+def instalar_gate_superficies() -> None:
+    """Engancha la puerta en las demás superficies del servidor vendido.
+
+    Se llama una vez desde `instalar_gate_ejecucion`, con el vendor ya importado.
+    Es idempotente.
+    """
+    import openhands.agent_server.mcp_router as router_mcp
+    import openhands.sdk.hooks.executor as ejecutor_de_hooks
+    import openhands.sdk.mcp.utils as utilidades_mcp
+    import openhands.sdk.skills.execute as comandos_de_skills
+
+    _envolver_prueba_mcp(router_mcp)
+    _envolver_servidores_mcp(utilidades_mcp)
+    _envolver_hooks(ejecutor_de_hooks)
+    _envolver_skills(comandos_de_skills)

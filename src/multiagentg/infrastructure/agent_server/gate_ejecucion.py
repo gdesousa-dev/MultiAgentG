@@ -39,6 +39,10 @@ La confirmación viaja por un POST aparte y no por un campo de la petición porq
 el socket y los modelos vendidos descartan campos que no conocen, y así las
 cuatro vías se confirman igual.
 
+Los demás sitios donde el servidor vendido lanza un comando por orden de un
+cliente (servidores MCP stdio, hooks de comando) se cortan en `gate_superficies`,
+con esta misma decisión y estas mismas confirmaciones.
+
 Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
 conversación en `waiting_for_confirmation`, que es lo que la interfaz pinta con
@@ -47,10 +51,12 @@ sus botones de aceptar y rechazar (`.../events/respond_to_confirmation`).
 
 import functools
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import HTTPException, Request
 
@@ -59,7 +65,8 @@ from multiagentg.application.command_gate import (
     ContextoDePuerta,
     Decision,
     decidir_comando,
-    decidir_herramienta,
+    decidir_entrada,
+    decidir_recursos,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
@@ -68,6 +75,7 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
     SecurityError,
@@ -104,9 +112,32 @@ def leer_contexto() -> ContextoDePuerta:
         pre_tool = str(mag_api.modo_hook("pre_tool"))
     except mag_api.MagApiError:
         pre_tool = "ask"
+    protegidas, variables = _rutas_y_variables()
     return ContextoDePuerta(
-        agente=agente, permiso=permiso, reglas=reglas, pre_tool=pre_tool
+        agente=agente,
+        permiso=permiso,
+        reglas=reglas,
+        pre_tool=pre_tool,
+        rutas_protegidas=protegidas,
+        variables=variables,
     )
+
+
+def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """El `.env` del estado, que lleva el token, y las variables con que se nombra.
+
+    Lo protegido no depende de `permisos.toml`: quitar la regla `read *.env` para
+    poder leer el `.env` de un proyecto no deja al agente leer el del estado.
+    """
+    estado = doctor.default_state_dir()
+    variables = [("MULTIAGENTG_HOME", str(estado))]
+    try:
+        hogar = str(Path.home())
+    except RuntimeError:
+        hogar = ""
+    if hogar:
+        variables += [("HOME", hogar), ("USERPROFILE", hogar)]
+    return (str(estado / ".env"),), tuple(variables)
 
 
 @dataclass(slots=True)
@@ -209,7 +240,7 @@ def autorizar_comando(
     """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado."""
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     contexto = leer_contexto()
-    decision = decidir_comando(comando, contexto)
+    decision = decidir_comando(comando, contexto, cwd or None)
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
@@ -291,11 +322,31 @@ _HERRAMIENTAS_DE_PLAN = frozenset({"planning_file_editor", "task_tracker"})
 _SIN_EFECTOS = frozenset({"finish", "think", "glob", "grep"}) | _HERRAMIENTAS_DE_PLAN
 _TERMINAL = "terminal"
 _EDITOR = "file_editor"
+_BUSQUEDAS = frozenset({"grep", "glob"})
+_PARCHE = "apply_patch"
+#: Las rutas que nombra un parche: lo que crea, cambia, borra o mueve.
+_RUTAS_DEL_PARCHE = re.compile(
+    r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+?)[ \t]*$",
+    re.MULTILINE,
+)
+#: Las teclas con nombre que la herramienta terminal manda a un proceso en marcha
+#: (`C-c`, `C-d`, `UP`, `ENTER`…): no son texto que un shell pueda ejecutar.
+_TECLAS = frozenset(
+    {"UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PGUP", "PGDN"}
+    | {"TAB", "ESC", "BS", "ENTER"}
+)
+_CONTROL = re.compile(r"C-[A-Za-z]")
 
 
 def agente_sin_efectos(nombres) -> bool:
     """True si todas las herramientas de un agente son de las que no cambian nada."""
     return set(nombres) <= _SIN_EFECTOS
+
+
+def es_tecla(texto: str) -> bool:
+    """True si el texto es una tecla con nombre y no algo que escribir en el terminal."""
+    texto = texto.strip()
+    return bool(_CONTROL.fullmatch(texto)) or texto in _TECLAS
 
 
 def _comando_de_terminal(accion) -> str | None:
@@ -305,15 +356,29 @@ def _comando_de_terminal(accion) -> str | None:
     return comando if isinstance(comando, str) else None
 
 
-def _recurso_del_editor(accion) -> tuple[str, str] | None:
-    """`(read|edit, ruta)` de una acción del editor de ficheros, si lo es."""
-    if accion.tool_name != _EDITOR:
-        return None
-    ruta = getattr(accion.action, "path", None)
-    if not isinstance(ruta, str):
-        return None
-    leer = getattr(accion.action, "command", None) == "view"
-    return ("read" if leer else "edit", ruta)
+def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
+    """Las rutas `(read|edit, ruta)` sobre las que actúa una acción del agente.
+
+    El editor de ficheros lee o edita la suya; `grep` y `glob`, si traen ruta, la
+    leen; `apply_patch` edita cada fichero del parche (incluidos los destinos de
+    un `Move to`). El resto de las herramientas no tienen ruta.
+    """
+    datos = accion.action
+    if accion.tool_name == _EDITOR:
+        ruta = getattr(datos, "path", None)
+        if not isinstance(ruta, str):
+            return ()
+        leer = getattr(datos, "command", None) == "view"
+        return (("read" if leer else "edit", ruta),)
+    if accion.tool_name in _BUSQUEDAS:
+        ruta = getattr(datos, "path", None)
+        return (("read", ruta),) if isinstance(ruta, str) and ruta else ()
+    if accion.tool_name == _PARCHE:
+        parche = getattr(datos, "patch", None)
+        if not isinstance(parche, str):
+            return ()
+        return tuple(("edit", ruta) for ruta in _RUTAS_DEL_PARCHE.findall(parche))
+    return ()
 
 
 def _riesgo_declarado(accion) -> SecurityRisk:
@@ -325,31 +390,49 @@ def _riesgo_declarado(accion) -> SecurityRisk:
         return SecurityRisk.UNKNOWN
 
 
-def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision:
+def decidir_accion(
+    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
+) -> Decision:
     """La decisión para una acción del agente (un `ActionEvent` del vendor).
 
     Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
-    ruta bash, así que un comando se trata igual venga de donde venga. El editor
-    de ficheros aporta su ruta a las reglas `read`/`edit`. El resto de las
-    herramientas solo dependen de los modos, del hook y de si se declaran de
-    solo lectura.
+    ruta bash, así que un comando se trata igual venga de donde venga; una tecla
+    para el proceso en marcha (`is_input`) no es un comando. Las herramientas con
+    ruta (editor de ficheros, `grep`, `glob`, `apply_patch`) la aportan a las
+    reglas `read`/`edit`. El resto solo dependen de los modos, del hook y de si
+    se declaran de solo lectura.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
-        return decidir_comando(comando, contexto)
-    recurso = _recurso_del_editor(accion)
+        entrada = getattr(accion.action, "is_input", False) is True
+        if entrada and es_tecla(comando):
+            return decidir_entrada(contexto)
+        return decidir_comando(comando, contexto, cwd)
+    recursos = _recursos_de(accion)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
-        or (recurso is not None and recurso[0] == "read")
+        or (bool(recursos) and all(tipo == "read" for tipo, _ in recursos))
         or accion.tool_name in _HERRAMIENTAS_DE_PLAN
     )
-    return decidir_herramienta(
+    return decidir_recursos(
         solo_lectura=solo_lectura,
         riesgo=_riesgo_declarado(accion),
         contexto=contexto,
-        recurso=recurso,
+        recursos=recursos,
+        cwd=cwd,
     )
+
+
+def _directorio_de_trabajo(state) -> str | None:
+    """El espacio de trabajo de la conversación, si el estado lo dice.
+
+    Es lo más cercano que hay al directorio del terminal: una acción no lleva su
+    `cwd` y el agente puede haberlo cambiado con un `cd`.
+    """
+    espacio = getattr(state, "workspace", None)
+    ruta = getattr(espacio, "working_dir", None)
+    return str(ruta) if ruta else None
 
 
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
@@ -367,10 +450,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
     contexto = leer_contexto()
+    cwd = _directorio_de_trabajo(state)
     puede_pedir = not agente_sin_efectos(herramientas)
     hay_que_pedir = False
     for accion in acciones:
-        decision = decidir_accion(herramientas, accion, contexto)
+        decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
@@ -481,3 +565,9 @@ def instalar_gate_ejecucion(app, token: str) -> None:
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)
     _registrar_rutas(app, token)
+
+    from multiagentg.infrastructure.agent_server.gate_superficies import (
+        instalar_gate_superficies,
+    )
+
+    instalar_gate_superficies()

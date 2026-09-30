@@ -1,6 +1,21 @@
 """Pool .env: leer, preview enmascarado y fusión sin duplicar claves."""
 
+import os
 from pathlib import Path
+
+
+def escribir_privado(ruta, texto: str) -> None:
+    """Escribe `texto` dejando el fichero solo para su dueño (0600 fuera de Windows).
+
+    El pool lleva claves de proveedores y el volcado las repite en claro: nadie
+    más que el dueño tiene que poder leerlo, también si el fichero ya existía con
+    otros permisos.
+    """
+    ruta = Path(ruta)
+    descriptor = os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
+        fichero.write(texto)
+    os.chmod(ruta, 0o600)
 
 
 def leer_env(ruta) -> list:
@@ -55,5 +70,5 @@ def fusionar(destino, pares: list) -> int:
     for clave, valor in nuevos.items():
         salida.append(f"{clave}={valor}")
     destino.parent.mkdir(parents=True, exist_ok=True)
-    destino.write_text("\n".join(salida) + "\n", encoding="utf-8")
+    escribir_privado(destino, "\n".join(salida) + "\n")
     return len(pares)

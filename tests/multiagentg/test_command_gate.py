@@ -6,6 +6,9 @@ el riesgo que da el clasificador, el modo de permisos (`preguntar` /
 `permisos.toml` y el hook `pre_tool` de `hooks.toml`.
 """
 
+import base64
+import shlex
+
 import pytest
 
 from multiagentg.application.command_gate import (
@@ -346,3 +349,122 @@ def test_la_regla_read_allow_no_dispensa_un_riesgo_high():
         recurso=("edit", "/p/src/a.py"),
     )
     assert decision.accion is Accion.CONFIRMAR
+
+
+# Las reglas miran lo que el comando hace, no solo cómo está escrito (P-042)
+
+
+def _codificado(guion):
+    return base64.b64encode(guion.encode("utf-16-le")).decode()
+
+
+FORMAS_DE_BORRAR = [
+    # Guiones anidados
+    "sh -c 'rm fichero.txt'",
+    'sh -c "rm fichero.txt"',
+    "bash -lc 'echo hola; rm fichero.txt'",
+    "dash -ec 'rm fichero.txt'",
+    "sh -c \"sh -c 'rm fichero.txt'\"",
+    "eval 'rm fichero.txt'",
+    'pwsh -NoProfile -Command "Remove-Item fichero.txt"',
+    "powershell -c 'Remove-Item fichero.txt'",
+    "pwsh -EncodedCommand " + _codificado("Remove-Item fichero.txt"),
+    'cmd /c "del fichero.txt"',
+    # Envoltorios que solo lanzan otro comando
+    "sudo -u root rm fichero.txt",
+    "env FOO=1 rm fichero.txt",
+    "timeout 5 rm fichero.txt",
+    "nohup rm fichero.txt",
+    "xargs rm",
+    "ls | xargs -I {} rm {}",
+    "find . -name x -exec rm {} \\;",
+    "sudo sh -c 'rm fichero.txt'",
+    # El nombre del programa con comillas o escapes
+    '"rm" fichero.txt',
+    "'rm' fichero.txt",
+    "r''m fichero.txt",
+    "\\rm fichero.txt",
+    "$'rm' fichero.txt",
+    "$'\\x72m' fichero.txt",
+    '"/bin/rm" fichero.txt',
+    "rm.exe fichero.txt",
+]
+
+
+@pytest.mark.parametrize("permiso", list(PermissionMode))
+@pytest.mark.parametrize("comando", FORMAS_DE_BORRAR)
+def test_una_regla_deny_ve_a_traves_de_la_forma_del_comando(comando, permiso):
+    decision = decidir_comando(comando, _ctx(permiso))
+    assert decision.accion is Accion.DENEGAR
+    assert "deniega" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "sh -c 'ls'",
+        "echo rm fichero.txt",
+        'echo "rm fichero.txt"',
+        "sudo ls",
+        "env FOO=1 ls",
+        "xargs ls",
+        "find . -name x -exec ls {} \\;",
+        "pwsh -Command 'Get-ChildItem'",
+        'cmd /c "dir"',
+        "git log --format=rm",
+        "sh script.sh",
+    ],
+)
+def test_ver_a_traves_no_deniega_lo_que_no_es_una_regla_deny(comando):
+    assert _accion(comando, permiso=PermissionMode.BYPASS) is Accion.PERMITIR
+
+
+def test_una_regla_deny_de_powershell_ve_el_guion_de_pwsh_en_otra_capitalizacion():
+    reglas = (Regla("bash", "remove-item *", "deny"),)
+    comando = 'PWSH -command "REMOVE-ITEM x"'
+    assert _accion(comando, reglas=reglas, permiso=PermissionMode.BYPASS) is (
+        Accion.DENEGAR
+    )
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "$c fichero.txt",
+        '"$c" fichero.txt',
+        "${programa} fichero.txt",
+        "$(cual rm) fichero.txt",
+        "/bin/r? fichero.txt",
+        'sh -c "$c fichero.txt"',
+        'sh -c "$guion"',
+        "sudo $c fichero.txt",
+        "pwsh -EncodedCommand no-es-base64",
+    ],
+)
+@pytest.mark.parametrize(
+    "permiso", [PermissionMode.PREGUNTAR, PermissionMode.AUTOMATICO]
+)
+def test_un_programa_que_solo_se_sabe_al_ejecutar_no_lo_dispensa_ni_un_allow_total(
+    comando, permiso
+):
+    reglas = (Regla("bash", "*", "allow"),)
+    assert _accion(comando, reglas=reglas, permiso=permiso) is Accion.CONFIRMAR
+
+
+def test_un_allow_total_si_dispensa_un_programa_que_se_ve():
+    reglas = (Regla("bash", "*", "allow"),)
+    assert _accion("git status", reglas=reglas) is Accion.PERMITIR
+
+
+def test_un_programa_dinamico_en_bypass_sigue_sin_preguntar():
+    # Decisión pendiente del dueño (ver el informe de P-042): `bypass` es «nada
+    # pregunta» y una regla deny no puede negar lo que no se ve.
+    assert _accion("$c fichero.txt", permiso=PermissionMode.BYPASS) is Accion.PERMITIR
+
+
+def test_un_guion_anidado_demasiado_hondo_no_se_da_por_visto():
+    guion = "rm fichero.txt"
+    for _ in range(10):
+        guion = "sh -c " + shlex.quote(guion)
+    reglas = (Regla("bash", "*", "allow"),)
+    assert _accion(guion, reglas=reglas) is Accion.CONFIRMAR
