@@ -33,6 +33,10 @@ with TestClient(app, base_url="http://127.0.0.1") as cliente:
     print("search", r.status_code)
     print("conv", Path(app.state.conversation_service.conversations_dir).resolve())
     print("bash", Path(app.state.bash_event_service.bash_events_dir).resolve())
+    print(
+        "worktrees",
+        Path(app.state.conversation_service.conversation_worktree_root).resolve(),
+    )
 """
 
 
@@ -56,9 +60,13 @@ def test_conversaciones_y_bash_en_el_directorio_configurado(tmp_path):
     lineas = dict(
         linea.split(" ", 1)
         for linea in resultado.stdout.splitlines()
-        if linea.split(" ", 1)[0] in {"search", "conv", "bash"}
+        if linea.split(" ", 1)[0] in {"search", "conv", "bash", "worktrees"}
     )
     assert lineas.get("search") == "200", resultado.stdout + resultado.stderr
     assert lineas["conv"] == str((datos / "conversations").resolve())
     assert lineas["bash"] == str((datos / "bash_events").resolve())
+    # Los worktrees de las conversaciones (`worktree: true`) también: por
+    # defecto el vendor los pone en /tmp/conversation-worktrees, una ruta fija
+    # y compartida que ignora --data-dir.
+    assert lineas["worktrees"] == str((datos / "worktrees").resolve())
     assert sorted(p.name for p in cwd.iterdir()) == []

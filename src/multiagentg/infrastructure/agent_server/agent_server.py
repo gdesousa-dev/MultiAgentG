@@ -285,6 +285,10 @@ def _build_vendor_config(
         data["workspace_path"] = workspace_path
     if conversations_path is not None:
         data["bash_events_dir"] = conversations_path.parent / "bash_events"
+        # Los worktrees de las conversaciones con `worktree: true`: por defecto
+        # el vendor usa /tmp/conversation-worktrees, fija, compartida y fuera
+        # de --data-dir.
+        data["conversation_worktree_root"] = conversations_path.parent / "worktrees"
     # static_files_path NO se pasa al vendido: su montaje no tiene fallback
     # SPA (html=True) y su / redirigiría. Lo montamos nosotros después.
     try:
