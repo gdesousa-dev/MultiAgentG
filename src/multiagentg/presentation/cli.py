@@ -134,10 +134,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     health_parser = subparsers.add_parser(
-        "health", help="Mostrar estado de salud de proveedores."
+        "health",
+        help="Sondear los cerebros configurados: alcanzable, latencia y modelos en vivo.",
+        description=(
+            "Pide GET {base_url}/models a cada perfil de brains.toml y dice si "
+            "responde, cuánto tarda, si acepta la clave y qué modelos sirve en "
+            "vivo. No gasta tokens. Después muestra el registro de fallos que "
+            "deja el router en mag.db. Sale con 1 si falta la configuración o "
+            "algún cerebro falla, como `mag doctor`; los avisos no fallan."
+        ),
     )
     health_parser.add_argument(
-        "--purge-expired", action="store_true", help="Purgar entradas expiradas"
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y mag.db (por defecto el del doctor).",
+    )
+    health_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="Segundos máximos por cerebro (por defecto 5).",
+    )
+    health_parser.add_argument(
+        "--purge-expired",
+        action="store_true",
+        help="Devolver a ok las entradas vencidas del registro de fallos (mag.db).",
     )
 
     layers_parser = subparsers.add_parser(
@@ -637,34 +658,89 @@ def _run_ladder(args: argparse.Namespace, stream) -> int:
 def _run_health(args: argparse.Namespace, stream) -> int:
     import time
 
-    from multiagentg.application.ladder import (
-        HealthState,
-        ProviderHealth,
-        purge_expired,
+    from multiagentg.application.brain_routing.sonda import Nivel, comprobar_cerebros
+    from multiagentg.infrastructure.brain_health import SondaHttp
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BRAINS_FILENAME,
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
     )
+    from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 
-    now = int(time.time() * 1000)
-    health_list = [
-        ProviderHealth("groq", "llama-3.3-70b", HealthState.OK, last_seen_at=now),
-        ProviderHealth(
-            "deepseek",
-            "deepseek-chat",
-            HealthState.COOLING,
-            reset_at=now + 60_000,
-            fails=1,
-        ),
-    ]
-
-    if args.purge_expired:
-        health_list = purge_expired(health_list, now_ms_val=now)
-        stream.write("Purgados expirados\n")
-
-    for h in health_list:
-        status = "available" if h.is_available(now) else "unavailable"
-        stream.write(
-            f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n"
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        falta = not (base / BRAINS_FILENAME).exists()
+        checks = (
+            doctor.Check(
+                "cerebros",
+                doctor.Status.FAIL,
+                f"no hay {BRAINS_FILENAME} en {base}" if falta else str(exc),
+                "Conecta uno con `mag brain connect <nombre> --base-url <url>`.",
+            ),
         )
-    return 0
+        stream.write(checks[0].render() + "\n")
+        stream.write(f"\n{len(checks)} comprobaciones, 1 con error.\n")
+        return doctor.exit_code(checks)
+
+    estados = comprobar_cerebros(
+        tienda.profiles,
+        tienda.default_profile,
+        SondaHttp(),
+        resolve_api_key,
+        timeout_s=args.timeout,
+    )
+    nivel_a_estado = {
+        Nivel.OK: doctor.Status.OK,
+        Nivel.AVISO: doctor.Status.WARN,
+        Nivel.FALLO: doctor.Status.FAIL,
+    }
+    checks = tuple(
+        doctor.Check(
+            e.perfil,
+            nivel_a_estado[e.nivel],
+            f"{e.modelo}: {e.detalle}" + (" [por defecto]" if e.es_defecto else ""),
+            e.pista,
+        )
+        for e in estados
+    )
+    for check in checks:
+        stream.write(check.render() + "\n")
+    errores = sum(1 for c in checks if c.status is doctor.Status.FAIL)
+    stream.write(f"\n{len(checks)} comprobaciones, {errores} con error.\n")
+
+    db = base / "mag.db"
+    if args.purge_expired:
+        if db.exists():
+            purgadas = SaludSqlite(db).purgar_expirados()
+            stream.write(f"Purgadas {purgadas} entradas expiradas del registro.\n")
+        else:
+            stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
+    if db.exists():
+        ahora = int(time.time() * 1000)
+        caidos = SaludSqlite(db).cargar()
+        if not caidos:
+            stream.write("Registro de fallos (mag.db): ningún fallo activo.\n")
+        else:
+            stream.write("Registro de fallos (mag.db):\n")
+            for h in caidos.values():
+                espera = (
+                    f", reintento en {max(0, h.reset_at - ahora) // 1000} s"
+                    if h.reset_at is not None
+                    else ""
+                )
+                causa = f", último error: {h.last_error[:80]}" if h.last_error else ""
+                stream.write(
+                    f"- {h.provider_id}/{h.model_id}: {h.state} "
+                    f"(fallos={h.fails}{espera}{causa})\n"
+                )
+    return doctor.exit_code(checks)
 
 
 def _run_layers(args: argparse.Namespace, stream) -> int:

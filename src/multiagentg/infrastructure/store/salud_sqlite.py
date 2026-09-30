@@ -3,7 +3,11 @@
 import sqlite3
 from pathlib import Path
 
-from multiagentg.application.ladder.health import HealthState, ProviderHealth
+from multiagentg.application.ladder.health import (
+    HealthState,
+    ProviderHealth,
+    purge_expired,
+)
 
 
 class SaludSqlite:
@@ -23,11 +27,8 @@ class SaludSqlite:
         )
         return conn
 
-    def cargar(self) -> dict[str, ProviderHealth]:
-        import time
-
-        ahora = int(time.time() * 1000)
-        salud = {}
+    def todas(self) -> list[ProviderHealth]:
+        """Todas las filas del registro, disponibles o no."""
         conn = self._conectar()
         try:
             filas = conn.execute(
@@ -35,27 +36,44 @@ class SaludSqlite:
                 " last_error, last_seen_at FROM provider_health"
             ).fetchall()
         except Exception:
-            return {}
+            return []
         finally:
             conn.close()
+        salud = []
         for f in filas:
             try:
                 estado = HealthState(f[2])
             except ValueError:
                 continue
-            h = ProviderHealth(
-                provider_id=f[0],
-                model_id=f[1],
-                state=estado,
-                reset_at=f[3],
-                fails=f[4] or 0,
-                last_error=f[5],
-                last_seen_at=f[6],
+            salud.append(
+                ProviderHealth(
+                    provider_id=f[0],
+                    model_id=f[1],
+                    state=estado,
+                    reset_at=f[3],
+                    fails=f[4] or 0,
+                    last_error=f[5],
+                    last_seen_at=f[6],
+                )
             )
-            if h.is_available(ahora):
-                continue
-            salud[f[0]] = h
         return salud
+
+    def cargar(self) -> dict[str, ProviderHealth]:
+        import time
+
+        ahora = int(time.time() * 1000)
+        return {h.provider_id: h for h in self.todas() if not h.is_available(ahora)}
+
+    def purgar_expirados(self, ahora_ms: int | None = None) -> int:
+        """Devuelve a ok las entradas cooling/exhausted ya vencidas; cuántas."""
+        antes = self.todas()
+        despues = purge_expired(antes, now_ms_val=ahora_ms)
+        cambiadas = [
+            d for a, d in zip(antes, despues, strict=True) if a.state != d.state
+        ]
+        for salud in cambiadas:
+            self.guardar(salud)
+        return len(cambiadas)
 
     def guardar(self, salud: ProviderHealth) -> None:
         conn = self._conectar()

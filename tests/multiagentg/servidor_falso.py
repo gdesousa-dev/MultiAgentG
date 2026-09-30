@@ -81,6 +81,7 @@ class ServidorFalso:
         estado_modelos: int = 200,
         cuerpo_modelos: bytes | None = None,
         retraso_modelos_s: float = 0.0,
+        redireccion_modelos: str | None = None,
     ) -> None:
         self.modelos = modelos
         self.responder = responder or (lambda prompt: ok("hola"))
@@ -88,6 +89,7 @@ class ServidorFalso:
         self.estado_modelos = estado_modelos
         self.cuerpo_modelos = cuerpo_modelos
         self.retraso_modelos_s = retraso_modelos_s
+        self.redireccion_modelos = redireccion_modelos
         self.peticiones: list[Peticion] = []
         servidor = self
 
@@ -113,6 +115,12 @@ class ServidorFalso:
                 )
                 if servidor.retraso_modelos_s:
                     time.sleep(servidor.retraso_modelos_s)
+                if servidor.redireccion_modelos:
+                    self.send_response(302)
+                    self.send_header("Location", servidor.redireccion_modelos)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if not self._autorizado():
                     self._enviar(401, b'{"error": "clave"}')
                     return
@@ -178,7 +186,9 @@ class ServidorFalso:
                 self._enviar(200, json.dumps(completado).encode())
 
         self._http = _Servidor(("127.0.0.1", 0), Manejador)
-        self._hilo = threading.Thread(target=self._http.serve_forever, daemon=True)
+        self._hilo = threading.Thread(
+            target=self._http.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
 
     @property
     def puerto(self) -> int:
