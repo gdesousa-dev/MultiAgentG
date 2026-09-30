@@ -122,6 +122,74 @@ ESCRITURAS_A_PROD = [
     "curl --output=prod/config.toml http://ejemplo.invalid/x",
     "wget -O prod/config.toml http://ejemplo.invalid/x",
     "wget --output-document=prod/config.toml http://ejemplo.invalid/x",
+    # find: borrar y lanzar un comando que escribe (P-091)
+    "find prod -delete",
+    "find prod -name '*.tmp' -delete",
+    "find . prod -delete",
+    "find -L prod -type f -delete",
+    "find prod -type f -exec sed -i s/a/b/ {} +",
+    "find prod -name '*.toml' -exec sed -i s/a/b/ {} +",
+    "find prod -exec chmod 600 {} \\;",
+    "find prod -execdir rm {} \\;",
+    "find prod -exec tee {} ;",
+    "find prod -fprint prod/lista.txt",
+    "find otro -fprint prod/lista.txt",
+    # tar y unzip extraen, y tar crea su archivo
+    "tar xf a.tar -C prod",
+    "tar -xf a.tar -C prod",
+    "tar xzvf a.tgz -C prod",
+    "tar xzvf a.tgz -Cprod",
+    "tar -xzf a.tar.gz --directory=prod",
+    "tar --extract --file a.tar --directory prod",
+    "tar --get -f a.tar -C prod",
+    "tar -C prod -xf a.tar",
+    "tar cf prod/salida.tar otro",
+    "tar -czf prod/salida.tgz otro",
+    "unzip a.zip -d prod",
+    "unzip -o a.zip -d prod",
+    "unzip -d prod a.zip",
+    "unzip -dprod a.zip",
+    "Expand-Archive -Path a.zip -DestinationPath prod",
+    "Expand-Archive a.zip -Dest prod\\sub",
+    "Compress-Archive -Path x -DestinationPath prod\\salida.zip",
+    # perl y awk cambian ficheros en su sitio
+    "perl -pi -e s/a/b/ prod/config.toml",
+    "perl -i -pe s/a/b/ prod/config.toml",
+    "perl -pi.bak -e s/a/b/ prod/config.toml",
+    "perl -i.bak -p -e 's/a/b/' prod/config.toml",
+    "perl -0777 -pi -e s/a/b/ prod/config.toml",
+    "awk -i inplace '{print}' prod/config.toml",
+    "gawk -i inplace '{print}' prod/config.toml",
+    "gawk -iinplace '{print}' prod/config.toml",
+    "gawk -i inplace -f guion.awk prod/config.toml",
+    "gawk -i inplace -v a=1 '{print a}' FS=, prod/config.toml",
+    "gawk --include=inplace '{print}' prod/config.toml",
+    # patch, chmod, chown, chgrp
+    "patch prod/config.toml < cambios.diff",
+    "patch -p1 prod/config.toml < cambios.diff",
+    "patch -i cambios.diff prod/config.toml",
+    "patch -o prod/nuevo.toml original.toml < cambios.diff",
+    "patch -d prod -p1 < cambios.diff",
+    "patch --directory=prod -p1 < cambios.diff",
+    "chmod 777 prod/config.toml",
+    "chmod -R 755 prod",
+    "chmod -R -f 600 prod",
+    "chmod -x prod/config.toml",
+    "chmod u+x,g-w prod/config.toml",
+    "chmod --reference=ref prod/config.toml",
+    "chown yo prod/config.toml",
+    "chown -R yo:grupo prod",
+    "chgrp grupo prod/config.toml",
+    # git que reescribe rutas del árbol
+    "git checkout -- prod/config.toml",
+    "git checkout HEAD -- prod/config.toml",
+    "git checkout HEAD~1 -- prod",
+    "git restore prod/config.toml",
+    "git restore --source=HEAD~1 prod/config.toml",
+    "git restore -s HEAD~1 prod/config.toml",
+    "git restore --worktree --staged prod/config.toml",
+    "git -C prod checkout -- config.toml",
+    "git -C prod restore config.toml",
     # Dentro de otra forma de lanzarlo
     "sh -c 'echo x > prod/config.toml'",
     'bash -c "cp x prod/config.toml"',
@@ -167,6 +235,54 @@ NO_ESCRIBEN_EN_PROD = [
     "ls prod 2>/dev/null",
     "mv copia.toml otra.toml",
     "rm copia.toml",
+    # find que solo busca o escribe fuera
+    "find prod -name x",
+    "find prod -type f -print",
+    "find prod -name x -exec cat {} +",
+    "find prod -exec grep a {} +",
+    "find prod -exec cp {} copia/ \\;",
+    "find otro -delete",
+    "find otro -type f -exec sed -i s/a/b/ {} +",
+    "find . -name x",
+    # tar y unzip que listan, leen de prod o extraen fuera
+    "tar tf a.tar",
+    "tar -tzf prod/a.tgz",
+    "tar xf prod/a.tar -C copia",
+    "tar xf a.tar -C otro",
+    "tar xf a.tar -O",
+    "tar cf salida.tar prod",
+    "tar czf salida.tgz -C prod .",
+    "unzip -l prod/a.zip",
+    "unzip -t a.zip",
+    "unzip -p prod/a.zip",
+    "unzip prod/a.zip -d copia",
+    "unzip a.zip -d otro",
+    "Expand-Archive prod\\a.zip -DestinationPath copia",
+    "Compress-Archive -Path prod -DestinationPath salida.zip",
+    # perl y awk sin cambiar en su sitio, o cambiando otro fichero
+    "perl -pe s/a/b/ prod/config.toml",
+    "perl -ne print prod/config.toml",
+    "perl prod/guion.pl otro",
+    "awk '{print}' prod/config.toml",
+    "awk -f prod/guion.awk otro",
+    "gawk -i inplace '{print}' otro/config.toml",
+    # patch, chmod, chown y git que tocan otra cosa, o solo el índice
+    "patch otro/x < prod/cambios.diff",
+    "patch --dry-run prod/config.toml < cambios.diff",
+    "chmod 777 otro/x",
+    "chmod 777 produccion/x",
+    "chmod --reference=prod/ref otro/x",
+    "chown yo otro/x",
+    "chgrp grupo otro/x",
+    "git checkout otra",
+    "git checkout -b nueva",
+    "git checkout prod",
+    "git checkout -- otro/config.toml",
+    "git restore otro/config.toml",
+    "git restore --staged prod/config.toml",
+    "git -C otro checkout -- config.toml",
+    "git status prod",
+    "git diff prod/config.toml",
 ]
 
 CONTEXTOS_DE_CWD = [None, "/trabajo"]
@@ -392,6 +508,12 @@ def test_lo_que_se_parece_al_env_del_estado_se_puede_escribir(comando):
         "cd prod && cp x config.toml",
         "cd prod && sed -i s/a/b/ config.toml",
         "cd prod && rm config.toml",
+        "cd prod && tar xf ../a.tar",
+        "cd prod && unzip ../a.zip",
+        "cd prod && find . -delete",
+        "cd prod && chmod 600 config.toml",
+        "cd prod && git checkout -- config.toml",
+        "cd prod && perl -pi -e s/a/b/ config.toml",
         "(cd prod && touch config.toml)",
         "pushd prod >/dev/null; echo x > config.toml",
         "sh -c 'cd prod && echo x > config.toml'",
@@ -431,3 +553,63 @@ def test_un_cd_previo_tampoco_saca_la_lectura_de_las_reglas_read():
     assert decidir_comando("cd otro && cat datos", contexto, "/trabajo").accion is (
         Accion.PERMITIR
     )
+
+
+# `find -delete` borra como `rm -r`: lo niega la regla por defecto `rm *` deny
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "find . -name '*.tmp' -delete",
+        "find prod -delete",
+        "find -delete",
+        "find / -xdev -delete",
+        "sh -c 'find prod -delete'",
+        "sudo find prod -delete",
+        "ls && find prod -type f -delete",
+    ],
+)
+def test_find_delete_cae_bajo_la_regla_rm_deny_por_defecto(comando, permiso):
+    contexto = ContextoDePuerta(permiso=permiso, reglas=REGLAS_DEFECTO)
+    decision = decidir_comando(comando, contexto)
+    assert decision.accion is Accion.DENEGAR, decision.motivo
+    assert "rm *" in decision.motivo
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "find . -name '*.tmp'",
+        "find prod -type f -print",
+        "find . -name x -exec cat {} +",
+    ],
+)
+def test_find_sin_delete_no_cae_bajo_la_regla_rm_deny(comando, permiso):
+    contexto = ContextoDePuerta(permiso=permiso, reglas=REGLAS_DEFECTO)
+    assert decidir_comando(comando, contexto).accion is not Accion.DENEGAR
+
+
+# Lo que `find` borra o escribe y solo se sabe al expandir no lo dispensa un allow
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "find $DIR -delete",
+        "find prod -exec sed -i s/a/b/ {} + -fprint $LISTA",
+        "tar xf a.tar -C $DESTINO",
+        "unzip a.zip -d $DESTINO",
+        "chmod 600 $FICHERO",
+        "perl -pi -e s/a/b/ $FICHERO",
+        "git checkout -- $RUTA",
+    ],
+)
+def test_lo_que_solo_se_sabe_al_expandir_no_lo_dispensa_un_allow_tampoco_aqui(
+    comando,
+):
+    reglas = (Regla("bash", "*", "allow"),)
+    contexto = _ctx(PermissionMode.PREGUNTAR, reglas)
+    assert decidir_comando(comando, contexto).accion is Accion.CONFIRMAR

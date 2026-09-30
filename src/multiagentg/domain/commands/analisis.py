@@ -35,7 +35,14 @@ from multiagentg.domain.commands.views import (
     parse_shell_program,
 )
 
-__all__ = ["Analisis", "Invocacion", "Palabra", "analizar_guion"]
+__all__ = [
+    "Analisis",
+    "Invocacion",
+    "Palabra",
+    "analizar_guion",
+    "comandos_de_find",
+    "raices_de_find",
+]
 
 #: Cuántos guiones anidados se siguen antes de darse por vencido (y marcar dinámico).
 PROFUNDIDAD_MAXIMA = 6
@@ -385,6 +392,50 @@ def _exec_de_find(palabras: tuple[Palabra, ...]) -> list[_Hijo]:
     return hijos
 
 
+def comandos_de_find(palabras: tuple[Palabra, ...]) -> tuple[Invocacion, ...]:
+    """Los comandos que `find` lanza con `-exec`, `-execdir`, `-ok` y `-okdir`."""
+    return tuple(
+        _invocacion_de_hijo(hijo)
+        for hijo in _exec_de_find(palabras)
+        if hijo.programa is not None
+    )
+
+
+def raices_de_find(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Dónde busca `find`: las rutas antes de la primera expresión (`.` si no hay)."""
+    i = 0
+    while i < len(palabras):
+        texto = palabras[i].texto
+        if texto in ("-H", "-L", "-P") or texto.startswith("-O"):
+            i += 1
+        elif texto == "-D":
+            i += 2
+        else:
+            break
+    raices: list[Palabra] = []
+    while i < len(palabras):
+        texto = palabras[i].texto
+        if texto.startswith("-") or texto in ("(", ")", "!", ","):
+            break
+        raices.append(palabras[i])
+        i += 1
+    return tuple(raices) if raices else (Palabra(".", True),)
+
+
+def _find(palabras: tuple[Palabra, ...]) -> list[_Hijo]:
+    """Lo que `find` lanza: sus `-exec` y, con `-delete`, un `rm -r` de sus raíces.
+
+    `find prod -delete` borra igual que `rm -r prod`: verlo así hace que una regla
+    `rm *` deny lo niegue también (P-091).
+    """
+    hijos = _exec_de_find(palabras)
+    if any(palabra.texto == "-delete" for palabra in palabras):
+        rm = Palabra("rm", True)
+        raices = raices_de_find(palabras)
+        hijos.append(_Hijo(programa=rm, palabras=(Palabra("-r", True), *raices)))
+    return hijos
+
+
 def _hijos(invocacion: Invocacion, acumulado: _Acumulado) -> list[_Hijo]:
     """Lo que el comando lanza por dentro, y deja `dinamico` si no se puede leer."""
     programa = invocacion.programa.lower() if invocacion.programa else None
@@ -409,8 +460,18 @@ def _hijos(invocacion: Invocacion, acumulado: _Acumulado) -> list[_Hijo]:
         hijo = _pelar(programa, palabras)
         return [hijo] if hijo is not None else []
     if programa == "find":
-        return _exec_de_find(palabras)
+        return _find(palabras)
     return []
+
+
+def _invocacion_de_hijo(hijo: _Hijo) -> Invocacion:
+    """El comando simple que un envoltorio o un `-exec` lanza (`hijo.programa` existe)."""
+    programa = hijo.programa
+    if programa is None:
+        raise ValueError("el hijo no es un comando")
+    nombre = _nombre_programa(programa.texto) if programa.literal else None
+    texto = " ".join([programa.texto, *(p.texto for p in hijo.palabras)])
+    return Invocacion(nombre, hijo.palabras, texto)
 
 
 def _procesar(invocacion: Invocacion, acumulado: _Acumulado, profundidad: int) -> None:
@@ -428,11 +489,7 @@ def _procesar(invocacion: Invocacion, acumulado: _Acumulado, profundidad: int) -
             continue
         if hijo.programa is None:
             continue
-        nombre = (
-            _nombre_programa(hijo.programa.texto) if hijo.programa.literal else None
-        )
-        texto = " ".join([hijo.programa.texto, *(p.texto for p in hijo.palabras)])
-        _procesar(Invocacion(nombre, hijo.palabras, texto), acumulado, profundidad + 1)
+        _procesar(_invocacion_de_hijo(hijo), acumulado, profundidad + 1)
 
 
 def _redirecciones(raiz: Node, datos: bytes, acumulado: _Acumulado) -> None:
