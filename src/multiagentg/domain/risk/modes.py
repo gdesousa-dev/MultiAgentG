@@ -8,6 +8,13 @@ Dos ejes independientes:
 
 from enum import StrEnum
 
+from multiagentg.domain.risk.policy import (
+    AlwaysConfirm,
+    ConfirmationPolicyBase,
+    ConfirmRisky,
+    NeverConfirm,
+)
+
 
 class AgentMode(StrEnum):
     PLAN = "plan"
@@ -36,3 +43,30 @@ def puede_ejecutar(modo: AgentMode) -> bool:
 def politica_vendor(modo: PermissionMode) -> str:
     """Nombre de la ConfirmationPolicy del vendor para el modo."""
     return POLITICA_VENDOR[modo]
+
+
+def politica_de_permiso(modo: PermissionMode) -> ConfirmationPolicyBase:
+    """La política de dominio que cumple el modo de permisos.
+
+    Es la que decide si un comando, ya clasificado, necesita confirmación:
+    preguntar lo pide siempre, automatico solo cuando el riesgo es HIGH o
+    UNKNOWN (la política por defecto del dominio) y bypass nunca.
+    """
+    if modo == PermissionMode.PREGUNTAR:
+        return AlwaysConfirm()
+    if modo == PermissionMode.AUTOMATICO:
+        return ConfirmRisky()
+    return NeverConfirm()
+
+
+def politica_minima_conversacion(modo: PermissionMode) -> str | None:
+    """Nombre de la política vendor que una conversación nueva no puede rebajar.
+
+    Solo `preguntar` tiene una política vendor que lo expresa entero
+    (`AlwaysConfirm`). `automatico` depende del riesgo de cada acción, que el
+    vendor sin analizador no sabe dar (todo sería UNKNOWN y lo pediría todo):
+    lo decide la puerta de ejecución acción a acción. `bypass` no exige nada.
+    """
+    if modo == PermissionMode.PREGUNTAR:
+        return POLITICA_VENDOR[modo]
+    return None
