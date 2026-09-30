@@ -46,6 +46,8 @@ destino = os.path.join(carpeta, ejecutable)
 if os.name == "nt":
     destino += ".cmd"
 if "uninstall" in args:
+    if os.environ.get("FAKE_GESTOR_NO_QUITA"):
+        sys.exit(0)
     if os.path.exists(destino):
         os.remove(destino)
     sys.exit(0)

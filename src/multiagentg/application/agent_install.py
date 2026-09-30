@@ -1,8 +1,8 @@
-"""Instalar un agente de código: decide, pregunta y verifica. No toca el sistema.
+"""Instalar y quitar un agente de código: decide, pregunta y verifica.
 
-El caso de uso es la secuencia: ¿lo conozco?, ¿ya está?, ¿hay gestor?, ¿qué
-comando exacto lanzaría?, ¿lo confirma quien lo pidió?, lanzarlo y comprobar que
-el ejecutable quedó y responde. Buscar un ejecutable y lanzar un proceso es del
+No toca el sistema. El caso de uso es la secuencia: ¿lo conozco?, ¿ya está (o ya
+no)?, ¿hay gestor?, ¿qué comando exacto lanzaría?, ¿lo confirma quien lo pidió?,
+lanzarlo y comprobar que el ejecutable quedó y responde (o que ya no está). Buscar un ejecutable y lanzar un proceso es del
 borde (`EntornoAgentes`, cuyo adaptador vive en `infrastructure/installer`) y la
 pregunta es de quien presenta (`Confirmar`): aquí no se importa ni `subprocess`
 ni se lee el teclado.
@@ -21,6 +21,7 @@ from multiagentg.domain.agents import (
     KNOWN_AGENTS,
     AgentSpec,
     buscar,
+    comando_desinstalar,
     comando_instalar,
     mostrar_comando,
 )
@@ -70,6 +71,7 @@ class EntornoAgentes(Protocol):
 Confirmar = Callable[[Plan], bool]
 
 ACCION_INSTALAR = "instalar"
+ACCION_DESINSTALAR = "desinstalar"
 
 
 def cola_de_salida(texto: str) -> str:
@@ -178,4 +180,68 @@ def verificar_instalado(agente: AgentSpec, entorno: EntornoAgentes) -> InstallRe
         success=True,
         message=f"{agente.nombre} instalado en {ruta}"
         + (f" ({version[0]})" if version else ""),
+    )
+
+
+def desinstalar_agente(
+    nombre: str,
+    entorno: EntornoAgentes,
+    confirmar: Confirmar | None,
+    *,
+    dry_run: bool = False,
+) -> InstallResult:
+    """Quita un agente conocido. Sin confirmación no se ejecuta nada."""
+    agente = buscar(nombre)
+    if agente is None:
+        return desconocido(nombre)
+
+    if entorno.localizar(agente.ejecutable) is None:
+        return InstallResult(
+            success=True,
+            message=f"{agente.nombre} no está instalado: no hay nada que quitar.",
+            hint=(
+                f"Si lo instalaste fuera del PATH, quítalo con {agente.gestor} o con "
+                "el método con el que lo instalaste."
+            ),
+        )
+
+    gestor = localizar_gestor(agente, entorno, "quitar")
+    if isinstance(gestor, InstallResult):
+        return gestor
+    plan = Plan(agente, ACCION_DESINSTALAR, comando_desinstalar(agente, gestor))
+    texto_comando = mostrar_comando(plan.comando)
+
+    if dry_run:
+        return InstallResult(
+            success=True,
+            message=f"[dry-run] Ejecutaría: {texto_comando}",
+            hint="Ejecuta sin --dry-run para quitarlo.",
+        )
+    if confirmar is None or not confirmar(plan):
+        return InstallResult(
+            success=False,
+            message=f"Desinstalación de {agente.nombre} no confirmada: no se ha ejecutado nada.",
+            hint=f"Comando: {texto_comando}. Repite y confirma, o usa --yes.",
+        )
+
+    salida = entorno.ejecutar(plan.comando, TIMEOUT_GESTOR_SEG)
+    if salida.codigo != 0:
+        return InstallResult(
+            success=False,
+            message=f"La desinstalación de {agente.nombre} falló (código {salida.codigo}).",
+            hint=cola_de_salida(salida.texto) or f"Comando: {texto_comando}",
+        )
+    resto = entorno.localizar(agente.ejecutable)
+    if resto is not None:
+        return InstallResult(
+            success=False,
+            message=(
+                f"{agente.gestor} terminó bien, pero {agente.ejecutable} sigue en "
+                f"{resto}: no lo instaló {agente.gestor}, o hay otra copia en el PATH."
+            ),
+            hint="Quítalo con el método con el que lo instalaste.",
+        )
+    return InstallResult(
+        success=True,
+        message=f"{agente.nombre} desinstalado: {agente.ejecutable} ya no está en el PATH.",
     )

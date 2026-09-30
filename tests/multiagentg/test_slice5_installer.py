@@ -26,7 +26,8 @@ def test_install_agent_dry_run_succeeds(tmp_path, monkeypatch):
     assert "dry-run" in result.message.lower()
 
 
-def test_uninstall_dry_run():
+def test_uninstall_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "estado"))
     result = uninstall(purge=False, dry_run=True)
     assert result.success is True
     assert "dry-run" in result.message.lower()

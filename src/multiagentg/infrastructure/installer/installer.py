@@ -14,16 +14,23 @@ Principios:
 
 import shutil
 import sys
+from pathlib import Path
 from typing import TypeAlias
 
 from multiagentg.application.agent_install import (
     Confirmar,
     EntornoAgentes,
     InstallResult,
+    desinstalar_agente,
     instalar_agente,
 )
 from multiagentg.domain.agents import detectar
+from multiagentg.infrastructure.doctor import default_state_dir
 from multiagentg.infrastructure.installer.entorno import EntornoLocal
+from multiagentg.infrastructure.installer.estado import (
+    ConfirmarBorrado,
+    limpiar_estado,
+)
 
 JsonObject: TypeAlias = dict[str, object]
 
@@ -47,26 +54,39 @@ def install_agent(
     return instalar_agente(name, entorno or EntornoLocal(), confirmar, dry_run=dry_run)
 
 
-def uninstall(purge: bool = False, dry_run: bool = False) -> InstallResult:
-    """Uninstall MultiAgentG — cleans up config, sessions, locks."""
-    from multiagentg.infrastructure.doctor import default_state_dir
+def uninstall_agent(
+    name: str,
+    dry_run: bool = False,
+    confirmar: Confirmar | None = None,
+    entorno: EntornoAgentes | None = None,
+) -> InstallResult:
+    """Remove a single agent CLI with the manager that installs it.
 
-    state_dir = default_state_dir()
+    Same contract as `install_agent`: the exact command goes through `confirmar`
+    first, and afterwards the executable must be gone from PATH.
+    """
+    return desinstalar_agente(
+        name, entorno or EntornoLocal(), confirmar, dry_run=dry_run
+    )
 
-    if dry_run:
-        return InstallResult(
-            success=True,
-            message=f"[dry-run] Borraría {state_dir}",
-            hint="Usa --purge para borrar también sesiones",
-        )
 
-    # In real impl, would remove state_dir, kill processes, etc.
-    # For slice 5, just report what would be deleted
-    files = list(state_dir.glob("*")) if state_dir.exists() else []
-    return InstallResult(
-        success=True,
-        message=f"Estado en {state_dir} ({len(files)} ficheros)",
-        hint="Borrado manual requerido en este slice — slice 5 completo lo hará automático",
+def uninstall(
+    purge: bool = False,
+    dry_run: bool = False,
+    confirmar: ConfirmarBorrado | None = None,
+    state_dir: Path | None = None,
+) -> InstallResult:
+    """Clean up MultiAgentG's local state (``MULTIAGENTG_HOME``).
+
+    Without ``purge`` only what a restart recreates goes (lock and logs); with it,
+    everything in the state directory. Nothing is deleted before `confirmar`
+    has seen the list.
+    """
+    return limpiar_estado(
+        state_dir if state_dir is not None else default_state_dir(),
+        purge=purge,
+        dry_run=dry_run,
+        confirmar=confirmar,
     )
 
 

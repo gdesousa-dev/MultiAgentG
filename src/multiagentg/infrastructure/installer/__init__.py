@@ -6,6 +6,7 @@ from multiagentg.infrastructure.installer.installer import (
     detect_agents,
     install_agent,
     uninstall,
+    uninstall_agent,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "detect_agents",
     "install_agent",
     "uninstall",
+    "uninstall_agent",
 ]

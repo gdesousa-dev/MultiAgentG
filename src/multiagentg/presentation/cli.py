@@ -94,12 +94,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     un_parser = subparsers.add_parser(
-        "uninstall", help="Desinstalar MultiAgentG y limpiar estado."
+        "uninstall",
+        help="Quitar un agente de código, o limpiar el estado local de MultiAgentG.",
     )
     un_parser.add_argument(
-        "--purge", action="store_true", help="Borrar también sesiones y datos."
+        "agent",
+        nargs="?",
+        default="",
+        help=f"Agente a quitar ({', '.join(KNOWN_AGENTS)}). Sin nombre, limpia "
+        "el estado local: lock y logs, o todo con --purge.",
     )
-    un_parser.add_argument("--dry-run", action="store_true")
+    un_parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="Sin agente: borrar todo el estado (sesiones, ajustes y secretos).",
+    )
+    un_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar qué haría sin hacerlo."
+    )
+    un_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano lo que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     bench_parser = subparsers.add_parser(
         "bench", help="Medir inteligencia de modelos (30 tareas)."
@@ -501,32 +520,59 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 _AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
 
 
-def _confirmador(stream, *, yes: bool):
-    """Quién pregunta antes de tocar el sistema: enseña el comando y espera un sí.
+def _preguntar(stream, pregunta: str, *, yes: bool) -> bool:
+    """Un sí explícito, o `--yes`. Sin nadie que conteste (EOF) es un no.
 
-    Sin `--yes` lee la respuesta de la entrada estándar; si no hay nadie (EOF)
-    cuenta como un no, así que un CI sin terminal nunca instala por descuido.
+    Así un CI sin terminal nunca instala ni borra por descuido.
     """
+    if yes:
+        return True
+    try:
+        respuesta = input(pregunta)
+    except EOFError:
+        stream.write("\n")
+        return False
+    return respuesta.strip().lower() in _AFIRMATIVAS
+
+
+def _confirmador(stream, *, yes: bool):
+    """Quién pregunta antes de tocar el sistema: enseña el comando y espera un sí."""
 
     def confirmar(plan) -> bool:
         stream.write(f"Comando: {mostrar_comando(plan.comando)}\n")
-        if yes:
-            acepta = True
-        else:
-            try:
-                respuesta = input(
-                    f"¿{plan.accion.capitalize()} {plan.agente.nombre} "
-                    "ejecutando ese comando? [s/N] "
-                )
-            except EOFError:
-                stream.write("\n")
-                respuesta = ""
-            acepta = respuesta.strip().lower() in _AFIRMATIVAS
+        acepta = _preguntar(
+            stream,
+            f"¿{plan.accion.capitalize()} {plan.agente.nombre} "
+            "ejecutando ese comando? [s/N] ",
+            yes=yes,
+        )
         if acepta:
             stream.write("Ejecutando (puede tardar unos minutos)...\n")
         return acepta
 
     return confirmar
+
+
+def _confirmador_borrado(stream, *, yes: bool):
+    """Lo mismo para borrar estado: enseña la lista entera antes de preguntar."""
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Se borrará de {plan.directorio}:\n")
+        for ruta in plan.entradas:
+            marca = "/" if ruta.is_dir() and not ruta.is_symlink() else ""
+            stream.write(f"  {ruta.name}{marca}\n")
+        return _preguntar(
+            stream, f"¿Borrar {len(plan.entradas)} entradas? [s/N] ", yes=yes
+        )
+
+    return confirmar
+
+
+def _escribir_resultado(result, stream) -> int:
+    stream.write(f"{result.message}\n")
+    if result.hint:
+        stream.write(f"-> {result.hint}\n")
+    return 0 if result.success else 1
 
 
 def _run_install_agent(args: argparse.Namespace, stream) -> int:
@@ -537,20 +583,31 @@ def _run_install_agent(args: argparse.Namespace, stream) -> int:
         dry_run=args.dry_run,
         confirmar=_confirmador(stream, yes=args.yes),
     )
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    return _escribir_resultado(result, stream)
 
 
 def _run_uninstall(args: argparse.Namespace, stream) -> int:
-    from multiagentg.infrastructure.installer import uninstall
+    from multiagentg.infrastructure.installer import uninstall, uninstall_agent
 
-    result = uninstall(purge=args.purge, dry_run=args.dry_run)
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    if args.agent:
+        if args.purge:
+            stream.write(
+                "Error: --purge es de la limpieza del estado; quita el nombre del "
+                "agente o el flag.\n"
+            )
+            return 2
+        result = uninstall_agent(
+            args.agent,
+            dry_run=args.dry_run,
+            confirmar=_confirmador(stream, yes=args.yes),
+        )
+    else:
+        result = uninstall(
+            purge=args.purge,
+            dry_run=args.dry_run,
+            confirmar=_confirmador_borrado(stream, yes=args.yes),
+        )
+    return _escribir_resultado(result, stream)
 
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
