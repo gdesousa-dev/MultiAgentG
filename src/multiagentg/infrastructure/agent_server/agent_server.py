@@ -504,6 +504,11 @@ def _register_brains_routes(app, token):
     from pydantic import BaseModel
 
     from multiagentg.domain.brain import modelos_activos
+    from multiagentg.infrastructure.agent_server.limite_frecuencia import (
+        CONNECT_POR_MINUTO,
+        LimiteFrecuencia,
+        exigir_cupo,
+    )
     from multiagentg.infrastructure.brain_discovery import discovery
     from multiagentg.infrastructure.brain_profiles.profiles import (
         BrainProfilesError,
@@ -513,6 +518,9 @@ def _register_brains_routes(app, token):
         load_brain_profiles,
         resolve_api_key,
     )
+
+    # Un límite por aplicación, como el de la bóveda.
+    app.state.limite_connect = LimiteFrecuencia(CONNECT_POR_MINUTO)
 
     class ConnectBody(BaseModel):
         name: str
@@ -608,6 +616,8 @@ def _register_brains_routes(app, token):
     @app.post("/api/brains/connect")
     async def brains_connect(request: Request, body: ConnectBody):
         _check_bearer_or_401(request, token)
+        # Abre una conexión a la URL que le dan: el ritmo se limita (P-055).
+        exigir_cupo(request.app.state.limite_connect)
         fuente = body.catalogo or body.name
         base_url = discovery.normalizar_base_url(fuente, body.base_url)
         vivos = await asyncio.to_thread(discovery.vivo, base_url, body.key)
