@@ -12,7 +12,8 @@ modo `preguntar`, `POST /api/mcp/test` con un servidor stdio `sh -c '…'` respo
   `POST /api/confirmaciones/<id>` y se repite la misma petición). Y al crear las
   herramientas MCP de una conversación (`create_mcp_tools`, por donde pasan los
   servidores de la petición, de los ajustes y de los plugins) se corta antes de
-  lanzarlos: la conversación falla al arrancar el agente con el mismo JSON.
+  lanzarlos: el envío del primer mensaje, que es cuando arranca el agente,
+  responde 403 o 409 con el mismo JSON y, aprobado, se repite.
 - Hooks de tipo comando (`hook_config` de la petición, `.openhands/hooks.json` del
   espacio de trabajo y hooks de plugins). Un hook no puede preguntar: si la
   puerta no lo permite, no se ejecuta y el resultado dice por qué (con el id de
@@ -21,11 +22,18 @@ modo `preguntar`, `POST /api/mcp/test` con un servidor stdio `sh -c '…'` respo
   al renderizarlas: el contenido sale del espacio de trabajo o de un cliente). Sin
   permiso, el texto de la skill lleva el error en lugar de la salida del comando.
 
-Lo que no se corta aquí, y por qué, está en el informe de P-040: los agentes ACP
-(el comando que los lanza es de un proveedor conocido y la CLI ejecuta luego sus
-propias herramientas fuera de la puerta), el contenedor Docker por conversación y
-el servidor VS Code (se lanzan con un comando que sale de la configuración del
-servidor, no de la petición).
+Lo que no se corta aquí, y por qué:
+
+- Los agentes ACP: `acp_command` llega en la petición de la conversación y sí habría
+  un punto donde cortarlo, pero es el comando con que la interfaz lanza la CLI del
+  agente elegido (Claude Code, Codex…), que ejecuta después sus propias
+  herramientas fuera de esta puerta. Pasarlo por la decisión de comandos pediría
+  confirmar cada arranque de un agente de código con `preguntar`: es decisión del
+  dueño (lista de proveedores conocidos, o la decisión de comandos solo para los
+  personalizados).
+- El contenedor Docker de cada conversación y el servidor VS Code: los lanza el
+  servidor vendido con un comando que sale de su configuración, no de la
+  petición; no hay comando de un cliente que cortar.
 """
 
 import contextvars
