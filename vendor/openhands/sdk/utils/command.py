@@ -27,7 +27,10 @@ _SENSITIVE_ENV_VARS = frozenset({"SESSION_API_KEY", "OH_SECRET_KEY"})
 # Session keys are also delivered as an indexed list ``OH_SESSION_API_KEYS_0``,
 # ``OH_SESSION_API_KEYS_1``, ... (V1). Strip every slot by prefix so a rename or
 # an added rotation key cannot silently re-expose the credential to subprocesses.
-_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = ("OH_SESSION_API_KEYS_",)
+#
+# ``MAG_`` covers the host product's own credentials (server token, provider
+# keys, vault secrets): none of them may reach commands run by the agent.
+_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = ("OH_SESSION_API_KEYS_", "MAG_")
 _AI_AGENT_ENV_VAR: Final[str] = "AI_AGENT"
 
 
