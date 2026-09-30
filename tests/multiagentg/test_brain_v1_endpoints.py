@@ -5,8 +5,11 @@ Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
 """
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
-import pytest
 from fastapi.testclient import TestClient
 
 from multiagentg.application.brain_routing.transport import TransportFailure
@@ -317,18 +320,56 @@ def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
     )
 
 
-def test_our_v1_routes_win_over_vendor():
-    """Con vendor, las nuestras se registran antes que las vendidas.
+_SONDA_V1_CON_VENDOR = """
+import json
+from fastapi.testclient import TestClient
+from multiagentg.infrastructure.agent_server import agent_server as a
 
-    En taller (3.11) no hay vendor: skip motivado solo por esa ausencia.
-    En CI 3.14 el vendor existe y el test corre de verdad.
+app = a.create_app(auth_token="t")
+cliente = TestClient(app, client=("127.0.0.1", 50000))
+cabeceras = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+modelos = cliente.get("/v1/models", headers=cabeceras)
+chat = cliente.post(
+    "/v1/chat/completions",
+    headers=cabeceras,
+    json={"model": "no-existe", "messages": [{"role": "user", "content": "hola"}]},
+)
+print(json.dumps({
+    "vendor": a.VENDOR_AVAILABLE,
+    "modelos": [m["id"] for m in modelos.json()["data"]],
+    "chat": [chat.status_code, chat.json()["detail"]],
+}))
+"""
+
+
+def test_our_v1_routes_win_over_vendor(tmp_path):
+    """Con el vendor montado, /v1 la contestan las rutas propias, no las suyas.
+
+    La suite corre sin `vendor/` en la ruta, así que se comprueba en un
+    proceso aparte con él (como `mag server`). Por comportamiento y no por el
+    orden de `app.routes`: FastAPI envuelve los routers incluidos en objetos
+    sin `path`.
     """
-    pytest.importorskip("openhands.agent_server")
-    app = create_app(auth_token="t")
-    v1 = [r.path for r in app.routes if r.path.startswith("/v1")]
-    assert v1.index("/v1/models") < v1.index("/v1/chat/completions")
-    # ninguna otra /v1 antes que las nuestras
-    assert all(p in ("/v1/models", "/v1/chat/completions") for p in v1[:2])
+    _write_toml(tmp_path, _two_profiles_toml())
+    raiz = Path(__file__).resolve().parents[2]
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(raiz / "src"), str(raiz / "vendor")])
+    entorno["MULTIAGENTG_HOME"] = str(tmp_path)
+    resultado = subprocess.run(
+        [sys.executable, "-c", _SONDA_V1_CON_VENDOR],
+        cwd=tmp_path,
+        env=entorno,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    salida = resultado.stdout.strip().splitlines()
+    assert salida, resultado.stderr
+    datos = json.loads(salida[-1])
+    assert datos["vendor"] is True
+    assert datos["modelos"] == ["local", "remoto"]
+    assert datos["chat"][0] == 404
+    assert "no-existe" in datos["chat"][1]
 
 
 def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
