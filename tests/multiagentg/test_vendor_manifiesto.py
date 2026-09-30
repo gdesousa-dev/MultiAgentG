@@ -15,7 +15,12 @@ RAIZ = Path(__file__).resolve().parents[2]
 VENDOR = RAIZ / "vendor" / "openhands"
 
 # Parches propios sobre el vendor, cada uno con su test (HANDOFF §4, trampa 11).
-PARCHEADOS = {"sdk/utils/command.py", "sdk/llm/utils/telemetry.py"}
+PARCHEADOS = {
+    "sdk/utils/command.py",
+    "sdk/llm/utils/telemetry.py",
+    "sdk/git/cached_repo.py",
+    "agent_server/skills_service.py",
+}
 
 
 def _entradas() -> dict[str, str]:
