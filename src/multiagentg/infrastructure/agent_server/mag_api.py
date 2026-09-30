@@ -5,9 +5,12 @@ Git real para worktrees, solo dentro de proyectos registrados.
 """
 
 import asyncio
+import math
 import re
 import subprocess
 from pathlib import Path
+
+from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
@@ -381,6 +384,9 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401,
     )
 
+    # Un límite por aplicación: los tests y cada servidor tienen el suyo.
+    app.state.limite_boveda = LimiteIntentos()
+
     class HookBody(BaseModel):
         mode: str
 
@@ -596,12 +602,21 @@ def register_mag_api(app, token) -> None:
 
         _check_bearer_or_401(request, token)
         clave = body.get("clave", "") if isinstance(body, dict) else ""
+        limite = request.app.state.limite_boveda
+        espera = limite.reservar()
+        if espera > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"demasiados intentos: reintenta en {math.ceil(espera)} s",
+                headers={"Retry-After": str(math.ceil(espera))},
+            )
         try:
             # El KDF (600k iteraciones) cuesta cientos de ms de CPU: en el
             # bucle pararía todas las demás peticiones mientras dura.
             activa = await asyncio.to_thread(boveda.desbloquear, _base(), clave)
         except boveda.BovedaError as e:
             raise HTTPException(status_code=401, detail=str(e)) from e
+        limite.acierto()
         _recordar_clave(request.app.state, activa)
         return {"desbloqueada": True}
 
