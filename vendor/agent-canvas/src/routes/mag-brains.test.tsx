@@ -391,6 +391,27 @@ describe("MagBrains — los fallos del servidor se ven", () => {
     );
   });
 
+  it("conectar con un 422 de validación dice qué campos fallaron, dentro del diálogo", async () => {
+    fallar("POST", "/api/brains/connect", 422, [
+      { type: "missing", loc: ["body", "name"], msg: "Field required" },
+      { type: "missing", loc: ["body", "base_url"], msg: "Field required" },
+    ]);
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await abrirConectar(user);
+
+    await user.click(screen.getByText("Conectar"));
+
+    const aviso = await screen.findByTestId("mag-brains-error-conexion");
+    expect(aviso).toHaveTextContent(
+      "422 en /api/brains/connect: name: Field required; base_url: Field required",
+    );
+    expect(aviso.closest('[role="dialog"]')).not.toBeNull();
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
   it("el fallo de una conexión anterior no sigue en el diálogo al abrirlo de nuevo", async () => {
     fallar(
       "POST",

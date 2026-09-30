@@ -50,14 +50,69 @@ export class MagError extends Error {
   }
 }
 
-// El motivo que el servidor manda en `detail`: una cadena (`HTTPException`) o,
-// en la puerta de ejecución, un objeto `{"error": <código>, "motivo": <texto>,
-// …}`. Cualquier otra forma (la lista de errores de validación, un JSON sin
-// `detail`) no da un texto que enseñar y queda vacía.
+// Cuántos errores de una lista de validación se enseñan; de los demás solo se
+// dice cuántos son.
+const ERRORES_VISIBLES = 3;
+
+// El primer elemento de `loc` dice de dónde viene el campo, no cuál falló.
+const ORIGENES_DE_CAMPO = new Set([
+  "body",
+  "query",
+  "path",
+  "header",
+  "cookie",
+]);
+
+// El campo que falló, como lo escribiría quien llama: `["body", "reglas", 0,
+// "veredicto"]` es `reglas[0].veredicto`. Vacío si `loc` no dice ninguno.
+function campoDeLoc(loc: unknown): string {
+  if (!Array.isArray(loc)) return "";
+  const lista = loc as unknown[];
+  const partes =
+    typeof lista[0] === "string" && ORIGENES_DE_CAMPO.has(lista[0])
+      ? lista.slice(1)
+      : lista;
+  return partes.reduce<string>((campo, parte) => {
+    if (typeof parte === "number" && Number.isFinite(parte)) {
+      return `${campo}[${parte}]`;
+    }
+    if (typeof parte !== "string" || parte === "") return campo;
+    return campo === "" ? parte : `${campo}.${parte}`;
+  }, "");
+}
+
+// Un error de la lista de validación: «campo: motivo». Solo `loc` y `msg`:
+// `input` puede llevar lo que la persona tecleó (la maestra) y `type`, `ctx` y
+// `url` son el esquema, no algo que leer.
+function errorDeValidacion(entrada: unknown): string {
+  if (typeof entrada !== "object" || entrada === null) return "";
+  const { loc, msg } = entrada as { loc?: unknown; msg?: unknown };
+  const motivo = typeof msg === "string" ? msg.trim() : "";
+  if (motivo === "") return "";
+  const campo = campoDeLoc(loc);
+  return campo === "" ? motivo : `${campo}: ${motivo}`;
+}
+
+// La lista de errores que FastAPI da en un 422: los primeros, sin repetir, y
+// cuántos quedan. Una lista sin ninguna entrada legible no da texto.
+function detalleDeValidacion(lista: unknown[]): string {
+  const errores = [...new Set(lista.map((e) => errorDeValidacion(e)))].filter(
+    (texto) => texto !== "",
+  );
+  const visibles = errores.slice(0, ERRORES_VISIBLES).join("; ");
+  const restantes = errores.length - ERRORES_VISIBLES;
+  return restantes > 0 ? `${visibles}; … y ${restantes} más` : visibles;
+}
+
+// El motivo que el servidor manda en `detail`: una cadena (`HTTPException`), la
+// lista de errores de validación (un 422 de FastAPI) o, en la puerta de
+// ejecución, un objeto `{"error": <código>, "motivo": <texto>, …}`. Cualquier
+// otra forma (un JSON sin `detail`) no da un texto que enseñar y queda vacía.
 function detalleDeCuerpo(cuerpo: unknown): string {
   if (typeof cuerpo !== "object" || cuerpo === null) return "";
   const detail = (cuerpo as { detail?: unknown }).detail;
   if (typeof detail === "string") return detail.trim();
+  if (Array.isArray(detail)) return detalleDeValidacion(detail);
   if (typeof detail !== "object" || detail === null) return "";
   const { error, motivo } = detail as { error?: unknown; motivo?: unknown };
   const codigo =

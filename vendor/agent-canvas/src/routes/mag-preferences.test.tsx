@@ -27,6 +27,14 @@ const RESPUESTAS: Record<string, unknown> = {
   "/api/actualizaciones": { hay_nueva: false, remota: null, estado: "ok" },
 };
 
+// Las preferencias con un atajo, que es lo que la pantalla de Shortcuts lista.
+const PREFS_CON_ATAJO = {
+  appearance: { theme: "dark" },
+  general: {},
+  notifications: { enabled: false },
+  shortcuts: { command_menu: "ctrl+k" },
+};
+
 function json(cuerpo: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(cuerpo), {
     ...init,
@@ -153,8 +161,9 @@ interface Caso {
   // Respuestas de lectura que este caso cambia respecto de RESPUESTAS.
   respuestas?: Record<string, unknown>;
   accion: (user: Usuario) => Promise<void>;
-  // Dónde se enseña el fallo: la zona general o la de la bóveda.
-  zona?: "mag-error" | "mag-boveda-error";
+  // Dónde se enseña el fallo: el de su sección, el de cargar la pantalla o el
+  // de la bóveda.
+  zona?: "mag-error" | "mag-error-carga" | "mag-boveda-error";
   // Lo que antepone la pantalla al mensaje del servidor, si antepone algo.
   prefijo?: string;
 }
@@ -177,6 +186,7 @@ const CASOS: Caso[] = [
     metodo: "GET",
     ruta: "/api/prefs",
     estado: 500,
+    zona: "mag-error-carga",
     accion: async () => undefined,
   },
   {
@@ -203,14 +213,7 @@ const CASOS: Caso[] = [
     metodo: "PUT",
     ruta: "/api/prefs",
     estado: 400,
-    respuestas: {
-      "/api/prefs": {
-        appearance: { theme: "dark" },
-        general: {},
-        notifications: { enabled: false },
-        shortcuts: { command_menu: "ctrl+k" },
-      },
-    },
+    respuestas: { "/api/prefs": PREFS_CON_ATAJO },
     accion: async (user) => {
       await irA(user, "Shortcuts");
       const campo = await screen.findByDisplayValue("ctrl+k");
@@ -587,6 +590,41 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     );
   });
 
+  it("un 422 de validación (una lista en `detail`) enseña los campos que fallaron", async () => {
+    fallos.set(clave("POST", "/api/projects"), {
+      estado: 422,
+      cuerpo: {
+        detail: [
+          {
+            type: "missing",
+            loc: ["body", "path"],
+            msg: "Field required",
+            input: { name: "demo" },
+          },
+          {
+            type: "string_type",
+            loc: ["body", "name"],
+            msg: "Input should be a valid string",
+            input: 7,
+          },
+        ],
+      },
+    });
+    const user = pintar();
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+
+    await pulsar(user, "Add");
+
+    const aviso = await screen.findByTestId("mag-error");
+    expect(aviso).toHaveTextContent(
+      "422 en /api/projects: path: Field required; name: Input should be a valid string",
+    );
+    expect(aviso).not.toHaveTextContent("string_type");
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
   it("un fallo de red, sin respuesta del servidor, también se ve", async () => {
     const user = pintar();
     await irA(user, "Comandos");
@@ -601,6 +639,284 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     );
     await dejarPasarUnTurno();
     expect(rechazos).toEqual([]);
+  });
+
+  // El fallo de una acción es de la sección donde se hizo: pasar a otra no lo
+  // arrastra. El de cargar la pantalla no es de ninguna y sigue a la vista.
+  async function anadirProyectoQueFalla(user: Usuario) {
+    fallos.set(clave("POST", "/api/projects"), {
+      estado: 400,
+      cuerpo: { detail: "el path no existe" },
+    });
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+    await pulsar(user, "Add");
+    await screen.findByTestId("mag-error");
+  }
+
+  it("el fallo de una sección no se ve al pasar a otra", async () => {
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+
+    await irA(user, "Login");
+
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("el fallo sigue en su sección al volver a ella", async () => {
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+    await irA(user, "Login");
+
+    await irA(user, "Projects");
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("cada sección guarda su propio fallo", async () => {
+    fallos.set(clave("GET", "/api/comandos"), {
+      estado: 500,
+      cuerpo: { detail: "sin comandos" },
+    });
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+    await irA(user, "Comandos");
+    await pulsar(user, "Recargar");
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "500 en /api/comandos: sin comandos",
+    );
+
+    await irA(user, "Projects");
+
+    expect(screen.getByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("un fallo que llega cuando la persona ya cambió de sección se queda en la suya", async () => {
+    let responder: (respuesta: Response) => void = () => undefined;
+    const normal = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) =>
+      ruta === "/api/investigar"
+        ? new Promise<Response>((resolver) => {
+            responder = resolver;
+          })
+        : normal?.(ruta, init),
+    );
+    const user = pintar();
+    await irA(user, "Investigar");
+    await pulsar(user, "Buscar");
+    await vi.waitFor(() => {
+      expect(llamadas("POST", "/api/investigar")).toHaveLength(1);
+    });
+    await irA(user, "Login");
+
+    responder(json({ detail: "falta TAVILY_API_KEY" }, { status: 400 }));
+    await dejarPasarUnTurno();
+
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+    await irA(user, "Investigar");
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/investigar: falta TAVILY_API_KEY",
+    );
+  });
+
+  it("el fallo de cargar la pantalla sigue a la vista en cualquier sección", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByRole("alert");
+
+    await irA(user, "Projects");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+    await irA(user, "Login");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+  });
+
+  it("el fallo de una acción no tapa el de cargar la pantalla", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByTestId("mag-error-carga");
+
+    await anadirProyectoQueFalla(user);
+
+    expect(screen.getByTestId("mag-error-carga")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+    expect(screen.getByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("el fallo de cargar se va cuando la carga siguiente sale bien", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByTestId("mag-error-carga");
+
+    fallos.clear();
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+    // Un alta que sale bien recarga la pantalla.
+    await pulsar(user, "Add");
+
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("mag-error-carga")).toBeNull();
+    });
+  });
+
+  // El campo de un atajo enseña siempre el que tiene el servidor: lo tecleado
+  // que no se guardó (un fallo, o nada que guardar) no se queda en pantalla.
+  function conAtajoGuardable() {
+    respuestas = { ...respuestas, "/api/prefs": PREFS_CON_ATAJO };
+    const normal = fetchMock.getMockImplementation();
+    // Como el servidor de verdad: guarda lo que recibe y devuelve las
+    // preferencias resultantes, salvo que el caso haya registrado un fallo.
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) => {
+      if (
+        ruta === "/api/prefs" &&
+        init?.method === "PUT" &&
+        !fallos.has(clave("PUT", "/api/prefs"))
+      ) {
+        const { shortcuts } = JSON.parse(init.body as string) as {
+          shortcuts: Record<string, string>;
+        };
+        return Promise.resolve(
+          json({
+            ...PREFS_CON_ATAJO,
+            shortcuts: { ...PREFS_CON_ATAJO.shortcuts, ...shortcuts },
+          }),
+        );
+      }
+      return normal?.(ruta, init);
+    });
+  }
+
+  async function abrirAtajo(user: Usuario) {
+    await irA(user, "Shortcuts");
+    return screen.findByDisplayValue("ctrl+k");
+  }
+
+  async function teclearAtajo(
+    user: Usuario,
+    campo: HTMLElement,
+    texto: string,
+  ) {
+    await user.clear(campo);
+    if (texto !== "") await user.type(campo, texto);
+    await user.tab();
+  }
+
+  it("si el servidor no acepta el atajo, el campo vuelve al que tenía", async () => {
+    conAtajoGuardable();
+    fallos.set(clave("PUT", "/api/prefs"), {
+      estado: 400,
+      cuerpo: { detail: "shortcuts.command_menu no es un atajo" },
+    });
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "ctrl+j");
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/prefs: shortcuts.command_menu no es un atajo",
+    );
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+    const [, init] = llamadas("PUT", "/api/prefs")[0];
+    expect(JSON.parse(init?.body as string)).toEqual({
+      shortcuts: { command_menu: "ctrl+j" },
+    });
+  });
+
+  it("un atajo que se guarda se ve como lo guardó el servidor, sin los espacios", async () => {
+    conAtajoGuardable();
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "  ctrl+j  ");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+j");
+    });
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+  });
+
+  it("un atajo vacío no se guarda y el campo vuelve al que tenía", async () => {
+    conAtajoGuardable();
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+    expect(llamadas("PUT", "/api/prefs")).toHaveLength(0);
+  });
+
+  it("tras un fallo se puede guardar otro atajo, y el aviso se va", async () => {
+    conAtajoGuardable();
+    fallos.set(clave("PUT", "/api/prefs"), {
+      estado: 400,
+      cuerpo: { detail: "no es un atajo" },
+    });
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+    await teclearAtajo(user, campo, "ctrl+j");
+    await screen.findByTestId("mag-error");
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+
+    fallos.clear();
+    await teclearAtajo(user, campo, "ctrl+m");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+m");
+    });
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+  });
+
+  it("lo que se sigue tecleando mientras el servidor contesta no se pierde", async () => {
+    conAtajoGuardable();
+    let responder: (respuesta: Response) => void = () => undefined;
+    const normal = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) =>
+      ruta === "/api/prefs" && init?.method === "PUT"
+        ? new Promise<Response>((resolver) => {
+            responder = resolver;
+          })
+        : normal?.(ruta, init),
+    );
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+    await teclearAtajo(user, campo, "ctrl+j");
+    await vi.waitFor(() => {
+      expect(llamadas("PUT", "/api/prefs")).toHaveLength(1);
+    });
+
+    await user.type(campo, "x");
+    responder(json({ detail: "no es un atajo" }, { status: 400 }));
+    await screen.findByTestId("mag-error");
+    await dejarPasarUnTurno();
+
+    expect(campo).toHaveValue("ctrl+jx");
   });
 
   it("el fallo es un aviso accesible (role=alert)", async () => {
