@@ -1,18 +1,15 @@
-"""module C1 — raíz perezosa del SDK de AgentServer.
+"""Raíz perezosa del SDK vendido.
 
-El `__init__.py` original (209 líneas) importa el agente entero al cargar el
-paquete: pedir `openhands.sdk.git` arrastraba `litellm`, `fastmcp` y compañía, y
-además imprimía un banner en tiempo de import.
+Un `__init__.py` que importase el agente entero al cargar el paquete haría que
+pedir `openhands.sdk.git` arrastrase `litellm`, `fastmcp` y compañía, y además
+imprimiría un banner en tiempo de import.
 
-Aquí se verifica el parche de dos formas, de menos a más fuerte:
+Se verifica de dos formas, de menos a más fuerte:
 
 1. **Estructural**: el fichero no tiene imports pesados en su nivel superior.
 2. **Funcional**: se monta un paquete sintético con la misma forma y se comprueba
    que importar el paquete NO importa los submódulos, que pedir un nombre sí
    importa solo el que lo define, y que no se imprime nada.
-
-La equivalencia con el `__all__` del original se verificó al tallar el module
-(historial del C1); esos árboles ya no viven en el repo.
 """
 
 import ast
@@ -25,7 +22,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-PATCH = REPO / "patches" / "openhands" / "sdk" / "__init__.py"
+PATCH = REPO / "vendor" / "openhands" / "sdk" / "__init__.py"
 
 
 def _patch_module(name: str):
@@ -38,10 +35,8 @@ def _patch_module(name: str):
     return module
 
 
-def test_patch_exists_and_is_versioned():
-    assert PATCH.is_file(), (
-        "el parche debe vivir en patches/openhands/, no en el árbol generado"
-    )
+def test_la_raiz_del_sdk_existe_y_esta_versionada():
+    assert PATCH.is_file(), "falta vendor/openhands/sdk/__init__.py"
 
 
 def test_top_level_imports_are_only_stdlib():

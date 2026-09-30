@@ -111,35 +111,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--purge-expired", action="store_true", help="Purgar entradas expiradas"
     )
 
-    chips_parser = subparsers.add_parser(
-        "modules",
-        help="Cortes atómicos verificados: estado, siguiente corte y verificación.",
-    )
-    chips_parser.add_argument(
-        "--next", action="store_true", help="Orden de trabajo del siguiente module."
-    )
-    chips_parser.add_argument(
-        "--show", metavar="ID", default=None, help="Detalle de un module concreto."
-    )
-    chips_parser.add_argument(
-        "--list",
-        dest="list_all",
-        action="store_true",
-        help="Todos los modules con su presupuesto.",
-    )
-    chips_parser.add_argument(
-        "--verify",
-        metavar="ID",
-        default=None,
-        help="Comprueba un module: evidencia + que lo copiado no importe openhands.*",
-    )
-    chips_parser.add_argument(
-        "--unidades",
-        metavar="ID",
-        default=None,
-        help="Detalle unidad por unidad: qué se leyó, qué se decidió y qué se talló.",
-    )
-
     layers_parser = subparsers.add_parser(
         "capas", help="Arquitectura por capas: mapa real y regla de dependencias."
     )
@@ -586,72 +557,6 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
     return 0
 
 
-def _run_chips(args: argparse.Namespace, stream) -> int:
-    from multiagentg.tooling import modules as ledger
-
-    if args.unidades:
-        module = ledger.get(args.unidades)
-        stream.write(ledger.render_units(module) + "\n")
-        return 0
-
-    if args.verify:
-        module = ledger.get(args.verify)
-        present, missing = ledger.evidence(module)
-        stream.write(f"module {module.label} — {module.title}\n")
-        stream.write(
-            f"  evidencia presente : {len(present)}/{len(module.targets)} ficheros\n"
-        )
-        for path in present:
-            stream.write(f"    [ok] {path}\n")
-        for path in missing:
-            stream.write(f"    [--] {path}\n")
-        offenders = ledger.leftover_vendored_imports(module)
-        if offenders:
-            stream.write(
-                f"  enlazado al vendor : {len(offenders)} imports de openhands.*\n"
-            )
-            for offender in offenders[:10]:
-                stream.write(f"    [!] {offender}\n")
-        elif module.vendor_wired:
-            stream.write("  enlazado al vendor : a propósito (module cableado)\n")
-            stream.write(f"    motivo: {module.vendor_wired}\n")
-        else:
-            stream.write("  enlazado al vendor : ninguno (sobre verdad)\n")
-        stream.write(f"  origen medido      : {ledger.source_loc(module)} líneas\n")
-        return 0 if not missing and not offenders else 1
-
-    if args.show:
-        module = ledger.get(args.show)
-        state = ledger.state(module, {c.id: ledger.state(c, {}) for c in ledger.modules})
-        stream.write(ledger.render_work_order(module, state) + "\n")
-        return 0
-
-    if args.next:
-        upcoming = ledger.next_chip()
-        if upcoming is None:
-            stream.write("No queda ningún module: el creado está terminado.\n")
-            return 0
-        module, state = upcoming
-        stream.write(ledger.render_work_order(module, state) + "\n")
-        stream.write(
-            "\nRegla: este module, entero y solo este; **un commit** por unidad\n"
-            "creada, cada uno verificado. El module no entra de una pieza: se talla.\n"
-        )
-        return 0
-
-    if args.list_all:
-        for module in ledger.modules:
-            deps = ", ".join(module.deps_new) if module.deps_new else "—"
-            stream.write(
-                f"{module.id:<6}{module.loc:>7} líneas  {module.kind.value:<8} {module.title}\n"
-            )
-            stream.write(f"{'':<6}{'':>7}          deps nuevas: {deps}\n")
-        return 0
-
-    stream.write(ledger.render_status() + "\n")
-    return 0
-
-
 def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     import subprocess
 
@@ -1003,8 +908,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_health(args, sys.stdout)
     if args.command == "capas":
         return _run_layers(args, sys.stdout)
-    if args.command == "modules":
-        return _run_chips(args, sys.stdout)
     if args.command == "loop-post-pr":
         return _run_loop_postpr(args, sys.stdout)
     if args.command == "brain":

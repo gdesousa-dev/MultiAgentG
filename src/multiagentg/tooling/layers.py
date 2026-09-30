@@ -644,18 +644,3 @@ def check(root: Path | None = None) -> int:
         return 1
     print("[ ok ] capas: R1..R6 se cumplen")
     return 0
-
-
-def destinations() -> dict[str, str]:
-    """Destino por capa que anuncia cada module (para el registro del creado).
-
-    Se importa aquí, dentro de la función, para que `layers` no dependa de
-    `modules` (que sí depende de `layers`): la flecha va en un solo sentido.
-    """
-    from multiagentg.tooling import modules
-
-    return {
-        module.id: f"{PACKAGE}/{module.layer}/{module.package}"
-        for module in modules.modules
-        if module.layer
-    }

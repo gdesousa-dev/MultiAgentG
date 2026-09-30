@@ -13,9 +13,7 @@ aquí se prueba en dos frentes:
 
 import ast
 import importlib
-import json
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -29,7 +27,6 @@ from multiagentg.infrastructure.git.cached_repo import (
     GitHelper,
     try_cached_clone_or_update,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"
@@ -231,64 +228,11 @@ def test_no_imports_of_the_vendored_tree_left():
 
 
 def test_la_dependencia_nueva_esta_declarada():
-    """`filelock` es lo único que este module estrena, y tiene que estar dicho."""
+    """`filelock` tiene que estar declarada: el lock entre procesos es suyo."""
     proyecto = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     declaradas = " ".join(proyecto["project"]["dependencies"])
 
     assert "filelock" in declaradas
-    c3 = next(module for module in modules.modules if module.id == "C3")
-    assert c3.deps_new == ("filelock",)
-
-    # Y el módulo copiado la usa de verdad (el lock entre procesos es suyo).
-    copiado = (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8")
-    assert "from filelock import FileLock, Timeout" in copiado
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C3", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: 13 unidades, cada una con la suya."""
-    plan_path = REPO / "analisis" / "C3.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C3.json: ejecuta scripts/tool C3")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) >= 13
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads(
-        (REPO / "analisis" / "C3.estado.json").read_text(encoding="utf-8")
-    )
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C3")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []
+    # Y el módulo la usa de verdad.
+    modulo = (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8")
+    assert "from filelock import FileLock, Timeout" in modulo

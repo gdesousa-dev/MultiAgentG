@@ -15,11 +15,6 @@ en dos frentes:
 """
 
 import ast
-import json
-import os
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -32,7 +27,6 @@ from multiagentg.application.patching import (
     process_patch,
     text_to_patch,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 PATCH_PACKAGE = REPO / "src" / "multiagentg" / "application" / "patching"
@@ -365,53 +359,3 @@ def test_los_nombres_del_motor_se_reexportan():
     assert paquete.apply_patch is apply_patch
     assert paquete.Commit is Commit
     assert paquete.DiffError is DiffError
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C4", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: 20 unidades, cada una con la suya."""
-    plan_path = REPO / "analisis" / "C4.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C4.json: ejecuta scripts/tool C4")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) >= 20
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads(
-        (REPO / "analisis" / "C4.estado.json").read_text(encoding="utf-8")
-    )
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C4")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []

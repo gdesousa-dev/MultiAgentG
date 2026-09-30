@@ -160,13 +160,7 @@ def test_epoch_cursor_single_db(tmp_path: Path):
 
 
 def test_vendor_wired_imports_declared():
-    # C11 importa openhands.* a propósito: debe estar declarado
-    from multiagentg.tooling import modules
-
-    module = modules.get("C11")
-    assert module.vendor_wired, "C11 debe declarar vendor_wired"
-    assert len(module.vendor_wired) > 40
-
+    # El montaje importa el servidor del vendor a propósito
     # El fichero debe importar openhands.agent_server
     text = (MOUNT / "agent_server.py").read_text(encoding="utf-8")
     assert "openhands.agent_server" in text or "openhands.sdk" in text

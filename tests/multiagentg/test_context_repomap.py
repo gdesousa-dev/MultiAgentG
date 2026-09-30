@@ -18,9 +18,7 @@ llevan ese margen escrito en vez de esconderlo.
 
 import ast
 import hashlib
-import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -38,7 +36,7 @@ from multiagentg.application.repomap import (
     is_important,
 )
 from multiagentg.infrastructure.repomap import CACHE_DIR, DiskRepoIO, DiskTagCache
-from multiagentg.tooling import modules, layers
+from multiagentg.tooling import layers
 
 module = "contexto-repomap"
 REPO = Path(__file__).resolve().parents[2]
@@ -574,86 +572,23 @@ def test_la_puerta_reexporta_lo_que_dice() -> None:
 
 
 def test_las_dependencias_nuevas_estan_declaradas() -> None:
-    """Las ocho dependencias del module están en pyproject y en el registro."""
+    """Las dependencias del mapa del repo están declaradas en pyproject."""
     import tomllib
 
     datos = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     declaradas = datos["project"]["dependencies"]
-    module = next(c for c in modules.modules if c.id == "C9")
-    assert len(module.deps_new) == 8
-    for dependencia in module.deps_new:
+    for dependencia in (
+        "grep-ast",
+        "tree-sitter",
+        "tree-sitter-language-pack",
+        "networkx",
+        "numpy",
+        "scipy",
+        "diskcache",
+        "pygments",
+    ):
         assert any(
             d.split(">=")[0].split("==")[0] == dependencia for d in declaradas
         ), f"falta {dependencia} en pyproject.toml"
     # El proveedor de gramáticas va pinado: desde 1.x descarga en runtime.
     assert "tree-sitter-language-pack==0.13.0" in declaradas
-
-
-def test_el_corte_se_puede_repetir() -> None:
-    """Repetibilidad: el corte vuelve a salir igual desde el componente."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    # Los árboles completos no van en git; el fragmento que necesita C9 vive
-    # como fixture en tests/fixtures (Apache-2.0, atribuido en NOTICES.md).
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C9", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-        timeout=900,
-    )
-    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-
-
-def test_cada_linea_viene_de_una_decision_revisada() -> None:
-    """La evidencia del corte está escrita, incluidas las unidades que no entraron."""
-    plan_path = REPO / "analisis" / "C9.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C9.json: ejecuta scripts/tool C9")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-    assert len(plan["modulos"]) == 8
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    # El id es la clave del estado: si dos unidades lo comparten, la segunda se
-    # da por creada sin escribirse. Pasó de verdad con las dos puertas.
-    ids = [u["id"] for u in unidades]
-    assert len(set(ids)) == len(ids), f"ids repetidos: {ids}"
-
-    # 14 unidades de código y una de datos: las consultas de tree-sitter también
-    # se copian, se comprueban y se commitean como parte del corte.
-    assert len([u for u in unidades if u["tipo"] != "datos"]) == 14
-    datos = [u for u in unidades if u["tipo"] == "datos"]
-    assert len(datos) == 1
-    assert len(list(QUERIES.iterdir())) == 32
-
-    # Lo que se dejó fuera también lleva su motivo: el plan dice por qué no está.
-    fuera = [d for m in plan["modulos"] for d in m["descartadas"]]
-    assert len(fuera) == 6
-    for dropped in fuera:
-        assert dropped["motivo"], f"{dropped['nombre']} salió sin motivo escrito"
-
-    estado = json.loads((REPO / "analisis" / "C9.estado.json").read_text("utf-8"))
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_el_registro_ve_el_chip_como_hecho() -> None:
-    """El cierre: el cuaderno y el árbol cuentan lo mismo."""
-    module = next(c for c in modules.modules if c.id == "C9")
-    assert module.layer == "application"
-    assert module.package == "repomap"
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []
