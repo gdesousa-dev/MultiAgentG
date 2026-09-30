@@ -155,7 +155,7 @@ def _chat_sin_red(tmp_path, monkeypatch, cuerpo):
     _write_toml(tmp_path, _two_profiles_toml())
     import litellm
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         return {"choices": [{"message": {"content": "hola"}}]}
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
