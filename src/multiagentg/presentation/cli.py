@@ -137,8 +137,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo", default=".", help="Repo sobre el que corre la ronda."
     )
     loop_parser.add_argument("--pr", default="", help="ID del PR que dispara.")
-    loop_parser.add_argument("--base", default="", help="Base del diff (ej. main).")
-    loop_parser.add_argument("--head", default="", help="Head del diff.")
+    loop_parser.add_argument(
+        "--base",
+        default="",
+        help="Base del diff (ej. main): se mira lo que cambió base...head, con head "
+        "= HEAD si no se da. Sin --base ni --head, solo los cambios sin commitear.",
+    )
+    loop_parser.add_argument(
+        "--head",
+        default="",
+        help="Punta del diff (rama, etiqueta o commit). Requiere --base.",
+    )
     loop_parser.add_argument("--extra", default="", help="Extra del humano.")
     loop_parser.add_argument(
         "--intentos", type=int, default=3, help="Reintentos por fase y lote."
@@ -577,10 +586,15 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+#: Cuántos ficheros del alcance enseña la ronda antes de resumir el resto.
+_MAX_FICHEROS_ALCANCE = 20
+
+
 def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     import subprocess
 
     from multiagentg.application.postpr.orquestador import ejecutar_ronda
+    from multiagentg.application.postpr.puertos import DiffError
     from multiagentg.domain.postpr import Severidad
     from multiagentg.infrastructure.postpr import (
         EscanerTareas,
@@ -623,19 +637,35 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
         import shlex
 
         comando_foto = shlex.split(args.comando_foto, posix=False)
-    informe = ejecutar_ronda(
-        GitDiff(repo),
-        checks,
-        EscanerTareas(repo),
-        pr=args.pr or etiqueta,
-        rama=rama,
-        extra=args.extra,
-        intentos=args.intentos,
-        full=args.full,
-        solo=solo,
-        comando_foto=comando_foto,
-    )
+    base = args.base
+    head = args.head or ("HEAD" if base else "")
+    try:
+        informe = ejecutar_ronda(
+            GitDiff(repo),
+            checks,
+            EscanerTareas(repo),
+            pr=args.pr or etiqueta,
+            rama=rama,
+            base=base,
+            head=head,
+            extra=args.extra,
+            intentos=args.intentos,
+            full=args.full,
+            solo=solo,
+            comando_foto=comando_foto,
+        )
+    except DiffError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
     stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
+    n = len(informe.ficheros)
+    origen = f"{base}...{head}" if base else "cambios sin commitear"
+    stream.write(f"  alcance: {n} fichero{'' if n == 1 else 's'} ({origen})\n")
+    for ruta in informe.ficheros[:_MAX_FICHEROS_ALCANCE]:
+        stream.write(f"    {ruta}\n")
+    if n > _MAX_FICHEROS_ALCANCE:
+        stream.write(f"    ... y {n - _MAX_FICHEROS_ALCANCE} más\n")
+    stream.write(f"  esquinas: {informe.foto_base.get('esquinas', '')}\n")
     for fase, estado in informe.por_fase.items():
         stream.write(f"  {fase}: {estado}\n")
     bloqueantes = [

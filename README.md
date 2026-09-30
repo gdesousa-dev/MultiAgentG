@@ -87,6 +87,21 @@ leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 Exit code 1 si algo bloquea. Los avisos no fallan: una instalación limpia sin
 agente es un estado normal.
 
+### Ronda post-PR
+
+`mag loop-post-pr` mira qué cambió el PR con un `git diff` real y activa las
+esquinas que tocan (manifiestos, migraciones, servidor...):
+
+```bash
+uv run mag loop-post-pr --base main                 # rama actual contra main (main...HEAD)
+uv run mag loop-post-pr --base main --head feat/x   # dos refs cualquiera
+uv run mag loop-post-pr                             # sin refs: solo lo no commiteado
+```
+
+Con una ref que no existe sale con código 2 y dice cuál. `--head` sin `--base`
+también es un error. El informe enseña el alcance (`alcance: N ficheros`) y las
+esquinas activas.
+
 ## Desarrollo
 
 ```bash

@@ -27,13 +27,15 @@ def ejecutar_ronda(
     *,
     pr: str,
     rama: str,
+    base: str = "",
+    head: str = "",
     extra: str = "",
     intentos: int = 3,
     full: bool = False,
     solo: tuple[str, ...] = (),
     comando_foto: list[str] | None = None,
 ) -> InformeRonda:
-    ficheros = diff.diferencias("base", "head")
+    ficheros = diff.diferencias(base, head)
     activas = esquinas_activas(ficheros, full=full, solo=solo)
     estado_foto, salida_foto = _con_reintento(
         checks, "foto-base", comando_foto if comando_foto else ["verificar"], intentos
@@ -62,6 +64,7 @@ def ejecutar_ronda(
     return InformeRonda(
         pr=pr,
         rama=rama,
+        ficheros=tuple(ficheros),
         foto_base={"estado": estado_foto, "esquinas": ",".join(activas)},
         por_fase=por_fase,
         no_resueltos=tuple(no_resueltos),
