@@ -5,8 +5,14 @@ Tres decisiones propias del montaje:
 - bind siempre 127.0.0.1. Con el arranque por defecto del servidor vendido, si
   nadie pasa --host y hay auth, se escucha en 0.0.0.0 y se permite un comodín
   explícito. Aquí no.
-- auth siempre activa, la nuestra: token único, loopback, tiempo constante,
-  .env nunca commiteado. Sin modelo de cookies de sesión.
+- auth siempre activa, la nuestra: token único, tiempo constante, .env nunca
+  commiteado. Las rutas propias (/v1/*, /api/brains, /api/prefs...) piden Bearer
+  y loopback (cliente, Host y Origin). Las /api/* y /sockets/* del servidor
+  vendido piden ese mismo token en X-Session-API-Key (o en el primer mensaje del
+  WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`: la
+  clave no entra por la URL de un WebSocket, el init diferido del vendor queda
+  apagado y el CORS de las rutas del workspace es el del resto (solo loopback).
+  Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -40,6 +46,11 @@ import time
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.agent_server.guardia import (
+    ClavesDeSesion,
+    SinClaveEnLaUrl,
+    instalar_filtro_de_logs,
+)
 from multiagentg.infrastructure.api.security import check_request_security
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -128,26 +139,6 @@ class AgentServerMount:
         """La base elegida: la nuestra, no la del servidor vendido."""
         return "epoch/cursor"
 
-    def authorize(
-        self,
-        client_host: str | None,
-        host_header: str | None,
-        origin_header: str | None,
-        authorization: str | None,
-        *,
-        session_api_key: str | None = None,
-        workspace_cookie: str | None = None,
-    ) -> None:
-        """Bearer + loopback. La sesión del servidor vendido no cuenta, aunque coincida."""
-        del session_api_key, workspace_cookie
-        check_request_security(
-            client_host,
-            host_header,
-            origin_header,
-            authorization,
-            self.auth_token,
-        )
-
 
 def mount_for_mag(
     store: EpochStore,
@@ -191,7 +182,9 @@ try:
     )
     from openhands.agent_server.config import Config as VendorConfig
     from openhands.agent_server.config import load_config as vendor_load_config
-    from openhands.agent_server.middleware import CORSDispatcher as VendorCORS
+    from openhands.agent_server.middleware import (
+        LocalhostCORSMiddleware as VendorCORS,
+    )
 
     VENDOR_AVAILABLE = True
 except Exception as exc:
@@ -279,6 +272,22 @@ def _build_vendor_config(
         return base.model_copy(update=data)
     except Exception:
         return VendorConfig(session_api_keys=[auth_token])
+
+
+def _blindar_config(vendor_config: "VendorConfig", token: str) -> "VendorConfig":
+    """Copia de la config del vendor con la auth que `mag` garantiza (P-020).
+
+    - `session_api_keys` pasa a `ClavesDeSesion([token])`: el `in` con que el
+      vendor autentica (HTTP y WebSocket) compara en tiempo constante, y la lista
+      no puede quedar vacía (vacía, el vendor deja pasar a todos).
+    - `deferred_init` se apaga: con `OH_DEFERRED_INIT=true` el vendor monta
+      `POST /api/init`, que sin `secret_key` (mag no la fija) acepta a cualquiera
+      y puede cambiar rutas, variables de entorno y webhooks. `mag` no tiene
+      orquestador que entregue esa config.
+    """
+    return vendor_config.model_copy(
+        update={"session_api_keys": ClavesDeSesion([token]), "deferred_init": False}
+    )
 
 
 def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
@@ -799,6 +808,7 @@ def create_app(
                 workspace_path=workspace_path,
             )
 
+    vendor_config = _blindar_config(vendor_config, token)
     _fijar_config_vendor(vendor_config)
 
     app = FastAPI(
@@ -832,11 +842,16 @@ def create_app(
 
     _vendor_setup_static_files(app, vendor_config)
     _mount_own_static(app, static_files_path)
+    # CORS: la política de localhost del vendor para TODAS las rutas. No su
+    # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
+    # origen con credenciales: una web ajena podría leer los ficheros (P-022).
     app.add_middleware(
         VendorCORS,
         allow_origins=vendor_config.allow_cors_origins,
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
+    app.add_middleware(SinClaveEnLaUrl)
+    instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
 
     app.state.__dict__["auth_token"] = token

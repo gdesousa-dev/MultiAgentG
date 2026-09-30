@@ -28,7 +28,6 @@ from multiagentg.infrastructure.agent_server import (
     mount_for_mag,
     resolve_bind_host,
 )
-from multiagentg.infrastructure.api.security import SecurityError
 from multiagentg.infrastructure.store.sqlite import SqliteStore
 from multiagentg.presentation.cli import main
 
@@ -67,54 +66,32 @@ def test_auth_always_active():
     store = SqliteStore(":memory:")
     mount = AgentServerMount(store, host=None, auth_enabled=False)
     assert mount.auth_enabled is True
-    with pytest.raises(SecurityError) as caught:
-        mount.authorize("127.0.0.1", "127.0.0.1", None, None)
-    assert caught.value.status_code == 401
 
 
-def test_server_session_header_and_cookie_do_not_authorize():
-    store = SqliteStore(":memory:")
-    mount = AgentServerMount(store, auth_token="secreto")
-    # Sin bearer, aunque coincida con token, no autoriza (el modelo de sesión del servidor no se usa)
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1",
-            "127.0.0.1",
-            None,
-            None,
-            session_api_key="secreto",
-        )
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1",
-            "127.0.0.1",
-            None,
-            None,
-            workspace_cookie="secreto",
-        )
-    # Con bearer correcto sí
-    mount.authorize(
-        "127.0.0.1",
-        "127.0.0.1",
-        None,
-        "Bearer secreto",
-        session_api_key="otra",
-        workspace_cookie="otra",
+def test_las_rutas_propias_exigen_bearer_y_loopback(tmp_path: Path, monkeypatch):
+    # Contra la ruta real: la auth de /v1 es Bearer + loopback (cliente, Host y
+    # Origin); la clave de sesión del servidor vendido no la sustituye.
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="secreto")
+    propio = TestClient(app, client=("127.0.0.1", 50000))
+    bueno = {"Authorization": "Bearer secreto", "host": "127.0.0.1"}
+    # Sin brains.toml la ruta contesta 500 después de autenticar: la auth pasó.
+    assert propio.get("/v1/models", headers=bueno).status_code == 500
+    assert propio.get("/v1/models", headers={"host": "127.0.0.1"}).status_code == 401
+    sesion = {"X-Session-API-Key": "secreto", "host": "127.0.0.1"}
+    assert propio.get("/v1/models", headers=sesion).status_code == 401
+    otro = {**bueno, "Authorization": "Bearer otro"}
+    assert propio.get("/v1/models", headers=otro).status_code == 401
+    lejano = TestClient(app, client=("10.0.0.8", 50000))
+    assert lejano.get("/v1/models", headers=bueno).status_code == 403
+    assert (
+        propio.get("/v1/models", headers={**bueno, "host": "10.0.0.8"}).status_code
+        == 403
     )
-
-
-def test_bearer_without_loopback_forbidden():
-    store = SqliteStore(":memory:")
-    mount = AgentServerMount(store, auth_token="secreto")
-    with pytest.raises(SecurityError) as c:
-        mount.authorize("10.0.0.8", "127.0.0.1", None, "Bearer secreto")
-    assert c.value.status_code == 403
-    with pytest.raises(SecurityError):
-        mount.authorize("127.0.0.1", "10.0.0.8", None, "Bearer secreto")
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1", "127.0.0.1", "http://example.test", "Bearer secreto"
-        )
+    ajeno = {**bueno, "origin": "http://example.test"}
+    assert propio.get("/v1/models", headers=ajeno).status_code == 403
 
 
 def test_mount_does_not_open_second_sql_db(tmp_path: Path):
