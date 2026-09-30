@@ -759,6 +759,11 @@ def create_app(
 
     register_mag_api(app, token)
     _register_server_info(app, vendor_disponible=True)
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+        instalar_gate_ejecucion,
+    )
+
+    instalar_gate_ejecucion(app, token)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,

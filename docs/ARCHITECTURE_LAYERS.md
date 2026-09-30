@@ -191,7 +191,7 @@ responsabilidad:
 | `application/confirmation.py` | application | la puerta que convierte la política de confirmación en una pregunta |
 | `application/command_gate.py` | application | la decisión previa a ejecutar (permitir, confirmar, denegar) que cruza el clasificador, el modo de permisos y de agente, las reglas de `permisos.toml` y el hook `pre_tool` |
 | `infrastructure/git/` | infrastructure | leer git (estado, diff, commits) y clonar con caché y lock |
-| `infrastructure/agent_server/` | infrastructure | montar el agent-server vendido detrás de `mag`: loopback, auth nuestra, una sola base |
+| `infrastructure/agent_server/` | infrastructure | montar el agent-server vendido detrás de `mag`: loopback, auth nuestra, una sola base y la puerta de ejecución (`gate_ejecucion`: lee modos, `permisos.toml` y `hooks.toml` y corta el comando antes de que corra) |
 | `infrastructure/repomap/` | infrastructure | adaptadores del mapa del repo: `DiskTagCache` y `DiskRepoIO` |
 
 Por qué así:
