@@ -148,3 +148,49 @@ def test_boveda_ciclo_y_v1_usa_boveda(tmp_path, monkeypatch):
     )
     assert respuesta.status_code == 200
     assert vistos == ["sk-boveda"]
+
+
+def test_brains_list_sin_fichero_es_lista_vacia(tmp_path, monkeypatch):
+    """Primer arranque, sin brains.toml: la UI recibe una lista vacía, no un 500.
+
+    `default` sigue siendo texto (la pantalla de cerebros lo guarda como
+    string): vacío significa «ninguno».
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).get("/api/brains", headers=HEADERS)
+    assert respuesta.status_code == 200
+    assert respuesta.json() == {"default": "", "providers": []}
+
+
+def test_brains_list_sin_fichero_sigue_pidiendo_bearer(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).get("/api/brains")
+    assert respuesta.status_code in (401, 403)
+
+
+def test_brains_list_con_fichero_roto_sigue_siendo_500(tmp_path, monkeypatch):
+    """Solo la ausencia del fichero es «lista vacía»: uno roto se dice."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text("esto no es [toml", encoding="utf-8")
+    respuesta = _client(create_app(auth_token="t")).get("/api/brains", headers=HEADERS)
+    assert respuesta.status_code == 500
+    assert "brains.toml" in respuesta.text
+
+
+def test_brains_primer_connect_sin_fichero_y_luego_lista(tmp_path, monkeypatch):
+    """El camino de primer uso completo: vacío, connect crea el fichero, lista."""
+    from multiagentg.infrastructure.brain_discovery import discovery
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setattr(discovery, "vivo", lambda base_url, key="": ["qwen3:8b"])
+    client = _client(create_app(auth_token="t"))
+    assert client.get("/api/brains", headers=HEADERS).json()["providers"] == []
+    conectado = client.post(
+        "/api/brains/connect",
+        headers=HEADERS,
+        json={"name": "ollama", "base_url": "http://127.0.0.1:11434/v1"},
+    )
+    assert conectado.status_code == 200
+    despues = client.get("/api/brains", headers=HEADERS).json()
+    assert despues["default"] == "ollama"
+    assert [p["name"] for p in despues["providers"]] == ["ollama"]

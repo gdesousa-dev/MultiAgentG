@@ -500,7 +500,14 @@ def _register_brains_routes(app, token):
     @app.get("/api/brains")
     async def brains_list(request: Request):
         _check_bearer_or_401(request, token)
-        tienda = _tienda()
+        try:
+            tienda = load_brain_profiles()
+        except BrainProfilesError as e:
+            # Sin brains.toml (primer arranque) la UI recibe «ninguno», no un
+            # 500: connect crea el fichero. Uno roto sí sigue siendo 500.
+            if isinstance(e.__cause__, FileNotFoundError):
+                return {"default": "", "providers": []}
+            raise HTTPException(status_code=500, detail=str(e)) from e
         lineas: list[dict[str, object]] = []
         for nombre, perfil in tienda.profiles.items():
             activos = set(modelos_activos(perfil))
