@@ -176,3 +176,45 @@ def test_la_clave_viaja_y_una_mala_no_puntua(tmp_path, monkeypatch, capsys) -> N
     assert "no medido" in out
     assert "clave-mala" not in out
     assert {p.autorizacion for p in srv.chats()} == {"Bearer clave-mala"}
+
+
+def _add_que_devuelve_cero(prompt: str) -> Respuesta:
+    """Aciertan todas salvo `instr-1`, que trae una `add` con la forma pedida
+    (sin `+`) pero que devuelve 0: pasa la comprobación de forma y no la de
+    comportamiento."""
+    tarea = {t.prompt: t for t in get_suite()}[prompt]
+    if tarea.id == "instr-1":
+        return ok("def add(a, b):\n    return 0")
+    return ok(tarea.reference)
+
+
+def test_sin_ejecutar_codigo_no_se_lanza_nada_del_modelo(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Ejecutar código del modelo tiene impacto en seguridad (AGENTS.md §8): sin
+    `--ejecutar-codigo` no corre nada suyo y `instr-1` mide solo la forma."""
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+
+    def prohibido(self, programa, plazo_s):
+        raise AssertionError("se ejecutó código del modelo sin --ejecutar-codigo")
+
+    monkeypatch.setattr(EjecutorPythonLocal, "ejecutar", prohibido)
+    with ServidorFalso(responder=_add_que_devuelve_cero) as srv:
+        _brains(tmp_path, srv.url)
+        salida = tmp_path / "bench.json"
+        codigo = _bench(tmp_path, salida, "--timeout", "20")
+    assert codigo == 0, capsys.readouterr().out
+    fila = json.loads(salida.read_text(encoding="utf-8"))[0]
+    assert fila["passed"] == 30
+
+
+def test_con_ejecutar_codigo_se_comprueba_lo_que_hace(tmp_path, capsys) -> None:
+    with ServidorFalso(responder=_add_que_devuelve_cero) as srv:
+        _brains(tmp_path, srv.url)
+        salida = tmp_path / "bench.json"
+        codigo = _bench(tmp_path, salida, "--timeout", "20", "--ejecutar-codigo")
+    assert codigo == 0, capsys.readouterr().out
+    fila = json.loads(salida.read_text(encoding="utf-8"))[0]
+    assert fila["passed"] == 29
+    fallida = [t for t in fila["tasks"] if not t["passed"]]
+    assert [t["id"] for t in fallida] == ["instr-1"]

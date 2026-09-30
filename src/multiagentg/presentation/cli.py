@@ -130,10 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
             "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
-            "texto. La tarea que pide una función la EJECUTA en un subproceso "
-            "aislado (intérprete aparte, entorno vacío, directorio temporal, "
-            "sin red ni procesos hijos, plazo de 10 s); el aislamiento reduce "
-            "riesgos pero no es un sandbox. El resultado solo se "
+            "texto. La tarea que pide una función solo mira su forma, salvo con "
+            "--ejecutar-codigo. El resultado solo se "
             "imprime y se guarda en el informe: no cambia brains.toml ni la "
             "escalera."
         ),
@@ -158,6 +156,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=60.0,
         help="Segundos máximos por tarea (por defecto 60).",
+    )
+    bench_parser.add_argument(
+        "--ejecutar-codigo",
+        action="store_true",
+        help=(
+            "Ejecutar la función que escribe el modelo para puntuar lo que hace, "
+            "en un subproceso aislado (intérprete aparte, entorno vacío, "
+            "directorio temporal, sin red ni procesos hijos, plazo de 10 s). "
+            "Reduce riesgos pero no es un sandbox: por eso no se hace sin pedirlo."
+        ),
     )
     bench_parser.add_argument(
         "--output",
@@ -708,7 +716,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {exc}\n")
         return 2
 
-    tareas = get_suite(EjecutorPythonLocal())
+    tareas = get_suite(EjecutorPythonLocal() if args.ejecutar_codigo else None)
     transporte = transporte_acotado(
         timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
     )

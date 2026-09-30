@@ -337,9 +337,14 @@ def _tareas_instrucciones(ejecutor: EjecutorPython | None) -> list[BenchTask]:
                 "NOT use the + operator anywhere (not even +=). Reply with only "
                 "the code."
             ),
-            checks=(
-                FuncionSinSuma("add", 2),
-                FuncionSeComporta("add", _CASOS_ADD, ejecutor),
+            # Ejecutar lo que escribe el modelo es opcional (`mag bench
+            # --ejecutar-codigo`): sin ejecutor se mide solo la forma, como
+            # antes, y no se penaliza al modelo por no haberlo corrido.
+            checks=(FuncionSinSuma("add", 2),)
+            + (
+                ()
+                if ejecutor is None
+                else (FuncionSeComporta("add", _CASOS_ADD, ejecutor),)
             ),
             reference="def add(a, b):\n    return sum((a, b))",
         ),
@@ -404,7 +409,8 @@ def get_suite(ejecutor: EjecutorPython | None = None) -> list[BenchTask]:
     """Las 30 tareas, siempre las mismas y en el mismo orden.
 
     `ejecutor` es con lo que se ejecuta el código del modelo en las tareas que lo
-    piden (hoy `instr-1`). Sin él esas tareas fallan diciendo que no se ejecutó.
+    piden (hoy `instr-1`). Sin él no se ejecuta nada y esas tareas miden solo la
+    forma del código.
     """
     tareas = [_tarea_llamada(i, c) for i, c in enumerate(_LLAMADAS, start=1)]
     tareas += [_tarea_edicion(i, c) for i, c in enumerate(_FICHEROS, start=1)]

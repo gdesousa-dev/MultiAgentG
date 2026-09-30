@@ -110,8 +110,18 @@ def test_sin_ejecutor_no_se_da_por_buena_una_funcion_que_no_ha_corrido() -> None
     sin = FuncionSeComporta("add", (((1, 2), 3),))
     motivo = sin.revisar(_add("return sum((a, b))"))
     assert motivo is not None and "sin ejecutor" in motivo
-    sin_ejecutor = next(t for t in get_suite() if t.id == "instr-1")
-    assert sin_ejecutor.verify(sin_ejecutor.reference)
+
+
+def test_sin_ejecutor_la_suite_mide_solo_la_forma_y_no_ejecuta_nada() -> None:
+    """Sin `--ejecutar-codigo` la suite no lleva la comprobación que ejecuta:
+    la referencia pasa y la `add` que devuelve 0 también (solo se mira la forma)."""
+    instr = next(t for t in get_suite() if t.id == "instr-1")
+    assert not any(isinstance(c, FuncionSeComporta) for c in instr.checks)
+    assert instr.verify(instr.reference) == []
+    assert instr.verify(_add("return 0")) == []
+    con = next(t for t in get_suite(EJECUTOR) if t.id == "instr-1")
+    assert any(isinstance(c, FuncionSeComporta) for c in con.checks)
+    assert con.verify(_add("return 0")) != []
 
 
 def test_si_el_ejecutor_no_puede_lanzar_el_proceso_lo_dice() -> None:
