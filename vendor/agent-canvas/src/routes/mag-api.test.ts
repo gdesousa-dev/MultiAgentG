@@ -102,6 +102,140 @@ describe("mag-api", () => {
     expect((fallo as MagError).message).toBe("429 en /api/boveda/desbloquear");
   });
 
+  it("el fallo trae el `detail` de texto del servidor, también en el mensaje", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ detail: "sin modelos: revisa base_url/clave" }),
+        { status: 400 },
+      ),
+    );
+
+    const fallo = await magLlamada("/api/brains/connect").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toBeInstanceOf(MagError);
+    expect(fallo).toMatchObject({
+      status: 400,
+      detail: "sin modelos: revisa base_url/clave",
+    });
+    expect((fallo as MagError).message).toBe(
+      "400 en /api/brains/connect: sin modelos: revisa base_url/clave",
+    );
+  });
+
+  it("magDescarga también trae el `detail` del servidor", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ detail: "no hay diagnóstico" }), {
+        status: 500,
+      }),
+    );
+
+    const fallo = await magDescarga("/api/diagnostico").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toMatchObject({ status: 500, detail: "no hay diagnóstico" });
+    expect((fallo as MagError).message).toBe(
+      "500 en /api/diagnostico: no hay diagnóstico",
+    );
+  });
+
+  it.each([
+    [
+      "error y motivo de la puerta de ejecución",
+      {
+        error: "requiere_confirmacion",
+        motivo: "el comando es de riesgo alto",
+        comando: "rm -rf x",
+      },
+      "requiere confirmacion: el comando es de riesgo alto",
+    ],
+    [
+      "solo motivo",
+      { motivo: "comando denegado por regla" },
+      "comando denegado por regla",
+    ],
+    ["solo error", { error: "comando_denegado" }, "comando denegado"],
+    ["un objeto sin motivo ni error", { comando: "ls" }, ""],
+    ["un motivo que no es texto", { error: "", motivo: { a: 1 } }, ""],
+    [
+      "la lista de errores de validación de FastAPI",
+      [{ loc: ["body", "name"], msg: "Field required", type: "missing" }],
+      "",
+    ],
+    ["un número", 42, ""],
+    ["null", null, ""],
+    ["texto solo con espacios", "   ", ""],
+    ["texto con espacios alrededor", "  maestra corta \n", "maestra corta"],
+  ])("`detail` como %s", async (_caso, detail, esperado) => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ detail }), { status: 409 }),
+    );
+
+    const fallo = (await magLlamada("/api/x").catch(
+      (e: unknown) => e,
+    )) as MagError;
+
+    expect(fallo.detail).toBe(esperado);
+    expect(fallo.message).toBe(
+      esperado === "" ? "409 en /api/x" : `409 en /api/x: ${esperado}`,
+    );
+  });
+
+  it.each([
+    ["un cuerpo que no es JSON", "no"],
+    ["un cuerpo vacío", ""],
+    ["un JSON sin `detail`", '{"otro": "x"}'],
+    ["un JSON que es una cadena", '"solo texto"'],
+    ["un JSON que es null", "null"],
+  ])(
+    "%s deja el `detail` vacío y el mensaje de siempre",
+    async (_caso, cuerpo) => {
+      fetchMock.mockResolvedValue(new Response(cuerpo, { status: 500 }));
+
+      const fallo = (await magLlamada("/api/x").catch(
+        (e: unknown) => e,
+      )) as MagError;
+
+      expect(fallo).toBeInstanceOf(MagError);
+      expect(fallo.detail).toBe("");
+      expect(fallo.message).toBe("500 en /api/x");
+    },
+  );
+
+  it("un cuerpo que no se puede leer no tapa el fallo con otro", async () => {
+    const ilegible = new Response("x", { status: 502 });
+    vi.spyOn(ilegible, "text").mockRejectedValue(new Error("cortado"));
+    fetchMock.mockResolvedValue(ilegible);
+
+    const fallo = (await magLlamada("/api/x").catch(
+      (e: unknown) => e,
+    )) as MagError;
+
+    expect(fallo).toBeInstanceOf(MagError);
+    expect(fallo.status).toBe(502);
+    expect(fallo.message).toBe("502 en /api/x");
+  });
+
+  it("con `detail` el 429 sigue diciendo la espera sin repetir el texto", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ detail: "demasiados intentos: reintenta en 42 s" }),
+        { status: 429, headers: { "Retry-After": "42" } },
+      ),
+    );
+
+    const fallo = await magLlamada("/api/boveda/desbloquear").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toMatchObject({ status: 429, retryAfter: 42 });
+    expect(mensajeDeEspera(fallo)).toBe(
+      "Demasiados intentos: reintenta en 42 s.",
+    );
+  });
+
   it.each([
     ["sin la cabecera", undefined],
     [

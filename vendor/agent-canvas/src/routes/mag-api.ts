@@ -21,19 +21,60 @@ export function saveMagToken(valor: string): void {
   else window.sessionStorage.removeItem(MAG_TOKEN_KEY);
 }
 
-// Un fallo de OUR backend: el mensaje sigue siendo "<estado> en <ruta>" y el
-// estado y la espera indicada por el servidor (`Retry-After`, en segundos)
-// quedan a mano para quien quiera explicarlos.
+// Un fallo de OUR backend: el mensaje es "<estado> en <ruta>", con ": <detail>"
+// detrás cuando el servidor explicó el motivo. El estado, el motivo y la espera
+// indicada por el servidor (`Retry-After`, en segundos) quedan a mano para
+// quien quiera explicarlos.
 export class MagError extends Error {
   readonly status: number;
 
   readonly retryAfter: number | null;
 
-  constructor(status: number, ruta: string, retryAfter: number | null = null) {
-    super(`${status} en ${ruta}`);
+  readonly detail: string;
+
+  constructor(
+    status: number,
+    ruta: string,
+    retryAfter: number | null = null,
+    detail = "",
+  ) {
+    super(
+      detail === ""
+        ? `${status} en ${ruta}`
+        : `${status} en ${ruta}: ${detail}`,
+    );
     this.name = "MagError";
     this.status = status;
     this.retryAfter = retryAfter;
+    this.detail = detail;
+  }
+}
+
+// El motivo que el servidor manda en `detail`: una cadena (`HTTPException`) o,
+// en la puerta de ejecución, un objeto `{"error": <código>, "motivo": <texto>,
+// …}`. Cualquier otra forma (la lista de errores de validación, un JSON sin
+// `detail`) no da un texto que enseñar y queda vacía.
+function detalleDeCuerpo(cuerpo: unknown): string {
+  if (typeof cuerpo !== "object" || cuerpo === null) return "";
+  const detail = (cuerpo as { detail?: unknown }).detail;
+  if (typeof detail === "string") return detail.trim();
+  if (typeof detail !== "object" || detail === null) return "";
+  const { error, motivo } = detail as { error?: unknown; motivo?: unknown };
+  const codigo =
+    typeof error === "string" ? error.replace(/_/g, " ").trim() : "";
+  const texto = typeof motivo === "string" ? motivo.trim() : "";
+  return codigo !== "" && texto !== ""
+    ? `${codigo}: ${texto}`
+    : codigo || texto;
+}
+
+// Leer el cuerpo de un fallo nunca puede tapar el fallo: si no se lee o no es
+// JSON, no hay motivo que añadir.
+async function detalleDeRespuesta(respuesta: Response): Promise<string> {
+  try {
+    return detalleDeCuerpo(JSON.parse(await respuesta.text()));
+  } catch {
+    return "";
   }
 }
 
@@ -103,6 +144,7 @@ async function magPeticion(
       respuesta.status,
       ruta,
       segundosDeEspera(respuesta.headers.get("Retry-After")),
+      await detalleDeRespuesta(respuesta),
     );
   }
   return respuesta;
