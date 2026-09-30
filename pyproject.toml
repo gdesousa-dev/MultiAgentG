@@ -14,30 +14,18 @@ dependencies = [
     "fastapi[standard]>=0.141.1",
     "uvicorn>=0.52.1",
     "httpx[socks]>=0.28.1",
-    "httpx2[socks]>=2.7.0,<3",
-    "markdown-it-py>=4.2.0",
     "pydantic>=2.13.5",
     "python-dotenv>=1.2.2",
-    "tiktoken>=0.13.0",
-    "python-telegram-bot>=22.8",
-    "discord.py>=2.7.1",
     # Acotado a <3 porque litellm>=1.93.0 y el SDK vendido exigen
     # `openai>=2.20.0,<3.0.0`; medido el 2026-09-21 resolviendo el lock en CI
     # («No solution found»). La API que se usa existe en la 2.33.0 (verificado
     # símbolo a símbolo: las 7 excepciones, AsyncOpenAI, types, responses y
     # chat.completions).
     "openai>=2.33.0,<3",
-    "loguru>=0.7.0",
     "aiohttp>=3.14.3",
     "jsonschema>=4.25.0",
-    "json5>=0.15.0",
     "tomlkit>=0.13.3",
-    "google-auth[requests]>=2.56.3",
-    "requests[socks]>=2.34.2",
-    "pystray>=0.19.5; sys_platform == 'win32' or sys_platform == 'darwin'",
     "Pillow>=12.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
-    "github-copilot-sdk==1.0.13",
-    "simplejson>=4.1.2",
     # Mapa del repo: símbolos por tree-sitter + PageRank bajo presupuesto de
     # tokens. El pin exacto del paquete de gramáticas no es manía: a partir de
     # 1.x descarga las gramáticas en runtime desde GitHub (medido el
