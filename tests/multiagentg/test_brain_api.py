@@ -264,3 +264,62 @@ def test_brains_primer_connect_sin_fichero_y_luego_lista(tmp_path, monkeypatch):
     despues = client.get("/api/brains", headers=HEADERS).json()
     assert despues["default"] == "ollama"
     assert [p["name"] for p in despues["providers"]] == ["ollama"]
+
+
+def test_brains_providers_sin_fichero_lista_los_conocidos_sin_conectar(
+    tmp_path, monkeypatch
+):
+    """P-032: sin brains.toml el catálogo respondía 500 «no se puede leer».
+
+    Es el mismo primer arranque que ya resuelve `/api/brains`: la UI pide el
+    catálogo para escoger un proveedor y todavía no hay ninguno conectado.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).get(
+        "/api/brains/providers", headers=HEADERS
+    )
+    assert respuesta.status_code == 200
+    proveedores = respuesta.json()["providers"]
+    assert {"openai", "ollama", "gemini"} <= {p["name"] for p in proveedores}
+    assert all(p["connected"] is False for p in proveedores)
+    assert all(isinstance(p["known"], int) for p in proveedores)
+
+
+def test_brains_providers_sin_fichero_admite_la_busqueda(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).get(
+        "/api/brains/providers", headers=HEADERS, params={"q": "gem"}
+    )
+    assert respuesta.status_code == 200
+    nombres = [p["name"] for p in respuesta.json()["providers"]]
+    assert "gemini" in nombres and "openai" not in nombres
+
+
+def test_brains_providers_sin_fichero_sigue_pidiendo_bearer(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).get("/api/brains/providers")
+    assert respuesta.status_code in (401, 403)
+
+
+def test_brains_providers_con_fichero_roto_sigue_siendo_500(tmp_path, monkeypatch):
+    """Como en `/api/brains`: solo la ausencia del fichero es «ninguno conectado»."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "brains.toml").write_text("esto no es [toml", encoding="utf-8")
+    respuesta = _client(create_app(auth_token="t")).get(
+        "/api/brains/providers", headers=HEADERS
+    )
+    assert respuesta.status_code == 500
+    assert "brains.toml" in respuesta.text
+
+
+def test_brains_providers_marca_conectado_al_perfil_que_existe(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    texto = _base_toml()
+    texto = texto.replace('default_profile = "local"', 'default_profile = "ollama"')
+    texto = texto.replace('name = "local"', 'name = "ollama"')
+    (tmp_path / "brains.toml").write_text(texto, encoding="utf-8")
+    respuesta = _client(create_app(auth_token="t")).get(
+        "/api/brains/providers", headers=HEADERS
+    )
+    conectados = {p["name"] for p in respuesta.json()["providers"] if p["connected"]}
+    assert conectados == {"ollama"}

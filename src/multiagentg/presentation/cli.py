@@ -1047,10 +1047,17 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
                 clave = getpass.getpass("clave (no se muestra, no se guarda): ")
             fuente = args.catalogo or args.nombre
             base_url = discovery.normalizar_base_url(fuente, args.base_url)
+            bloqueo = discovery.motivo_de_bloqueo(base_url)
+            if bloqueo:
+                stream.write(bloqueo + "\n")
+                return 1
+            aviso_clave = discovery.aviso_clave_en_claro(base_url, clave)
             vivos = discovery.vivo(base_url, clave)
             modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
             if not modelos:
                 stream.write("sin modelos: revisa base_url/clave.\n")
+                if aviso_clave:
+                    stream.write("aviso: " + aviso_clave + "\n")
                 return 1
             env_nombre = (
                 ""
@@ -1075,6 +1082,8 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
             )
             if base_url != args.base_url:
                 stream.write(f"base_url guardada: {base_url}\n")
+            if aviso_clave:
+                stream.write("aviso: " + aviso_clave + "\n")
             if not vivos:
                 stream.write("aviso: " + discovery.aviso_sin_vivos(base_url) + "\n")
             if env_nombre:

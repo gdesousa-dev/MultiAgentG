@@ -399,9 +399,15 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401,
     )
     from multiagentg.infrastructure.agent_server.limite_cuerpo import LimiteCuerpo
+    from multiagentg.infrastructure.agent_server.limite_frecuencia import (
+        INVESTIGAR_POR_MINUTO,
+        LimiteFrecuencia,
+        exigir_cupo,
+    )
 
     # Un límite por aplicación: los tests y cada servidor tienen el suyo.
     app.state.limite_boveda = LimiteIntentos()
+    app.state.limite_investigar = LimiteFrecuencia(INVESTIGAR_POR_MINUTO)
     # Tope de cuerpo de TODA la aplicación (incluidas las rutas vendidas): se
     # registra aquí porque es el punto propio por el que pasan las dos ramas de
     # create_app. Starlette lo pone por dentro del CORS que se añade después.
@@ -743,6 +749,9 @@ def register_mag_api(app, token) -> None:
         consulta = body.get("consulta", "") if isinstance(body, dict) else ""
         if not isinstance(consulta, str) or not consulta.strip():
             raise HTTPException(status_code=400, detail="consulta vacía")
+        # La API de búsqueda es de pago: el ritmo se limita (P-055). Lo inválido
+        # de arriba no gasta cupo.
+        exigir_cupo(request.app.state.limite_investigar)
         try:
             hallados = await asyncio.to_thread(
                 investigar, consulta.strip(), os.environ.get("TAVILY_API_KEY", "")

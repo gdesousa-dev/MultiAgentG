@@ -27,6 +27,8 @@ from urllib.parse import parse_qs
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from multiagentg.infrastructure.api.security import como_bytes
+
 NOMBRE_DE_LA_CLAVE = "session_api_key"
 CIERRE_SIN_AUTENTICAR = 4001
 TAPADO = "<redactado>"
@@ -34,12 +36,6 @@ TAPADO = "<redactado>"
 _CLAVE_EN_EL_TEXTO = re.compile(
     "(" + re.escape(NOMBRE_DE_LA_CLAVE) + r"=)[^&\s\"']*", re.IGNORECASE
 )
-
-
-def _como_bytes(texto: str) -> bytes:
-    # compare_digest lanza TypeError con un str no ASCII, y un JSON puede traer
-    # sustitutos sueltos: se compara siempre en bytes.
-    return texto.encode("utf-8", "surrogatepass")
 
 
 class ClavesDeSesion(list[str]):
@@ -62,10 +58,10 @@ class ClavesDeSesion(list[str]):
     def __contains__(self, candidata: object, /) -> bool:
         if not isinstance(candidata, str):
             return False
-        buscada = _como_bytes(candidata)
+        buscada = como_bytes(candidata)
         encontrada = False
         for clave in self:
-            if secrets.compare_digest(buscada, _como_bytes(clave)):
+            if secrets.compare_digest(buscada, como_bytes(clave)):
                 encontrada = True
         return encontrada
 
