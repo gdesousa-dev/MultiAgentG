@@ -21,6 +21,71 @@ export function saveMagToken(valor: string): void {
   else window.sessionStorage.removeItem(MAG_TOKEN_KEY);
 }
 
+// Un fallo de OUR backend: el mensaje sigue siendo "<estado> en <ruta>" y el
+// estado y la espera indicada por el servidor (`Retry-After`, en segundos)
+// quedan a mano para quien quiera explicarlos.
+export class MagError extends Error {
+  readonly status: number;
+
+  readonly retryAfter: number | null;
+
+  constructor(status: number, ruta: string, retryAfter: number | null = null) {
+    super(`${status} en ${ruta}`);
+    this.name = "MagError";
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+// `Retry-After` admite segundos o una fecha HTTP; nuestro servidor manda
+// segundos enteros y solo esos se interpretan.
+function segundosDeEspera(cabecera: string | null): number | null {
+  return cabecera !== null && /^\d+$/.test(cabecera.trim())
+    ? Number.parseInt(cabecera, 10)
+    : null;
+}
+
+// El texto para un 429 (demasiados intentos), o null si el fallo es otro.
+export function mensajeDeEspera(e: unknown): string | null {
+  if (!(e instanceof MagError) || e.status !== 429) return null;
+  return e.retryAfter === null
+    ? "Demasiados intentos: espera un momento y reintenta."
+    : `Demasiados intentos: reintenta en ${e.retryAfter} s.`;
+}
+
+// El `kind` con que conectar un cerebro (BRAIN_KINDS del servidor). `local` es
+// el que no lleva clave: Ollama o cualquier servidor en esta máquina, siempre
+// que no se dé clave. Con clave, el perfil la espera en una variable de
+// entorno, que es lo que hace `openai_compatible`.
+export function tipoDeCerebro(
+  nombre: string,
+  baseUrl: string,
+  clave: string,
+): "local" | "openai_compatible" {
+  if (clave !== "") return "openai_compatible";
+  return nombre.trim().toLowerCase() === "ollama" || esDireccionLocal(baseUrl)
+    ? "local"
+    : "openai_compatible";
+}
+
+function esDireccionLocal(baseUrl: string): boolean {
+  const url = baseUrl.trim();
+  if (url === "") return false;
+  try {
+    const { hostname } = new URL(
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `http://${url}`,
+    );
+    return (
+      hostname === "localhost" ||
+      hostname === "[::1]" ||
+      hostname === "0.0.0.0" ||
+      /^127(\.\d{1,3}){3}$/.test(hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function magPeticion(
   ruta: string,
   init?: RequestInit,
@@ -34,7 +99,11 @@ async function magPeticion(
     },
   });
   if (!respuesta.ok) {
-    throw new Error(`${respuesta.status} en ${ruta}`);
+    throw new MagError(
+      respuesta.status,
+      ruta,
+      segundosDeEspera(respuesta.headers.get("Retry-After")),
+    );
   }
   return respuesta;
 }
