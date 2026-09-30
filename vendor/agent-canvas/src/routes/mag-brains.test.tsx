@@ -224,3 +224,222 @@ describe("MagBrains — conectar un proveedor (P-056)", () => {
     });
   });
 });
+
+// Un 4xx/5xx del servidor en cualquier manejador tiene que verse en pantalla,
+// con el `detail` que el servidor explica, y no terminar en un rechazo de
+// promesa sin capturar.
+describe("MagBrains — los fallos del servidor se ven", () => {
+  const fetchMock = vi.fn();
+  // Claves "MÉTODO ruta" que responden con un fallo, y con qué cuerpo.
+  let fallos: Map<string, { estado: number; cuerpo: unknown }>;
+  let rechazos: unknown[];
+  const alRechazar = (motivo: unknown) => {
+    rechazos.push(motivo);
+  };
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(MAG_TOKEN_KEY, "token-de-prueba");
+    fallos = new Map();
+    rechazos = [];
+    process.on("unhandledRejection", alRechazar);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) => {
+      const fallo = fallos.get(`${init?.method ?? "GET"} ${ruta}`);
+      if (fallo !== undefined) {
+        return Promise.resolve(
+          new Response(JSON.stringify(fallo.cuerpo), {
+            status: fallo.estado,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return respuestaJson(ruta === "/api/brains/connect" ? {} : CEREBROS);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    process.off("unhandledRejection", alRechazar);
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+  });
+
+  function fallar(
+    metodo: string,
+    ruta: string,
+    estado: number,
+    detail: unknown,
+  ) {
+    fallos.set(`${metodo} ${ruta}`, { estado, cuerpo: { detail } });
+  }
+
+  // Un rechazo sin capturar se anuncia cuando la cola de microtareas se vacía:
+  // hay que dejar pasar un turno del bucle de eventos antes de mirar.
+  async function dejarPasarUnTurno() {
+    await new Promise((resolver) => {
+      setTimeout(resolver, 20);
+    });
+  }
+
+  async function abrirConectar(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByText("+ Connect provider"));
+    await user.type(await screen.findByLabelText("Nombre"), "nvidia2");
+    await user.type(screen.getByLabelText("base_url"), "https://x.test/v1");
+  }
+
+  it("cargar los cerebros con un 500 dice el detail", async () => {
+    fallar("GET", "/api/brains", 500, "base de datos cerrada");
+
+    renderizar();
+
+    expect(await screen.findByTestId("mag-brains-error")).toHaveTextContent(
+      "500 en /api/brains: base de datos cerrada",
+    );
+  });
+
+  it("activar o desactivar un modelo con un 500 dice el detail y no cambia el interruptor", async () => {
+    fallar("PATCH", "/api/brains/nvidia/m-chico", 500, "no se pudo guardar");
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-chico");
+
+    await user.click(screen.getByLabelText("m-chico enabled"));
+
+    expect(await screen.findByTestId("mag-brains-error")).toHaveTextContent(
+      "500 en /api/brains/nvidia/m-chico: no se pudo guardar",
+    );
+    expect(
+      screen.getByRole("switch", { name: "m-chico enabled" }),
+    ).toBeChecked();
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
+  it("elegir un modelo con un 404 dice el detail", async () => {
+    fallar("POST", "/api/brains/use", 404, "perfil desconocido");
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-chico");
+
+    await user.click(screen.getAllByText("Use")[1]);
+
+    expect(await screen.findByTestId("mag-brains-error")).toHaveTextContent(
+      "404 en /api/brains/use: perfil desconocido",
+    );
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
+  it("el mensaje de un fallo se va cuando la siguiente acción sale bien", async () => {
+    fallar("POST", "/api/brains/use", 404, "perfil desconocido");
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-chico");
+    await user.click(screen.getAllByText("Use")[1]);
+    await screen.findByTestId("mag-brains-error");
+
+    fallos.clear();
+    await user.click(screen.getAllByText("Use")[1]);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("mag-brains-error")).toBeNull();
+    });
+  });
+
+  it("conectar con un 400 dice el detail dentro del diálogo, que sigue abierto con lo escrito", async () => {
+    fallar(
+      "POST",
+      "/api/brains/connect",
+      400,
+      "sin modelos: revisa base_url/clave",
+    );
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await abrirConectar(user);
+
+    await user.click(screen.getByText("Conectar"));
+
+    const aviso = await screen.findByTestId("mag-brains-error-conexion");
+    expect(aviso).toHaveTextContent(
+      "400 en /api/brains/connect: sin modelos: revisa base_url/clave",
+    );
+    expect(aviso.closest('[role="dialog"]')).not.toBeNull();
+    expect(screen.getByLabelText("Nombre")).toHaveValue("nvidia2");
+    expect(screen.getByLabelText("base_url")).toHaveValue("https://x.test/v1");
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
+  it("el detail de la puerta de ejecución (un objeto) sale legible", async () => {
+    fallar("POST", "/api/brains/connect", 409, {
+      error: "requiere_confirmacion",
+      motivo: "hay que confirmar",
+    });
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await abrirConectar(user);
+
+    await user.click(screen.getByText("Conectar"));
+
+    expect(
+      await screen.findByTestId("mag-brains-error-conexion"),
+    ).toHaveTextContent(
+      "409 en /api/brains/connect: requiere confirmacion: hay que confirmar",
+    );
+  });
+
+  it("el fallo de una conexión anterior no sigue en el diálogo al abrirlo de nuevo", async () => {
+    fallar(
+      "POST",
+      "/api/brains/connect",
+      400,
+      "sin modelos: revisa base_url/clave",
+    );
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await abrirConectar(user);
+    await user.click(screen.getByText("Conectar"));
+    await screen.findByTestId("mag-brains-error-conexion");
+
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByText("+ Connect provider"));
+
+    await screen.findByLabelText("Nombre");
+    expect(screen.queryByTestId("mag-brains-error-conexion")).toBeNull();
+  });
+
+  it("un fallo de red al conectar también se ve", async () => {
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await abrirConectar(user);
+    fetchMock.mockImplementation(() =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    );
+
+    await user.click(screen.getByText("Conectar"));
+
+    expect(
+      await screen.findByTestId("mag-brains-error-conexion"),
+    ).toHaveTextContent("Failed to fetch");
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
+  it("los fallos son avisos accesibles (role=alert)", async () => {
+    fallar("POST", "/api/brains/use", 404, "perfil desconocido");
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-chico");
+
+    await user.click(screen.getAllByText("Use")[1]);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "404 en /api/brains/use",
+    );
+  });
+});

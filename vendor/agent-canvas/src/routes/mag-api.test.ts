@@ -3,9 +3,11 @@ import {
   MAG_TOKEN_KEY,
   MagError,
   borrador,
+  intentar,
   magDescarga,
   magLlamada,
   mensajeDeEspera,
+  mensajeDeFallo,
   saveMagToken,
   tipoDeCerebro,
 } from "./mag-api";
@@ -102,6 +104,140 @@ describe("mag-api", () => {
     expect((fallo as MagError).message).toBe("429 en /api/boveda/desbloquear");
   });
 
+  it("el fallo trae el `detail` de texto del servidor, también en el mensaje", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ detail: "sin modelos: revisa base_url/clave" }),
+        { status: 400 },
+      ),
+    );
+
+    const fallo = await magLlamada("/api/brains/connect").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toBeInstanceOf(MagError);
+    expect(fallo).toMatchObject({
+      status: 400,
+      detail: "sin modelos: revisa base_url/clave",
+    });
+    expect((fallo as MagError).message).toBe(
+      "400 en /api/brains/connect: sin modelos: revisa base_url/clave",
+    );
+  });
+
+  it("magDescarga también trae el `detail` del servidor", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ detail: "no hay diagnóstico" }), {
+        status: 500,
+      }),
+    );
+
+    const fallo = await magDescarga("/api/diagnostico").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toMatchObject({ status: 500, detail: "no hay diagnóstico" });
+    expect((fallo as MagError).message).toBe(
+      "500 en /api/diagnostico: no hay diagnóstico",
+    );
+  });
+
+  it.each([
+    [
+      "error y motivo de la puerta de ejecución",
+      {
+        error: "requiere_confirmacion",
+        motivo: "el comando es de riesgo alto",
+        comando: "rm -rf x",
+      },
+      "requiere confirmacion: el comando es de riesgo alto",
+    ],
+    [
+      "solo motivo",
+      { motivo: "comando denegado por regla" },
+      "comando denegado por regla",
+    ],
+    ["solo error", { error: "comando_denegado" }, "comando denegado"],
+    ["un objeto sin motivo ni error", { comando: "ls" }, ""],
+    ["un motivo que no es texto", { error: "", motivo: { a: 1 } }, ""],
+    [
+      "la lista de errores de validación de FastAPI",
+      [{ loc: ["body", "name"], msg: "Field required", type: "missing" }],
+      "",
+    ],
+    ["un número", 42, ""],
+    ["null", null, ""],
+    ["texto solo con espacios", "   ", ""],
+    ["texto con espacios alrededor", "  maestra corta \n", "maestra corta"],
+  ])("`detail` como %s", async (_caso, detail, esperado) => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ detail }), { status: 409 }),
+    );
+
+    const fallo = (await magLlamada("/api/x").catch(
+      (e: unknown) => e,
+    )) as MagError;
+
+    expect(fallo.detail).toBe(esperado);
+    expect(fallo.message).toBe(
+      esperado === "" ? "409 en /api/x" : `409 en /api/x: ${esperado}`,
+    );
+  });
+
+  it.each([
+    ["un cuerpo que no es JSON", "no"],
+    ["un cuerpo vacío", ""],
+    ["un JSON sin `detail`", '{"otro": "x"}'],
+    ["un JSON que es una cadena", '"solo texto"'],
+    ["un JSON que es null", "null"],
+  ])(
+    "%s deja el `detail` vacío y el mensaje de siempre",
+    async (_caso, cuerpo) => {
+      fetchMock.mockResolvedValue(new Response(cuerpo, { status: 500 }));
+
+      const fallo = (await magLlamada("/api/x").catch(
+        (e: unknown) => e,
+      )) as MagError;
+
+      expect(fallo).toBeInstanceOf(MagError);
+      expect(fallo.detail).toBe("");
+      expect(fallo.message).toBe("500 en /api/x");
+    },
+  );
+
+  it("un cuerpo que no se puede leer no tapa el fallo con otro", async () => {
+    const ilegible = new Response("x", { status: 502 });
+    vi.spyOn(ilegible, "text").mockRejectedValue(new Error("cortado"));
+    fetchMock.mockResolvedValue(ilegible);
+
+    const fallo = (await magLlamada("/api/x").catch(
+      (e: unknown) => e,
+    )) as MagError;
+
+    expect(fallo).toBeInstanceOf(MagError);
+    expect(fallo.status).toBe(502);
+    expect(fallo.message).toBe("502 en /api/x");
+  });
+
+  it("con `detail` el 429 sigue diciendo la espera sin repetir el texto", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ detail: "demasiados intentos: reintenta en 42 s" }),
+        { status: 429, headers: { "Retry-After": "42" } },
+      ),
+    );
+
+    const fallo = await magLlamada("/api/boveda/desbloquear").catch(
+      (e: unknown) => e,
+    );
+
+    expect(fallo).toMatchObject({ status: 429, retryAfter: 42 });
+    expect(mensajeDeEspera(fallo)).toBe(
+      "Demasiados intentos: reintenta en 42 s.",
+    );
+  });
+
   it.each([
     ["sin la cabecera", undefined],
     [
@@ -140,6 +276,108 @@ describe("mensajeDeEspera", () => {
     expect(mensajeDeEspera(new MagError(401, "/api/x", null))).toBeNull();
     expect(mensajeDeEspera(new Error("429 en /api/x"))).toBeNull();
     expect(mensajeDeEspera("429")).toBeNull();
+  });
+});
+
+describe("mensajeDeFallo", () => {
+  it("un fallo de nuestro servidor da su mensaje, con el motivo", () => {
+    expect(
+      mensajeDeFallo(
+        new MagError(400, "/api/x", null, "sin modelos"),
+        "respaldo",
+      ),
+    ).toBe("400 en /api/x: sin modelos");
+  });
+
+  it("el 429 manda con su espera", () => {
+    expect(
+      mensajeDeFallo(new MagError(429, "/api/x", 9, "da igual"), "respaldo"),
+    ).toBe("Demasiados intentos: reintenta en 9 s.");
+  });
+
+  it("cualquier otro Error da su mensaje", () => {
+    expect(mensajeDeFallo(new TypeError("Failed to fetch"), "respaldo")).toBe(
+      "Failed to fetch",
+    );
+  });
+
+  it.each([
+    ["algo que no es un Error", "cortado"],
+    ["un Error sin mensaje", new Error("")],
+    ["undefined", undefined],
+  ])("%s da el texto de respaldo", (_caso, lanzado) => {
+    expect(mensajeDeFallo(lanzado, "fallo al guardar")).toBe(
+      "fallo al guardar",
+    );
+  });
+});
+
+describe("intentar", () => {
+  it("si sale bien devuelve true y solo borra el aviso anterior", async () => {
+    const mostrar = vi.fn();
+    const accion = vi.fn().mockResolvedValue("ok");
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(true);
+
+    expect(accion).toHaveBeenCalledTimes(1);
+    expect(mostrar.mock.calls).toEqual([[""]]);
+  });
+
+  it("si falla devuelve false, deja el motivo y no rechaza", async () => {
+    const mostrar = vi.fn();
+    const accion = () =>
+      Promise.reject(new MagError(400, "/api/x", null, "sin modelos"));
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(false);
+
+    expect(mostrar.mock.calls).toEqual([[""], ["400 en /api/x: sin modelos"]]);
+  });
+
+  it("un fallo sin mensaje da el texto de respaldo", async () => {
+    const mostrar = vi.fn();
+
+    await intentar(
+      () => Promise.reject(new Error("")),
+      mostrar,
+      "fallo al guardar",
+    );
+
+    expect(mostrar).toHaveBeenLastCalledWith("fallo al guardar");
+  });
+
+  it("un fallo al ejecutar la acción, no solo al esperarla, también se captura", async () => {
+    const mostrar = vi.fn();
+    const accion = (): Promise<void> => {
+      throw new Error("antes de esperar nada");
+    };
+
+    await expect(intentar(accion, mostrar, "fallo")).resolves.toBe(false);
+
+    expect(mostrar).toHaveBeenLastCalledWith("antes de esperar nada");
+  });
+
+  it("con una llamada real al servidor deja el detail en pantalla", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "maestra demasiado corta" }), {
+          status: 400,
+        }),
+      ),
+    );
+    saveMagToken("tok");
+    const mostrar = vi.fn();
+
+    try {
+      await intentar(() => magLlamada("/api/boveda/crear"), mostrar, "fallo");
+    } finally {
+      vi.unstubAllGlobals();
+      window.sessionStorage.clear();
+    }
+
+    expect(mostrar).toHaveBeenLastCalledWith(
+      "400 en /api/boveda/crear: maestra demasiado corta",
+    );
   });
 });
 
