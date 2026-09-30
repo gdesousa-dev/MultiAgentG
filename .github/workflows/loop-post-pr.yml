@@ -1,8 +1,8 @@
 # Loop post-PR: ronda guiada tras cada merge (vía b del spec).
 #
-# Hoy SOLO manual (`workflow_dispatch`): el trigger automático post-merge
-# queda comentado hasta que el billing vuelva y CI corra en verde (P-012).
-# Descomentar el bloque `pull_request_target` entonces, no antes.
+# Solo manual (`workflow_dispatch`). No se añade un disparador `pull_request_target`
+# a este workflow: correría con permisos del repo sobre código de un PR y en el
+# runner propio.
 
 name: loop-post-pr
 
@@ -18,15 +18,12 @@ on:
         required: false
         default: ""
         type: string
-  # AUTO PENDIENTE DE P-012 — no descomentar con billing caído:
-  # pull_request_target:
-  #   types: [closed]
 
 env:
   CI_UV_VERSION: "0.12.13"
-  UV_CACHE_DIR: /tmp/.uv-cache
-  UV_PYTHON_INSTALL_DIR: /tmp/uv-python
   UV_PYTHON_PREFERENCE: only-managed
+
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,7 +32,7 @@ concurrency:
 jobs:
   ronda:
     name: ronda guiada post-PR
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, windows, x64, mag-ci]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -44,10 +41,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: ${{ env.CI_UV_VERSION }}
+          enable-cache: false
+
+      - name: Install Python
+        run: uv python install
 
       - name: Ronda (informe, sin push ni merge)
+        # Las entradas del usuario llegan por variables de entorno, nunca
+        # interpoladas en el script: una expresión ${{ }} dentro de `run:` se
+        # expande antes de que el shell lo lea.
+        env:
+          PR: ${{ inputs.pr }}
+          EXTRA: ${{ inputs.extra }}
         run: |
-          uv run mag loop-post-pr \
-            --pr "${{ inputs.pr }}" \
-            --extra "${{ inputs.extra }}" \
-            --permitir-sucio
+          if ($env:PR -notmatch '^\d+$') { throw "pr debe ser un numero: '$env:PR'" }
+          $argumentos = @("run", "--locked", "mag", "loop-post-pr", "--pr", $env:PR, "--permitir-sucio")
+          if ($env:EXTRA) { $argumentos += @("--extra", $env:EXTRA) }
+          uv @argumentos
