@@ -251,3 +251,34 @@ def test_ps1_fases_individuales_para_online(repo_root):
     assert "Invoke-Fase" in text, "sin despacho por fases"
     assert '"F0"' in text and '"F8"' in text, "fases incompletas"
     assert "$Phase" in text, "sin parametro -Phase"
+
+
+def test_respuestas_del_asistente_sobreviven_hasta_el_ultimo_consumidor(repo_root):
+    """Cada fase es un proceso distinto: leer las respuestas no puede borrarlas."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    leer = _braced_body(text, "function Read-AnswersFile")
+    assert "Remove-Item" not in leer, "Read-AnswersFile borra el fichero al leerlo"
+    assert "function Remove-AnswersFile" in text, "nadie limpia el fichero de claves"
+    fase = _braced_body(text, "function Invoke-Fase")
+    assert fase.index("Invoke-BrainWizard") < fase.index("Remove-AnswersFile"), (
+        "el fichero debe borrarse despues de F6, el ultimo consumidor de la clave"
+    )
+
+
+def test_estado_del_instalador_es_el_que_lee_el_producto(repo_root):
+    """brains.toml y .env caen donde `mag` los busca: ~/.multiagentg."""
+    ps1 = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "$stateBase = $env:USERPROFILE" in ps1
+    assert '$script:StateDir = Join-Path $stateBase ".multiagentg"' in ps1
+    iss = (repo_root / "installer" / "install-mag-online.iss").read_text(
+        encoding="utf-8"
+    )
+    assert r"MultiAgentG\.mag-install" not in iss, "marcadores en otro directorio"
+    assert r"{%USERPROFILE}\.multiagentg\.mag-install" in iss
+    assert r"Estado := ExpandConstant('{%USERPROFILE}\.multiagentg')" in iss
+
+
+def test_build_del_canvas_no_envia_telemetria(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Ensure-NodeUi")
+    assert '$env:VITE_DO_NOT_TRACK = "1"' in body

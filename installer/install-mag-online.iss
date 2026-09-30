@@ -179,7 +179,7 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    Estado := ExpandConstant('{localappdata}\MultiAgentG');
+    Estado := ExpandConstant('{%USERPROFILE}\.multiagentg');
     Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');
     if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO) = IDYES then
     begin
@@ -204,7 +204,7 @@ function KillTimer(hWnd: LongWord; uIDEvent: LongWord): LongWord;
 
 function MarcaFase(const Marca: String): Boolean;
 begin
-  Result := FileExists(ExpandConstant('{localappdata}\MultiAgentG\.mag-install\' + Marca + '.ok'));
+  Result := FileExists(ExpandConstant('{%USERPROFILE}\.multiagentg\.mag-install\' + Marca + '.ok'));
 end;
 
 function CheckF1: Boolean;

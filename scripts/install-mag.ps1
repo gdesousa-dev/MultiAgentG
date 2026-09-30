@@ -76,14 +76,16 @@ $RequiredFreeBytesOnC = 12GB
 # Perfil destino: el usuario real (F0 lo refina si hay elevación).
 $script:PerfilDestino = $env:USERPROFILE
 
-$stateBase = $env:LOCALAPPDATA
+# Estado: el mismo directorio que `mag` resuelve por defecto (~/.multiagentg),
+# para que brains.toml y .env caigan donde el producto los busca.
+$stateBase = $env:USERPROFILE
 if ([string]::IsNullOrWhiteSpace($stateBase)) {
-    $stateBase = $env:USERPROFILE
+    $stateBase = $env:LOCALAPPDATA
 }
 if ([string]::IsNullOrWhiteSpace($stateBase)) {
-    throw "No se pudo determinar el directorio de estado (LOCALAPPDATA y USERPROFILE estan vacios)."
+    throw "No se pudo determinar el directorio de estado (USERPROFILE y LOCALAPPDATA estan vacios)."
 }
-$script:StateDir = Join-Path $stateBase "MultiAgentG"
+$script:StateDir = Join-Path $stateBase ".multiagentg"
 $script:BrainChoice = $null
 $script:Answers = @{}
 $script:ProgressTotal = 8
@@ -250,8 +252,10 @@ function Ask-BrainChoice {
 }
 
 function Read-AnswersFile {
-    # Respuestas del asistente gráfico (nombre=valor por línea). Al leerlo se
-    # borra: la clave vive lo mínimo en disco. Sin fichero, @{ vacía }.
+    # Respuestas del asistente gráfico (nombre=valor por línea). Cada fase es
+    # un proceso distinto y F5 y F6 las necesitan, así que leerlas NO las borra:
+    # Remove-AnswersFile las quita tras F6, el último consumidor de la clave.
+    # Sin fichero, @{ vacía }.
     param([string] $Path)
     $respuestas = @{}
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
@@ -263,8 +267,15 @@ function Read-AnswersFile {
             $respuestas[$line.Substring(0, $pos).Trim()] = $line.Substring($pos + 1)
         }
     }
-    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     return $respuestas
+}
+
+function Remove-AnswersFile {
+    param([string] $Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return
+    }
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
 function Test-Interactivo {
@@ -717,15 +728,19 @@ function Ensure-NodeUi {
         $npmCommand = Get-ApplicationCommand "npm"
         $previousLocation = (Get-Location).Path
         $previousViteBasePath = $env:VITE_BASE_PATH
+        $previousViteDoNotTrack = $env:VITE_DO_NOT_TRACK
         try {
             Set-Location -LiteralPath $canvasDir
             $env:VITE_BASE_PATH = "/static"
+            # Sin telemetria: el canvas enviaria un evento de instalacion sin consentimiento.
+            $env:VITE_DO_NOT_TRACK = "1"
             Invoke-NativeCommand -FilePath $npmCommand.Source -Arguments @("ci")
             Invoke-NativeCommand -FilePath $npmCommand.Source -Arguments @("run", "build")
         }
         finally {
             Set-Location -LiteralPath $previousLocation
             $env:VITE_BASE_PATH = $previousViteBasePath
+            $env:VITE_DO_NOT_TRACK = $previousViteDoNotTrack
         }
 
         $indexPath = Join-Path $canvasDir "build\index.html"
@@ -1187,7 +1202,10 @@ function Invoke-Fase {
         "F3" { Invoke-UvSync }
         "F4" { Ensure-NodeUi }
         "F5" { Ensure-Ollama }
-        "F6" { Invoke-BrainWizard }
+        "F6" {
+            Invoke-BrainWizard
+            Remove-AnswersFile -Path $AnswersFile
+        }
         "F7" { Invoke-FinalSmoke }
         "F8" { Build-TauriApp }
         default { throw "Fase desconocida: '$Id' (F0-F8)." }
