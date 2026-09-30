@@ -28,9 +28,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # 4. Bench
-Write-Host "`n[4/5] mag bench (30 tareas)..." -ForegroundColor Green
-& uv run mag bench --models mock-model --output bench_results.json
-Get-Content bench_results.json | Select-Object -First 20
+Write-Host "`n[4/5] mag bench (30 peticiones reales al cerebro por defecto)..." -ForegroundColor Green
+& uv run mag bench --output bench_results.json
+if ($LASTEXITCODE -eq 0) {
+    Get-Content bench_results.json | Select-Object -First 20
+} else {
+    Write-Host "[skip] mag bench no midio nada: necesita un cerebro configurado (mag brain connect)" -ForegroundColor Yellow
+    Set-Content -Path bench_results.json -Value "[]"
+}
 
 # 5. Upstream expected
 Write-Host "`n[5/5] Suite upstream (saltado - pruebas ambientales opcionales)..." -ForegroundColor Green

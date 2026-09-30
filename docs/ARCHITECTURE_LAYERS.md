@@ -102,8 +102,8 @@ uv run mag capas --check    # exit 1 si algo sube de capa (esto es lo que corre 
 | Capa | Paquete | Ficheros | Componentes | Importa de |
 |---|---|---:|---|---|
 | **domain** | `src/multiagentg/domain/` | 16 | `models` (Session, Run, Item, Prompt), `harness` (contratos), `failures` (FailureKind), `json_types`, `brain` (perfiles de cerebro como dato), `postpr` (esquinas, severidad y gatillos del loop post-PR), `risk` (escala de riesgo, políticas de confirmación, reglas de permiso y modos de agente), `commands` (clasificar comandos de shell sin ejecutarlos) | nada del proyecto |
-| **application** | `src/multiagentg/application/` | 28 | `bench` (medir), `ladder` (health + ranking + failover), `brain_routing` (puerto LLM y router con failover por bandas), `patching` (aplicar parches y reemplazo difuso de bloques), `loops` (detector de bucles, con su puerto `EventLog`), `repomap` (mapa del repo, con sus puertos `RepoIO`, `TokenCounter` y `TagCache`), `postpr` (orquestador de la ronda post-PR y sus puertos), `confirmation` (la puerta que pregunta antes de tocar), `comandos` (comandos custom con plantillas), `onboarding` (primer arranque) | domain |
-| **infrastructure** | `src/multiagentg/infrastructure/` | 59 | `api` (FastAPI + seguridad), `store` (SQLite, epoch/cursor), `runner` (subprocess, lock), `git` (leer estado, diff y commits; clonar con caché y lock), `agent_server` (monta el agent-server vendido detrás de `mag`: política de bind, auth y base; no es el servidor vendido), `repomap` (`diskcache` y disco detrás de los puertos del mapa), `installer` (ejecuta `uv`/`pip`: es mundo), `doctor`, `boveda` (secretos locales cifrados), `brain_profiles`, `brain_discovery` y `brain_hooks` (perfiles, catálogo de modelos y puerta de hooks del cerebro), `github` (device flow), `postpr` (adaptadores de la ronda post-PR), `sidecar`, `logs`, `web`, `actualizar`, más módulos sueltos (`env_pool`, `formato`, `ops_historial`, `reglas`, `comandos_tienda`, `shell_env`) | domain, application |
+| **application** | `src/multiagentg/application/` | 30 | `bench` (medir: 30 tareas deterministas con sus comprobaciones y el ejecutor sobre el puerto `LLMTransport`), `ladder` (health + ranking + failover), `brain_routing` (puerto LLM y router con failover por bandas), `patching` (aplicar parches y reemplazo difuso de bloques), `loops` (detector de bucles, con su puerto `EventLog`), `repomap` (mapa del repo, con sus puertos `RepoIO`, `TokenCounter` y `TagCache`), `postpr` (orquestador de la ronda post-PR y sus puertos), `confirmation` (la puerta que pregunta antes de tocar), `comandos` (comandos custom con plantillas), `onboarding` (primer arranque) | domain |
+| **infrastructure** | `src/multiagentg/infrastructure/` | 60 | `api` (FastAPI + seguridad), `store` (SQLite, epoch/cursor), `runner` (subprocess, lock), `git` (leer estado, diff y commits; clonar con caché y lock), `agent_server` (monta el agent-server vendido detrás de `mag`: política de bind, auth y base; no es el servidor vendido), `repomap` (`diskcache` y disco detrás de los puertos del mapa), `installer` (ejecuta `uv`/`pip`: es mundo), `doctor`, `boveda` (secretos locales cifrados), `brain_profiles`, `brain_discovery` y `brain_hooks` (perfiles y su transporte LiteLLM —con la variante acotada en tiempo y tokens que usa el bench—, catálogo de modelos y puerta de hooks del cerebro), `github` (device flow), `postpr` (adaptadores de la ronda post-PR), `sidecar`, `logs`, `web`, `actualizar`, más módulos sueltos (`env_pool`, `formato`, `ops_historial`, `reglas`, `comandos_tienda`, `shell_env`) | domain, application |
 | **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (la superficie `mag`), `ui` (dónde está el build de Agent Canvas) | application, infrastructure, tooling |
 | *tooling* | `src/multiagentg/tooling/` | 2 | `layers` (el mapa que dibuja `mag capas`) | todo: es herramienta de desarrollo |
 
@@ -145,7 +145,7 @@ mira en vez de prohibirse:
 uv run mag capas --grafo    # cada componente, con quién habla y quién lo usa
 ```
 
-Hoy hay **22 cruces dentro de una misma capa** (los que imprime
+Hoy hay **24 cruces dentro de una misma capa** (los que imprime
 `mag capas --grafo`), y ninguno forma un ciclo:
 
 | Cruce | Qué es |
@@ -154,6 +154,7 @@ Hoy hay **22 cruces dentro de una misma capa** (los que imprime
 | `domain.models` → `domain.json_types` | un tipo compartido |
 | `domain.commands` → `domain.risk` | clasificar un comando usa la escala; la flecha va en un sentido |
 | `application.brain_routing` → `application.ladder` | el router de cerebros usa el ranking y el failover por bandas |
+| `application.bench` → `application.brain_routing`, `application.patching` | el bench manda las tareas por el mismo puerto `LLMTransport` que usa el router, y puntúa las ediciones con el mismo motor de parches que el agente |
 | `infrastructure.agent_server` → `infrastructure.api`, `store`, `doctor`, `boveda`, `brain_profiles`, `brain_discovery`, `github`, `logs`, `ops_historial`, `web`, `actualizar` | el montaje del agent-server arma las piezas de infraestructura que necesita (pide la auth nuestra, no abre otra pila HTTP) |
 | `infrastructure.brain_hooks` → `infrastructure.agent_server` | el adaptador de hooks usa el modo de hook de `agent_server.mag_api`; la flecha va en un sentido |
 | `infrastructure.api`, `installer`, `brain_profiles` → `infrastructure.doctor` | comprobar el entorno es una preocupación compartida; la flecha va en un sentido |

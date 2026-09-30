@@ -91,10 +91,38 @@ def build_parser() -> argparse.ArgumentParser:
     un_parser.add_argument("--dry-run", action="store_true")
 
     bench_parser = subparsers.add_parser(
-        "bench", help="Medir inteligencia de modelos (30 tareas)."
+        "bench",
+        help="Medir un cerebro con 30 tareas de verdad (hace 30 peticiones reales).",
+        description=(
+            "Manda 30 tareas deterministas al cerebro por HTTP, puntúa lo que "
+            "contesta (1 si cumple sus comprobaciones, 0 si no) y saca la banda "
+            "de la media. Cada tarea consume cuota o saldo del proveedor. Un "
+            "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
+            "medición; si ninguna tarea obtiene respuesta, el modelo queda "
+            "'no medido'. Las llamadas a herramienta se piden como JSON en el "
+            "texto y el código del modelo no se ejecuta (ver application/bench)."
+        ),
     )
     bench_parser.add_argument(
-        "--models", nargs="+", default=["mock-model"], help="Modelos a medir"
+        "--models",
+        nargs="+",
+        default=None,
+        metavar="PERFIL[/MODELO]",
+        help=(
+            "Perfiles de brains.toml a medir: su modelo principal, o uno de sus "
+            "modelos con PERFIL/MODELO (por defecto, el perfil por defecto)."
+        ),
+    )
+    bench_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml (por defecto el del doctor).",
+    )
+    bench_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="Segundos máximos por tarea (por defecto 60).",
     )
     bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
 
@@ -499,18 +527,95 @@ def _run_uninstall(args: argparse.Namespace, stream) -> int:
 
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
-    from multiagentg.application.bench import run_bench
+    from multiagentg.application.bench import (
+        UnknownTargetError,
+        get_suite,
+        max_tokens_suite,
+        resolve_targets,
+        run_bench,
+        save_results,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+    from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
+        transporte_acotado,
+    )
 
-    async def _bench():
-        results = await run_bench(args.models, output_path=args.output)
-        for r in results:
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        stream.write(
+            "Conecta un cerebro con: mag brain connect <nombre> --base-url <url>\n"
+        )
+        return 1
+    try:
+        objetivos = resolve_targets(
+            tienda.profiles, tienda.default_profile, args.models or [], resolve_api_key
+        )
+    except UnknownTargetError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
+
+    tareas = get_suite()
+    transporte = transporte_acotado(
+        timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
+    )
+    for objetivo in objetivos:
+        if not objetivo.blocked:
             stream.write(
-                f"{r.model_ref}: score={r.total_score:.2f} band={r.band} tasks={len(r.task_results)}\n"
+                f"Midiendo {objetivo.model_ref}: {len(tareas)} tareas reales, "
+                f"hasta {args.timeout:g} s cada una.\n"
             )
-        stream.write(f"Resultados guardados en {args.output}\n")
 
-    asyncio.run(_bench())
-    return 0
+    def por_tarea(objetivo, resultado) -> None:
+        if resultado.error:
+            estado = f"sin respuesta: {resultado.error}"
+        elif resultado.passed:
+            estado = "ok"
+        else:
+            estado = "falla: " + "; ".join(resultado.reasons)
+        stream.write(
+            f"  {objetivo.model_ref} {resultado.task_id:<9}"
+            f"{resultado.latency_ms:>6} ms  {estado}\n"
+        )
+        stream.flush()
+
+    resultados = asyncio.run(
+        run_bench(
+            objetivos,
+            transporte,
+            tasks=tareas,
+            timeout_s=args.timeout,
+            on_task=por_tarea,
+        )
+    )
+    sin_medir = 0
+    for r in resultados:
+        if r.total_score is None:
+            sin_medir += 1
+            stream.write(f"{r.model_ref}: no medido ({r.note})\n")
+            continue
+        stream.write(
+            f"{r.model_ref}: score={r.total_score:.2f} band={r.band} "
+            f"tasks={len(r.task_results)} ok={r.passed} errores={r.errors}\n"
+        )
+        categorias = " ".join(f"{c}={s:.2f}" for c, s in r.by_category().items())
+        stream.write(f"  por categoría: {categorias}\n")
+    try:
+        save_results(resultados, args.output)
+    except OSError as exc:
+        stream.write(f"Error: no se pudo guardar {args.output}: {exc}\n")
+        return 1
+    stream.write(f"Resultados guardados en {args.output}\n")
+    return 1 if sin_medir else 0
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
