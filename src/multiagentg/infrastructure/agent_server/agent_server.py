@@ -27,7 +27,7 @@ Montaje completo:
   (Ollama, LM Studio, vLLM, llama.cpp, OpenRouter). base_url + modelo, nunca
   proveedor hardcodeado; informe dice qué modelo respondió.
 - Telemetría ninguna a terceros. Vendido arranca sin consent (sink apagado) y
-  wiring jamás lo entrega.
+  wiring jamás lo entrega; y el `pwsh` del agente hereda el opt-out de PowerShell 7.
 - Importar vendor en el orden sdk.agent → sdk.llm → sdk.tool → sdk.event antes
   de tocar agent_server.* para evitar ciclo tool→security→event→llm→tool,
   medido 2026-09-21.
@@ -193,6 +193,19 @@ try:
 except Exception as exc:
     _vendor_error = f"{type(exc).__name__}: {exc}"
     VENDOR_AVAILABLE = False
+
+
+def _sin_telemetria_de_powershell() -> None:
+    """Apaga la telemetría de PowerShell 7 para el shell del agente (P-074).
+
+    En Windows la terminal del agente prefiere `pwsh` a `powershell`, y PowerShell 7
+    manda telemetría salvo que `POWERSHELL_TELEMETRY_OPTOUT` valga 1, true o yes
+    (con «0» o vacía sigue encendida, por eso se fuerza en vez de respetar lo que
+    haya). El vendor construye el entorno de su terminal y el de las órdenes de
+    bash copiando el del proceso (`sanitized_env`), así que basta con fijarlo aquí:
+    sin parchear más el vendor. Windows PowerShell 5.1 no tiene esa telemetría.
+    """
+    os.environ["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
 
 
 def _get_version() -> str:
@@ -783,6 +796,7 @@ def create_app(
     static_files_path: Path | None = None,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag."""
+    _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
 
     if not VENDOR_AVAILABLE:
