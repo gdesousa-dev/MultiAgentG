@@ -247,3 +247,25 @@ def test_el_trabajo_bloqueante_no_corre_en_el_bucle(caso, tmp_path, monkeypatch)
     respuesta = getattr(cliente, metodo)(ruta, headers=HEADERS, **extra)
     assert respuesta.status_code == 200, respuesta.text
     assert vistos == [False], "la función bloqueante corrió en el bucle de eventos"
+
+
+def test_el_llm_no_ocupa_el_pool_de_las_demas_rutas(monkeypatch, tmp_path):
+    """P-057: las llamadas al LLM van a su propio pool de hilos.
+
+    Duran hasta `timeout_s` (300 s por defecto) y el pool por defecto de
+    asyncio es de `min(32, cpu + 4)` hilos: medido con 4 CPU, el noveno chat
+    simultáneo de 2 s tardó 4,03 s, y mientras tanto la bóveda, git o el
+    diagnóstico, que usan ese mismo pool, esperan detrás.
+    """
+    import threading
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    hilos: list[str] = []
+    metodo, ruta, kwargs = _chat(
+        monkeypatch, tmp_path, lambda: hilos.append(threading.current_thread().name)
+    )
+    cliente = TestClient(create_app(auth_token="t"), client=("127.0.0.1", 50000))
+    respuesta = getattr(cliente, metodo)(ruta, headers=HEADERS, **kwargs)
+    assert respuesta.status_code == 200, respuesta.text
+    assert len(hilos) == 1
+    assert hilos[0].startswith("mag-llm"), hilos

@@ -39,10 +39,13 @@ Montaje completo:
 """
 
 import asyncio
+import functools
 import json
 import os
 import secrets
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
@@ -322,6 +325,30 @@ def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
     reset_stores()
 
 
+# Hilos para las llamadas al LLM, aparte del pool por defecto de asyncio. Ese
+# pool es de `min(32, cpu + 4)` hilos y lo comparten la bóveda, git o el
+# diagnóstico; una llamada al LLM dura hasta `timeout_s` (300 s por defecto).
+# Medido el 2026-09-30 con 4 CPU (8 hilos): 8 chats simultáneos de 2 s
+# tardaron 2,05 s y 9, 4,03 s; con ellos colgados, el resto de rutas
+# bloqueantes esperaba detrás (P-057). Aquí esperan solo otros chats.
+HILOS_LLM = 16
+_ejecutor_llm: ThreadPoolExecutor | None = None
+_ejecutor_llm_cerrojo = threading.Lock()
+
+
+def _en_hilo_llm(funcion, *args, **kwargs):
+    """Ejecuta `funcion` en el pool propio del LLM y devuelve su futuro."""
+    global _ejecutor_llm
+    with _ejecutor_llm_cerrojo:
+        if _ejecutor_llm is None:
+            _ejecutor_llm = ThreadPoolExecutor(
+                max_workers=HILOS_LLM, thread_name_prefix="mag-llm"
+            )
+        ejecutor = _ejecutor_llm
+    bucle = asyncio.get_running_loop()
+    return bucle.run_in_executor(ejecutor, functools.partial(funcion, *args, **kwargs))
+
+
 def _check_bearer_or_401(request, token) -> None:
     """Bearer + loopback nuestros o 401/403 (compartido v1 + brains)."""
     from fastapi import HTTPException
@@ -440,10 +467,9 @@ def _register_brain_v1_routes(app, token, db_path=None):
             )
         try:
             # La llamada al LLM es síncrona y puede durar minutos: fuera del
-            # bucle, o el servidor entero se queda parado mientras tanto.
-            result = await asyncio.to_thread(
-                router.chat, body.messages, model=body.model
-            )
+            # bucle, o el servidor entero se queda parado mientras tanto, y en
+            # su propio pool, o deja sin hilos a las demás rutas (P-057).
+            result = await _en_hilo_llm(router.chat, body.messages, model=body.model)
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
         except TransportFailure as e:
