@@ -11,7 +11,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[2]
 SCRIPT = RAIZ / "scripts" / "gate_origenes.py"
 
-componente = "don" + "ante"
+TERMINO = "don" + "ante"
 MARCA = "Open" + "Hands"
 
 
@@ -40,7 +40,7 @@ def test_marca_la_referencia_con_fichero_y_linea(tmp_path):
         tmp_path,
         {
             "limpio.py": "x = 1\n",
-            "mal.py": f"# uno\n# El {componente} hacía otra cosa\n",
+            "mal.py": f"# uno\n# El {TERMINO} hacía otra cosa\n",
         },
     )
     resultado = _gate(repo)
@@ -59,7 +59,7 @@ def test_la_marca_distingue_mayusculas_de_los_identificadores(tmp_path):
 
 
 def test_las_excepciones_legales_no_se_marcan(tmp_path):
-    texto = f"Copyright de {MARCA} y del {DONANTE}\n"
+    texto = f"Copyright de {MARCA} y del {TERMINO}\n"
     repo = _repo(
         tmp_path,
         {
