@@ -255,11 +255,9 @@ class Telemetry(BaseModel):
             details = usage.prompt_tokens_details
             if details is None:
                 return 0, 0
-            cache_write = (
-                details.cache_creation_tokens
-                if "cache_creation_tokens" in details.model_fields_set
-                else 0
-            )
+            # litellm can list the field as set while the object lacks the
+            # attribute (openai-compatible providers): read it defensively.
+            cache_write = getattr(details, "cache_creation_tokens", None)
             return int(details.cached_tokens or 0), int(cache_write or 0)
 
         details = usage.input_tokens_details
