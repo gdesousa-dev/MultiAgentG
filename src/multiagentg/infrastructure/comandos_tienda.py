@@ -49,9 +49,12 @@ def incrustar(texto: str, base) -> str:
     """Sustituye @rutas por su contenido (con tope y aviso si falta)."""
     from multiagentg.application import comandos as motor
 
+    raiz = Path(base).resolve()
     for ruta in motor.referencias_fichero(texto):
-        destino = Path(base) / ruta
         try:
+            destino = (raiz / ruta).resolve()
+            if not destino.is_relative_to(raiz):
+                raise OSError("fuera del proyecto")
             if not destino.is_file() or destino.stat().st_size > TOPE_FICHERO:
                 raise OSError("no incluible")
             contenido = destino.read_text(encoding="utf-8")
@@ -62,12 +65,23 @@ def incrustar(texto: str, base) -> str:
 
 
 def renderizar(plantilla: str, args: list, base) -> str:
-    """Prompt final: args → shell → ficheros."""
+    """Prompt final: shell del autor → args → ficheros.
+
+    Solo se ejecutan los bloques que trae la plantilla: se extraen antes de
+    sustituir los argumentos, de modo que un argumento con forma de bloque
+    queda como texto. Cada bloque sí recibe los argumentos ($1, $ARGUMENTS).
+    """
     from multiagentg.application import comandos as motor
 
-    texto = motor.sustituir(plantilla, [str(a) for a in args])
-    for bloque in motor.bloques_shell(texto):
-        texto = texto.replace("!`" + bloque + "`", correr_shell(bloque, base), 1)
+    valores = [str(a) for a in args]
+    salidas = []
+    texto = plantilla
+    for bloque in motor.bloques_shell(plantilla):
+        salidas.append(correr_shell(motor.sustituir(bloque, valores), base))
+        texto = texto.replace("!`" + bloque + "`", f"\x00{len(salidas) - 1}\x00", 1)
+    texto = motor.sustituir(texto, valores)
+    for i, salida in enumerate(salidas):
+        texto = texto.replace(f"\x00{i}\x00", salida, 1)
     return incrustar(texto, base)
 
 
