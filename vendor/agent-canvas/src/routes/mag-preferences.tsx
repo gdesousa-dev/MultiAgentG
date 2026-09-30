@@ -1,5 +1,5 @@
-// MultiAgentG addition (not donor code): unified Preferences shell.
-// Sidebar like OpenCode's; entries reuse existing canvas pages by link and
+// MultiAgentG: unified Preferences shell.
+// A sidebar of sections; entries reuse existing canvas pages by link and
 // embed OUR pages (brains, hooks, projects, appearance) inline.
 import React from "react";
 import { Link } from "react-router";

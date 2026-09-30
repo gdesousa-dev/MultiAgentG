@@ -1,4 +1,4 @@
-// MultiAgentG addition (not donor code): shared fetch for OUR backend.
+// MultiAgentG: shared fetch for OUR backend.
 
 export const MAG_TOKEN_KEY = "mag-brain-token";
 

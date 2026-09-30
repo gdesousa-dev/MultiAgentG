@@ -1,4 +1,4 @@
-// MultiAgentG addition (not donor code): "Cerebros" management screen.
+// MultiAgentG: "Cerebros" management screen.
 // Talks to OUR backend (GET/PATCH/POST /api/brains/*, Bearer mag token
 // asked once, kept in sessionStorage). Vendor provider system untouched.
 import React from "react";

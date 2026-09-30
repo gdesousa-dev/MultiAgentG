@@ -75,3 +75,22 @@ def test_las_excepciones_legales_no_se_marcan(tmp_path):
 def test_el_repositorio_esta_limpio():
     resultado = _gate(RAIZ)
     assert resultado.returncode == 0, resultado.stdout
+
+
+def test_los_ficheros_propios_dentro_de_vendor_no_estan_exentos(tmp_path):
+    """Las pantallas `mag-*` y el soporte de tests del canvas son código propio,
+    aunque vivan bajo `vendor/`: no pueden nombrar orígenes ni inspiraciones.
+    El resto del árbol vendido sí está exento."""
+    repo = _repo(
+        tmp_path,
+        {
+            "vendor/agent-canvas/src/routes/mag-x.ts": f"// Barra como la de {MARCA}\n",
+            "vendor/agent-canvas/vitest.setup.ts": f"// {TERMINO}\n",
+            "vendor/agent-canvas/src/app.ts": f"// {MARCA}\n",
+        },
+    )
+    salida = _gate(repo)
+    assert salida.returncode == 1
+    assert "vendor/agent-canvas/src/routes/mag-x.ts:1" in salida.stdout
+    assert "vendor/agent-canvas/vitest.setup.ts:1" in salida.stdout
+    assert "vendor/agent-canvas/src/app.ts" not in salida.stdout
