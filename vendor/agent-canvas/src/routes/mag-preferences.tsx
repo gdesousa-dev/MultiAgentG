@@ -162,7 +162,8 @@ export default function MagPreferences() {
   const [colaLogs, setColaLogs] = React.useState("");
   const [boveda, setBoveda] = React.useState({ existe: false, desbloqueada: false });
   const [maestra, setMaestra] = React.useState("");
-  // Aparte de `error`: `recargar` lo vacía y el desbloqueo fallido recarga.
+  // Aparte de `errores`: la bóveda enseña el suyo dentro de Login, junto a su
+  // estado, y el desbloqueo fallido recarga la pantalla.
   const [errorBoveda, setErrorBoveda] = React.useState("");
   const [ghStatus, setGhStatus] = React.useState("");
   const [ghCid, setGhCid] = React.useState("");
@@ -173,12 +174,18 @@ export default function MagPreferences() {
   const [instants, setInstants] = React.useState<{ ref: string; mensaje: string }[]>(
     [],
   );
-  const [error, setError] = React.useState("");
+  // El fallo de cargar la pantalla no es de ninguna sección: sin esos datos no
+  // hay nada que enseñar, así que se ve en todas hasta que una carga salga bien.
+  const [errorCarga, setErrorCarga] = React.useState("");
+  // El fallo de una acción es de la sección donde se hizo y solo se ve en ella.
+  const [errores, setErrores] = React.useState<
+    Partial<Record<Seccion, string>>
+  >({});
 
   const recargar = React.useCallback(async () => {
     if (!magToken()) return;
     try {
-      setError("");
+      setErrorCarga("");
       const p = (await magLlamada("/api/prefs")) as Prefs;
       setPrefs(p);
       aplicarTema(p.appearance.theme);
@@ -226,13 +233,18 @@ export default function MagPreferences() {
         setActualizacion("Sin conexión para comprobar.");
       }
     } catch (e) {
-      setError(mensajeDeFallo(e, "fallo al cargar"));
+      setErrorCarga(mensajeDeFallo(e, "fallo al cargar"));
     }
   }, [token]);
 
   React.useEffect(() => {
     void recargar();
   }, [recargar]);
+
+  // Cada manejador se crea con la sección que se ve al pulsar: un fallo que
+  // llega cuando la persona ya cambió de sección se queda en la suya.
+  const mostrarError = (texto: string) =>
+    setErrores((previos) => ({ ...previos, [seccion]: texto }));
 
   const aplicarTema = (tema: string) => {
     if (tema === "auto") {
@@ -256,7 +268,7 @@ export default function MagPreferences() {
         setPrefs(p);
         aplicarTema(p.appearance.theme);
       },
-      setError,
+      mostrarError,
       "fallo al guardar las preferencias",
     );
 
@@ -281,7 +293,7 @@ export default function MagPreferences() {
         )) as { worktrees: Worktree[] };
         setWorktrees(w.worktrees);
       },
-      setError,
+      mostrarError,
       "fallo al listar los worktrees",
     );
 
@@ -304,6 +316,7 @@ export default function MagPreferences() {
     );
   }
 
+  const errorSeccion = errores[seccion] ?? "";
   const texto = busqueda.toLowerCase();
   const entradas = ENTRADAS.filter((e) =>
     e.titulo.toLowerCase().includes(texto),
@@ -337,13 +350,22 @@ export default function MagPreferences() {
         </div>
       </div>
       <div className="max-w-2xl flex-1">
-        {error !== "" && (
+        {errorCarga !== "" && (
+          <p
+            role="alert"
+            data-testid="mag-error-carga"
+            className="text-sm text-danger"
+          >
+            {errorCarga}
+          </p>
+        )}
+        {errorSeccion !== "" && (
           <p
             role="alert"
             data-testid="mag-error"
             className="text-sm text-danger"
           >
-            {error}
+            {errorSeccion}
           </p>
         )}
         {seccion === "general" && prefs && (
@@ -481,7 +503,7 @@ export default function MagPreferences() {
                           });
                           await recargar();
                         },
-                        setError,
+                        mostrarError,
                         "fallo al cambiar el modo del hook",
                       );
                     }}
@@ -542,7 +564,7 @@ export default function MagPreferences() {
                       setNuevoProyecto({ name: "", path: "" });
                       await recargar();
                     },
-                    setError,
+                    mostrarError,
                     "fallo al añadir el proyecto",
                   )
                 }
@@ -576,7 +598,7 @@ export default function MagPreferences() {
                       setNuevoWt({ project: "", branch: "" });
                       await recargar();
                     },
-                    setError,
+                    mostrarError,
                     "fallo al crear el worktree",
                   )
                 }
@@ -602,14 +624,14 @@ export default function MagPreferences() {
               onClick={() =>
                 void (async () => {
                   if (!magToken()) {
-                    setError("pega el token mag primero (sección Login).");
+                    mostrarError("pega el token mag primero (sección Login).");
                     return;
                   }
                   let zip: Blob;
                   try {
                     zip = await magDescarga("/api/diagnostico");
                   } catch (e) {
-                    setError(`diagnóstico: ${mensajeDeFallo(e, "fallo")}`);
+                    mostrarError(`diagnóstico: ${mensajeDeFallo(e, "fallo")}`);
                     return;
                   }
                   const url = URL.createObjectURL(zip);
@@ -660,7 +682,7 @@ export default function MagPreferences() {
                       };
                       setInstants(l.instantaneas);
                     },
-                    setError,
+                    mostrarError,
                     "fallo al hacer la foto",
                   )
                 }
@@ -679,7 +701,7 @@ export default function MagPreferences() {
                       };
                       setInstants(l.instantaneas);
                     },
-                    setError,
+                    mostrarError,
                     "fallo al listar las instantáneas",
                   )
                 }
@@ -712,7 +734,7 @@ export default function MagPreferences() {
                         };
                         setInstants(l.instantaneas);
                       },
-                      setError,
+                      mostrarError,
                       "fallo al restaurar la instantánea",
                     )
                   }
@@ -837,7 +859,7 @@ export default function MagPreferences() {
                         `Abre ${p.verification_uri} y mete ${p.user_code}`,
                       );
                     },
-                    setError,
+                    mostrarError,
                     "fallo al iniciar la autorización de GitHub",
                   )
                 }
@@ -861,7 +883,7 @@ export default function MagPreferences() {
                           : `Conectado como ${String(r.login ?? "")}.`,
                       );
                     },
-                    setError,
+                    mostrarError,
                     "fallo al comprobar la autorización de GitHub",
                   )
                 }
@@ -890,7 +912,7 @@ export default function MagPreferences() {
                     };
                     setListaComandos(r.comandos);
                   },
-                  setError,
+                  mostrarError,
                   "fallo al recargar los comandos",
                 )
               }
@@ -929,7 +951,7 @@ export default function MagPreferences() {
                       })) as { resultados: Hallazgo[] };
                       setHallazgos(r.resultados);
                     },
-                    setError,
+                    mostrarError,
                     "fallo al investigar",
                   )
                 }
@@ -969,7 +991,7 @@ export default function MagPreferences() {
                         });
                         await recargar();
                       },
-                      setError,
+                      mostrarError,
                       "fallo al cambiar el modo del agente",
                     );
                   }}
@@ -995,7 +1017,7 @@ export default function MagPreferences() {
                         });
                         await recargar();
                       },
-                      setError,
+                      mostrarError,
                       "fallo al cambiar el modo de permisos",
                     );
                   }}
@@ -1039,7 +1061,7 @@ export default function MagPreferences() {
                         })) as { reglas: ReglaPermiso[] };
                         setReglas(g.reglas);
                       },
-                      setError,
+                      mostrarError,
                       "fallo al cambiar el veredicto de la regla",
                     );
                   }}
@@ -1062,7 +1084,7 @@ export default function MagPreferences() {
                         })) as { reglas: ReglaPermiso[] };
                         setReglas(g.reglas);
                       },
-                      setError,
+                      mostrarError,
                       "fallo al quitar la regla",
                     )
                   }
@@ -1101,7 +1123,7 @@ export default function MagPreferences() {
                         veredicto: "ask",
                       });
                     },
-                    setError,
+                    mostrarError,
                     "fallo al añadir la regla",
                   )
                 }

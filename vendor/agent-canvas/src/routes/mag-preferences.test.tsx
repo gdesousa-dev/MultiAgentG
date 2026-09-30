@@ -153,8 +153,9 @@ interface Caso {
   // Respuestas de lectura que este caso cambia respecto de RESPUESTAS.
   respuestas?: Record<string, unknown>;
   accion: (user: Usuario) => Promise<void>;
-  // Dónde se enseña el fallo: la zona general o la de la bóveda.
-  zona?: "mag-error" | "mag-boveda-error";
+  // Dónde se enseña el fallo: el de su sección, el de cargar la pantalla o el
+  // de la bóveda.
+  zona?: "mag-error" | "mag-error-carga" | "mag-boveda-error";
   // Lo que antepone la pantalla al mensaje del servidor, si antepone algo.
   prefijo?: string;
 }
@@ -177,6 +178,7 @@ const CASOS: Caso[] = [
     metodo: "GET",
     ruta: "/api/prefs",
     estado: 500,
+    zona: "mag-error-carga",
     accion: async () => undefined,
   },
   {
@@ -636,6 +638,144 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     );
     await dejarPasarUnTurno();
     expect(rechazos).toEqual([]);
+  });
+
+  // El fallo de una acción es de la sección donde se hizo: pasar a otra no lo
+  // arrastra. El de cargar la pantalla no es de ninguna y sigue a la vista.
+  async function anadirProyectoQueFalla(user: Usuario) {
+    fallos.set(clave("POST", "/api/projects"), {
+      estado: 400,
+      cuerpo: { detail: "el path no existe" },
+    });
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+    await pulsar(user, "Add");
+    await screen.findByTestId("mag-error");
+  }
+
+  it("el fallo de una sección no se ve al pasar a otra", async () => {
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+
+    await irA(user, "Login");
+
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("el fallo sigue en su sección al volver a ella", async () => {
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+    await irA(user, "Login");
+
+    await irA(user, "Projects");
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("cada sección guarda su propio fallo", async () => {
+    fallos.set(clave("GET", "/api/comandos"), {
+      estado: 500,
+      cuerpo: { detail: "sin comandos" },
+    });
+    const user = pintar();
+    await anadirProyectoQueFalla(user);
+    await irA(user, "Comandos");
+    await pulsar(user, "Recargar");
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "500 en /api/comandos: sin comandos",
+    );
+
+    await irA(user, "Projects");
+
+    expect(screen.getByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("un fallo que llega cuando la persona ya cambió de sección se queda en la suya", async () => {
+    let responder: (respuesta: Response) => void = () => undefined;
+    const normal = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) =>
+      ruta === "/api/investigar"
+        ? new Promise<Response>((resolver) => {
+            responder = resolver;
+          })
+        : normal?.(ruta, init),
+    );
+    const user = pintar();
+    await irA(user, "Investigar");
+    await pulsar(user, "Buscar");
+    await vi.waitFor(() => {
+      expect(llamadas("POST", "/api/investigar")).toHaveLength(1);
+    });
+    await irA(user, "Login");
+
+    responder(json({ detail: "falta TAVILY_API_KEY" }, { status: 400 }));
+    await dejarPasarUnTurno();
+
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+    await irA(user, "Investigar");
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/investigar: falta TAVILY_API_KEY",
+    );
+  });
+
+  it("el fallo de cargar la pantalla sigue a la vista en cualquier sección", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByRole("alert");
+
+    await irA(user, "Projects");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+    await irA(user, "Login");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+  });
+
+  it("el fallo de una acción no tapa el de cargar la pantalla", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByTestId("mag-error-carga");
+
+    await anadirProyectoQueFalla(user);
+
+    expect(screen.getByTestId("mag-error-carga")).toHaveTextContent(
+      "500 en /api/prefs: base de datos cerrada",
+    );
+    expect(screen.getByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/projects: el path no existe",
+    );
+  });
+
+  it("el fallo de cargar se va cuando la carga siguiente sale bien", async () => {
+    fallos.set(clave("GET", "/api/prefs"), {
+      estado: 500,
+      cuerpo: { detail: "base de datos cerrada" },
+    });
+    const user = pintar();
+    await screen.findByTestId("mag-error-carga");
+
+    fallos.clear();
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+    // Un alta que sale bien recarga la pantalla.
+    await pulsar(user, "Add");
+
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("mag-error-carga")).toBeNull();
+    });
   });
 
   it("el fallo es un aviso accesible (role=alert)", async () => {
