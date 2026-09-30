@@ -5,6 +5,7 @@ Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architec
 ## Before Opening A Pull Request
 
 - Open an issue before proposing significant changes.
+- Coding agents working in sessions: read `AGENTS.md` first — session protocol, environments and working rules.
 - Follow the layered architecture principles documented in [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
 - For bugs, include the relevant layer, complete error, and reproducible steps.
 - Add focused tests for behavior changes and relevant edge cases.
@@ -73,6 +74,7 @@ El código vive en cuatro capas y las dependencias **solo apuntan hacia abajo**:
 - `application` orquesta y decide; pide el trabajo sucio a `infrastructure`.
 - `infrastructure` habla con el mundo y es la única capa que se puede mockear.
 - `presentation` traduce; no tiene reglas de negocio.
+- `tooling/` (`layers`) es una herramienta de desarrollo: puede importarla
   `presentation` y los tests, nadie más.
 
 Dos reglas más que se comprueban igual (`mag capas --check`, R1..R6):
@@ -84,7 +86,8 @@ Dos reglas más que se comprueban igual (`mag capas --check`, R1..R6):
 - **sin ciclos** entre componentes: un cruce dentro de una capa es normal (el
   dominio usa sus modelos, el CLI arma su interfaz); un ciclo no.
 
-y lo que se talla tiene que correr en los dos (`docs/ENTORNO-Y-PRUEBAS.md`).
+En CI todo corre en Python 3.14. Qué corre en cada entorno y por qué hay pruebas
+que se saltan: `docs/ENTORNO-Y-PRUEBAS.md`.
 
 Antes de subir un cambio:
 

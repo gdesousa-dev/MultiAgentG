@@ -19,8 +19,6 @@ Estado de implementación por capas:
 - Domain ✅
 - Infrastructure ✅
 
-Plan completo de migración en `docs/plans/PLAN_CAPAS.md`.
-
 ---
 
 ## Instalación
@@ -53,6 +51,7 @@ src/multiagentg/
 ├── application/     bench · ladder
 ├── infrastructure/  api · store · runner · git · installer · doctor
 ├── presentation/    cli · ui
+└── tooling/         layers   (herramienta de desarrollo, fuera del orden)
 ```
 
 Seis reglas, y se comprueban, no se dibujan (R1 capa declarada · R2 nada sube de
@@ -132,6 +131,8 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Deuda conocida
 
+- **Problemas abiertos**: todo lo detectado y aún sin arreglar está en
+  `PROBLEMAS.md`, con su evidencia y su plan.
 - **App de escritorio**: la ventana Tauri (`desktop-tauri/`) la construye F8
   del instalador; se distribuye con `installer/install-mag-online.iss`
   (setup de ~2 MB, GUI única que descarga e instala pieza a pieza).
@@ -140,6 +141,7 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 MIT. Ver [`LICENSE`](LICENSE).
 
+Avisos de código de terceros: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 "Claude" y "Claude Code" son marcas de Anthropic. Este proyecto no está
 afiliado ni respaldado por Anthropic.

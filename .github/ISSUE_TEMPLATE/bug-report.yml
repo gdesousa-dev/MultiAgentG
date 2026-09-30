@@ -1,57 +1,48 @@
-name: Bug report
-description: Report something that is not working in legacy.
+name: Informe de error
+description: Algo no funciona en MultiAgentG.
 labels:
   - bug
 body:
   - type: input
-    id: legacy-version
+    id: version
     attributes:
-      label: legacy version
-      description: Run `legacy-server --version` and include one version in `number.number.number` format. If legacy did not install, enter `None`.
-      placeholder: "The version is 1.22.333, or None"
+      label: Versión
+      description: Ejecuta `mag version --verbose` e incluye la versión de MultiAgentG.
+      placeholder: "6.2.56"
     validations:
       required: true
 
   - type: dropdown
-    id: cli
+    id: superficie
     attributes:
-      label: CLI
-      description: If the problem occurred while using a coding CLI, select it.
+      label: Dónde ocurre
+      description: Cómo estabas usando MultiAgentG cuando apareció el problema.
       options:
-        - Claude Code (legacy-claude)
-        - Codex (legacy-codex)
-        - Pi (legacy-pi)
+        - Aplicación de escritorio
+        - Interfaz web (mag server)
+        - CLI (mag ...)
+        - Instalador
+        - No lo sé
 
   - type: input
-    id: selected-models
+    id: cerebro
     attributes:
-      label: Selected model(s)
-      description: If relevant, enter each model exactly as shown in the selector or configuration.
-      placeholder: nvidia_nim/nvidia/nemotron-3-super-120b-a12b
+      label: Cerebro y modelo
+      description: Si es relevante, indica el perfil y el modelo tal como aparecen en `mag brain list`.
+      placeholder: ollama / qwen3:8b
 
   - type: textarea
-    id: model-mappings
+    id: doctor
     attributes:
-      label: Model mappings
-      description: If relevant, enter the model mappings used when the problem occurred.
-      placeholder: |
-        MODEL_FABLE=
-        MODEL_OPUS=
-        MODEL_SONNET=
-        MODEL_HAIKU=
-
-  - type: input
-    id: providers
-    attributes:
-      label: Provider(s)
-      description: If relevant, enter the provider or providers involved.
-      placeholder: NVIDIA NIM, OpenRouter
+      label: Salida de `mag doctor`
+      description: Pega la salida de `mag doctor`. No incluye claves.
+      render: text
 
   - type: textarea
-    id: issue
+    id: problema
     attributes:
-      label: Issue
-      description: Describe what happened and include any useful reproduction details. Remove API keys and tokens from logs or screenshots.
-      placeholder: Tell us what went wrong.
+      label: Problema
+      description: Describe qué pasó y cómo reproducirlo. Quita claves y tokens de los registros y las capturas.
+      placeholder: Cuéntanos qué salió mal.
     validations:
       required: true
