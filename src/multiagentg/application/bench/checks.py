@@ -2,15 +2,18 @@
 
 Cada comprobación recibe el texto de la respuesta y devuelve `None` si lo
 cumple, o el motivo por el que no. Leen texto, lo parsean (JSON, `ast`, bloques
-SEARCH/REPLACE) y comparan; ninguna llama a un segundo modelo para que opine. La
-única que ejecuta código del modelo es `FuncionSeComporta`, y lo hace por el
-puerto `EjecutorPython` (nada de procesos aquí: R4), no por su cuenta.
+SEARCH/REPLACE) y comparan; ninguna llama a un segundo modelo para que opine. Las
+que ejecutan código del modelo son `FuncionSeComporta` y, solo si se le da un
+ejecutor, `EdicionAnadeFuncion`; las dos lo hacen por el puerto `EjecutorPython`
+(nada de procesos aquí: R4), no por su cuenta. Sin ejecutor no se ejecuta nada.
 """
 
 import ast
 import json
+import operator
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -241,6 +244,61 @@ _mag_comprobar()
 _FALLOS_EN_EL_MOTIVO = 2
 
 
+def _comprobar_ejecutando(
+    ejecutor: EjecutorPython,
+    codigo: str,
+    nombre: str,
+    casos: tuple[tuple[tuple[object, ...], object], ...],
+    plazo_s: float,
+) -> str | None:
+    """Ejecuta `codigo` con el arnés de `nombre` y `casos`; None si los cumple.
+
+    El motivo dice qué pasó: la función devolvió otra cosa, lanzó, el código no
+    terminó o escribió demasiado, o ni siquiera llegó a comprobarse.
+    """
+    marca = f"MAG-CHECK-{secrets.token_hex(8)}:"
+    arnes = (
+        _ARNES.replace("__NOMBRE__", repr(nombre))
+        .replace("__CASOS__", repr(json.dumps([list(c) for c in casos])))
+        .replace("__MARCA__", repr(marca))
+    )
+    try:
+        ejecucion = ejecutor.ejecutar(codigo + arnes, plazo_s)
+    except OSError as exc:
+        return f"no se pudo ejecutar el código: {exc}"
+    if ejecucion.agotado:
+        return f"el código no terminó en {plazo_s:g} s (¿bucle infinito?)"
+    if ejecucion.truncado:
+        return "el código escribe demasiada salida"
+    veredicto = next(
+        (
+            linea.removeprefix(marca)
+            for linea in reversed(ejecucion.salida.splitlines())
+            if linea.startswith(marca)
+        ),
+        None,
+    )
+    if veredicto is None:
+        ultima = next(
+            (
+                linea
+                for linea in reversed(ejecucion.errores.splitlines())
+                if linea.strip()
+            ),
+            "",
+        )
+        if ejecucion.codigo != 0 and ultima:
+            return f"el código falló al ejecutarse: {ultima.strip()[:200]}"
+        return "el código terminó sin llegar a comprobar la función"
+    try:
+        fallos = json.loads(veredicto)
+    except ValueError:
+        return "el código terminó sin llegar a comprobar la función"
+    if not fallos:
+        return None
+    return "; ".join(fallos[:_FALLOS_EN_EL_MOTIVO])
+
+
 @dataclass(frozen=True, slots=True)
 class FuncionSeComporta:
     """Ejecuta la `def nombre(...)` del modelo y compara lo que devuelve (P-070).
@@ -264,48 +322,9 @@ class FuncionSeComporta:
     def revisar(self, respuesta: str) -> str | None:
         if self.ejecutor is None:
             return "sin ejecutor: no se ejecutó el código para comprobarlo"
-        marca = f"MAG-CHECK-{secrets.token_hex(8)}:"
-        arnes = (
-            _ARNES.replace("__NOMBRE__", repr(self.nombre))
-            .replace("__CASOS__", repr(json.dumps([list(c) for c in self.casos])))
-            .replace("__MARCA__", repr(marca))
+        return _comprobar_ejecutando(
+            self.ejecutor, _codigo(respuesta), self.nombre, self.casos, self.plazo_s
         )
-        programa = _codigo(respuesta) + arnes
-        try:
-            ejecucion = self.ejecutor.ejecutar(programa, self.plazo_s)
-        except OSError as exc:
-            return f"no se pudo ejecutar el código: {exc}"
-        if ejecucion.agotado:
-            return f"el código no terminó en {self.plazo_s:g} s (¿bucle infinito?)"
-        if ejecucion.truncado:
-            return "el código escribe demasiada salida"
-        veredicto = next(
-            (
-                linea.removeprefix(marca)
-                for linea in reversed(ejecucion.salida.splitlines())
-                if linea.startswith(marca)
-            ),
-            None,
-        )
-        if veredicto is None:
-            ultima = next(
-                (
-                    linea
-                    for linea in reversed(ejecucion.errores.splitlines())
-                    if linea.strip()
-                ),
-                "",
-            )
-            if ejecucion.codigo != 0 and ultima:
-                return f"el código falló al ejecutarse: {ultima.strip()[:200]}"
-            return "el código terminó sin llegar a comprobar la función"
-        try:
-            fallos = json.loads(veredicto)
-        except ValueError:
-            return "el código terminó sin llegar a comprobar la función"
-        if not fallos:
-            return None
-        return "; ".join(fallos[:_FALLOS_EN_EL_MOTIVO])
 
 
 def _conserva_lineas(antes: str, despues: str) -> bool:
@@ -316,7 +335,65 @@ def _conserva_lineas(antes: str, despues: str) -> bool:
     )
 
 
+#: Tope de una constante y de un exponente al resolver aritmética sobre el árbol: lo
+#: que pasa de aquí no es el `devuelve` de una tarea, y acotarlo es lo que impide
+#: que `9 ** 9 ** 9` deje la comprobación calculando para siempre.
+_TOPE_CONSTANTE = 10**12
+_TOPE_EXPONENTE = 64
+
+_OPERACIONES: dict[type[ast.operator], Callable[[float, float], float]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+
+def _numero_acotado(valor: object) -> int | float | None:
+    """`valor` si es un número (no un booleano) dentro del tope; si no, None."""
+    if isinstance(valor, bool) or not isinstance(valor, int | float):
+        return None
+    return valor if abs(valor) <= _TOPE_CONSTANTE else None
+
+
+def _valor_constante(nodo: ast.expr) -> int | float | None:
+    """El valor de una expresión hecha solo de números y aritmética; None si no.
+
+    Se evalúa sobre el árbol, sin ejecutar nada del modelo: `1 + 2` da 3. Lo que no
+    es aritmética de literales (nombres, llamadas, comparaciones, booleanos), lo
+    que divide por cero y lo que se sale de tope no se resuelve. `ast.literal_eval`
+    no sirve: rechaza `1 + 2` (solo admite sumas para escribir complejos).
+    """
+    if isinstance(nodo, ast.Constant):
+        return _numero_acotado(nodo.value)
+    if isinstance(nodo, ast.UnaryOp) and isinstance(nodo.op, ast.UAdd | ast.USub):
+        operando = _valor_constante(nodo.operand)
+        if operando is None:
+            return None
+        return _numero_acotado(operando if isinstance(nodo.op, ast.UAdd) else -operando)
+    if isinstance(nodo, ast.BinOp):
+        operacion = _OPERACIONES.get(type(nodo.op))
+        izquierda = _valor_constante(nodo.left)
+        derecha = _valor_constante(nodo.right)
+        if operacion is None or izquierda is None or derecha is None:
+            return None
+        if isinstance(nodo.op, ast.Pow) and abs(derecha) > _TOPE_EXPONENTE:
+            return None
+        try:
+            return _numero_acotado(operacion(izquierda, derecha))
+        except ArithmeticError:
+            return None
+    return None
+
+
 def _devuelve_constante(arbol: ast.Module, nombre: str, valor: int) -> bool:
+    """`def nombre()` tiene algún `return` cuya aritmética de literales vale `valor`.
+
+    Es una comprobación de forma: no sabe si ese `return` se alcanza.
+    """
     for nodo in arbol.body:
         if not isinstance(nodo, ast.FunctionDef) or nodo.name != nombre:
             continue
@@ -324,13 +401,10 @@ def _devuelve_constante(arbol: ast.Module, nombre: str, valor: int) -> bool:
         if a.posonlyargs or a.args or a.vararg or a.kwonlyargs or a.kwarg:
             continue
         for hijo in ast.walk(nodo):
-            if (
-                isinstance(hijo, ast.Return)
-                and isinstance(hijo.value, ast.Constant)
-                and type(hijo.value.value) is int
-                and hijo.value.value == valor
-            ):
-                return True
+            if isinstance(hijo, ast.Return) and hijo.value is not None:
+                encontrado = _valor_constante(hijo.value)
+                if encontrado is not None and encontrado == valor:
+                    return True
     return False
 
 
@@ -352,13 +426,22 @@ class EdicionAnadeFuncion:
     Usa el mismo parser y el mismo motor de reemplazo que el agente. Exige que
     los bloques solo toquen `archivo`, que encajen, que el resultado sea Python
     válido, que las líneas que ya había sigan ahí y que `nombre()` devuelva
-    `devuelve`.
+    `devuelve`. Lo último se comprueba de dos maneras (P-082):
+
+    - con `ejecutor`, ejecutándolo: el fichero resultante corre entero por el
+      `EjecutorPython` (aislado, con `plazo_s`) y se compara lo que devuelve
+      `nombre()`. Solo corre si todo lo anterior se cumplió;
+    - sin él, sin ejecutar nada: alguno de sus `return` es aritmética de
+      literales que vale `devuelve` (`return 1 + 2` vale 3). Es una comprobación
+      de forma: no sabe si ese `return` se alcanza ni resuelve llamadas.
     """
 
     archivo: str
     contenido: str
     nombre: str
     devuelve: int
+    ejecutor: EjecutorPython | None = None
+    plazo_s: float = 10.0
 
     def revisar(self, respuesta: str) -> str | None:
         try:
@@ -383,6 +466,14 @@ class EdicionAnadeFuncion:
             return f"el fichero resultante no es Python válido ({exc.msg})"
         if not _conserva_lineas(self.contenido, texto):
             return "cambia líneas que ya existían"
+        if self.ejecutor is not None:
+            return _comprobar_ejecutando(
+                self.ejecutor,
+                texto,
+                self.nombre,
+                (((), self.devuelve),),
+                self.plazo_s,
+            )
         if not _devuelve_constante(arbol, self.nombre, self.devuelve):
             return f"no queda {self.nombre}() devolviendo {self.devuelve}"
         return None

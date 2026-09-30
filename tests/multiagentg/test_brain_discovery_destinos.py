@@ -6,14 +6,13 @@
 la máquina. El loopback y la red local siguen permitidos: Ollama en la misma
 máquina o en otra del LAN es el caso normal.
 
-Los nombres de host se resuelven con la costura `discovery._resolver`; las
-direcciones escritas como número (IPv4, IPv6, decimal) se resuelven de verdad.
+Las dos protecciones viven en `brain_health.destinos` (P-083: las comparte la
+sonda de `mag health`) y `discovery` las exporta. Los nombres de host se resuelven
+con la costura `destinos._resolver` (`resolver_nombres`); las direcciones escritas
+como número (IPv4, IPv6, decimal) se resuelven de verdad.
 """
 
-import contextlib
-import ipaddress
 import json
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -23,6 +22,12 @@ from fastapi.testclient import TestClient
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_discovery import discovery
 from multiagentg.presentation import cli
+from tests.multiagentg.destinos_falsos import (
+    PUBLICO,
+    resolver_nombres,
+    servidor_que_anota,
+    sin_salida,
+)
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
@@ -45,30 +50,7 @@ DECIMAL = "http://2852039166/v1"
 @pytest.fixture
 def conexiones(monkeypatch):
     """Anota cada intento de abrir un socket y lo hace fallar: nada sale."""
-    intentos: list[tuple] = []
-
-    def sin_salida(direccion, *args, **kwargs):
-        intentos.append(direccion)
-        raise OSError("el test no deja salir nada")
-
-    monkeypatch.setattr(socket, "create_connection", sin_salida)
-    return intentos
-
-
-def _resuelve(monkeypatch, nombres: dict[str, list[str]]):
-    """Sustituye el DNS: los nombres de `nombres` resuelven a lo que dicen, una
-    dirección escrita como IP es ella misma y el resto no resuelve."""
-
-    def resolver(host, puerto):
-        if host in nombres:
-            return nombres[host]
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            raise socket.gaierror(f"sin resolver: {host}") from None
-        return [host]
-
-    monkeypatch.setattr(discovery, "_resolver", resolver)
+    return sin_salida(monkeypatch)
 
 
 @pytest.mark.parametrize("url", [*METADATOS, DECIMAL])
@@ -85,13 +67,13 @@ def test_el_motivo_de_bloqueo_nombra_la_causa(url):
 
 
 def test_un_nombre_que_resuelve_a_metadatos_tampoco_sale(monkeypatch, conexiones):
-    _resuelve(monkeypatch, {"metadatos.test": ["169.254.169.254"]})
+    resolver_nombres(monkeypatch, {"metadatos.test": ["169.254.169.254"]})
     assert discovery.vivo("http://metadatos.test/v1", api_key="secreta") == []
     assert conexiones == []
 
 
 def test_basta_una_direccion_de_enlace_local_entre_varias(monkeypatch, conexiones):
-    _resuelve(monkeypatch, {"doble.test": ["93.184.216.34", "169.254.169.254"]})
+    resolver_nombres(monkeypatch, {"doble.test": ["93.184.216.34", "169.254.169.254"]})
     assert "enlace local" in discovery.motivo_de_bloqueo("http://doble.test/v1")
     assert discovery.vivo("http://doble.test/v1") == []
     assert conexiones == []
@@ -115,7 +97,7 @@ def test_el_loopback_y_la_red_local_no_se_bloquean(url):
 
 
 def test_un_nombre_publico_y_uno_que_no_resuelve_no_se_bloquean(monkeypatch):
-    _resuelve(monkeypatch, {"api.ejemplo.test": ["93.184.216.34"]})
+    resolver_nombres(monkeypatch, {"api.ejemplo.test": ["93.184.216.34"]})
     assert discovery.motivo_de_bloqueo("https://api.ejemplo.test/v1") == ""
     assert discovery.motivo_de_bloqueo("https://no-resuelve.test/v1") == ""
 
@@ -171,7 +153,7 @@ def test_connect_a_un_nombre_que_resuelve_a_metadatos_es_400(
     tmp_path, monkeypatch, conexiones
 ):
     cliente = _cliente(tmp_path, monkeypatch)
-    _resuelve(monkeypatch, {"metadatos.test": ["169.254.169.254"]})
+    resolver_nombres(monkeypatch, {"metadatos.test": ["169.254.169.254"]})
     respuesta = cliente.post(
         "/api/brains/connect",
         headers=HEADERS,
@@ -212,51 +194,6 @@ def test_la_cli_tampoco_conecta_a_metadatos(capsys, tmp_path, monkeypatch, conex
 # hacia el LAN (Ollama en otro equipo) es el caso normal y no se toca; hacia un
 # host público, el descubrimiento no la envía y las rutas avisan.
 
-PUBLICO = "93.184.216.34"
-
-
-@contextlib.contextmanager
-def _servidor_que_anota(monkeypatch, *, exigir_clave=False):
-    """Un servidor local que anota la cabecera Authorization de cada petición.
-
-    Todas las conexiones salientes del proceso se desvían a él, sea cual sea el
-    nombre al que se pida: así se prueba el camino completo hacia un «host
-    público» sin salir a internet. Rinde las cabeceras recibidas y su puerto.
-    """
-    recibidas: list[str | None] = []
-
-    class Anota(BaseHTTPRequestHandler):
-        def do_GET(self):
-            recibidas.append(self.headers.get("Authorization"))
-            if exigir_clave and not self.headers.get("Authorization"):
-                self.send_response(401)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            cuerpo = json.dumps({"data": [{"id": "m-x"}]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(cuerpo)))
-            self.end_headers()
-            self.wfile.write(cuerpo)
-
-        def log_message(self, format, *args):
-            pass
-
-    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Anota)
-    servidor.daemon_threads = True
-    threading.Thread(target=servidor.serve_forever, daemon=True).start()
-    real = socket.create_connection
-
-    def hacia_el_local(direccion, *args, **kwargs):
-        return real(("127.0.0.1", servidor.server_port), *args, **kwargs)
-
-    monkeypatch.setattr(socket, "create_connection", hacia_el_local)
-    try:
-        yield recibidas, servidor.server_port
-    finally:
-        servidor.shutdown()
-        servidor.server_close()
-
 
 @pytest.mark.parametrize(
     "url",
@@ -276,7 +213,7 @@ def test_sin_aviso_en_la_red_propia_ni_con_https(url):
 
 @pytest.mark.parametrize("url", ["http://93.184.216.34/v1", "http://publico.test/v1"])
 def test_aviso_si_la_clave_iria_en_claro_a_un_host_publico(url, monkeypatch):
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
     aviso = discovery.aviso_clave_en_claro(url, "k")
     assert "no se envió" in aviso
     assert "http sin cifrar" in aviso
@@ -284,30 +221,30 @@ def test_aviso_si_la_clave_iria_en_claro_a_un_host_publico(url, monkeypatch):
 
 
 def test_sin_clave_que_proteger_no_hay_aviso(monkeypatch):
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
     assert discovery.aviso_clave_en_claro("http://publico.test/v1", "") == ""
 
 
 def test_basta_una_direccion_publica_entre_varias(monkeypatch):
-    _resuelve(monkeypatch, {"mixto.test": ["192.168.1.50", PUBLICO]})
+    resolver_nombres(monkeypatch, {"mixto.test": ["192.168.1.50", PUBLICO]})
     assert discovery.aviso_clave_en_claro("http://mixto.test/v1", "k") != ""
 
 
 def test_un_nombre_que_no_resuelve_no_avisa_de_nada(monkeypatch):
-    _resuelve(monkeypatch, {})
+    resolver_nombres(monkeypatch, {})
     assert discovery.aviso_clave_en_claro("http://no-resuelve.test/v1", "k") == ""
 
 
 def test_vivo_envia_la_clave_al_loopback(monkeypatch):
-    with _servidor_que_anota(monkeypatch) as (recibidas, puerto):
+    with servidor_que_anota(monkeypatch) as (recibidas, puerto):
         ids = discovery.vivo(f"http://127.0.0.1:{puerto}/v1", api_key="k")
     assert ids == ["m-x"]
     assert recibidas == ["Bearer k"]
 
 
 def test_vivo_no_envia_la_clave_por_http_a_un_host_publico(monkeypatch):
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
-    with _servidor_que_anota(monkeypatch) as (recibidas, _):
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
         ids = discovery.vivo("http://publico.test/v1", api_key="secreta")
     assert ids == ["m-x"]
     assert recibidas == [None]
@@ -317,8 +254,8 @@ def test_connect_a_un_host_publico_por_http_no_envia_la_clave_y_avisa(
     tmp_path, monkeypatch
 ):
     cliente = _cliente(tmp_path, monkeypatch)
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
-    with _servidor_que_anota(monkeypatch) as (recibidas, _):
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
         respuesta = cliente.post(
             "/api/brains/connect",
             headers=HEADERS,
@@ -337,8 +274,8 @@ def test_connect_sin_modelos_por_la_clave_retenida_lo_dice_en_el_error(
     tmp_path, monkeypatch
 ):
     cliente = _cliente(tmp_path, monkeypatch)
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
-    with _servidor_que_anota(monkeypatch, exigir_clave=True) as (recibidas, _):
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch, exigir_clave=True) as (recibidas, _):
         respuesta = cliente.post(
             "/api/brains/connect",
             headers=HEADERS,
@@ -353,7 +290,7 @@ def test_connect_sin_modelos_por_la_clave_retenida_lo_dice_en_el_error(
 
 def test_connect_por_http_al_loopback_envia_la_clave_y_no_avisa(tmp_path, monkeypatch):
     cliente = _cliente(tmp_path, monkeypatch)
-    with _servidor_que_anota(monkeypatch) as (recibidas, puerto):
+    with servidor_que_anota(monkeypatch) as (recibidas, puerto):
         respuesta = cliente.post(
             "/api/brains/connect",
             headers=HEADERS,
@@ -374,8 +311,8 @@ def test_la_cli_avisa_y_no_envia_la_clave_a_un_host_publico_por_http(
     from multiagentg.infrastructure import doctor
 
     monkeypatch.setattr(doctor, "default_state_dir", lambda: tmp_path)
-    _resuelve(monkeypatch, {"publico.test": [PUBLICO]})
-    with _servidor_que_anota(monkeypatch) as (recibidas, _):
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
         rc = cli.main(
             [
                 "brain",

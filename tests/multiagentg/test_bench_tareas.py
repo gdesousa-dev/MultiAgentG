@@ -7,6 +7,7 @@ Con el bench anterior, que daba 1,0 a todo, nada de esto se podía afirmar.
 """
 
 import json
+import subprocess
 
 import pytest
 
@@ -171,6 +172,77 @@ def test_edicion_acepta_un_bloque_que_anade_la_funcion() -> None:
     assert comprobacion.revisar(anotado) is None
     con_vallas = "```\n" + bien + "```"
     assert comprobacion.revisar(con_vallas) is None
+
+
+def _edicion(cuerpo: str, nombre: str = "foo") -> str:
+    """Un bloque válido que añade `nombre()` con el `cuerpo` dado (una línea)."""
+    return _bloque(ARCHIVO, ORIGINAL, ORIGINAL + f"\n\ndef {nombre}():\n    {cuerpo}\n")
+
+
+@pytest.mark.parametrize(
+    "expresion",
+    [
+        *["1 + 2", "(1 + 2)", "6 // 2", "9 % 6", "-(-3)", "+3", "2 ** 2 - 1", "3 * 1"],
+        *["0b11", "0x3", "1_0 - 7", "6 / 2", "3.0"],
+    ],
+)
+def test_edicion_sin_ejecutor_acepta_la_aritmetica_de_literales(expresion) -> None:
+    """P-082: `return 1 + 2` es una `foo()` que devuelve 3 y se daba por mala.
+
+    Se resuelve sobre el árbol, sin ejecutar nada del modelo.
+    """
+    comprobacion = EdicionAnadeFuncion(ARCHIVO, ORIGINAL, "foo", 3)
+    assert comprobacion.revisar(_edicion(f"return {expresion}")) is None
+
+
+@pytest.mark.parametrize(
+    "expresion",
+    [
+        *["4", "1 + 1", "2 * 3", "3 - 1", "-3", "7 // 2 + 1", "5 % 3", "3.5", "1 / 3"],
+        *["True", "'3'", "None", "x", "int('3')", "len('abc')", "sum((1, 2))"],
+        *["1 / 0", "1 // 0", "10 ** 400", "9 ** 9 ** 9", "1 << 4000", "3 + y"],
+    ],
+)
+def test_edicion_sin_ejecutor_rechaza_lo_que_no_es_tres(expresion) -> None:
+    """Un valor distinto, lo que solo se sabe ejecutando y lo que se sale de tope.
+
+    `9 ** 9 ** 9` no se calcula: sin tope, esta comprobación no volvería.
+    """
+    comprobacion = EdicionAnadeFuncion(ARCHIVO, ORIGINAL, "foo", 3)
+    assert comprobacion.revisar(_edicion(f"return {expresion}")) is not None
+
+
+def test_edicion_sin_ejecutor_distingue_true_de_1() -> None:
+    comprobacion = EdicionAnadeFuncion(ARCHIVO, ORIGINAL, "foo", 1)
+    assert comprobacion.revisar(_edicion("return 1")) is None
+    assert comprobacion.revisar(_edicion("return 2 - 1")) is None
+    assert comprobacion.revisar(_edicion("return True")) is not None
+    assert comprobacion.revisar(_edicion("return 1 == 1")) is not None
+
+
+def test_sin_ejecutor_no_se_lanza_ningun_proceso(monkeypatch) -> None:
+    """Ejecutar código del modelo exige `--ejecutar-codigo` (AGENTS.md §8): sin
+    ejecutor las ediciones se comprueban sobre el árbol y nada más."""
+
+    def prohibido(*args, **kwargs):
+        raise AssertionError("se lanzó un proceso sin ejecutor")
+
+    monkeypatch.setattr(EjecutorPythonLocal, "ejecutar", prohibido)
+    monkeypatch.setattr(subprocess, "Popen", prohibido)
+    ediciones = [t for t in get_suite() if t.category is TaskCategory.MULTI_FILE_EDIT]
+    assert len(ediciones) == 6
+    for tarea in ediciones:
+        numero = tarea.id.removeprefix("edit-")
+        assert tarea.verify(tarea.reference) == []
+        con_suma = tarea.reference.replace(f"return {numero}", f"return {numero} + 0")
+        assert tarea.verify(con_suma) == []
+        con_otro = tarea.reference.replace(f"return {numero}", "return 99")
+        assert tarea.verify(con_otro) != []
+    comprobaciones = [c for t in ediciones for c in t.checks]
+    assert all(isinstance(c, EdicionAnadeFuncion) for c in comprobaciones)
+    assert all(
+        c.ejecutor is None for c in comprobaciones if isinstance(c, EdicionAnadeFuncion)
+    )
 
 
 def test_edicion_rechaza_lo_que_no_es_una_edicion_valida() -> None:

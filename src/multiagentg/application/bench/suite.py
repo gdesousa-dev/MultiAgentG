@@ -17,13 +17,15 @@ Límites de lo que se mide, dichos claramente:
 - Las llamadas a herramienta se piden como un JSON en el texto de la respuesta
   y se comprueban sus nombres y argumentos. No ejercitan el campo `tools` de la
   API, porque el puerto LLM actual (`LLMTransport`) solo transporta mensajes.
-- La función de `instr-1` sí se ejecuta: la comprueba por comportamiento
-  `FuncionSeComporta` a través del puerto `EjecutorPython` (subproceso aislado,
-  con plazo), y hace falta pasarlo a `get_suite`; sin él esa tarea falla
-  diciendo que no se ejecutó. El resto del código del modelo no se ejecuta: las
-  ediciones se comprueban con `ast` y con el motor de parches del agente, que
-  no corre nada. Ese aislamiento no es un sandbox (ver `infrastructure/
-  ejecutor_python.py`).
+- El código del modelo solo se ejecuta si se pasa un ejecutor a `get_suite`
+  (`mag bench --ejecutar-codigo`): por el puerto `EjecutorPython` (subproceso
+  aislado, con plazo). Con él, la función de `instr-1` la comprueba por
+  comportamiento `FuncionSeComporta` y cada `edit-N` aplica el parche y ejecuta
+  el `foo()` resultante (`EdicionAnadeFuncion`). Sin él no corre nada del
+  modelo: `instr-1` mide solo la forma y las ediciones se comprueban con `ast`
+  y con el motor de parches del agente, que no corre nada (un `return 1 + 2`
+  vale 3 porque se resuelve sobre el árbol, pero una llamada no se resuelve).
+  Ese aislamiento no es un sandbox (ver `infrastructure/ejecutor_python.py`).
 """
 
 import hashlib
@@ -252,7 +254,9 @@ def _tarea_llamada(i: int, caso: _Llamada) -> BenchTask:
     )
 
 
-def _tarea_edicion(i: int, caso: tuple[str, str, str, str]) -> BenchTask:
+def _tarea_edicion(
+    i: int, caso: tuple[str, str, str, str], ejecutor: EjecutorPython | None
+) -> BenchTask:
     archivo, contenido, otro, contenido_otro = caso
     funcion = f"\n\ndef foo():\n    return {i}\n"
     prompt = (
@@ -275,7 +279,7 @@ def _tarea_edicion(i: int, caso: tuple[str, str, str, str]) -> BenchTask:
         category=TaskCategory.MULTI_FILE_EDIT,
         description=f"File edit {i} — SEARCH/REPLACE that adds foo() without touching {otro}",
         prompt=prompt,
-        checks=(EdicionAnadeFuncion(archivo, contenido, "foo", i),),
+        checks=(EdicionAnadeFuncion(archivo, contenido, "foo", i, ejecutor),),
         reference=referencia,
     )
 
@@ -409,11 +413,11 @@ def get_suite(ejecutor: EjecutorPython | None = None) -> list[BenchTask]:
     """Las 30 tareas, siempre las mismas y en el mismo orden.
 
     `ejecutor` es con lo que se ejecuta el código del modelo en las tareas que lo
-    piden (hoy `instr-1`). Sin él no se ejecuta nada y esas tareas miden solo la
-    forma del código.
+    piden (`instr-1` y las seis `edit-N`). Sin él no se ejecuta nada y esas tareas
+    miden solo la forma del código.
     """
     tareas = [_tarea_llamada(i, c) for i, c in enumerate(_LLAMADAS, start=1)]
-    tareas += [_tarea_edicion(i, c) for i, c in enumerate(_FICHEROS, start=1)]
+    tareas += [_tarea_edicion(i, c, ejecutor) for i, c in enumerate(_FICHEROS, start=1)]
     tareas += [_tarea_contexto(i) for i in range(1, 6)]
     tareas += _tareas_instrucciones(ejecutor)
     tareas += [_tarea_razonamiento(i, c) for i, c in enumerate(_RAZONAMIENTO, start=1)]

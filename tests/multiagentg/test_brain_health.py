@@ -5,6 +5,7 @@ pura). El adaptador se prueba por HTTP real contra el servidor falso de
 127.0.0.1: es lo que garantiza que `mag health` no devuelve datos fijos.
 """
 
+import threading
 import time
 from dataclasses import replace
 
@@ -19,9 +20,15 @@ from multiagentg.application.brain_routing.sonda import (
 )
 from multiagentg.application.ladder.health import HealthState, ProviderHealth
 from multiagentg.domain.brain import BrainProfile
-from multiagentg.infrastructure.brain_health import SondaHttp
+from multiagentg.infrastructure.brain_health import SondaHttp, destinos
 from multiagentg.infrastructure.brain_health.sonda import MAX_BYTES
 from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
+from tests.multiagentg.destinos_falsos import (
+    PUBLICO,
+    resolver_nombres,
+    servidor_que_anota,
+    sin_salida,
+)
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 PERFIL = BrainProfile(
@@ -75,6 +82,50 @@ def test_tabla_de_veredictos(sonda, clave, nivel, texto) -> None:
 def test_un_perfil_sin_clave_declarada_con_401_lo_dice() -> None:
     estado = evaluar(ABIERTO, _vivo(http_status=401), clave_definida=False)
     assert estado.nivel is Nivel.FALLO and "api_key_env" in estado.pista
+
+
+def test_un_destino_bloqueado_es_un_fallo_con_su_motivo() -> None:
+    bloqueado = ResultadoSonda(
+        alcanzable=False,
+        error="destino no permitido: 169.254.169.254 es una dirección de enlace local",
+        destino_bloqueado=True,
+    )
+    estado = evaluar(PERFIL, bloqueado, clave_definida=True)
+    assert estado.nivel is Nivel.FALLO
+    assert estado.detalle.startswith("destino no permitido: 169.254.169.254")
+    assert "inalcanzable" not in estado.detalle and "en marcha" not in estado.pista
+    assert "base_url" in estado.pista
+
+
+@pytest.mark.parametrize(
+    ("sonda", "nivel", "texto"),
+    [
+        (_vivo(clave_retenida=True), Nivel.AVISO, "la clave no se envió"),
+        (
+            _vivo(modelos=("otro",), clave_retenida=True),
+            Nivel.AVISO,
+            "'m-1' no aparece en vivo",
+        ),
+        (
+            _vivo(http_status=401, modelos=(), clave_retenida=True),
+            Nivel.FALLO,
+            "pide clave y no se envió",
+        ),
+        (
+            _vivo(http_status=500, modelos=(), clave_retenida=True),
+            Nivel.FALLO,
+            "la clave no se envió",
+        ),
+    ],
+)
+def test_si_la_sonda_retuvo_la_clave_el_veredicto_lo_dice(sonda, nivel, texto) -> None:
+    """Sin la clave lo que contestó el servidor es lo que contesta a un anónimo:
+    nunca sale «ok» ni «credencial rechazada», y la pista manda a https."""
+    estado = evaluar(PERFIL, sonda, clave_definida=True)
+    assert estado.nivel is nivel
+    assert texto in estado.detalle
+    assert "rechazada" not in estado.detalle
+    assert "https" in estado.pista
 
 
 class SondaDeMentira:
@@ -178,6 +229,91 @@ def test_la_sonda_http_manda_la_clave_como_bearer() -> None:
         sin = SondaHttp().probar(srv.url, None, 5.0)
     assert bien.http_status == 200 and mal.http_status == 401 and sin.http_status == 401
     assert [p.autorizacion for p in srv.peticiones] == ["Bearer k-1", "Bearer k-2", ""]
+
+
+# --- Las protecciones de destino son de la sonda, no de quien la llama (P-083) ---
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/v1",
+        "https://169.254.169.254/v1",
+        "http://[fe80::1]:11434/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+    ],
+)
+def test_la_sonda_no_sale_a_enlace_local(url, monkeypatch) -> None:
+    conexiones = sin_salida(monkeypatch)
+    resultado = SondaHttp().probar(url, "clave-secreta", 2.0)
+    assert conexiones == []
+    assert not resultado.alcanzable and resultado.destino_bloqueado
+    assert "destino no permitido" in resultado.error
+    assert "enlace local" in resultado.error
+    assert "clave-secreta" not in resultado.error
+
+
+def test_la_sonda_no_sale_a_un_nombre_que_resuelve_a_enlace_local(monkeypatch) -> None:
+    conexiones = sin_salida(monkeypatch)
+    resolver_nombres(monkeypatch, {"doble.test": [PUBLICO, "169.254.169.254"]})
+    resultado = SondaHttp().probar("http://doble.test/v1", None, 2.0)
+    assert conexiones == [] and resultado.destino_bloqueado
+
+
+def test_la_sonda_retiene_la_clave_por_http_a_un_host_publico(monkeypatch) -> None:
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
+        resultado = SondaHttp().probar("http://publico.test/v1", "secreta", 5.0)
+    assert recibidas == [None]
+    assert resultado.alcanzable and resultado.modelos == ("m-x",)
+    assert resultado.clave_retenida and not resultado.destino_bloqueado
+
+
+def test_la_sonda_retiene_la_clave_tambien_si_el_servidor_contesta_con_error(
+    monkeypatch,
+) -> None:
+    with servidor_que_anota(monkeypatch, exigir_clave=True) as (recibidas, _):
+        resultado = SondaHttp().probar(f"http://{PUBLICO}/v1", "secreta", 5.0)
+    assert recibidas == [None]
+    assert resultado.http_status == 401 and resultado.clave_retenida
+
+
+@pytest.mark.parametrize("clave", [None, ""])
+def test_sin_clave_no_hay_nada_que_retener(clave, monkeypatch) -> None:
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
+        resultado = SondaHttp().probar(f"http://{PUBLICO}/v1", clave, 5.0)
+    assert recibidas == [None] and not resultado.clave_retenida
+
+
+def test_la_sonda_envia_la_clave_al_loopback_y_a_la_red_propia(monkeypatch) -> None:
+    with ServidorFalso(clave="k-1") as srv:
+        resultado = SondaHttp().probar(srv.url, "k-1", 5.0)
+    assert resultado.http_status == 200 and not resultado.clave_retenida
+    assert [p.autorizacion for p in srv.peticiones] == ["Bearer k-1"]
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
+        lan = SondaHttp().probar("http://192.168.1.50:11434/v1", "k-2", 5.0)
+    assert recibidas == ["Bearer k-2"] and not lan.clave_retenida
+
+
+def test_el_plazo_de_la_sonda_cubre_la_resolucion_del_nombre(monkeypatch) -> None:
+    """Un DNS que no contesta no alarga la sonda más allá de su plazo."""
+    liberar = threading.Event()
+
+    def dns_que_no_contesta(host, puerto):
+        liberar.wait(5)
+        return [PUBLICO]
+
+    monkeypatch.setattr(destinos, "_resolver", dns_que_no_contesta)
+    conexiones = sin_salida(monkeypatch)
+    try:
+        inicio = time.monotonic()
+        resultado = SondaHttp().probar("http://lento.test/v1", None, 0.5)
+        espera = time.monotonic() - inicio
+    finally:
+        liberar.set()
+    assert espera < 2.5
+    assert not resultado.alcanzable and resultado.error == "tiempo agotado"
+    assert conexiones == []
 
 
 def test_salud_sqlite_purga_solo_lo_vencido(tmp_path) -> None:

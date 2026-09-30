@@ -11,10 +11,18 @@ import sqlite3
 import time
 from pathlib import Path
 
+import pytest
+
 from multiagentg.application.ladder.health import HealthState, ProviderHealth
 from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 from multiagentg.presentation import cli
 from tests.multiagentg.bd_rota import bloquear_escrituras, escribir_basura
+from tests.multiagentg.destinos_falsos import (
+    PUBLICO,
+    resolver_nombres,
+    servidor_que_anota,
+    sin_salida,
+)
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 AHORA_MS = int(time.time() * 1000)
@@ -237,6 +245,139 @@ def test_health_no_sigue_redirecciones_con_la_clave_puesta(
     out = capsys.readouterr().out
     assert codigo == 1 and "HTTP 302" in out and "redirige" in out
     assert ajeno.peticiones == []
+
+
+# --- Las protecciones de destino del descubrimiento (P-055) valen también aquí ---
+#
+# Un perfil de brains.toml lo escribe el usuario (o la interfaz): `mag health` no
+# puede ser el camino por el que se llega a los metadatos de la nube ni por el que
+# la clave sale en claro a internet.
+
+CLAVE_DE_PRUEBA = "MAG_PRUEBA_HEALTH_DESTINOS"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.169.254:80/v1",
+        "https://169.254.169.254/v1",
+        "http://[fe80::1]:11434/v1",
+        "http://[fd00:ec2::254]/v1",
+    ],
+)
+def test_health_no_sale_a_direcciones_de_enlace_local(
+    url, tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-secreta")
+    conexiones = sin_salida(monkeypatch)
+    _brains(tmp_path, _perfil("vivo", url, clave_env=CLAVE_DE_PRUEBA))
+    codigo = _health(tmp_path)
+    out = capsys.readouterr().out
+    assert conexiones == []
+    assert codigo == 1
+    assert "[fail] vivo" in out
+    assert "destino no permitido" in out and "enlace local" in out
+    assert "clave-secreta" not in out
+
+
+def test_health_no_sale_a_un_nombre_que_resuelve_a_metadatos(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-secreta")
+    conexiones = sin_salida(monkeypatch)
+    resolver_nombres(monkeypatch, {"metadatos.test": ["169.254.169.254"]})
+    _brains(
+        tmp_path,
+        _perfil("vivo", "http://metadatos.test/v1", clave_env=CLAVE_DE_PRUEBA),
+    )
+    codigo = _health(tmp_path)
+    out = capsys.readouterr().out
+    assert conexiones == [] and codigo == 1
+    assert "[fail] vivo" in out and "destino no permitido" in out
+
+
+def test_health_no_manda_la_clave_por_http_a_un_host_publico(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-secreta")
+    resolver_nombres(monkeypatch, {"publico.test": [PUBLICO]})
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
+        _brains(
+            tmp_path,
+            _perfil(
+                "vivo",
+                "http://publico.test/v1",
+                modelo="m-x",
+                clave_env=CLAVE_DE_PRUEBA,
+            ),
+        )
+        codigo = _health(tmp_path)
+    out = capsys.readouterr().out
+    assert recibidas == [None]
+    assert codigo == 0
+    assert "[warn] vivo" in out
+    assert "alcanzable" in out and "la clave no se envió" in out
+    assert "https" in out
+    assert "clave-secreta" not in out
+
+
+def test_health_con_un_host_publico_por_http_que_pide_clave_dice_que_no_se_envio(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-secreta")
+    with servidor_que_anota(monkeypatch, exigir_clave=True) as (recibidas, _):
+        _brains(
+            tmp_path,
+            _perfil(
+                "vivo", f"http://{PUBLICO}/v1", modelo="m-x", clave_env=CLAVE_DE_PRUEBA
+            ),
+        )
+        codigo = _health(tmp_path)
+    out = capsys.readouterr().out
+    assert recibidas == [None]
+    assert codigo == 1
+    assert "[fail] vivo" in out and "HTTP 401" in out
+    assert "pide clave y no se envió" in out
+    assert "rechazada" not in out and "clave-secreta" not in out
+
+
+def test_health_con_https_a_un_host_publico_no_retiene_la_clave(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Con https la clave va cifrada: no hay nada que retener ni que avisar."""
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-secreta")
+    conexiones = sin_salida(monkeypatch)
+    _brains(
+        tmp_path,
+        _perfil("vivo", f"https://{PUBLICO}/v1", clave_env=CLAVE_DE_PRUEBA),
+    )
+    _health(tmp_path)
+    out = capsys.readouterr().out
+    assert conexiones != []
+    assert "no se envió" not in out and "destino no permitido" not in out
+
+
+def test_health_sigue_enviando_la_clave_por_http_a_la_red_propia(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Ollama en otro equipo del LAN por http es el caso normal: no se toca."""
+    monkeypatch.setenv(CLAVE_DE_PRUEBA, "clave-buena")
+    with servidor_que_anota(monkeypatch) as (recibidas, _):
+        _brains(
+            tmp_path,
+            _perfil(
+                "vivo",
+                "http://192.168.1.50:11434/v1",
+                modelo="m-x",
+                clave_env=CLAVE_DE_PRUEBA,
+            ),
+        )
+        codigo = _health(tmp_path)
+    out = capsys.readouterr().out
+    assert recibidas == ["Bearer clave-buena"]
+    assert codigo == 0 and "[ ok ] vivo" in out
+    assert "no se envió" not in out
 
 
 def test_health_no_abre_un_esquema_que_no_es_http(tmp_path, capsys) -> None:

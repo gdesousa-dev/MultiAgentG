@@ -7,11 +7,16 @@ ejecutor de verdad (subproceso aislado), y compara lo que devuelve.
 
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 
 from multiagentg.application.bench import BenchSuite, BenchTarget, get_suite
-from multiagentg.application.bench.checks import FuncionSeComporta, FuncionSinSuma
+from multiagentg.application.bench.checks import (
+    EdicionAnadeFuncion,
+    FuncionSeComporta,
+    FuncionSinSuma,
+)
 from multiagentg.application.bench.ejecutor import ResultadoEjecucion
 from multiagentg.application.bench.suite import BenchTask, TaskCategory
 from multiagentg.application.brain_routing.transport import TextChunk
@@ -137,6 +142,135 @@ def test_la_salida_enorme_del_modelo_se_corta() -> None:
     comprobacion = FuncionSeComporta("add", (((1, 2), 3),), EJECUTOR)
     motivo = comprobacion.revisar("while True:\n    print('x' * 1000)\n" + _add("pass"))
     assert motivo is not None and "salida" in motivo
+
+
+# --- Las tareas edit-N también ejecutan lo que escribe el modelo (P-082) ---------
+
+
+def _edit3(ejecutor=EJECUTOR):
+    return next(t for t in get_suite(ejecutor) if t.id == "edit-3")
+
+
+def _edicion(tarea: BenchTask, cuerpo: str) -> str:
+    """La referencia de `edit-3` con el cuerpo de `foo` cambiado por `cuerpo`."""
+    assert "    return 3\n" in tarea.reference
+    return tarea.reference.replace("    return 3\n", cuerpo)
+
+
+def test_la_edicion_ejecuta_foo_y_compara_lo_que_devuelve() -> None:
+    tarea = _edit3()
+    assert tarea.verify(tarea.reference) == []
+    assert tarea.verify(_edicion(tarea, "    return 1 + 2\n")) == []
+    motivos = tarea.verify(_edicion(tarea, "    return 4\n"))
+    assert any("foo() devolvió 4 en vez de 3" in m for m in motivos), motivos
+
+
+def test_la_edicion_con_ejecutor_puntua_el_comportamiento_y_no_solo_la_forma() -> None:
+    tarea_sin = _edit3(None)
+    tarea_con = _edit3()
+    # Lo que un comprobador estático no ve: la rama que devuelve 3 no se alcanza.
+    inalcanzable = _edicion(
+        tarea_con, "    if False:\n        return 3\n    return 4\n"
+    )
+    assert tarea_sin.verify(inalcanzable) == []
+    motivos = tarea_con.verify(inalcanzable)
+    assert any("devolvió 4 en vez de 3" in m for m in motivos), motivos
+    # Y lo que solo se sabe ejecutando: valido con ejecutor, sin resolver sin él.
+    por_llamada = _edicion(tarea_con, '    return int("3")\n')
+    assert tarea_sin.verify(por_llamada) != []
+    assert tarea_con.verify(por_llamada) == []
+
+
+@pytest.mark.parametrize(
+    ("cuerpo", "queda_dicho"),
+    [
+        ("    return 3.5\n", "devolvió 3.5"),
+        ("    return True\n", "devolvió True"),
+        ("    return '3'\n", "devolvió '3'"),
+        ("    return None\n", "devolvió None"),
+        ("    raise ValueError('no')\n", "lanzó ValueError"),
+    ],
+)
+def test_una_foo_que_no_devuelve_tres_falla_y_dice_por_que(cuerpo, queda_dicho) -> None:
+    tarea = _edit3()
+    motivos = tarea.verify(_edicion(tarea, cuerpo))
+    assert any(queda_dicho in m for m in motivos), motivos
+
+
+def test_una_foo_con_parametros_falla() -> None:
+    tarea = _edit3()
+    motivos = tarea.verify(tarea.reference.replace("def foo():", "def foo(x):"))
+    assert any("lanzó TypeError" in m for m in motivos), motivos
+
+
+def test_el_fichero_editado_se_ejecuta_entero_y_su_fallo_se_dice() -> None:
+    tarea = _edit3()
+    roto = tarea.reference.replace(
+        "\n\ndef foo", "\n\nraise RuntimeError('boom')\n\ndef foo"
+    )
+    motivos = tarea.verify(roto)
+    assert any("RuntimeError" in m for m in motivos), motivos
+
+
+def test_un_bucle_infinito_en_la_edicion_se_corta_por_plazo() -> None:
+    (comprobacion,) = _edit3().checks
+    assert isinstance(comprobacion, EdicionAnadeFuncion)
+    corta = replace(comprobacion, plazo_s=1.0)
+    bucle = _edicion(_edit3(), "    while True:\n        pass\n")
+    inicio = time.monotonic()
+    motivo = corta.revisar(bucle)
+    assert time.monotonic() - inicio < 10
+    assert motivo is not None and "1 s" in motivo
+
+
+def test_la_edicion_de_la_suite_lleva_ejecutor_y_un_plazo_acotado() -> None:
+    ediciones = [t for t in get_suite(EJECUTOR) if t.id.startswith("edit-")]
+    assert len(ediciones) == 6
+    for tarea in ediciones:
+        (comprobacion,) = tarea.checks
+        assert isinstance(comprobacion, EdicionAnadeFuncion)
+        assert comprobacion.ejecutor is EJECUTOR
+        assert 0 < comprobacion.plazo_s <= 10
+
+
+class _CuentaEjecuciones:
+    def __init__(self) -> None:
+        self.programas: list[str] = []
+
+    def ejecutar(self, programa: str, plazo_s: float) -> ResultadoEjecucion:
+        self.programas.append(programa)
+        return ResultadoEjecucion(codigo=0)
+
+
+def test_lo_que_no_es_una_edicion_valida_no_se_ejecuta() -> None:
+    """Sin bloques, sobre otro fichero, que no encajan, con Python inválido o que
+    cambian líneas que ya estaban: se falla antes y el código no llega a correr."""
+    cuenta = _CuentaEjecuciones()
+    tarea = _edit3(cuenta)
+    otro = tarea.reference.replace("models.py\n<<<<<<<", "db.py\n<<<<<<<", 1)
+    no_encaja = tarea.reference.replace("class Usuario", "class Otro", 1)
+    sin_sintaxis = tarea.reference.replace("def foo():", "def foo(:")
+    cabeza, _, cola = tarea.reference.rpartition("self.nombre = nombre")
+    reescribe = cabeza + "self.nombre = 1" + cola
+    for respuesta in ("", "hola", otro, no_encaja, sin_sintaxis, reescribe):
+        assert tarea.verify(respuesta) != [], respuesta
+    assert cuenta.programas == []
+    # Una edición válida sí llega al ejecutor (este no comprueba nada: la da por mala).
+    assert tarea.verify(tarea.reference) != []
+    assert len(cuenta.programas) == 1
+
+
+def test_el_bench_puntua_la_edicion_por_comportamiento_de_extremo_a_extremo() -> None:
+    tarea = _edit3()
+    mala = _corre(
+        BenchSuite(_Responde(lambda p: _edicion(tarea, "    return 4\n")), [tarea])
+    )
+    buena = _corre(
+        BenchSuite(_Responde(lambda p: _edicion(tarea, "    return 1 + 2\n")), [tarea])
+    )
+    assert mala.task_results[0].passed is False
+    assert "devolvió 4 en vez de 3" in mala.task_results[0].reasons[0]
+    assert buena.task_results[0].passed is True and buena.total_score == 1.0
 
 
 OBJETIVO = BenchTarget(

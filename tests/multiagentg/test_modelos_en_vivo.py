@@ -11,6 +11,7 @@ puertas de entrada con los mismos casos.
 
 import contextlib
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -154,6 +155,85 @@ def test_corta_a_un_servidor_que_gotea(via) -> None:
             parar.set()
     assert ids == []
     assert espera < 4
+
+
+@contextlib.contextmanager
+def _servidor_que_gotea_las_cabeceras():
+    """Un servidor que escribe las cabeceras de la respuesta de byte en byte.
+
+    Rinde la URL y un evento que se activa cuando el servidor deja de escribir:
+    o porque el cliente cortó el socket (la escritura falla) o, como tope para que
+    un fallo no cuelgue el test, a los 8 s.
+    """
+    parar = threading.Event()
+    terminado = threading.Event()
+
+    class GoteaCabeceras(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Lento: ")
+                self.wfile.flush()
+                for _ in range(26):
+                    if parar.wait(0.3):
+                        return
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+            except OSError:
+                return
+            finally:
+                terminado.set()
+
+        def log_message(self, format, *args):
+            pass
+
+    with _servir(GoteaCabeceras) as servidor:
+        try:
+            yield f"http://127.0.0.1:{servidor.server_port}/v1", terminado
+        finally:
+            parar.set()
+
+
+@pytest.mark.parametrize("via", VIAS)
+def test_corta_a_un_servidor_que_gotea_las_cabeceras(via) -> None:
+    """P-081: el plazo total cubre también las cabeceras, no solo el cuerpo.
+
+    Con un byte cada 0,3 s el timeout de cada lectura no salta nunca: la sonda
+    tardaba lo que quisiera el servidor (12 s medidos con un plazo de 1) y daba
+    el servidor por alcanzable.
+    """
+    with _servidor_que_gotea_las_cabeceras() as (url, terminado):
+        inicio = time.monotonic()
+        ids = _listar(via, url, None, 1)
+        espera = time.monotonic() - inicio
+        assert terminado.wait(3), "la sonda dejó el socket abierto, leyendo al servidor"
+    assert ids == []
+    assert espera < 2.5
+
+
+def test_la_sonda_dice_tiempo_agotado_con_un_servidor_que_gotea_las_cabeceras() -> None:
+    with _servidor_que_gotea_las_cabeceras() as (url, _terminado):
+        resultado = SondaHttp().probar(url, None, 1)
+    assert not resultado.alcanzable
+    assert resultado.error == "tiempo agotado"
+    assert resultado.http_status is None
+
+
+@pytest.mark.parametrize("via", VIAS)
+def test_el_plazo_cubre_tambien_la_conexion(via, monkeypatch) -> None:
+    """Una conexión (o una resolución de nombre) que no acaba no alarga la sonda."""
+    liberar = threading.Event()
+
+    def conexion_que_no_acaba(direccion, *args, **kwargs):
+        liberar.wait(5)
+        raise OSError("liberada por el test")
+
+    monkeypatch.setattr(socket, "create_connection", conexion_que_no_acaba)
+    try:
+        inicio = time.monotonic()
+        assert _listar(via, "http://127.0.0.1:1/v1", None, 1) == []
+        assert time.monotonic() - inicio < 2.5
+    finally:
+        liberar.set()
 
 
 @pytest.mark.parametrize("via", VIAS)

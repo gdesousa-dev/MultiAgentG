@@ -12,7 +12,7 @@ la credencial y qué modelos sirve en vivo.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
@@ -31,6 +31,12 @@ class ResultadoSonda:
     modelos: tuple[str, ...] = ()
     lista_valida: bool = False
     error: str = ""
+    #: La sonda no salió a ese destino (enlace local: metadatos de la nube) y
+    #: `error` dice por qué; no es un servidor caído.
+    destino_bloqueado: bool = False
+    #: La sonda preguntó sin clave porque iría por http sin cifrar a un host que
+    #: no es de la red propia: lo contestado es lo que ve un anónimo.
+    clave_retenida: bool = False
 
 
 class SondaCerebro(Protocol):
@@ -55,6 +61,13 @@ class EstadoCerebro:
     es_defecto: bool = False
 
 
+_CLAVE_RETENIDA = "va por http sin cifrar a un host que no es de tu red"
+_PISTA_HTTPS = (
+    "Usa https en el base_url del perfil: con http la clave (y cada petición) "
+    "viajaría sin cifrar por internet."
+)
+
+
 def evaluar(
     perfil: BrainProfile,
     sonda: ResultadoSonda,
@@ -62,7 +75,37 @@ def evaluar(
     clave_definida: bool,
     es_defecto: bool = False,
 ) -> EstadoCerebro:
-    """El veredicto de un cerebro a partir de lo que contestó su endpoint."""
+    """El veredicto de un cerebro a partir de lo que contestó su endpoint.
+
+    Si la sonda retuvo la clave (`clave_retenida`), lo que contestó el servidor es
+    lo que contesta a quien no se identifica: no puede salir «ok» ni «credencial
+    rechazada», y el veredicto dice que la clave no se envió y por qué.
+    """
+    estado = _veredicto(
+        perfil, sonda, clave_definida=clave_definida, es_defecto=es_defecto
+    )
+    if not sonda.clave_retenida:
+        return estado
+    if sonda.http_status in _STATUS_SIN_CREDENCIAL:
+        detalle = (
+            f"HTTP {sonda.http_status}: pide clave y no se envió ({_CLAVE_RETENIDA})"
+        )
+        return replace(estado, detalle=detalle, pista=_PISTA_HTTPS)
+    return replace(
+        estado,
+        nivel=Nivel.AVISO if estado.nivel is Nivel.OK else estado.nivel,
+        detalle=f"{estado.detalle}; la clave no se envió ({_CLAVE_RETENIDA})",
+        pista=_PISTA_HTTPS,
+    )
+
+
+def _veredicto(
+    perfil: BrainProfile,
+    sonda: ResultadoSonda,
+    *,
+    clave_definida: bool,
+    es_defecto: bool,
+) -> EstadoCerebro:
     variable = perfil.api_key_env
     falta_clave = bool(variable) and not clave_definida
 
@@ -71,6 +114,12 @@ def evaluar(
             perfil.name, perfil.model, nivel, detalle, pista, es_defecto
         )
 
+    if sonda.destino_bloqueado:
+        return estado(
+            Nivel.FALLO,
+            sonda.error,
+            "Corrige el base_url de este perfil en brains.toml.",
+        )
     if not sonda.alcanzable:
         return estado(
             Nivel.FALLO,
