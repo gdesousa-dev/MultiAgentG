@@ -1,6 +1,11 @@
 """Reglas allow/ask/deny por herramienta con wildcards, gana la última."""
 
-from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla, veredicto
+from multiagentg.domain.risk.reglas import (
+    REGLAS_DEFECTO,
+    Regla,
+    regla_ganadora,
+    veredicto,
+)
 
 
 def test_por_defecto_lectura_si_escritura_pregunta():
@@ -29,3 +34,17 @@ def test_sin_coincidencia_es_ask_y_veredicto_raro_se_ignora():
     assert veredicto((), "bash", "loquesea") == "ask"
     reglas = (Regla("bash", "*", "todo-vale"), Regla("bash", "*", "allow"))
     assert veredicto(reglas, "bash", "x") == "allow"
+
+
+def test_regla_ganadora_devuelve_la_ultima_que_coincide():
+    reglas = (
+        Regla("bash", "*", "ask"),
+        Regla("bash", "git *", "deny"),
+        Regla("bash", "git status*", "allow"),
+        Regla("read", "*", "deny"),
+    )
+    assert regla_ganadora(reglas, "bash", "git status -s") == reglas[2]
+    assert regla_ganadora(reglas, "bash", "git push") == reglas[1]
+    assert regla_ganadora(reglas, "bash", "ls") == reglas[0]
+    assert regla_ganadora(reglas, "edit", "x") is None
+    assert regla_ganadora((Regla("bash", "*", "raro"),), "bash", "x") is None

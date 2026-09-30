@@ -34,18 +34,26 @@ REGLAS_DEFECTO: tuple[Regla, ...] = (
 )
 
 
-def veredicto(reglas: tuple[Regla, ...], herramienta: str, entrada: str) -> str:
-    """allow/ask/deny: la última regla coincidente gana; si ninguna, ask."""
+def regla_ganadora(
+    reglas: tuple[Regla, ...], herramienta: str, entrada: str
+) -> Regla | None:
+    """La última regla válida que coincide, o None si ninguna."""
     from fnmatch import fnmatchcase
 
     buscado = (herramienta or "").lower()
     texto = (entrada or "").lower()
-    fallo = "ask"
+    ganadora = None
     for regla in reglas:
         if regla.herramienta.lower() != buscado:
             continue
         if regla.veredicto not in VEREDICTOS:
             continue
         if fnmatchcase(texto, regla.patron.lower()):
-            fallo = regla.veredicto
-    return fallo
+            ganadora = regla
+    return ganadora
+
+
+def veredicto(reglas: tuple[Regla, ...], herramienta: str, entrada: str) -> str:
+    """allow/ask/deny: la última regla coincidente gana; si ninguna, ask."""
+    ganadora = regla_ganadora(reglas, herramienta, entrada)
+    return ganadora.veredicto if ganadora is not None else "ask"
