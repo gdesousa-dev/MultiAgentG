@@ -848,6 +848,11 @@ def create_app(
     vendor_config = _blindar_config(vendor_config, token)
     vendor_config = _sin_precarga_de_herramientas(vendor_config)
     _fijar_config_vendor(vendor_config)
+    from multiagentg.infrastructure.agent_server.herramientas import (
+        instalar_tolerancia_de_herramientas,
+    )
+
+    instalar_tolerancia_de_herramientas()
 
     app = FastAPI(
         title="MultiAgentG Agent Server",
