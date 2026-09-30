@@ -37,9 +37,10 @@ class _Herramienta:
 
 
 class _Estado:
-    def __init__(self):
+    def __init__(self, working_dir=None):
         self.bloqueadas = {}
         self.execution_status = "idle"
+        self.workspace = type("Espacio", (), {"working_dir": working_dir})()
 
     def block_action(self, id, motivo):
         self.bloqueadas[id] = motivo
@@ -396,3 +397,81 @@ def test_basta_una_herramienta_con_efectos_para_que_se_pida(estado):
     herramientas = {**PLANIFICADOR, "terminal": _Herramienta(False)}
     acciones = [_Accion("grep", id="a")]
     assert pasar_por_la_puerta(herramientas, state, acciones, "ESPERA") is True
+
+
+# El `.env` del estado (el token) no lo toca ninguna herramienta (P-041)
+
+HOGAR = "/home/yo"
+TOKEN = HOGAR + "/.multiagentg/.env"
+
+
+def _protegido(permiso="preguntar"):
+    return _contexto(permiso, reglas=(), rutas_protegidas=(TOKEN,))
+
+
+@pytest.mark.parametrize("permiso", ["preguntar", "automatico", "bypass"])
+@pytest.mark.parametrize(
+    "accion",
+    [
+        _Accion("file_editor", command="view", path=TOKEN),
+        _Accion("file_editor", command="str_replace", path=TOKEN),
+        _Accion("file_editor", command="create", path=TOKEN),
+        _Accion("apply_patch", patch="*** Begin Patch\n*** Update File: " + TOKEN),
+        _Accion("grep", pattern="a", path=TOKEN),
+        _Accion("glob", pattern="*", path=TOKEN),
+    ],
+)
+def test_ninguna_herramienta_toca_el_env_del_estado_en_ningun_modo(accion, permiso):
+    decision = decidir_accion(HERRAMIENTAS, accion, _protegido(permiso))
+    assert decision.accion is Accion.DENEGAR
+    assert "protegida" in decision.motivo
+
+
+def test_las_herramientas_siguen_leyendo_lo_que_no_es_el_env_del_estado():
+    ver = _Accion("file_editor", command="view", path=HOGAR + "/w/a.py")
+    assert decidir_accion(HERRAMIENTAS, ver, _protegido("bypass")).accion is (
+        Accion.PERMITIR
+    )
+
+
+def test_la_ruta_relativa_de_una_herramienta_usa_el_cwd():
+    accion = _Accion("grep", pattern="a", path="../.multiagentg/.env")
+    sin = decidir_accion(HERRAMIENTAS, accion, _protegido("bypass"))
+    con = decidir_accion(HERRAMIENTAS, accion, _protegido("bypass"), HOGAR + "/w")
+    assert sin.accion is Accion.PERMITIR
+    assert con.accion is Accion.DENEGAR
+
+
+def test_el_terminal_usa_el_cwd_para_llegar_al_token():
+    accion = _Accion("terminal", command="cat ../.multiagentg/.env")
+    sin = decidir_accion(HERRAMIENTAS, accion, _protegido("bypass"))
+    con = decidir_accion(HERRAMIENTAS, accion, _protegido("bypass"), HOGAR + "/w")
+    assert sin.accion is Accion.PERMITIR
+    assert con.accion is Accion.DENEGAR
+
+
+def _sin_la_regla_del_env(estado):
+    # Solo queda `read * allow`: lo único que protege el `.env` es la ruta protegida.
+    (estado / "permisos.toml").write_text(
+        '[[reglas]]\nherramienta = "read"\npatron = "*"\nveredicto = "allow"\n',
+        encoding="utf-8",
+    )
+
+
+def test_la_tanda_usa_el_espacio_de_trabajo_como_cwd(estado):
+    _modo(estado, "bypass")
+    _sin_la_regla_del_env(estado)
+    state = _Estado(working_dir=str(estado / "workspace"))
+    acciones = [_Accion("terminal", id="uno", command="cat ../.env")]
+    assert pasar_por_la_puerta(HERRAMIENTAS, state, acciones, "ESPERA") is False
+    assert list(state.bloqueadas) == ["uno"]
+    assert "protegida" in state.bloqueadas["uno"]
+
+
+def test_la_tanda_sin_espacio_de_trabajo_no_rompe(estado):
+    _modo(estado, "bypass")
+    _sin_la_regla_del_env(estado)
+    state = _Estado(working_dir=None)
+    acciones = [_Accion("terminal", id="uno", command="cat ../.env")]
+    assert pasar_por_la_puerta(HERRAMIENTAS, state, acciones, "ESPERA") is False
+    assert state.bloqueadas == {}

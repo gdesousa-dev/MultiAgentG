@@ -52,6 +52,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import HTTPException, Request
 
@@ -70,6 +71,7 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
     SecurityError,
@@ -106,9 +108,32 @@ def leer_contexto() -> ContextoDePuerta:
         pre_tool = str(mag_api.modo_hook("pre_tool"))
     except mag_api.MagApiError:
         pre_tool = "ask"
+    protegidas, variables = _rutas_y_variables()
     return ContextoDePuerta(
-        agente=agente, permiso=permiso, reglas=reglas, pre_tool=pre_tool
+        agente=agente,
+        permiso=permiso,
+        reglas=reglas,
+        pre_tool=pre_tool,
+        rutas_protegidas=protegidas,
+        variables=variables,
     )
+
+
+def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """El `.env` del estado, que lleva el token, y las variables con que se nombra.
+
+    Lo protegido no depende de `permisos.toml`: quitar la regla `read *.env` para
+    poder leer el `.env` de un proyecto no deja al agente leer el del estado.
+    """
+    estado = doctor.default_state_dir()
+    variables = [("MULTIAGENTG_HOME", str(estado))]
+    try:
+        hogar = str(Path.home())
+    except RuntimeError:
+        hogar = ""
+    if hogar:
+        variables += [("HOME", hogar), ("USERPROFILE", hogar)]
+    return (str(estado / ".env"),), tuple(variables)
 
 
 @dataclass(slots=True)
@@ -211,7 +236,7 @@ def autorizar_comando(
     """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado."""
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     contexto = leer_contexto()
-    decision = decidir_comando(comando, contexto)
+    decision = decidir_comando(comando, contexto, cwd or None)
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
@@ -361,7 +386,9 @@ def _riesgo_declarado(accion) -> SecurityRisk:
         return SecurityRisk.UNKNOWN
 
 
-def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision:
+def decidir_accion(
+    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
+) -> Decision:
     """La decisión para una acción del agente (un `ActionEvent` del vendor).
 
     Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
@@ -376,7 +403,7 @@ def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision
         entrada = getattr(accion.action, "is_input", False) is True
         if entrada and es_tecla(comando):
             return decidir_entrada(contexto)
-        return decidir_comando(comando, contexto)
+        return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
@@ -389,7 +416,19 @@ def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision
         riesgo=_riesgo_declarado(accion),
         contexto=contexto,
         recursos=recursos,
+        cwd=cwd,
     )
+
+
+def _directorio_de_trabajo(state) -> str | None:
+    """El espacio de trabajo de la conversación, si el estado lo dice.
+
+    Es lo más cercano que hay al directorio del terminal: una acción no lleva su
+    `cwd` y el agente puede haberlo cambiado con un `cd`.
+    """
+    espacio = getattr(state, "workspace", None)
+    ruta = getattr(espacio, "working_dir", None)
+    return str(ruta) if ruta else None
 
 
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
@@ -407,10 +446,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
     contexto = leer_contexto()
+    cwd = _directorio_de_trabajo(state)
     puede_pedir = not agente_sin_efectos(herramientas)
     hay_que_pedir = False
     for accion in acciones:
-        decision = decidir_accion(herramientas, accion, contexto)
+        decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:

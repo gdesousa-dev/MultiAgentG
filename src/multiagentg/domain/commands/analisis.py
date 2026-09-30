@@ -91,10 +91,25 @@ _ESCAPES_COMILLAS_DOBLES = frozenset('$`"\\\n')
 
 @dataclass(frozen=True, slots=True)
 class Palabra:
-    """El valor de una palabra del guion: literal, o su fuente si solo se sabe ejecutando."""
+    """El valor de una palabra del guion: literal, o su fuente si solo se sabe ejecutando.
+
+    `texto` es lo que queda tras quitar comillas y escapes como lo hace bash;
+    `crudo`, la palabra tal como se escribió sin las comillas de fuera. Se
+    distinguen en las rutas de Windows: `C:\\Users\\yo` se escribe con barras
+    invertidas que bash leería como escapes, y el terminal de Windows las usa.
+    `crudo` no entra en la comparación.
+    """
 
     texto: str
     literal: bool
+    crudo: str = field(default="", compare=False)
+
+    @property
+    def formas(self) -> tuple[str, ...]:
+        """Las formas distintas de leer la palabra: `texto` y, si difiere, `crudo`."""
+        if not self.crudo or self.crudo == self.texto:
+            return (self.texto,)
+        return (self.texto, self.crudo)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,21 +245,23 @@ def _valor(nodo: Node, datos: bytes) -> Palabra:
     tipo = nodo.type
     if tipo in ("word", "number"):
         texto, comodin = _sin_escapes(fuente)
-        return Palabra(texto, not comodin and not _BRACE.search(fuente))
+        return Palabra(texto, not comodin and not _BRACE.search(fuente), fuente)
     if tipo == "raw_string":
-        return Palabra(fuente[1:-1], True)
+        return Palabra(fuente[1:-1], True, fuente[1:-1])
     if tipo == "ansi_c_string":
-        return Palabra(_ansi(fuente[2:-1]), True)
+        texto = _ansi(fuente[2:-1])
+        return Palabra(texto, True, texto)
     if tipo == "string":
         if all(hijo.type == "string_content" for hijo in nodo.named_children):
-            return Palabra(_entre_comillas_dobles(fuente[1:-1]), True)
-        return Palabra(fuente[1:-1], False)
+            return Palabra(_entre_comillas_dobles(fuente[1:-1]), True, fuente[1:-1])
+        return Palabra(fuente[1:-1], False, fuente[1:-1])
     if tipo == "concatenation":
         partes = [_valor(hijo, datos) for hijo in nodo.named_children]
         texto = "".join(parte.texto for parte in partes)
         literal = all(parte.literal for parte in partes) and not _BRACE.search(texto)
-        return Palabra(texto, literal)
-    return Palabra(fuente, False)
+        crudo = "".join(parte.crudo or parte.texto for parte in partes)
+        return Palabra(texto, literal, crudo)
+    return Palabra(fuente, False, fuente)
 
 
 def _nombre_programa(valor: str) -> str:
@@ -255,6 +272,30 @@ def _nombre_programa(valor: str) -> str:
     return base
 
 
+def _palabras(comando: ShellCommand, datos: bytes) -> tuple[Palabra, ...]:
+    """Las palabras del comando, con las que la gramática parte pegadas de nuevo.
+
+    Dos nodos sin hueco entre ellos son una sola palabra escrita: la gramática
+    parte `$HOME\\.config` (una ruta de PowerShell) en `$HOME` y `\\.config`.
+    """
+    palabras: list[Palabra] = []
+    fin_anterior = -1
+    for palabra in comando.words:
+        valor = _valor(palabra.node, datos)
+        if palabras and fin_anterior == palabra.node.start_byte:
+            anterior = palabras[-1]
+            valor = Palabra(
+                anterior.texto + valor.texto,
+                anterior.literal and valor.literal,
+                (anterior.crudo or anterior.texto) + (valor.crudo or valor.texto),
+            )
+            palabras[-1] = valor
+        else:
+            palabras.append(valor)
+        fin_anterior = palabra.node.end_byte
+    return tuple(palabras)
+
+
 def _invocacion(
     comando: ShellCommand, datos: bytes, programa: ShellProgram
 ) -> Invocacion | None:
@@ -263,7 +304,7 @@ def _invocacion(
     nodo = comando.name.node
     hijos = nodo.named_children
     nombre = _valor(hijos[0], datos) if len(hijos) == 1 else None
-    palabras = tuple(_valor(palabra.node, datos) for palabra in comando.words)
+    palabras = _palabras(comando, datos)
     nombre_programa = (
         _nombre_programa(nombre.texto) if nombre and nombre.literal else None
     )

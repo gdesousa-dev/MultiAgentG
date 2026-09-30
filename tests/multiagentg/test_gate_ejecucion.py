@@ -7,6 +7,7 @@ error que sale por el socket.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -196,3 +197,47 @@ def test_autorizar_con_bypass_no_pregunta(estado):
         '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
     )
     autorizar_comando("touch x", "/tmp", _confirmaciones()[0])
+
+
+# El `.env` del estado lleva el token: la puerta lo protege pase lo que pase (P-041)
+
+
+def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(estado):
+    contexto = leer_contexto()
+    assert contexto.rutas_protegidas == (str(estado / ".env"),)
+    variables = dict(contexto.variables)
+    assert variables["MULTIAGENTG_HOME"] == str(estado)
+    assert variables["HOME"] == str(Path.home())
+    assert variables["USERPROFILE"] == str(Path.home())
+
+
+def test_quitar_la_regla_read_del_env_no_abre_el_del_estado(estado):
+    (estado / "permisos.toml").write_text(
+        '[[reglas]]\nherramienta = "read"\npatron = "*"\nveredicto = "allow"\n',
+        encoding="utf-8",
+    )
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    autorizar_comando(f"cat {estado}/trabajo/.env", str(estado), _confirmaciones()[0])
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando(f"cat {estado}/.env", str(estado), _confirmaciones()[0])
+    assert error.value.status_code == 403
+    assert error.value.detalle["error"] == "comando_denegado"
+    assert "protegida" in error.value.detalle["motivo"]
+
+
+def test_autorizar_usa_el_cwd_para_las_rutas_relativas(estado):
+    (estado / "permisos.toml").write_text(
+        '[[reglas]]\nherramienta = "read"\npatron = "*"\nveredicto = "allow"\n',
+        encoding="utf-8",
+    )
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    confirmaciones = _confirmaciones()[0]
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("cat ../.env", str(estado / "workspace"), confirmaciones)
+    assert error.value.status_code == 403
+    autorizar_comando("cat ../.env", str(estado.parent / "otro"), confirmaciones)
+    autorizar_comando("cat ../.env", "", confirmaciones)

@@ -23,6 +23,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 
 SONDA = r"""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -177,6 +178,18 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     salida["socket_evento"] = evento
     salida["socket_fichero"] = existe("nueve.txt")
 
+    # 13. El `.env` del estado (el token) no lo lee ningún comando por ninguna
+    # vía de la ruta bash, ni con bypass.
+    modo(c, agente="build", permiso="bypass")
+    estado_dir = os.environ["MULTIAGENTG_HOME"]
+    for clave, comando in (
+        ("token_cat", f"cat {estado_dir}/.env"),
+        ("token_shell", f"sh -c 'cat {estado_dir}/.env'"),
+    ):
+        estado, cuerpo = ejecutar(c, comando)
+        salida[clave + "_estado"] = estado
+        salida[clave + "_detalle"] = cuerpo.get("detail", {})
+
 print("RESULTADO " + json.dumps(salida))
 """
 
@@ -281,3 +294,12 @@ def test_el_socket_de_eventos_de_bash_pasa_por_la_misma_puerta(resultado):
     assert evento["kind"] == "BashError"
     assert "requiere_confirmacion" in evento["detail"]
     assert resultado["socket_fichero"] is False
+
+
+def test_el_env_del_estado_no_lo_lee_ningun_comando_de_la_ruta_bash_ni_con_bypass(
+    resultado,
+):
+    for clave in ("token_cat", "token_shell"):
+        assert resultado[clave + "_estado"] == 403
+        assert resultado[clave + "_detalle"]["error"] == "comando_denegado"
+        assert "protegida" in resultado[clave + "_detalle"]["motivo"]

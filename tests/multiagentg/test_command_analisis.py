@@ -208,3 +208,29 @@ def test_la_entrada_que_no_codifica_no_rompe_y_es_dinamica():
     analisis = analizar_guion("echo \ud800")
     assert analisis.dinamico is True
     assert analisis.invocaciones == ()
+
+
+def test_la_palabra_conserva_como_se_escribio_para_las_rutas_de_windows():
+    # Bash lee las barras invertidas como escapes y las quita; el terminal de
+    # Windows las usa como separador de ruta.
+    [invocacion] = analizar_guion("type C:\\Users\\yo\\.env").invocaciones
+    [ruta] = invocacion.palabras
+    assert ruta.texto == "C:Usersyo.env"
+    assert ruta.crudo == "C:\\Users\\yo\\.env"
+    assert ruta.formas == (ruta.texto, ruta.crudo)
+
+
+def test_las_formas_no_se_repiten_y_entre_comillas_dobles_las_barras_se_quedan():
+    [invocacion] = analizar_guion('type "C:\\Users\\yo\\.env" plano').invocaciones
+    ruta, plano = invocacion.palabras
+    assert ruta.formas == ("C:\\Users\\yo\\.env",)
+    assert plano.formas == ("plano",)
+
+
+def test_lo_que_la_gramatica_parte_pegado_es_una_sola_palabra():
+    [invocacion] = analizar_guion("gc $HOME\\.config\\.env").invocaciones
+    [ruta] = invocacion.palabras
+    assert ruta.crudo == "$HOME\\.config\\.env"
+    assert ruta.literal is False
+    [invocacion] = analizar_guion("echo a b").invocaciones
+    assert [p.texto for p in invocacion.palabras] == ["a", "b"]
