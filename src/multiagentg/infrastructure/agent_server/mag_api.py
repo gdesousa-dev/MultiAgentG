@@ -383,9 +383,14 @@ def register_mag_api(app, token) -> None:
     from multiagentg.infrastructure.agent_server.agent_server import (
         _check_bearer_or_401,
     )
+    from multiagentg.infrastructure.agent_server.limite_cuerpo import LimiteCuerpo
 
     # Un límite por aplicación: los tests y cada servidor tienen el suyo.
     app.state.limite_boveda = LimiteIntentos()
+    # Tope de cuerpo de TODA la aplicación (incluidas las rutas vendidas): se
+    # registra aquí porque es el punto propio por el que pasan las dos ramas de
+    # create_app. Starlette lo pone por dentro del CORS que se añade después.
+    app.add_middleware(LimiteCuerpo)
 
     class HookBody(BaseModel):
         mode: str
