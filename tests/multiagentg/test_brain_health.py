@@ -5,6 +5,7 @@ pura). El adaptador se prueba por HTTP real contra el servidor falso de
 127.0.0.1: es lo que garantiza que `mag health` no devuelve datos fijos.
 """
 
+import contextlib
 import threading
 import time
 from dataclasses import replace
@@ -332,3 +333,51 @@ def test_salud_sqlite_purga_solo_lo_vencido(tmp_path) -> None:
         "d": HealthState.AUTH_DEAD,
     }
     assert salud.purgar_expirados(ahora_ms=5_000).persistidas == 0
+
+
+def _hilos_de_sonda() -> set[threading.Thread]:
+    return {h for h in threading.enumerate() if h.name == "sonda-cerebro"}
+
+
+@pytest.mark.parametrize("esquema", ["https", "http"])
+def test_varias_direcciones_mudas_no_alargan_la_sonda(esquema, monkeypatch) -> None:
+    """P-088: cada dirección de un nombre recibía el timeout entero al conectar, así
+    que con N direcciones que no contestan el hilo seguía vivo N plazos. Aquí la
+    cola del servidor está llena y no acepta: cada `connect` se queda esperando."""
+    import socket
+
+    lleno = socket.socket()
+    lleno.bind(("127.0.0.1", 0))
+    lleno.listen(0)
+    puerto = lleno.getsockname()[1]
+    colgados = []
+    for _ in range(4):
+        cliente = socket.socket()
+        cliente.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            cliente.connect(("127.0.0.1", puerto))
+        colgados.append(cliente)
+    direccion = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", puerto))
+    real = socket.getaddrinfo
+
+    def dns(host, *args, **kwargs):
+        # Solo el nombre tiene tres direcciones; la IP se resuelve de verdad.
+        return [direccion] * 3 if host == "mudo.test" else real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", dns)
+    for variable in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(variable, "*")
+    antes = _hilos_de_sonda()
+    try:
+        inicio = time.monotonic()
+        resultado = SondaHttp().probar(f"{esquema}://mudo.test:{puerto}/v1", None, 1.0)
+        assert time.monotonic() - inicio < 1.8
+        assert not resultado.alcanzable and resultado.error == "tiempo agotado"
+        nuevos = _hilos_de_sonda() - antes
+        for hilo in nuevos:
+            hilo.join(0.6)
+        assert [h for h in nuevos if h.is_alive()] == []
+    finally:
+        lleno.close()
+        for cliente in colgados:
+            cliente.close()

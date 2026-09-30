@@ -60,9 +60,10 @@ class _Plazo:
     `SondaHttp.probar` corre la petición en un hilo aparte y espera como mucho
     `segundos`. Al vencer, `cortar` apaga los sockets que el hilo tenga abiertos
     para que no siga leyendo a un servidor que gotea: sin eso el hilo abandonado
-    seguiría colgado de él. La conexión y el apretón TLS no se pueden cortar (aún
-    no hay socket que apagar) pero acaban solos: cada uno tiene el timeout del
-    socket, y el resultado que den llega tarde y se descarta.
+    seguiría colgado de él. El socket se anota antes de conectar y antes del
+    apretón TLS, y cada dirección del nombre se intenta con el tiempo que QUEDA y
+    no con el plazo entero (P-088): con N direcciones mudas, el hilo acababa N
+    plazos después.
     """
 
     def __init__(self, segundos: float) -> None:
@@ -108,6 +109,31 @@ def _apagar(sock: socket.socket) -> None:
         socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
+def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
+    """La conexión TCP, dirección a dirección, con el tiempo que queda en cada una.
+
+    `socket.create_connection` con el nombre daría a cada dirección el timeout
+    entero: con N direcciones mudas, N plazos. Aquí se resuelve con
+    `destinos._resolver` (la misma resolución que ya pasó el bloqueo de destinos)
+    y cada intento recibe solo lo que queda. El socket se anota en cuanto conecta,
+    antes del apretón TLS, para que `cortar` también lo corte ahí.
+    """
+    host, puerto = direccion
+    ultimo: OSError = OSError(f"{host} no dio ninguna dirección")
+    for ip in destinos._resolver(host, puerto):
+        plazo.comprobar()
+        try:
+            sock = socket.create_connection(
+                (ip, puerto), timeout=max(plazo.restante(), _TIMEOUT_MINIMO_S)
+            )
+        except OSError as exc:
+            ultimo = exc
+            continue
+        plazo.registrar(sock)
+        return sock
+    raise ultimo
+
+
 def _abridor(plazo: _Plazo) -> urllib.request.OpenerDirector:
     """Un abridor de urllib cuyas conexiones anotan su socket en el plazo.
 
@@ -117,15 +143,18 @@ def _abridor(plazo: _Plazo) -> urllib.request.OpenerDirector:
     eso el registro no puede ser la conexión sino el socket mismo.
     """
 
+    def crear(direccion, timeout=None, source_address=None, *args):
+        return _conectar(plazo, direccion)
+
     class Http(http.client.HTTPConnection):
         def connect(self) -> None:
+            self._create_connection = crear
             super().connect()
-            plazo.registrar(self.sock)
 
     class Https(http.client.HTTPSConnection):
         def connect(self) -> None:
+            self._create_connection = crear
             super().connect()
-            plazo.registrar(self.sock)
 
     contexto = ssl.create_default_context()
 
