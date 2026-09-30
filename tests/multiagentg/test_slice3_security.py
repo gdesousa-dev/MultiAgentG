@@ -130,3 +130,11 @@ def test_server_config_rejects_0_0_0_0():
     cfg = ServerConfig(host="127.0.0.1")
     assert cfg.is_secure_default is True
     assert cfg.host == "127.0.0.1"
+
+
+def test_server_config_data_dir_honra_multiagentg_home(tmp_path, monkeypatch):
+    """Un solo directorio de estado: el de `mag doctor` y el del servidor."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    assert ServerConfig().data_dir == tmp_path
+    otro = tmp_path / "otro"
+    assert ServerConfig(data_dir=otro).data_dir == otro

@@ -20,6 +20,7 @@ from typing import Any, Protocol, TypeAlias
 from multiagentg import __version__
 from multiagentg.domain.harness import CodeStore
 from multiagentg.domain.models import CodeSession
+from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.api.security import (
     SecurityError,
     check_request_security,
@@ -48,7 +49,7 @@ class ServerConfig:
         self.host = host
         self.port = port
         self.auth_token = auth_token or secrets.token_urlsafe(32)
-        self.data_dir = data_dir or (Path.home() / ".multiagentg")
+        self.data_dir = data_dir or doctor.default_state_dir()
 
     @property
     def is_secure_default(self) -> bool:
