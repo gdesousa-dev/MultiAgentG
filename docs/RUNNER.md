@@ -56,6 +56,22 @@ Un run sano tiene los cuatro jobs de la matriz con pasos que avanzan. Un job con
 0 pasos y fallo en segundos indica que GitHub no lo arrancó (facturación), no
 que el workflow esté mal: léelo en las anotaciones del check-run.
 
+## Ronda post-PR
+
+`loop-post-pr` (manual) necesita saber qué cambió el PR: un checkout de CI está
+limpio y, sin refs, `mag loop-post-pr` solo mira lo no commiteado (alcance de 0
+ficheros, P-061). Por eso `base` es obligatoria y `head` opcional (vacía =
+`HEAD`); el checkout trae todo el historial, así que sirve cualquier ref que
+exista en el clon (las ramas remotas como `origin/main`, no `main`):
+
+```powershell
+gh workflow run loop-post-pr -f pr=17 -f base=HEAD^1      # tras un merge: lo que trajo el PR
+gh workflow run loop-post-pr -f pr=17 -f base=origin/main -f head=origin/feat/x
+```
+
+La ronda imprime `alcance: N ficheros (base...head)`; si dice
+`cambios sin commitear`, las refs no han llegado.
+
 ## Mantenimiento
 
 - **Subir de versión del runner:** cambiar `$RunnerVersion` y `$RunnerSha256` en

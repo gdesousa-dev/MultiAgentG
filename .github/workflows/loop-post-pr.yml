@@ -13,6 +13,15 @@ on:
         description: "ID del PR que dispara (ej. 17)"
         required: true
         type: string
+      base:
+        description: "Base del diff del PR: rama, etiqueta o commit (ej. origin/main, HEAD^1 tras un merge). Obligatoria: sin ella la ronda no ve ningun fichero"
+        required: true
+        type: string
+      head:
+        description: "Punta del diff (ej. origin/feat/x). Vacio = el commit que se despliega (HEAD)"
+        required: false
+        default: ""
+        type: string
       extra:
         description: "Extra del humano (ej. prioriza auth, no toques migraciones)"
         required: false
@@ -56,11 +65,19 @@ jobs:
         # Las entradas del usuario llegan por variables de entorno, nunca
         # interpoladas en el script: una expresión ${{ }} dentro de `run:` se
         # expande antes de que el shell lo lea.
+        #
+        # Las refs van con `--base=<ref>` y no como dos argumentos: una ref que
+        # empezara por «-» se leeria como opcion. Sin --base el CLI mira solo lo
+        # no commiteado, y un checkout de CI esta limpio (alcance vacio, P-061).
         env:
           PR: ${{ inputs.pr }}
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
           EXTRA: ${{ inputs.extra }}
         run: |
           if ($env:PR -notmatch '^\d+$') { throw "pr debe ser un numero: '$env:PR'" }
-          $argumentos = @("run", "--locked", "mag", "loop-post-pr", "--pr", $env:PR, "--permitir-sucio")
+          if (-not $env:BASE) { throw "base es obligatoria: sin ella la ronda no ve ningun fichero del PR" }
+          $argumentos = @("run", "--locked", "mag", "loop-post-pr", "--pr", $env:PR, "--base=$env:BASE", "--permitir-sucio")
+          if ($env:HEAD) { $argumentos += "--head=$env:HEAD" }
           if ($env:EXTRA) { $argumentos += @("--extra", $env:EXTRA) }
           uv @argumentos
