@@ -92,6 +92,12 @@ def _entorno_base() -> dict[str, str]:
     return entorno
 
 
+def _entorno_powershell() -> dict[str, str]:
+    """Entorno de un `pwsh` hijo: PowerShell 7 manda telemetría salvo que
+    POWERSHELL_TELEMETRY_OPTOUT valga 1 (P-074)."""
+    return {**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"}
+
+
 def _ejecutar(comando: list[str], timeout: int = 300, **kwargs):
     return subprocess.run(
         comando,
@@ -565,7 +571,9 @@ def _instalador_sintaxis(ctx):
             f"[void][System.Management.Automation.Language.Parser]::ParseFile('{ruta}',[ref]$t,[ref]$e);"
             "$e.Count"
         )
-        salido = _ejecutar([pwsh, "-NoProfile", "-Command", orden])
+        salido = _ejecutar(
+            [pwsh, "-NoProfile", "-Command", orden], env=_entorno_powershell()
+        )
         if salido.stdout.strip() != "0":
             problemas.append(nombre)
     return (

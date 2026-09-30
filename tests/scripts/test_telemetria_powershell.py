@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,3 +149,31 @@ def test_la_documentacion_del_runner_explica_la_telemetria():
     assert VARIABLE in doc
     assert ".env" in doc
     assert "telemetr" in doc.lower()
+
+
+def test_las_pruebas_que_lanzan_pwsh_no_dejan_telemetria(tmp_path):
+    """Un `pytest` aparte con un HOME vacío: no puede aparecer `telemetry.uuid`."""
+    resultado = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "tests/scripts/test_ci_scripts.py",
+            "-k",
+            "ci_ps1",
+            "-o",
+            "addopts=",
+            "--noconftest",
+            "-p",
+            "no:cacheprovider",
+            "-q",
+        ],
+        cwd=RAIZ,
+        env=_entorno_aislado(tmp_path) | {"PYTHONPATH": str(RAIZ / "src")},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert _telemetria_en(tmp_path) == []
