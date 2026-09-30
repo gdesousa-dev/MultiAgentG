@@ -17,6 +17,8 @@ llama_cache
 .vscode
 vendor/agent-canvas/node_modules/
 vendor/agent-canvas/build/
+# Tipos de las rutas que genera `react-router typegen` (npm run typecheck).
+vendor/agent-canvas/.react-router/
 vendor/agent-canvas/.vercel/
 /workspace/
 
