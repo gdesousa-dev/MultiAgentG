@@ -40,7 +40,7 @@ export default function MagBrains() {
     if (!token) return;
     try {
       setError("");
-      const datos = (await llamada(token, "/api/brains")) as {
+      const datos = (await llamada("/api/brains")) as {
         default: string;
         providers: MagProvider[];
       };
@@ -72,7 +72,7 @@ export default function MagBrains() {
     modelo: string,
     enabled: boolean,
   ) => {
-    await llamada(token, `/api/brains/${proveedor}/${modelo}`, {
+    await llamada(`/api/brains/${proveedor}/${modelo}`, {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     });
@@ -93,7 +93,7 @@ export default function MagBrains() {
   const conectar = async () => {
     setError("");
     try {
-      await llamada(token, "/api/brains/connect", {
+      await llamada("/api/brains/connect", {
         method: "POST",
         body: JSON.stringify({ name: nombre, base_url: baseUrl, key: clave }),
       });
@@ -110,7 +110,7 @@ export default function MagBrains() {
   };
 
   const usar = async (proveedor: string, modelo: string) => {
-    await llamada(token, "/api/brains/use", {
+    await llamada("/api/brains/use", {
       method: "POST",
       body: JSON.stringify({ perfil: proveedor, modelo }),
     });
