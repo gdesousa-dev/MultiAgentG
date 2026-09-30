@@ -1,6 +1,8 @@
 """De dónde salen los modelos: catálogo offline y lista viva del servidor."""
 
+import ipaddress
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -95,6 +97,76 @@ ESQUEMAS_PERMITIDOS = ("http", "https")
 # Una lista de modelos real pesa de decenas a cientos de KB; 4 MiB de margen.
 MAX_BYTES_RESPUESTA = 4 * 1024 * 1024
 
+# Direcciones a las que el descubrimiento nunca sale (P-055): el enlace local
+# IPv4 (en la nube, 169.254.169.254 es el servicio de metadatos, que entrega
+# credenciales a quien le pregunta desde dentro de la máquina), el enlace local
+# IPv6 y la dirección de metadatos de AWS por IPv6. El loopback y las redes
+# privadas siguen permitidos: Ollama en esta máquina o en el LAN es el caso normal.
+_ENLACE_LOCAL = (
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fd00:ec2::254/128"),
+)
+
+
+def _resolver(host: str, puerto: int) -> list[str]:
+    """Las direcciones IP a las que resuelve `host`: lo mismo que usará la conexión.
+
+    Es la costura que los tests sustituyen para probar nombres sin DNS.
+    """
+    return [
+        str(info[4][0])
+        for info in socket.getaddrinfo(host, puerto, type=socket.SOCK_STREAM)
+    ]
+
+
+def _direcciones(url: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Las direcciones a las que apunta el host de `url` ([] si no resuelve).
+
+    Se resuelve el host y no se mira el texto de la URL: un nombre puede apuntar
+    a una dirección de enlace local, y una dirección puede escribirse de formas
+    que no parecen una IP (`http://2852039166` es 169.254.169.254). Una dirección
+    IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4.
+    """
+    try:
+        partes = urllib.parse.urlsplit(url)
+        host = partes.hostname
+        if not host:
+            return []
+        puerto = partes.port or (443 if partes.scheme == "https" else 80)
+        crudas = _resolver(host, puerto)
+    except OSError, ValueError, UnicodeError:
+        return []
+    direcciones: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for cruda in crudas:
+        try:
+            ip = ipaddress.ip_address(cruda.split("%")[0])
+        except ValueError:
+            continue
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        direcciones.append(ip)
+    return direcciones
+
+
+def motivo_de_bloqueo(base_url: str) -> str:
+    """Por qué el descubrimiento no consulta este destino ('' si puede).
+
+    Basta con que una de las direcciones a las que resuelve el host sea de enlace
+    local. Límite conocido: un nombre cuyo DNS cambie de respuesta entre esta
+    comprobación y la conexión (DNS rebinding) sigue pasando. No filtra datos
+    (la respuesta solo se usa si es una lista de modelos y el resto se descarta),
+    pero deja lanzar una petición GET a ciegas.
+    """
+    for ip in _direcciones(base_url):
+        if any(ip in red for red in _ENLACE_LOCAL):
+            return (
+                f"destino no permitido: {ip} es una dirección de enlace local "
+                "(en la nube, el servicio de metadatos). Usa la dirección del "
+                "servidor de modelos, en esta máquina o en tu red."
+            )
+    return ""
+
 
 class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -130,8 +202,9 @@ def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
     file:// se leería un fichero local como lista de modelos); ningún redirect
     se sigue (urllib reenvía la cabecera Authorization al destino, sea de quien
     sea; quien redirige da una URL mal escrita, no un destino nuevo); la
-    respuesta tiene tope de bytes y de tiempo total. El loopback, y la red
-    local, siguen permitidos: Ollama en la misma máquina es el caso normal.
+    respuesta tiene tope de bytes y de tiempo total. No se sale a direcciones de
+    enlace local (metadatos de la nube: `motivo_de_bloqueo`). El loopback, y la
+    red local, siguen permitidos: Ollama en la misma máquina es el caso normal.
     """
     url = base_url.rstrip("/") + "/models"
     pedido = urllib.request.Request(url)
@@ -139,6 +212,8 @@ def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
         pedido.add_header("Authorization", "Bearer " + api_key)
     try:
         if urllib.parse.urlsplit(url).scheme not in ESQUEMAS_PERMITIDOS:
+            return []
+        if motivo_de_bloqueo(url):
             return []
         abridor = urllib.request.build_opener(_SinRedirecciones)
         with abridor.open(pedido, timeout=timeout_seg) as respuesta:

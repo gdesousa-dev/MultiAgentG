@@ -620,6 +620,10 @@ def _register_brains_routes(app, token):
         exigir_cupo(request.app.state.limite_connect)
         fuente = body.catalogo or body.name
         base_url = discovery.normalizar_base_url(fuente, body.base_url)
+        # La resolución del nombre bloquea: fuera del bucle, como la consulta.
+        bloqueo = await asyncio.to_thread(discovery.motivo_de_bloqueo, base_url)
+        if bloqueo:
+            raise HTTPException(status_code=400, detail=bloqueo)
         vivos = await asyncio.to_thread(discovery.vivo, base_url, body.key)
         modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
         if not modelos:
