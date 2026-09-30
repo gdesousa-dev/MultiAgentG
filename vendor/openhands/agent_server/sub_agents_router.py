@@ -126,7 +126,10 @@ def get_sub_agents(request: SubAgentsRequest) -> SubAgentsResponse:
         include_project=request.load_project,
         include_user=request.load_user,
     )
-    builtins = discover_builtin_agents() if request.load_builtin else []
+    # MAG (P-028): no browser tool, so no browser-dependent sub-agent.
+    builtins = (
+        discover_builtin_agents(enable_browser=False) if request.load_builtin else []
+    )
 
     # project > user (from discover_agents) > builtin: first wins on name clash.
     seen_names: set[str] = set()

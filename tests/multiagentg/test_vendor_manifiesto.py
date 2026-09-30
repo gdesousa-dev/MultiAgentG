@@ -20,6 +20,9 @@ PARCHEADOS = {
     "sdk/llm/utils/telemetry.py",
     "sdk/git/cached_repo.py",
     "agent_server/skills_service.py",
+    "agent_server/tool_router.py",
+    "agent_server/conversation_router.py",
+    "agent_server/sub_agents_router.py",
 }
 
 
