@@ -28,9 +28,11 @@ mag capas --check      # R1..R6, no es una puerta de CI pero se comprueba siempr
   del repo salvo `vendor/` (código de terceros que se versiona tal cual). Los
   literales baneados tampoco van en comentarios ni en cadenas: `ty` lee los
   de supresión y el formateador vuelve a pegar cadenas partidas.
-- **`ty` y la plataforma.** El chequeo nativo de Windows marca los `fcntl` POSIX
-  de `tests/multiagentg/test_doctor.py` (5 diagnósticos ambientales). Se mide con
-  `--python-platform linux`, que es la plataforma del producto.
+- **`ty` y la plataforma.** Se mide con `--python-platform linux`, que es la
+  plataforma del producto. El chequeo nativo de Windows marcaba 5 `fcntl` POSIX
+  de `tests/multiagentg/test_doctor.py`; desde el 2026-09-30 esos tests ya no
+  importan `fcntl` (la otra instancia es un proceso aparte), sin medir aún en
+  Windows.
 - **`ruff`.** Para acusar a un fichero de estar mal formateado hay que usar la
   versión que fija `uv.lock`; con otra el resultado no es comparable.
 - **Lock.** `pyproject.toml` y `uv.lock` son dos ficheros: cambiar dependencias
@@ -39,18 +41,24 @@ mag capas --check      # R1..R6, no es una puerta de CI pero se comprueba siempr
 
 ## Qué se salta y por qué
 
-En un entorno completo la suite propia da **un solo salto**, por diseño:
+En un entorno completo la suite propia da **0 saltos** (medido el 2026-09-30 en
+Linux: 1140 pasados), igual con el comando de `AGENTS.md` §4 que con `pytest` y
+la config de `pyproject.toml`. Es la norma: un test que depende de la
+plataforma se escribe para las dos y uno que necesita el servidor vendido corre
+en un proceso aparte con `vendor/` en la ruta (ver `HANDOFF.md` §4, trampa 18).
 
-- `test_doctor.py`: el bloqueo con `msvcrt` no es por descriptor, así que esa
-  prueba solo tiene sentido en POSIX.
+Los únicos saltos que quedan son guardas por una herramienta que no está en
+`PATH`; si aparecen, falta la herramienta en el entorno:
 
-Sin el entorno completo aparecen saltos ambientales, todos por una herramienta
-que no está en `PATH`:
-
-- Sin `RUFF` (o `ruff` en `PATH`) se saltan las pruebas que pasan un corte por el
+- Sin `RUFF` (o `ruff` en `PATH`), las pruebas que pasan un corte por el
   formateador.
-- Sin `sh` (Git for Windows) se saltan las pruebas de `scripts/ci.sh`.
-- Sin `pwsh` (PowerShell 7) se saltan las pruebas de los `.ps1`.
+- Sin `sh` (Git for Windows), las pruebas de `scripts/ci.sh`.
+- Sin `pwsh` (PowerShell 7), las pruebas de los `.ps1` y la de la caché de
+  PowerShell. En Linux se instala desde el repositorio apt de Microsoft.
+- Sin `git`, la del diff de la ronda post-PR; sin `tmux` fuera de Windows, las
+  de conversación del agente con el servidor vendido.
+- Sin permiso para crear symlinks en Windows no salta nada: la prueba usa un
+  junction.
 
 ## Cosas que confunden
 
