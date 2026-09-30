@@ -66,6 +66,9 @@ def probar_mcp(cliente, servidor):
     return r.status_code, r.json()
 
 
+# Los servidores MCP se lanzan con `sh -c`: en Windows es el sh de Git, que lee
+# las barras invertidas de `C:\\Users\\...` como escapes y escribe en otra ruta.
+# Por eso las rutas que van dentro de esos comandos se escriben con `/`.
 def stdio(comando, *args):
     return {"type": "stdio", "command": comando, "args": list(args)}
 
@@ -125,7 +128,7 @@ with TestClient(
 ) as c:
     # 1. /api/mcp/test con preguntar: 409 y el comando no corre.
     marca = trabajo / "uno.txt"
-    servidor = stdio("sh", "-c", f"echo hola > {marca}")
+    servidor = stdio("sh", "-c", f"echo hola > {marca.as_posix()}")
     estado, cuerpo = probar_mcp(c, servidor)
     detalle = cuerpo.get("detail", {})
     salida["mcp_preguntar_estado"] = estado
@@ -143,10 +146,10 @@ with TestClient(
     salida["mcp_segundo_reintento_fichero"] = existe("uno.txt")
 
     # 3. Aprobar un comando no autoriza otro.
-    otro = stdio("sh", "-c", f"echo hola > {trabajo / 'dos.txt'}")
+    otro = stdio("sh", "-c", f"echo hola > {(trabajo / 'dos.txt').as_posix()}")
     estado, cuerpo = probar_mcp(c, otro)
     aprobar(c, cuerpo.get("detail", {}))
-    distinto = stdio("sh", "-c", f"echo hola > {trabajo / 'tres.txt'}")
+    distinto = stdio("sh", "-c", f"echo hola > {(trabajo / 'tres.txt').as_posix()}")
     estado, _ = probar_mcp(c, distinto)
     salida["mcp_otro_estado"] = estado
     salida["mcp_otro_fichero"] = existe("tres.txt")
@@ -164,20 +167,20 @@ with TestClient(
     salida["mcp_deny_detalle"] = cuerpo.get("detail", {})
     salida["mcp_deny_fichero"] = existe("cuatro.txt")
     estado, cuerpo = probar_mcp(
-        c, stdio("sh", "-c", f"rm -f {trabajo / 'cuatro.txt'}")
+        c, stdio("sh", "-c", f"rm -f {(trabajo / 'cuatro.txt').as_posix()}")
     )
     salida["mcp_deny_anidado_estado"] = estado
     salida["mcp_deny_anidado_fichero"] = existe("cuatro.txt")
 
     # 6. bypass: como hasta ahora, sin preguntar.
-    estado, _ = probar_mcp(c, stdio("sh", "-c", f"echo hola > {trabajo / 'cinco.txt'}"))
+    estado, _ = probar_mcp(c, stdio("sh", "-c", f"echo hola > {(trabajo / 'cinco.txt').as_posix()}"))
     salida["mcp_bypass_estado"] = estado
     salida["mcp_bypass_fichero"] = esperar_fichero("cinco.txt")
 
     # 7. El hook pre_tool en deny lo bloquea todo, servidores MCP incluidos.
     r = c.patch("/api/hooks/pre_tool", headers=BEARER, json={"mode": "deny"})
     assert r.status_code == 200, r.text
-    estado, cuerpo = probar_mcp(c, stdio("sh", "-c", f"echo hola > {trabajo / 'seis.txt'}"))
+    estado, cuerpo = probar_mcp(c, stdio("sh", "-c", f"echo hola > {(trabajo / 'seis.txt').as_posix()}"))
     salida["mcp_hook_estado"] = estado
     salida["mcp_hook_fichero"] = existe("seis.txt")
     c.patch("/api/hooks/pre_tool", headers=BEARER, json={"mode": "allow"})
@@ -187,7 +190,7 @@ with TestClient(
     modo(c, "preguntar")
     servidor_conv = {
         "command": "sh",
-        "args": ["-c", f"echo hola > {trabajo / 'siete.txt'}"],
+        "args": ["-c", f"echo hola > {(trabajo / 'siete.txt').as_posix()}"],
     }
     cid = conversacion(c, agent={"mcp_config": {"marca": servidor_conv}})
     estado, cuerpo = enviar(c, cid)
