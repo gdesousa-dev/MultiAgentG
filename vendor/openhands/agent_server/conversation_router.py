@@ -76,7 +76,9 @@ START_CONVERSATION_EXAMPLES = [
                 model="your-model-provider/your-model-name",
                 api_key=SecretStr("your-api-key-here"),
             ),
-            tools=get_default_tools(enable_browser=True),
+            # MAG (P-028): evaluated at import, and with True it registers the
+            # browser tool the host product does not ship.
+            tools=get_default_tools(enable_browser=False),
         ),
         workspace=LocalWorkspace(working_dir="workspace/project"),
         initial_message=SendMessageRequest(

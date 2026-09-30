@@ -24,6 +24,7 @@ from time import monotonic
 
 from pydantic import BaseModel, ValidationError
 
+from openhands.sdk.git import cached_repo
 from openhands.sdk.logger import get_logger
 from openhands.sdk.marketplace import Marketplace
 from openhands.sdk.marketplace.registration import MarketplaceRegistration
@@ -122,6 +123,14 @@ def load_org_skills_from_url(
         Returns empty list if the repository doesn't exist or loading fails.
     """
     all_skills: list[Skill] = []
+
+    # MAG (P-039): no remote downloads (see openhands.sdk.git.cached_repo).
+    if not cached_repo.REMOTE_FETCH_ENABLED:
+        logger.warning(
+            "Remote fetch is disabled by the host product, "
+            f"not cloning organization skills for {org_name}"
+        )
+        return all_skills
 
     # Determine a unique temporary directory for cloning. Two repos can share
     # the same org_name (e.g. {login}/.openhands and {login}/.agents), and

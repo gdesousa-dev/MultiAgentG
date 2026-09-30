@@ -290,6 +290,18 @@ def _blindar_config(vendor_config: "VendorConfig", token: str) -> "VendorConfig"
     )
 
 
+def _sin_precarga_de_herramientas(vendor_config: "VendorConfig") -> "VendorConfig":
+    """Apaga la precarga de herramientas del vendor (P-028).
+
+    Esa precarga arranca el navegador del agente (paquete `browser_use` y su
+    Chromium), que el producto no trae. Lo demás que hace, construir los tipos de
+    acción de cada herramienta, son 35 clases en 0,035 s y se repite solo al
+    crear la primera conversación. Se fuerza aquí para que ni el entorno
+    (`OH_PRELOAD_TOOLS`) ni el fichero de configuración del vendor la reactiven.
+    """
+    return vendor_config.model_copy(update={"preload_tools": False})
+
+
 def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
     """Hace de `vendor_config` la config global del vendor (P-027).
 
@@ -809,6 +821,7 @@ def create_app(
             )
 
     vendor_config = _blindar_config(vendor_config, token)
+    vendor_config = _sin_precarga_de_herramientas(vendor_config)
     _fijar_config_vendor(vendor_config)
 
     app = FastAPI(
