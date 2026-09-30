@@ -278,3 +278,71 @@ def test_herramienta_con_hook_pre_tool():
         contexto=_ctx(PermissionMode.BYPASS, pre_tool="ask"),
     )
     assert pregunta.accion is Accion.CONFIRMAR
+
+
+# Herramientas con ruta (editor de ficheros): las reglas read/edit de permisos.toml
+
+
+def _lee(ruta, **contexto):
+    return decidir_herramienta(
+        solo_lectura=True,
+        riesgo=SecurityRisk.UNKNOWN,
+        contexto=_ctx(**contexto),
+        recurso=("read", ruta),
+    )
+
+
+def _edita(ruta, **contexto):
+    return decidir_herramienta(
+        solo_lectura=False,
+        riesgo=SecurityRisk.UNKNOWN,
+        contexto=_ctx(**contexto),
+        recurso=("edit", ruta),
+    )
+
+
+@pytest.mark.parametrize("ruta", ["/p/.env", "/p/app.env", "/p/.env.local"])
+@pytest.mark.parametrize("permiso", list(PermissionMode))
+def test_la_regla_read_deny_por_defecto_niega_leer_el_env_en_todos_los_modos(
+    ruta, permiso
+):
+    decision = _lee(ruta, permiso=permiso)
+    assert decision.accion is Accion.DENEGAR
+    assert "deniega" in decision.motivo
+
+
+def test_la_regla_read_allow_por_defecto_dispensa_leer_con_preguntar():
+    decision = _lee("/p/src/a.py")
+    assert decision.accion is Accion.PERMITIR
+    assert "read *" in decision.motivo
+
+
+def test_editar_con_preguntar_pide_y_con_bypass_pasa():
+    assert _edita("/p/src/a.py").accion is Accion.CONFIRMAR
+    assert _edita("/p/src/a.py", permiso=PermissionMode.BYPASS).accion is (
+        Accion.PERMITIR
+    )
+
+
+def test_una_regla_edit_deny_niega_editar():
+    reglas = (Regla("edit", "/p/prod/*", "deny"),)
+    decision = _edita("/p/prod/config.toml", reglas=reglas)
+    assert decision.accion is Accion.DENEGAR
+    assert _edita("/p/src/a.py", reglas=reglas).accion is Accion.CONFIRMAR
+
+
+def test_la_regla_read_allow_no_dispensa_un_riesgo_high():
+    decision = decidir_herramienta(
+        solo_lectura=True,
+        riesgo=SecurityRisk.HIGH,
+        contexto=_ctx(),
+        recurso=("read", "/p/src/a.py"),
+    )
+    assert decision.accion is Accion.PERMITIR
+    decision = decidir_herramienta(
+        solo_lectura=False,
+        riesgo=SecurityRisk.HIGH,
+        contexto=_ctx(reglas=(Regla("edit", "*", "allow"),)),
+        recurso=("edit", "/p/src/a.py"),
+    )
+    assert decision.accion is Accion.CONFIRMAR

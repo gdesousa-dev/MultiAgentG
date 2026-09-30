@@ -8,17 +8,25 @@ bash vendida.
 
 Dónde se corta y por qué ahí:
 
-- `BashEventService.start_bash_command` es lo que llaman las dos rutas REST
-  (`/api/bash/execute_bash_command` y `/api/bash/start_bash_command`), las dos
-  equivalentes por conversación (`/api/conversations/{id}/bash/...`) y el socket
-  `/sockets/bash-events` de la interfaz. Cortar en la ruta dejaría fuera las
-  otras tres vías; aquí no hay otra manera de ejecutar un comando de esa familia.
+- Ruta bash: `BashEventService.start_bash_command` es lo que llaman las dos
+  rutas REST (`/api/bash/execute_bash_command` y `/api/bash/start_bash_command`),
+  las dos equivalentes por conversación (`/api/conversations/{id}/bash/...`) y
+  el socket `/sockets/bash-events` de la interfaz. Cortar en la ruta dejaría
+  fuera las otras tres vías; aquí no hay otra manera de ejecutar un comando de
+  esa familia.
+- Agente: `Agent._requires_user_confirmation` es lo único que consulta el
+  vendor, para cada tanda de acciones del modelo, antes de ejecutarlas. Se
+  engancha ahí y no en la política de la conversación porque esa se fija al
+  crearla (y se guarda): una conversación creada con `NeverConfirm`, o creada
+  antes de cambiar el modo, o rearrancada después, ignoraría el modo. Además las
+  conversaciones nuevas nacen con la política mínima del modo (`preguntar` →
+  `AlwaysConfirm`), para que `confirmation_policy` no mienta.
 
-Cómo se responde:
+Cómo se responde en la ruta bash:
 
 - denegado: 403 con `{"error": "comando_denegado", "motivo": …}`.
 - necesita confirmación: 409 con `{"error": "requiere_confirmacion",
-  "confirmacion": <id>, "comando", "riesgo", "modo"?, "motivo", "confirmar":
+  "confirmacion": <id>, "comando", "riesgo", "modo", "motivo", "confirmar":
   {"metodo": "POST", "ruta": "/api/confirmaciones/<id>"}}`. Quien llama
   confirma con ese POST y repite EXACTAMENTE la misma petición: la confirmación
   vale para ese comando en ese `cwd`, una sola vez y durante cinco minutos. Por
@@ -30,6 +38,11 @@ Cómo se responde:
 La confirmación viaja por un POST aparte y no por un campo de la petición porque
 el socket y los modelos vendidos descartan campos que no conocen, y así las
 cuatro vías se confirman igual.
+
+Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
+agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
+conversación en `waiting_for_confirmation`, que es lo que la interfaz pinta con
+sus botones de aceptar y rechazar (`.../events/respond_to_confirmation`).
 """
 
 import functools
@@ -46,8 +59,14 @@ from multiagentg.application.command_gate import (
     ContextoDePuerta,
     Decision,
     decidir_comando,
+    decidir_herramienta,
 )
-from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.risk import SecurityRisk
+from multiagentg.domain.risk.modes import (
+    AgentMode,
+    PermissionMode,
+    politica_minima_conversacion,
+)
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
@@ -255,6 +274,158 @@ def _registrar_rutas(app, token: str) -> None:
         return {"aprobada": True, "caduca_en_s": int(CADUCIDAD_S)}
 
 
+# --- Las acciones del agente -------------------------------------------------
+
+#: Lo único que el vendor nunca pide confirmar cuando va solo en el turno.
+_SIN_CONFIRMAR = frozenset({"finish", "think"})
+_TERMINAL = "terminal"
+_EDITOR = "file_editor"
+
+
+def _comando_de_terminal(accion) -> str | None:
+    if accion.tool_name != _TERMINAL:
+        return None
+    comando = getattr(accion.action, "command", None)
+    return comando if isinstance(comando, str) else None
+
+
+def _recurso_del_editor(accion) -> tuple[str, str] | None:
+    """`(read|edit, ruta)` de una acción del editor de ficheros, si lo es."""
+    if accion.tool_name != _EDITOR:
+        return None
+    ruta = getattr(accion.action, "path", None)
+    if not isinstance(ruta, str):
+        return None
+    leer = getattr(accion.action, "command", None) == "view"
+    return ("read" if leer else "edit", ruta)
+
+
+def _riesgo_declarado(accion) -> SecurityRisk:
+    """El riesgo que el modelo declaró para la acción, en la escala del dominio."""
+    bruto = getattr(accion, "security_risk", None)
+    try:
+        return SecurityRisk(str(getattr(bruto, "value", bruto)))
+    except ValueError:
+        return SecurityRisk.UNKNOWN
+
+
+def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision:
+    """La decisión para una acción del agente (un `ActionEvent` del vendor).
+
+    Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
+    ruta bash, así que un comando se trata igual venga de donde venga. El editor
+    de ficheros aporta su ruta a las reglas `read`/`edit`. El resto de las
+    herramientas solo dependen de los modos, del hook y de si se declaran de
+    solo lectura.
+    """
+    comando = _comando_de_terminal(accion)
+    if comando is not None:
+        return decidir_comando(comando, contexto)
+    recurso = _recurso_del_editor(accion)
+    anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
+    solo_lectura = bool(getattr(anotaciones, "readOnlyHint", False)) or (
+        recurso is not None and recurso[0] == "read"
+    )
+    return decidir_herramienta(
+        solo_lectura=solo_lectura,
+        riesgo=_riesgo_declarado(accion),
+        contexto=contexto,
+        recurso=recurso,
+    )
+
+
+def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
+    """Aplica la puerta a las acciones que el agente acaba de pedir.
+
+    Las denegadas se marcan como bloqueadas en el estado de la conversación: el
+    vendor las convierte en un rechazo que el agente lee (con el motivo) en vez
+    de ejecutarlas, y eso vale también si luego se acepta el resto. Si alguna
+    necesita confirmación, deja el estado en `espera` (el que pinta los botones
+    de la interfaz) y devuelve True.
+    """
+    if not acciones:
+        return False
+    if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
+        return False
+    contexto = leer_contexto()
+    hay_que_pedir = False
+    for accion in acciones:
+        decision = decidir_accion(herramientas, accion, contexto)
+        if decision.accion is Accion.DENEGAR:
+            state.block_action(accion.id, decision.motivo)
+        elif decision.accion is Accion.CONFIRMAR:
+            hay_que_pedir = True
+    if hay_que_pedir:
+        state.execution_status = espera
+    return hay_que_pedir
+
+
+def _envolver_agente(agente) -> None:
+    """La puerta decide antes de que el agente ejecute, con el vendor o sin él.
+
+    Se llama a la puerta ANTES de a la política del vendor: lo denegado queda
+    bloqueado aunque el vendor pida confirmación y el usuario la acepte. Lo
+    que el vendor ya pide por su política sigue pidiéndose (gana lo más
+    estricto) y lo que pide la puerta se pide aunque la política de la
+    conversación sea `NeverConfirm`, que es lo que traen las conversaciones de
+    la API y las de la interfaz por defecto.
+    """
+    original = agente._requires_user_confirmation
+    if getattr(original, _MARCA, False):
+        return
+    from openhands.sdk.conversation.state import ConversationExecutionStatus
+
+    espera = ConversationExecutionStatus.WAITING_FOR_CONFIRMATION
+
+    @functools.wraps(original)
+    def _requires_user_confirmation(self, state, action_events):
+        pide = pasar_por_la_puerta(self.tools_map, state, action_events, espera)
+        return original(self, state, action_events) or pide
+
+    setattr(_requires_user_confirmation, _MARCA, True)
+    agente._requires_user_confirmation = _requires_user_confirmation
+
+
+def politica_para_conversacion_nueva(politica, contexto: ContextoDePuerta):
+    """La política con la que nace una conversación: la pedida, sin rebajar el modo.
+
+    Es lo que se ve en `confirmation_policy` al consultar la conversación. La
+    decisión de cada acción la toma `pasar_por_la_puerta`; esto evita que la
+    conversación diga `NeverConfirm` mientras el modo es `preguntar`.
+    """
+    from openhands.sdk.security.confirmation_policy import AlwaysConfirm
+
+    minima = politica_minima_conversacion(contexto.permiso)
+    if minima == "AlwaysConfirm" and not isinstance(politica, AlwaysConfirm):
+        return AlwaysConfirm()
+    return politica
+
+
+def _envolver_conversaciones(servicio) -> None:
+    """Las conversaciones nuevas heredan del modo activo la política mínima."""
+    for nombre in ("start_conversation", "start_acp_conversation"):
+        original = getattr(servicio, nombre)
+        if getattr(original, _MARCA, False):
+            continue
+
+        def envolver(original):
+            @functools.wraps(original)
+            async def arrancar(self, request):
+                politica = politica_para_conversacion_nueva(
+                    request.confirmation_policy, leer_contexto()
+                )
+                if politica is not request.confirmation_policy:
+                    request = request.model_copy(
+                        update={"confirmation_policy": politica}
+                    )
+                return await original(self, request)
+
+            setattr(arrancar, _MARCA, True)
+            return arrancar
+
+        setattr(servicio, nombre, envolver(original))
+
+
 def instalar_gate_ejecucion(app, token: str) -> None:
     """Engancha la puerta en el servidor vendido y abre la ruta de confirmación.
 
@@ -262,6 +433,10 @@ def instalar_gate_ejecucion(app, token: str) -> None:
     idempotente: montar dos apps en el mismo proceso no envuelve dos veces.
     """
     from openhands.agent_server.bash_service import BashEventService
+    from openhands.agent_server.conversation_service import ConversationService
+    from openhands.sdk.agent import Agent
 
     _envolver_bash(BashEventService)
+    _envolver_agente(Agent)
+    _envolver_conversaciones(ConversationService)
     _registrar_rutas(app, token)

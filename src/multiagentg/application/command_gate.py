@@ -198,7 +198,11 @@ def decidir_comando(comando: str, contexto: ContextoDePuerta) -> Decision:
 
 
 def decidir_herramienta(
-    *, solo_lectura: bool, riesgo: SecurityRisk, contexto: ContextoDePuerta
+    *,
+    solo_lectura: bool,
+    riesgo: SecurityRisk,
+    contexto: ContextoDePuerta,
+    recurso: tuple[str, str] | None = None,
 ) -> Decision:
     """Qué hacer con una acción del agente que no es un comando de shell.
 
@@ -206,6 +210,11 @@ def decidir_herramienta(
         solo_lectura: La herramienta declara que no modifica nada.
         riesgo: El riesgo que declaró la acción (UNKNOWN si nadie lo evaluó).
         contexto: La configuración vigente.
+        recurso: `(herramienta, entrada)` con el nombre que usan las reglas de
+            permisos (`read` o `edit`) y la ruta sobre la que actúa la acción,
+            para las herramientas que tienen una (el editor de ficheros). Una
+            regla `deny` la niega en todos los modos; una `allow` dispensa la
+            confirmación salvo que el riesgo sea HIGH, como con los comandos.
     """
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
@@ -215,13 +224,32 @@ def decidir_herramienta(
             riesgo,
             "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
         )
+    regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
+    if regla is not None and regla.veredicto == "deny" and recurso:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"una regla de permisos deniega «{recurso[1]}» ({recurso[0]} {regla.patron})",
+        )
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
+
     efectivo = SecurityRisk.LOW if solo_lectura else riesgo
-    if politica_de_permiso(contexto.permiso).should_confirm(efectivo):
+    if not politica_de_permiso(contexto.permiso).should_confirm(efectivo):
         return Decision(
-            Accion.CONFIRMAR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
+            Accion.PERMITIR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
+        )
+    if (
+        regla is not None
+        and regla.veredicto == "allow"
+        and recurso
+        and efectivo != SecurityRisk.HIGH
+    ):
+        return Decision(
+            Accion.PERMITIR,
+            efectivo,
+            f"la regla de permisos «{recurso[0]} {regla.patron}» lo permite",
         )
     return Decision(
-        Accion.PERMITIR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
+        Accion.CONFIRMAR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
     )
