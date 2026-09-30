@@ -13,6 +13,7 @@ from pathlib import Path
 from multiagentg import __version__
 from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure.git_seguro import endurecer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -933,7 +934,7 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     repo = str(Path(args.repo).resolve())
     if not args.permitir_sucio:
         sucio = subprocess.run(
-            ["git", "-C", repo, "status", "--porcelain"],
+            endurecer(["git", "-C", repo, "status", "--porcelain"]),
             capture_output=True,
             text=True,
             check=False,

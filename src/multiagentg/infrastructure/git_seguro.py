@@ -1,7 +1,10 @@
-"""El git que lanzan las rutas del servidor vendido no ejecuta la config del repo (P-077).
+"""El git que lanzan mag y el servidor vendido no ejecuta la config del repo (P-077).
 
-Capa: infrastructure (vive con el montaje del servidor vendido). El vendor se
-importa de forma perezosa, así que el módulo se carga y se prueba sin él.
+Capa: infrastructure, módulo suelto: no importa nada del proyecto, así que lo
+pueden usar el montaje del servidor vendido y los lanzadores de git propios
+(`mag_api`, `ops_historial`, `reglas`, `postpr` y el CLI) sin ciclos. El vendor
+se importa de forma perezosa, así que el módulo se carga y se prueba sin él.
+Los lanzadores propios pasan su lista por `endurecer`.
 
 `GET /api/git/changes`, `GET /api/git/diff`, `GET /api/git/commits`, la descarga
 del espacio de trabajo (`git read-tree`, `add` y `diff`), el `git init` y el

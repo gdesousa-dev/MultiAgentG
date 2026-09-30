@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from multiagentg.infrastructure.agent_server import git_seguro as gs
+from multiagentg.infrastructure import git_seguro as gs
 
 PREFIJO = gs.prefijo_seguro()
 

@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
+from multiagentg.infrastructure.git_seguro import endurecer
 
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
@@ -343,7 +344,7 @@ def _repo_de(proyecto: str) -> Path:
 
 def _git(repo: Path, *args: str) -> str:
     salido = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        endurecer(["git", "-C", str(repo), *args]),
         capture_output=True,
         text=True,
         check=False,

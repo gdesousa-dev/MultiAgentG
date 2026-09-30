@@ -45,7 +45,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server import agent_server as a
-from multiagentg.infrastructure.agent_server import git_seguro as gs
+from multiagentg.infrastructure import git_seguro as gs
 
 base = Path(sys.argv[1])
 TOKEN = "t" * 32

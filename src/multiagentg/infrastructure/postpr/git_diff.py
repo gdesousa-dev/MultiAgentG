@@ -3,6 +3,7 @@
 import subprocess
 
 from multiagentg.application.postpr.puertos import DiffError
+from multiagentg.infrastructure.git_seguro import endurecer
 
 _TIMEOUT_SEG = 60
 
@@ -19,7 +20,7 @@ class GitDiff:
     def _correr(self, args: list[str]) -> subprocess.CompletedProcess[bytes]:
         try:
             return subprocess.run(
-                ["git", "-C", self._repo, *args],
+                endurecer(["git", "-C", self._repo, *args]),
                 capture_output=True,
                 check=False,
                 timeout=_TIMEOUT_SEG,
