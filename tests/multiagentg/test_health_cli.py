@@ -25,7 +25,15 @@ from tests.multiagentg.destinos_falsos import (
 )
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
-AHORA_MS = int(time.time() * 1000)
+
+def _ahora_ms() -> int:
+    """La hora al ejecutar el test, no al importar el módulo (P-097).
+
+    Con una constante del módulo, un test que corre más de dos minutos después de
+    la recogida (la suite completa tarda más de seis) veía caducado un fallo que
+    debía seguir vigente.
+    """
+    return int(time.time() * 1000)
 
 
 def _perfil(
@@ -409,7 +417,7 @@ def test_health_muestra_el_registro_de_fallos_del_router(tmp_path, capsys) -> No
             "vivo",
             "modelo-a",
             HealthState.COOLING,
-            reset_at=AHORA_MS + 120_000,
+            reset_at=_ahora_ms() + 120_000,
             fails=2,
             last_error="rate limit",
         )
@@ -438,7 +446,7 @@ def test_purge_expired_limpia_de_verdad_el_registro(tmp_path, capsys) -> None:
     )
     salud.guardar(
         ProviderHealth(
-            "vigente", "m", HealthState.EXHAUSTED, reset_at=AHORA_MS + 3_600_000
+            "vigente", "m", HealthState.EXHAUSTED, reset_at=_ahora_ms() + 3_600_000
         )
     )
     with ServidorFalso() as srv:
