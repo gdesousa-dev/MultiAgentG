@@ -39,6 +39,10 @@ La confirmación viaja por un POST aparte y no por un campo de la petición porq
 el socket y los modelos vendidos descartan campos que no conocen, y así las
 cuatro vías se confirman igual.
 
+Los demás sitios donde el servidor vendido lanza un comando por orden de un
+cliente (servidores MCP stdio, hooks de comando) se cortan en `gate_superficies`,
+con esta misma decisión y estas mismas confirmaciones.
+
 Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
 conversación en `waiting_for_confirmation`, que es lo que la interfaz pinta con
@@ -561,3 +565,9 @@ def instalar_gate_ejecucion(app, token: str) -> None:
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)
     _registrar_rutas(app, token)
+
+    from multiagentg.infrastructure.agent_server.gate_superficies import (
+        instalar_gate_superficies,
+    )
+
+    instalar_gate_superficies()

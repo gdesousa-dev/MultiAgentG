@@ -195,7 +195,7 @@ responsabilidad:
 | `application/command_gate.py` | application | la decisión previa a ejecutar (permitir, confirmar, denegar) que cruza el clasificador, el modo de permisos y de agente, las reglas de `permisos.toml` (también `read` sobre los ficheros que abre un comando) y el hook `pre_tool`, y niega siempre las rutas protegidas del contexto (el `.env` del estado) |
 | `application/gate_rutas.py` | application | nombrar una ruta como la nombra el shell (`~`, `$HOME`, `%USERPROFILE%`, `--file=`, `@ruta`, relativa al cwd) para compararla con las rutas protegidas y las reglas `read` |
 | `infrastructure/git/` | infrastructure | leer git (estado, diff, commits) y clonar con caché y lock |
-| `infrastructure/agent_server/` | infrastructure | montar el agent-server vendido detrás de `mag`: loopback, auth nuestra, una sola base y la puerta de ejecución (`gate_ejecucion`: lee modos, `permisos.toml` y `hooks.toml` y corta el comando antes de que corra) |
+| `infrastructure/agent_server/` | infrastructure | montar el agent-server vendido detrás de `mag`: loopback, auth nuestra, una sola base y la puerta de ejecución (`gate_ejecucion`: lee modos, `permisos.toml` y `hooks.toml` y corta el comando antes de que corra; `gate_superficies`: lo mismo para los servidores MCP stdio y los hooks de comando) |
 | `infrastructure/repomap/` | infrastructure | adaptadores del mapa del repo: `DiskTagCache` y `DiskRepoIO` |
 
 Por qué así:
