@@ -27,6 +27,8 @@ vendor/agent-canvas/.vercel/
 
 node_modules/
 package-lock.json
+# El lock del canvas sí se versiona: el instalador hace `npm ci`, que exige lock.
+!vendor/agent-canvas/package-lock.json
 .aider*
 .superpowers/
 Microsoft/
