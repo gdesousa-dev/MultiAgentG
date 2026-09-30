@@ -87,7 +87,9 @@ def test_la_copia_intacta_no_da_diferencias(tmp_path: Path):
 def test_una_copia_con_crlf_no_da_diferencias(tmp_path: Path):
     canvas = _copia_minima(tmp_path)
     for ruta in (canvas / "public" / "locales").rglob("*.json"):
-        ruta.write_bytes(ruta.read_bytes().replace(b"\n", b"\r\n"))
+        # Primero a LF: un checkout de Windows ya trae CRLF y quedaría `\r\r\n`.
+        lf = ruta.read_bytes().replace(b"\r\n", b"\n")
+        ruta.write_bytes(lf.replace(b"\n", b"\r\n"))
     assert diferencias(canvas) == []
 
 
