@@ -67,6 +67,30 @@ def catalogo(proveedor: str) -> list[str]:
     return sorted(set(ids))
 
 
+def normalizar_base_url(proveedor: str, base_url: str) -> str:
+    """La base_url como la espera el cliente OpenAI-compatible del proveedor.
+
+    Ollama contesta a la API compatible solo bajo /v1 (con la URL pelada, que
+    es lo que se copia del propio servidor, /models da 404 y el perfil quedaba
+    apuntando a una ruta que no existe). Se añade cuando falta y no se duplica;
+    el resto de proveedores se devuelve tal cual (P-032).
+    """
+    if proveedor != "ollama" or not base_url:
+        return base_url
+    base = base_url.rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def aviso_sin_vivos(base_url: str) -> str:
+    """Texto para cuando el servidor no listó ningún modelo."""
+    return (
+        "0 modelos en vivo: el servidor no respondió en "
+        + base_url.rstrip("/")
+        + "/models. Los modelos listados son del catálogo y pueden no estar "
+        "instalados: revisa la base_url o si el servidor está en marcha."
+    )
+
+
 ESQUEMAS_PERMITIDOS = ("http", "https")
 # Una lista de modelos real pesa de decenas a cientos de KB; 4 MiB de margen.
 MAX_BYTES_RESPUESTA = 4 * 1024 * 1024

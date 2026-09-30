@@ -6,6 +6,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
+import pytest
+
 from multiagentg.infrastructure.brain_discovery import discovery
 
 
@@ -189,6 +191,30 @@ def test_vivo_corta_a_un_servidor_que_gotea():
             parar.set()
     assert ids == []
     assert espera < 4
+
+
+@pytest.mark.parametrize(
+    ("proveedor", "entrada", "esperada"),
+    [
+        ("ollama", "http://127.0.0.1:11434", "http://127.0.0.1:11434/v1"),
+        ("ollama", "http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1"),
+        ("ollama", "http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+        ("ollama", "http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1"),
+        ("ollama", "https://proxy.example/ollama", "https://proxy.example/ollama/v1"),
+        ("ollama", "", ""),
+        ("nvidia", "http://127.0.0.1:1234", "http://127.0.0.1:1234"),
+        ("openai", "https://api.example/v1/", "https://api.example/v1/"),
+    ],
+)
+def test_normalizar_base_url_solo_toca_ollama(proveedor, entrada, esperada):
+    assert discovery.normalizar_base_url(proveedor, entrada) == esperada
+
+
+def test_aviso_sin_vivos_dice_donde_se_busco():
+    aviso = discovery.aviso_sin_vivos("http://127.0.0.1:11434/v1/")
+    assert "0 modelos en vivo" in aviso
+    assert "http://127.0.0.1:11434/v1/models" in aviso
+    assert "catálogo" in aviso
 
 
 def test_fusionar_prefiere_vivo_y_marca_origen():
