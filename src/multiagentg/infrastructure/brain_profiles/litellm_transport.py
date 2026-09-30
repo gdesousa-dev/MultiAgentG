@@ -27,6 +27,8 @@ class LiteLLMTransport(LLMTransport):
                 "model": model_ref,
                 "messages": messages,
                 "api_key": api_key or NO_KEY_SENTINEL,
+                "timeout": profile.timeout_s,
+                "max_tokens": profile.max_tokens,
             }
             if profile.base_url:
                 kwargs["api_base"] = profile.base_url
@@ -39,6 +41,11 @@ class LiteLLMTransport(LLMTransport):
             ) from e
         except litellm.ContextWindowExceededError as e:
             raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
+        except litellm.Timeout as e:
+            # Tampoco cuelga de litellm.APIError (medido 2026-09-30 con un
+            # servidor que no contesta): sin esto, el tope de espera acabaría
+            # en un 500 pelado.
+            raise TransportFailure(FailureKind.TIMEOUT, str(e)) from e
         except litellm.InternalServerError as e:
             # Jerarquía propia (no cuelga de litellm.APIError): es lo que
             # litellm levanta cuando el endpoint no responde (medido 2026-09-24

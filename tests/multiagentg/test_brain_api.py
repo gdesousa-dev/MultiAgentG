@@ -136,7 +136,7 @@ def test_boveda_ciclo_y_v1_usa_boveda(tmp_path, monkeypatch):
 
     vistos = []
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         vistos.append(api_key)
         return {"choices": [{"message": {"content": "ok"}}]}
 
