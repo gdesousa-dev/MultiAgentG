@@ -1,7 +1,6 @@
 """Tests for the environment self-check."""
 
 import socket
-import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure import doctor
+from tests.multiagentg.otra_instancia import retiene_el_candado
 
 
 @pytest.fixture
@@ -90,36 +90,9 @@ def test_check_lock_is_available_on_a_clean_directory(tmp_path) -> None:
     assert result.status is doctor.Status.OK
 
 
-# La otra instancia es un proceso de verdad: con un segundo descriptor del
-# mismo proceso, msvcrt no ve contención (sus candados no van por descriptor)
-# y la prueba solo servía en POSIX. Así corre igual en Windows y en Linux.
-_OTRA_INSTANCIA = """
-import os, sys
-fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
-if os.name == "nt":
-    import msvcrt
-    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-else:
-    import fcntl
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-print("listo", flush=True)
-sys.stdin.read()
-"""
-
-
 def test_check_lock_warns_when_another_instance_holds_it(tmp_path) -> None:
-    otra = subprocess.Popen(
-        [sys.executable, "-c", _OTRA_INSTANCIA, str(tmp_path / "mag.lock")],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert otra.stdout is not None
-        assert otra.stdout.readline().strip() == "listo"
+    with retiene_el_candado(tmp_path / "mag.lock"):
         result = doctor.check_lock(tmp_path)
-    finally:
-        otra.communicate(timeout=30)
     assert result.status is doctor.Status.WARN
     assert "mag stop" in result.hint
 

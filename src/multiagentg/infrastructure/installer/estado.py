@@ -54,8 +54,9 @@ def _nombre(ruta: Path) -> str:
 
 
 def _borrar(ruta: Path) -> None:
-    if ruta.is_symlink():
-        # Se quita el enlace, no lo que apunta.
+    if ruta.is_symlink() or ruta.is_junction():
+        # Se quita el enlace, no lo que apunta. Un junction de Windows no es
+        # symlink para Python y `shutil.rmtree` se niega a borrarlo.
         try:
             ruta.unlink()
         except OSError:

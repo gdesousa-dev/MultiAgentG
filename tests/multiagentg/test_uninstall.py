@@ -17,6 +17,7 @@ from multiagentg.infrastructure.installer import uninstall, uninstall_agent
 from multiagentg.infrastructure.installer.estado import directorio_intocable
 from multiagentg.presentation import cli
 from tests.multiagentg import gestor_falso
+from tests.multiagentg.otra_instancia import retiene_el_candado
 
 
 def _si(plan):
@@ -227,34 +228,35 @@ def test_dry_run_sin_estado_sigue_diciendo_dry_run(tmp_path):
     assert "dry-run" in resultado.message.lower()
 
 
+def _enlazar_directorio(enlace: Path, destino: Path) -> None:
+    """Symlink; en Windows sin permiso para crearlo, un junction (no lo pide)."""
+    try:
+        enlace.symlink_to(destino, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(str(destino), str(enlace))
+
+
 def test_un_enlace_simbolico_se_quita_sin_tocar_lo_que_apunta(tmp_path):
     fuera = tmp_path / "fuera"
     fuera.mkdir()
     (fuera / "importante.txt").write_text("no me borres", encoding="utf-8")
     estado = _estado(tmp_path)
-    try:
-        (estado / "workspace").symlink_to(fuera, target_is_directory=True)
-    except OSError:
-        pytest.skip("sin permiso para crear enlaces simbólicos")
+    _enlazar_directorio(estado / "workspace", fuera)
     resultado = uninstall(purge=True, confirmar=_si, state_dir=estado)
     assert resultado.success is True, resultado
     assert not estado.exists()
     assert (fuera / "importante.txt").read_text(encoding="utf-8") == "no me borres"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="el lock de Windows no es por descriptor")
 def test_con_una_instancia_activa_no_borra_nada(tmp_path):
-    import fcntl
-
     estado = _estado(tmp_path)
     antes = _quedan(estado)
-    retenido = os.open(estado / "mag.lock", os.O_RDWR)
-    try:
-        fcntl.flock(retenido, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with retiene_el_candado(estado / "mag.lock"):
         resultado = uninstall(purge=True, confirmar=_si, state_dir=estado)
-    finally:
-        fcntl.flock(retenido, fcntl.LOCK_UN)
-        os.close(retenido)
     assert resultado.success is False
     assert "instancia" in resultado.message
     assert _quedan(estado) == antes
