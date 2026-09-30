@@ -8,8 +8,8 @@ porque no se sabe lo que hay. Sirve a dos comprobaciones de la puerta:
 
 - las rutas protegidas del contexto (por ejemplo el `.env` del estado, que lleva
   el token), que ningún comando puede nombrar, en ningún modo;
-- las reglas `read` de `permisos.toml`, aplicadas a los ficheros que un comando
-  de lectura abre.
+- las reglas `read` y `edit` de `permisos.toml`, aplicadas a los ficheros que un
+  comando abre (`read`) o escribe, crea, mueve y borra (`edit`).
 
 Sin efectos: las variables de entorno llegan ya leídas.
 """
@@ -24,7 +24,8 @@ __all__ = [
     "Variables",
     "es_incierta",
     "forma_canonica",
-    "regla_read_que_deniega",
+    "formas_para_reglas",
+    "regla_que_deniega",
     "ruta_protegida_tocada",
 ]
 
@@ -121,21 +122,52 @@ def ruta_protegida_tocada(
     return None
 
 
-def regla_read_que_deniega(
+def formas_para_reglas(
+    texto: str, variables: Variables, cwd: str | None
+) -> tuple[str, ...]:
+    """Las formas de la ruta contra las que se prueba una regla de `permisos.toml`.
+
+    La canónica (absoluta si se sabe el `cwd`) y, si cae dentro de él, la relativa a
+    `cwd`: `read privado/*` y `edit prod/*` se escriben como se ven en el proyecto y
+    `read /trabajo/privado/*` como se ven desde fuera; cada una casa con la suya.
+    """
+    canonica = forma_canonica(texto, variables, cwd)
+    formas = [canonica]
+    if cwd and canonica and not es_incierta(canonica):
+        base = forma_canonica(cwd, variables, None).rstrip("/") + "/"
+        if canonica.casefold().startswith(base.casefold()):
+            formas.append(canonica[len(base) :])
+    return tuple(dict.fromkeys(formas))
+
+
+def regla_que_deniega(
+    herramienta: str,
     texto: str,
     reglas: tuple[Regla, ...],
     variables: Variables,
     cwd: str | None,
 ) -> tuple[str, Regla] | None:
-    """`(ruta, regla)` si una regla `read` en deny gobierna lo que `texto` abre.
+    """`(ruta, regla)` si una regla `herramienta` (`read` o `edit`) en deny gobierna `texto`.
 
-    Las opciones sueltas (`-n`, `--color`) no son ficheros y no se miran.
+    Las opciones sueltas (`-n`, `--color`) no son ficheros y no se miran. Gana la
+    última regla que coincide, como con el editor. Si la ruta es un directorio, lo
+    que cae dentro también cuenta (`rm -r prod` con `edit prod/*` en deny), salvo
+    que una regla posterior permita esa ruta exacta (`edit prod/ok.txt` en allow).
     """
     for fragmento in _fragmentos(texto):
         if fragmento == texto and texto.startswith("-"):
             continue
-        forma = forma_canonica(fragmento, variables, cwd)
-        ganadora = regla_ganadora(reglas, "read", forma)
-        if ganadora is not None and ganadora.veredicto == "deny":
-            return forma, ganadora
+        for forma in formas_para_reglas(fragmento, variables, cwd):
+            directa = regla_ganadora(reglas, herramienta, forma)
+            if directa is not None and directa.veredicto == "deny":
+                return forma, directa
+            if (
+                directa is not None
+                and directa.veredicto == "allow"
+                and directa.patron.casefold() == forma.casefold()
+            ):
+                continue
+            hijo = regla_ganadora(reglas, herramienta, forma.rstrip("/") + "/_")
+            if hijo is not None and hijo.veredicto == "deny":
+                return forma, hijo
     return None

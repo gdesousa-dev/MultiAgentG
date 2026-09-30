@@ -194,6 +194,13 @@ def test_las_redirecciones_de_entrada_y_salida_se_recogen_en_cualquier_comando()
     )
 
 
+def test_redirigir_a_un_fichero_con_ampersand_escribe_el_fichero():
+    # `>& fichero` manda salida y errores al fichero; `2>&1` solo copia un
+    # descriptor y `>&-` cierra uno: no escriben nada.
+    analisis = analizar_guion("ls >& todo.txt; ls 2>&1; ls >&2; ls 2>&-; ls >&-")
+    assert analisis.escrituras == (Palabra("todo.txt", True),)
+
+
 def test_las_redirecciones_de_un_guion_anidado_tambien_cuentan():
     analisis = analizar_guion("sh -c 'cat < .env'")
     assert analisis.lecturas == (Palabra(".env", True),)
