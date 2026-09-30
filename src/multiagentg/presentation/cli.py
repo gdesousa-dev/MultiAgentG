@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
             "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
-            "texto y el código del modelo no se ejecuta (ver application/bench)."
+            "texto y el código del modelo no se ejecuta."
         ),
     )
     bench_parser.add_argument(
@@ -124,7 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=60.0,
         help="Segundos máximos por tarea (por defecto 60).",
     )
-    bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
+    bench_parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("bench_results.json"),
+        help="Informe JSON con lo medido (por defecto bench_results.json).",
+    )
 
     ladder_parser = subparsers.add_parser(
         "ladder", help="Mostrar escalera de modelos por bandas."

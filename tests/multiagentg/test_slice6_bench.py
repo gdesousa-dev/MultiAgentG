@@ -261,15 +261,15 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
         if posicion == 2:
             return Respuesta(estado=500)
         if posicion == 3:
-            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=3.0)
+            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=10.0)
         return ok(por_prompt[prompt].reference)
 
     with ServidorFalso(responder=responder) as srv:
         perfil = BrainProfile("p", "openai_compatible", srv.url, "modelo-a", "B", "")
-        transporte = transporte_acotado(timeout_s=0.5, max_tokens=max_tokens_suite())
+        transporte = transporte_acotado(timeout_s=2.0, max_tokens=max_tokens_suite())
         inicio = time.monotonic()
         resultado = asyncio.run(
-            BenchSuite(transporte, tareas, timeout_s=0.5).run_all(
+            BenchSuite(transporte, tareas, timeout_s=2.0).run_all(
                 BenchTarget("p/modelo-a", perfil)
             )
         )
@@ -282,7 +282,7 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
     assert por_id["tool-5"].passed
     assert resultado.passed == 2 and resultado.errors == 2
     assert resultado.total_score == pytest.approx(2 / 5) and resultado.band == "C"
-    assert duracion < 3
+    assert duracion < 6
     assert len(srv.chats()) == 5
     cuerpo = srv.chats()[0].cuerpo
     assert cuerpo["max_tokens"] == max_tokens_suite() and cuerpo["temperature"] == 0
