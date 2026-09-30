@@ -23,6 +23,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TypeAlias
 
+from multiagentg.application.bench.ejecutor import EjecutorPython
 from multiagentg.application.bench.suite import (
     BenchTask,
     TaskCategory,
@@ -223,9 +224,12 @@ class BenchSuite:
         tasks: list[BenchTask] | None = None,
         *,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        ejecutor: EjecutorPython | None = None,
     ):
+        """`ejecutor` ejecuta el código del modelo en las tareas de la suite por
+        defecto que lo piden; si se pasan `tasks`, cada una trae el suyo."""
         self.transport = transport
-        self.tasks = tasks if tasks is not None else get_suite()
+        self.tasks = tasks if tasks is not None else get_suite(ejecutor)
         self.timeout_s = timeout_s
 
     def _preguntar(self, task: BenchTask, target: BenchTarget) -> str:
@@ -249,7 +253,9 @@ class BenchSuite:
             return self._fallo(task, inicio, f"sin respuesta en {self.timeout_s:g} s")
         except Exception as exc:
             return self._fallo(task, inicio, _error_corto(exc))
-        motivos = task.verify(respuesta)
+        # Comprobar puede ejecutar el código del modelo (un proceso y su plazo):
+        # va a un hilo, como el transporte, para no parar el bucle de eventos.
+        motivos = await asyncio.to_thread(task.verify, respuesta)
         return TaskResult(
             task_id=task.id,
             category=task.category,
@@ -327,9 +333,10 @@ async def run_bench(
     tasks: list[BenchTask] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     on_task: Callable[[BenchTarget, TaskResult], None] | None = None,
+    ejecutor: EjecutorPython | None = None,
 ) -> list[BenchResult]:
     """Mide cada objetivo, uno tras otro, y opcionalmente guarda el informe."""
-    suite = BenchSuite(transport, tasks, timeout_s=timeout_s)
+    suite = BenchSuite(transport, tasks, timeout_s=timeout_s, ejecutor=ejecutor)
     results = []
     for target in targets:
 

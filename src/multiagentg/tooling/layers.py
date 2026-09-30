@@ -147,6 +147,12 @@ PORTS: dict[str, str] = {
     "multiagentg.application.brain_routing.sonda:SondaCerebro": (
         "multiagentg.infrastructure.brain_health.sonda:SondaHttp"
     ),
+    # El bench comprueba por comportamiento el código que escribe el modelo (P-070),
+    # pero `application` no abre procesos (R4): pide un ejecutor y el adaptador
+    # lo corre en un subproceso aislado.
+    "multiagentg.application.bench.ejecutor:EjecutorPython": (
+        "multiagentg.infrastructure.ejecutor_python:EjecutorPythonLocal"
+    ),
 }
 
 

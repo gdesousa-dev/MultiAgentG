@@ -22,6 +22,9 @@ from multiagentg.application.bench.checks import (
     SoloJson,
 )
 from multiagentg.application.bench.suite import TaskCategory
+from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+
+EJECUTOR = EjecutorPythonLocal()
 
 RELLENO = ("", "   ", "No lo sé.", "OK", "```\n```", "{}", "ANSWER:")
 
@@ -51,19 +54,19 @@ def test_todas_las_tareas_tienen_comprobaciones_y_referencia() -> None:
         assert tarea.max_tokens > 0
 
 
-@pytest.mark.parametrize("tarea", get_suite(), ids=lambda t: t.id)
+@pytest.mark.parametrize("tarea", get_suite(EJECUTOR), ids=lambda t: t.id)
 def test_la_referencia_pasa_todas_las_comprobaciones(tarea) -> None:
     assert tarea.verify(tarea.reference) == []
 
 
-@pytest.mark.parametrize("tarea", get_suite(), ids=lambda t: t.id)
+@pytest.mark.parametrize("tarea", get_suite(EJECUTOR), ids=lambda t: t.id)
 def test_el_relleno_no_pasa_ninguna_tarea(tarea) -> None:
     for respuesta in RELLENO:
         assert tarea.verify(respuesta), (tarea.id, respuesta)
 
 
 def test_la_referencia_de_otra_categoria_no_pasa() -> None:
-    suite = get_suite()
+    suite = get_suite(EJECUTOR)
     for tarea in suite:
         for otra in suite:
             if otra.category is not tarea.category:

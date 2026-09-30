@@ -130,7 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
             "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
-            "texto y el código del modelo no se ejecuta. El resultado solo se "
+            "texto. La tarea que pide una función la EJECUTA en un subproceso "
+            "aislado (intérprete aparte, entorno vacío, directorio temporal, "
+            "sin red ni procesos hijos, plazo de 10 s); el aislamiento reduce "
+            "riesgos pero no es un sandbox. El resultado solo se "
             "imprime y se guarda en el informe: no cambia brains.toml ni la "
             "escalera."
         ),
@@ -683,6 +686,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
         transporte_acotado,
     )
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
@@ -704,7 +708,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {exc}\n")
         return 2
 
-    tareas = get_suite()
+    tareas = get_suite(EjecutorPythonLocal())
     transporte = transporte_acotado(
         timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
     )

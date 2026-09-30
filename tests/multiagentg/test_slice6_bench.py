@@ -29,10 +29,13 @@ from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
     transporte_acotado,
 )
+from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
 
 PERFIL = BrainProfile("p", "openai_compatible", "http://x.example/v1", "m-1", "B", "")
 OBJETIVO = BenchTarget("p/m-1", PERFIL)
+# La tarea `instr-1` ejecuta el código del modelo (P-070): con el ejecutor de verdad.
+EJECUTOR = EjecutorPythonLocal()
 
 
 class Transporte:
@@ -78,7 +81,7 @@ def test_la_banda_sale_de_la_puntuacion(puntuacion, banda) -> None:
 
 def test_un_modelo_que_responde_bien_todo_puntua_uno_y_banda_s() -> None:
     transporte = Transporte(_referencias())
-    resultado = asyncio.run(BenchSuite(transporte).run_all(OBJETIVO))
+    resultado = asyncio.run(BenchSuite(transporte, ejecutor=EJECUTOR).run_all(OBJETIVO))
     assert resultado.total_score == 1.0 and resultado.band == "S"
     assert resultado.source == "bench" and resultado.measured
     assert len(resultado.task_results) == 30 and resultado.errors == 0
@@ -100,7 +103,7 @@ def test_la_puntuacion_es_la_fraccion_de_tareas_acertadas() -> None:
     tareas = get_suite()
     acertadas = {t.prompt for t in tareas[:23]}
     transporte = Transporte(lambda p: referencias(p) if p in acertadas else "nada")
-    resultado = asyncio.run(BenchSuite(transporte).run_all(OBJETIVO))
+    resultado = asyncio.run(BenchSuite(transporte, ejecutor=EJECUTOR).run_all(OBJETIVO))
     assert resultado.total_score == pytest.approx(23 / 30)
     assert resultado.band == "A"
     assert resultado.by_category()["tool_calling"] == 1.0
@@ -124,7 +127,9 @@ def test_un_fallo_del_transporte_cuenta_como_tarea_fallida_y_no_para_nada() -> N
             raise RuntimeError("explotó " + "x" * 500)
         return referencias(prompt)
 
-    resultado = asyncio.run(BenchSuite(Transporte(responder)).run_all(OBJETIVO))
+    resultado = asyncio.run(
+        BenchSuite(Transporte(responder), ejecutor=EJECUTOR).run_all(OBJETIVO)
+    )
     assert len(resultado.task_results) == 30
     assert resultado.errors == 11 and resultado.passed == 19
     assert resultado.total_score == pytest.approx(19 / 30)
@@ -185,7 +190,12 @@ def test_run_bench_guarda_el_informe_con_lo_medido(tmp_path: Path) -> None:
     salida = tmp_path / "sub" / "results.json"
     objetivos = [BenchTarget("a/m", PERFIL), BenchTarget("b/m", PERFIL)]
     resultados = asyncio.run(
-        run_bench(objetivos, Transporte(_referencias()), output_path=salida)
+        run_bench(
+            objetivos,
+            Transporte(_referencias()),
+            output_path=salida,
+            ejecutor=EJECUTOR,
+        )
     )
     assert [r.model_ref for r in resultados] == ["a/m", "b/m"]
     datos = json.loads(salida.read_text(encoding="utf-8"))
