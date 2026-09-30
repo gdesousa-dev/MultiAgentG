@@ -181,6 +181,9 @@ export default function MagPreferences() {
   const [errores, setErrores] = React.useState<
     Partial<Record<Seccion, string>>
   >({});
+  // Lo tecleado en un atajo y aún sin resolver; sin entrada, el campo enseña el
+  // atajo que tiene el servidor.
+  const [atajos, setAtajos] = React.useState<Record<string, string>>({});
 
   const recargar = React.useCallback(async () => {
     if (!magToken()) return;
@@ -271,6 +274,18 @@ export default function MagPreferences() {
       mostrarError,
       "fallo al guardar las preferencias",
     );
+
+  // Lo tecleado deja de mandar en el campo cuando el servidor ya contestó, sea
+  // que guardó el atajo (el campo pasa a enseñar el suyo), lo rechazó (el campo
+  // vuelve al que tenía) o no había nada que guardar. Si entretanto se siguió
+  // tecleando, eso sí se conserva.
+  const soltarAtajo = (accion: string, tecleado: string) =>
+    setAtajos((previos) => {
+      if (previos[accion] !== tecleado) return previos;
+      const resto = { ...previos };
+      delete resto[accion];
+      return resto;
+    });
 
   const aplicarTemaJson = (tema: Tema) => {
     let etiqueta = document.getElementById("mag-tema-json");
@@ -1146,15 +1161,25 @@ export default function MagPreferences() {
               >
                 <span className="text-sm">{accion}</span>
                 <input
-                  defaultValue={combo}
+                  value={atajos[accion] ?? combo}
                   data-shortcut={accion}
                   id={`atajo-${accion}`}
                   className="rounded border px-2 py-1 text-sm"
+                  onChange={(e) =>
+                    setAtajos((previos) => ({
+                      ...previos,
+                      [accion]: e.target.value,
+                    }))
+                  }
                   onBlur={(e) => {
-                    const valor = e.target.value.trim();
-                    if (valor && valor !== combo) {
-                      void guardarPrefs({ shortcuts: { [accion]: valor } });
-                    }
+                    const tecleado = e.target.value;
+                    const valor = tecleado.trim();
+                    void (async () => {
+                      if (valor && valor !== combo) {
+                        await guardarPrefs({ shortcuts: { [accion]: valor } });
+                      }
+                      soltarAtajo(accion, tecleado);
+                    })();
                   }}
                 />
               </div>

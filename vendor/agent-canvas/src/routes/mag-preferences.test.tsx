@@ -27,6 +27,14 @@ const RESPUESTAS: Record<string, unknown> = {
   "/api/actualizaciones": { hay_nueva: false, remota: null, estado: "ok" },
 };
 
+// Las preferencias con un atajo, que es lo que la pantalla de Shortcuts lista.
+const PREFS_CON_ATAJO = {
+  appearance: { theme: "dark" },
+  general: {},
+  notifications: { enabled: false },
+  shortcuts: { command_menu: "ctrl+k" },
+};
+
 function json(cuerpo: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(cuerpo), {
     ...init,
@@ -205,14 +213,7 @@ const CASOS: Caso[] = [
     metodo: "PUT",
     ruta: "/api/prefs",
     estado: 400,
-    respuestas: {
-      "/api/prefs": {
-        appearance: { theme: "dark" },
-        general: {},
-        notifications: { enabled: false },
-        shortcuts: { command_menu: "ctrl+k" },
-      },
-    },
+    respuestas: { "/api/prefs": PREFS_CON_ATAJO },
     accion: async (user) => {
       await irA(user, "Shortcuts");
       const campo = await screen.findByDisplayValue("ctrl+k");
@@ -776,6 +777,146 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     await vi.waitFor(() => {
       expect(screen.queryByTestId("mag-error-carga")).toBeNull();
     });
+  });
+
+  // El campo de un atajo enseña siempre el que tiene el servidor: lo tecleado
+  // que no se guardó (un fallo, o nada que guardar) no se queda en pantalla.
+  function conAtajoGuardable() {
+    respuestas = { ...respuestas, "/api/prefs": PREFS_CON_ATAJO };
+    const normal = fetchMock.getMockImplementation();
+    // Como el servidor de verdad: guarda lo que recibe y devuelve las
+    // preferencias resultantes, salvo que el caso haya registrado un fallo.
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) => {
+      if (
+        ruta === "/api/prefs" &&
+        init?.method === "PUT" &&
+        !fallos.has(clave("PUT", "/api/prefs"))
+      ) {
+        const { shortcuts } = JSON.parse(init.body as string) as {
+          shortcuts: Record<string, string>;
+        };
+        return Promise.resolve(
+          json({
+            ...PREFS_CON_ATAJO,
+            shortcuts: { ...PREFS_CON_ATAJO.shortcuts, ...shortcuts },
+          }),
+        );
+      }
+      return normal?.(ruta, init);
+    });
+  }
+
+  async function abrirAtajo(user: Usuario) {
+    await irA(user, "Shortcuts");
+    return screen.findByDisplayValue("ctrl+k");
+  }
+
+  async function teclearAtajo(
+    user: Usuario,
+    campo: HTMLElement,
+    texto: string,
+  ) {
+    await user.clear(campo);
+    if (texto !== "") await user.type(campo, texto);
+    await user.tab();
+  }
+
+  it("si el servidor no acepta el atajo, el campo vuelve al que tenía", async () => {
+    conAtajoGuardable();
+    fallos.set(clave("PUT", "/api/prefs"), {
+      estado: 400,
+      cuerpo: { detail: "shortcuts.command_menu no es un atajo" },
+    });
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "ctrl+j");
+
+    expect(await screen.findByTestId("mag-error")).toHaveTextContent(
+      "400 en /api/prefs: shortcuts.command_menu no es un atajo",
+    );
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+    const [, init] = llamadas("PUT", "/api/prefs")[0];
+    expect(JSON.parse(init?.body as string)).toEqual({
+      shortcuts: { command_menu: "ctrl+j" },
+    });
+  });
+
+  it("un atajo que se guarda se ve como lo guardó el servidor, sin los espacios", async () => {
+    conAtajoGuardable();
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "  ctrl+j  ");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+j");
+    });
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+  });
+
+  it("un atajo vacío no se guarda y el campo vuelve al que tenía", async () => {
+    conAtajoGuardable();
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+
+    await teclearAtajo(user, campo, "");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+    expect(llamadas("PUT", "/api/prefs")).toHaveLength(0);
+  });
+
+  it("tras un fallo se puede guardar otro atajo, y el aviso se va", async () => {
+    conAtajoGuardable();
+    fallos.set(clave("PUT", "/api/prefs"), {
+      estado: 400,
+      cuerpo: { detail: "no es un atajo" },
+    });
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+    await teclearAtajo(user, campo, "ctrl+j");
+    await screen.findByTestId("mag-error");
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+k");
+    });
+
+    fallos.clear();
+    await teclearAtajo(user, campo, "ctrl+m");
+
+    await vi.waitFor(() => {
+      expect(campo).toHaveValue("ctrl+m");
+    });
+    expect(screen.queryByTestId("mag-error")).toBeNull();
+  });
+
+  it("lo que se sigue tecleando mientras el servidor contesta no se pierde", async () => {
+    conAtajoGuardable();
+    let responder: (respuesta: Response) => void = () => undefined;
+    const normal = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((ruta: string, init?: RequestInit) =>
+      ruta === "/api/prefs" && init?.method === "PUT"
+        ? new Promise<Response>((resolver) => {
+            responder = resolver;
+          })
+        : normal?.(ruta, init),
+    );
+    const user = pintar();
+    const campo = await abrirAtajo(user);
+    await teclearAtajo(user, campo, "ctrl+j");
+    await vi.waitFor(() => {
+      expect(llamadas("PUT", "/api/prefs")).toHaveLength(1);
+    });
+
+    await user.type(campo, "x");
+    responder(json({ detail: "no es un atajo" }, { status: 400 }));
+    await screen.findByTestId("mag-error");
+    await dejarPasarUnTurno();
+
+    expect(campo).toHaveValue("ctrl+jx");
   });
 
   it("el fallo es un aviso accesible (role=alert)", async () => {
