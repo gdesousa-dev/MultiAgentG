@@ -9,6 +9,8 @@ ni miraba el servidor: estos tests fallan si vuelve a devolver datos fijos.
 import json
 from pathlib import Path
 
+import pytest
+
 from multiagentg.application.bench import get_suite
 from multiagentg.presentation import cli
 from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
@@ -218,3 +220,47 @@ def test_con_ejecutar_codigo_se_comprueba_lo_que_hace(tmp_path, capsys) -> None:
     assert fila["passed"] == 29
     fallida = [t for t in fila["tasks"] if not t["passed"]]
     assert [t["id"] for t in fallida] == ["instr-1"]
+
+
+def _edit3_que_devuelve(expresion: str):
+    """Aciertan todas salvo `edit-3`, cuya `foo()` devuelve `expresion` en vez de 3."""
+    por_prompt = {t.prompt: t for t in get_suite()}
+
+    def responder(prompt: str) -> Respuesta:
+        tarea = por_prompt[prompt]
+        if tarea.id == "edit-3":
+            return ok(
+                tarea.reference.replace("    return 3\n", f"    return {expresion}\n")
+            )
+        return ok(tarea.reference)
+
+    return responder
+
+
+def _fallidas(salida: Path) -> list[str]:
+    fila = json.loads(salida.read_text(encoding="utf-8"))[0]
+    return [t["id"] for t in fila["tasks"] if not t["passed"]]
+
+
+@pytest.mark.parametrize("ejecutar", [False, True], ids=["sin-ejecutar", "ejecutando"])
+def test_una_edicion_con_aritmetica_pasa_y_con_otro_valor_falla(
+    ejecutar, tmp_path, monkeypatch, capsys
+) -> None:
+    """P-082: `return 1 + 2` es una `foo()` que devuelve 3 y `return 4` no, con y
+    sin `--ejecutar-codigo`; sin la opción, además, no se lanza ningún proceso."""
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+
+    if not ejecutar:
+
+        def prohibido(self, programa, plazo_s):
+            raise AssertionError("se ejecutó código del modelo sin --ejecutar-codigo")
+
+        monkeypatch.setattr(EjecutorPythonLocal, "ejecutar", prohibido)
+    extra = ("--ejecutar-codigo",) if ejecutar else ()
+    for expresion, fallidas in (("1 + 2", []), ("4", ["edit-3"])):
+        with ServidorFalso(responder=_edit3_que_devuelve(expresion)) as srv:
+            _brains(tmp_path, srv.url)
+            salida = tmp_path / "bench.json"
+            codigo = _bench(tmp_path, salida, "--timeout", "20", *extra)
+        assert codigo == 0, capsys.readouterr().out
+        assert _fallidas(salida) == fallidas, expresion
