@@ -80,6 +80,13 @@ dependencies = [
     "tenacity>=9.1.2",
     "tree-sitter-bash>=0.25",
     "websockets>=12",
+    # Subárbol MCP del servidor vendido (P-017): sin estos tres, `uv sync
+    # --frozen` deja `VENDOR_AVAILABLE=False`. `fastmcp==4.0.8` es un
+    # metapaquete vacío (RECORD sin código): por eso los pines exactos, los
+    # mismos que se probaron a mano en el puesto de trabajo.
+    "fastmcp==3.2.0",
+    "mcp==1.28.1",
+    "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
     "cryptography>=44",
