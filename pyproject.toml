@@ -236,4 +236,7 @@ allowed-unresolved-imports = [
     "openhands.sdk.hooks.executor",
     "openhands.sdk.mcp.utils",
     "openhands.sdk.skills.execute",
+    "openhands.agent_server.file_router",
+    "openhands.sdk.git.utils",
+    "openhands.sdk.skills.utils",
 ]
