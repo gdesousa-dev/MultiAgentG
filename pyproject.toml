@@ -241,4 +241,5 @@ allowed-unresolved-imports = [
     "openhands.agent_server.bash_service",
     "openhands.agent_server.conversation_service",
     "openhands.agent_server.persistence",
+    "openhands.agent_server.server_details_router",
 ]

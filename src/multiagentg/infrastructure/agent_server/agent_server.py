@@ -199,12 +199,10 @@ except Exception as exc:
 
 
 def _get_version() -> str:
-    try:
-        from importlib.metadata import version as _v
+    """La versión del producto: la misma que `mag version` (P-037)."""
+    from multiagentg import __version__
 
-        return _v("multiagentg")
-    except Exception:
-        return "6.2.41"
+    return __version__
 
 
 def _state_dir_env_path() -> Path:
@@ -663,9 +661,12 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     return True
 
 
+SERVER_TITLE = "MultiAgentG Agent Server"
+
+
 def _server_info_payload(vendor_disponible: bool) -> dict:
     return {
-        "title": "MultiAgentG Agent Server",
+        "title": SERVER_TITLE,
         "version": _get_version(),
         "vendor_available": vendor_disponible,
         # Solo presencia, nunca el texto: el error crudo puede traer
@@ -684,6 +685,33 @@ def _register_server_info(app, vendor_disponible: bool):
     @app.get("/api/server_info")
     async def server_info():
         return _server_info_payload(vendor_disponible)
+
+
+def _register_vendor_server_info(app, vendor_config) -> None:
+    """`/server_info` (y `/` si no hay UI vendida) con título y versión de mag.
+
+    El servidor vendido los contesta con su propio título y la versión de su
+    distribución: una cifra más del producto (P-037). Se registran antes que
+    los suyos (gana el primero, igual que /v1) y reutilizan su constructor, así
+    que el resto de campos que lee el canvas sigue siendo el suyo. Sin auth,
+    como los del vendor.
+    """
+    from fastapi import Request
+    from openhands.agent_server.server_details_router import (
+        ServerInfo,
+        build_server_info,
+    )
+
+    async def server_info(request: Request) -> ServerInfo:
+        info = build_server_info(request.app.state.config.conversation_runtime)
+        return info.model_copy(
+            update={"title": SERVER_TITLE, "version": _get_version()}
+        )
+
+    app.get("/server_info", tags=["Server Details"])(server_info)
+    estaticos = vendor_config.static_files_path
+    if not (estaticos and estaticos.exists() and estaticos.is_dir()):
+        app.get("/", tags=["Server Details"])(server_info)
 
 
 def create_app(
@@ -783,6 +811,7 @@ def create_app(
 
     register_mag_api(app, token)
     _register_server_info(app, vendor_disponible=True)
+    _register_vendor_server_info(app, vendor_config)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,
