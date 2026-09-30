@@ -23,6 +23,19 @@ class UnknownProfileError(LookupError):
     """El model pedido no nombra ningún perfil: 404 con la lista, no adivinanza."""
 
 
+class HookDenegado(TransportFailure):
+    """Un hook del usuario frenó el mensaje antes de llegar a ningún cerebro.
+
+    Sigue siendo un TransportFailure de clase PERMISSION (quien ya captura el
+    fallo de transporte no cambia), pero quien quiera distinguirlo de un 403 del
+    proveedor puede: aquí nadie contestó porque nadie recibió nada.
+    """
+
+    def __init__(self, hook: str) -> None:
+        super().__init__(FailureKind.PERMISSION, f"hook {hook} en deny")
+        self.hook = hook
+
+
 @dataclass(frozen=True, slots=True)
 class RouterResult:
     text: str
@@ -91,7 +104,7 @@ class BrainRouter:
             self._hook_gate is not None
             and self._hook_gate.modo("pre_message") == "deny"
         ):
-            raise TransportFailure(FailureKind.PERMISSION, "hook pre_message en deny")
+            raise HookDenegado("pre_message")
         profile = self.resolve(model)
         attempt, hopped = 1, False
         while True:

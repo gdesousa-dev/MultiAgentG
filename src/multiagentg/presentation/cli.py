@@ -1158,6 +1158,7 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
     from multiagentg.application.brain_routing.router import BrainRouter
+    from multiagentg.infrastructure.brain_hooks import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -1165,7 +1166,10 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
 
     try:
         resultado = BrainRouter(
-            tienda_store, LiteLLMTransport(), key_resolver=resolve_api_key
+            tienda_store,
+            LiteLLMTransport(),
+            key_resolver=resolve_api_key,
+            hook_gate=TomlHookGate(base_estado),
         ).chat([{"role": "user", "content": prompt}])
     except Exception as e:
         stream.write(f"Error ejecutando: {e}\n")

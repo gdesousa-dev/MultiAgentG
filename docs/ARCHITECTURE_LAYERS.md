@@ -158,7 +158,7 @@ Hoy hay **24 cruces dentro de una misma capa** (los que imprime
 | `application.brain_routing` → `application.ladder` | el router de cerebros usa el ranking y el failover por bandas |
 | `application.bench` → `application.brain_routing`, `application.patching` | el bench manda las tareas por el mismo puerto `LLMTransport` que usa el router, y puntúa las ediciones con el mismo motor de parches que el agente |
 | `infrastructure.agent_server` → `infrastructure.api`, `store`, `doctor`, `boveda`, `brain_profiles`, `brain_discovery`, `github`, `logs`, `ops_historial`, `web`, `actualizar` | el montaje del agent-server arma las piezas de infraestructura que necesita (pide la auth nuestra, no abre otra pila HTTP) |
-| `infrastructure.brain_hooks` → `infrastructure.agent_server` | el adaptador de hooks usa el modo de hook de `agent_server.mag_api`; la flecha va en un sentido |
+| `infrastructure.brain_hooks` → `infrastructure.agent_server` | la puerta de hooks (`TomlHookGate`) vive junto a la lectura de `hooks.toml`, en `agent_server.mag_api`, porque el montaje de `/v1` la pasa al router; `brain_hooks` la publica con su nombre. La flecha va en un sentido: definirla en `brain_hooks` y pedirla desde `agent_server` sería un ciclo (R5) |
 | `infrastructure.api`, `installer`, `brain_profiles` → `infrastructure.doctor` | comprobar el entorno es una preocupación compartida; la flecha va en un sentido |
 | `infrastructure.sidecar` → `infrastructure.shell_env` | el sidecar lanza procesos con el entorno de usuario |
 | `presentation.cli` → `presentation.ui` | el CLI arma el servidor con la interfaz: es la raíz de composición |

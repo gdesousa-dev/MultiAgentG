@@ -363,9 +363,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
 
     from multiagentg.application.brain_routing.router import (
         BrainRouter,
+        HookDenegado,
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -406,6 +408,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
         from multiagentg.infrastructure.agent_server.mag_api import (
+            MagApiError,
             resolver_clave_con_boveda,
         )
 
@@ -421,7 +424,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
 
             salud = SaludSqlite(db_path)
         router = BrainRouter(
-            store, LiteLLMTransport(), key_resolver=_clave, salud=salud
+            store,
+            LiteLLMTransport(),
+            key_resolver=_clave,
+            hook_gate=TomlHookGate(),
+            salud=salud,
         )
         try:
             profile = router.resolve(body.model)
@@ -446,6 +453,16 @@ def _register_brain_v1_routes(app, token, db_path=None):
             )
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
+        except HookDenegado as e:
+            # Lo frena un hook del usuario (hooks.toml): ningún cerebro recibió
+            # el mensaje, así que no es un fallo de perfil (502) sino un 403.
+            raise HTTPException(
+                status_code=403,
+                detail=f"{e}: el mensaje no se envió a ningún cerebro",
+            ) from e
+        except MagApiError as e:
+            # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
+            raise HTTPException(status_code=500, detail=str(e)) from e
         except TransportFailure as e:
             # Sin texto del upstream: puede traer secretos (claves,
             # tokens) y el cliente no los necesita; basta perfil y causa.

@@ -2,6 +2,7 @@ import pytest
 
 from multiagentg.application.brain_routing.router import (
     BrainRouter,
+    HookDenegado,
     UnknownProfileError,
 )
 from multiagentg.application.brain_routing.transport import (
@@ -114,6 +115,9 @@ def test_hook_deny_bloquea_turno_sin_llamar_transporte(store_two_profiles):
         router.chat([{"role": "user", "content": "hi"}])
     assert exc.value.kind == FailureKind.PERMISSION
     assert router.transport.calls == []
+    # Distinguible de un 403 del proveedor: quien llama puede decir «lo frenó
+    # el hook» en vez de «el perfil no respondió».
+    assert isinstance(exc.value, HookDenegado)
 
 
 def test_hook_allow_deja_pasar(store_two_profiles):

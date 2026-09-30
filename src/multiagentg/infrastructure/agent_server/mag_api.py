@@ -129,8 +129,9 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
 
 
-def leer_hooks() -> list[dict[str, str]]:
-    doc = _leer_toml(_base() / "hooks.toml", {})
+def leer_hooks(base: Path | None = None) -> list[dict[str, str]]:
+    """Los hooks con su modo; `base` es el directorio de estado (por defecto el del doctor)."""
+    doc = _leer_toml((base or _base()) / "hooks.toml", {})
     return [
         {"name": nombre, "mode": doc.get(nombre, "allow")} for nombre in HOOKS_CONOCIDOS
     ]
@@ -147,11 +148,25 @@ def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
     return {"name": nombre, "mode": modo}
 
 
-def modo_hook(nombre: str) -> str:
-    for hook in leer_hooks():
+def modo_hook(nombre: str, base: Path | None = None) -> str:
+    for hook in leer_hooks(base):
         if hook["name"] == nombre:
             return hook["mode"]
     return "allow"
+
+
+class TomlHookGate:
+    """Puerto HookGate del router de cerebros sobre `hooks.toml`.
+
+    Lee el modo en cada consulta (sin caché: lo que la interfaz fija vale ya).
+    `base` es el directorio de estado; sin él, el del doctor.
+    """
+
+    def __init__(self, base: Path | None = None) -> None:
+        self._base = base
+
+    def modo(self, nombre: str) -> str:
+        return modo_hook(nombre, self._base)
 
 
 def boveda_existe() -> bool:
