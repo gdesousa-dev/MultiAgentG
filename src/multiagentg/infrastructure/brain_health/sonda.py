@@ -11,6 +11,11 @@ La URL la escribe el usuario (o la interfaz), así que la petición se acota:
 - no sigue redirecciones: urllib reenviaría la cabecera Authorization al
   destino, sea de quien sea, y quien redirige da una URL mal escrita, no un
   destino nuevo;
+- no sale a direcciones de enlace local (los metadatos de la nube) y no manda la
+  clave por http sin cifrar a un host que no es de la red propia: lo dice el
+  resultado (`destino_bloqueado`, `clave_retenida`). Son las dos protecciones de
+  P-055 y viven en `destinos`: valen para `mag health` igual que para el
+  descubrimiento (P-083);
 - lee como mucho `MAX_BYTES` y tarda como mucho `timeout_s` segundos EN TOTAL,
   contando la resolución del nombre, la conexión, las cabeceras y el cuerpo
   (P-081): el timeout del socket es por lectura y un servidor que gotea un byte
@@ -30,8 +35,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import replace
 
 from multiagentg.application.brain_routing.sonda import ResultadoSonda
+from multiagentg.infrastructure.brain_health import destinos
 
 ESQUEMAS_PERMITIDOS = ("http", "https")
 # Una lista de modelos real pesa de decenas a cientos de KB y la de un agregador
@@ -195,9 +202,10 @@ def _tope_legible(maximo: int) -> str:
     )
 
 
-def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSonda:
-    """La petición entera y su veredicto; corre en el hilo de `probar`."""
-    inicio = time.perf_counter()
+def _pedir(
+    base_url: str, api_key: str | None, plazo: _Plazo, inicio: float
+) -> ResultadoSonda:
+    """El `GET {base_url}/models` y lo que contestó, dentro del plazo."""
     try:
         pedido = urllib.request.Request(
             base_url.rstrip("/") + "/models",
@@ -235,6 +243,23 @@ def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSond
         modelos=modelos or (),
         lista_valida=modelos is not None,
     )
+
+
+def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSonda:
+    """Comprueba el destino y pide la lista; corre en el hilo de `probar`.
+
+    Las dos protecciones de destino (`destinos`) van antes de abrir nada: a una
+    dirección de enlace local no se sale, y a un host público por http se pregunta
+    SIN la clave y el resultado lo dice (`clave_retenida`).
+    """
+    inicio = time.perf_counter()
+    destinatarios = destinos.direcciones(base_url)
+    motivo = destinos.bloqueo_de(destinatarios)
+    if motivo:
+        return ResultadoSonda(alcanzable=False, error=motivo, destino_bloqueado=True)
+    retenida = bool(api_key) and destinos.clave_iria_en_claro(base_url, destinatarios)
+    resultado = _pedir(base_url, None if retenida else api_key, plazo, inicio)
+    return replace(resultado, clave_retenida=retenida and resultado.alcanzable)
 
 
 class SondaHttp:
