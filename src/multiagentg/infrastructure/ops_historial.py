@@ -63,6 +63,10 @@ def deshacer(repo, ref: str = "stash@{0}") -> str:
     """Restaura la instantánea exacta y la retira de la pila."""
     if not ref.startswith("stash@{"):
         raise OpsError(f"ref no válida: {ref!r}")
+    try:
+        _git(repo, "rev-parse", "--verify", "--quiet", ref)
+    except OpsError as exc:
+        raise OpsError(f"no existe la instantánea {ref!r}") from exc
     _git(repo, "reset", "--hard", "HEAD")
     _git(repo, "clean", "-fd")
     _git(repo, "stash", "apply", "--index", ref)

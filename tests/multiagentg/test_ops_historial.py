@@ -52,3 +52,14 @@ def test_lista_solo_lo_nuestro(tmp_path):
 def test_ref_mala_es_error(tmp_path):
     with pytest.raises(ops.OpsError):
         ops.deshacer(_repo(tmp_path), "main")
+
+
+def test_ref_inexistente_no_toca_el_arbol(tmp_path):
+    """Una referencia con forma válida pero sin instantánea no destruye nada."""
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("trabajo sin commit\n", encoding="utf-8")
+    (repo / "nuevo.txt").write_text("sin seguimiento\n", encoding="utf-8")
+    with pytest.raises(ops.OpsError):
+        ops.deshacer(repo, "stash@{99}")
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "trabajo sin commit\n"
+    assert (repo / "nuevo.txt").read_text(encoding="utf-8") == "sin seguimiento\n"
