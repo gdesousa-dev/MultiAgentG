@@ -587,6 +587,41 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     );
   });
 
+  it("un 422 de validación (una lista en `detail`) enseña los campos que fallaron", async () => {
+    fallos.set(clave("POST", "/api/projects"), {
+      estado: 422,
+      cuerpo: {
+        detail: [
+          {
+            type: "missing",
+            loc: ["body", "path"],
+            msg: "Field required",
+            input: { name: "demo" },
+          },
+          {
+            type: "string_type",
+            loc: ["body", "name"],
+            msg: "Input should be a valid string",
+            input: 7,
+          },
+        ],
+      },
+    });
+    const user = pintar();
+    await irA(user, "Projects");
+    await escribir(user, "nombre", "demo");
+
+    await pulsar(user, "Add");
+
+    const aviso = await screen.findByTestId("mag-error");
+    expect(aviso).toHaveTextContent(
+      "422 en /api/projects: path: Field required; name: Input should be a valid string",
+    );
+    expect(aviso).not.toHaveTextContent("string_type");
+    await dejarPasarUnTurno();
+    expect(rechazos).toEqual([]);
+  });
+
   it("un fallo de red, sin respuesta del servidor, también se ve", async () => {
     const user = pintar();
     await irA(user, "Comandos");

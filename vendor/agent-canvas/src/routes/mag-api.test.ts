@@ -164,8 +164,9 @@ describe("mag-api", () => {
     [
       "la lista de errores de validación de FastAPI",
       [{ loc: ["body", "name"], msg: "Field required", type: "missing" }],
-      "",
+      "name: Field required",
     ],
+    ["una lista vacía", [], ""],
     ["un número", 42, ""],
     ["null", null, ""],
     ["texto solo con espacios", "   ", ""],
@@ -205,6 +206,163 @@ describe("mag-api", () => {
       expect(fallo.message).toBe("500 en /api/x");
     },
   );
+
+  // El 422 de validación de FastAPI trae `detail` como una lista de
+  // `{type, loc, msg, input, ctx, url}`: enseña qué campo falló y por qué, sin
+  // volcar el esquema.
+  describe("el `detail` de validación (422)", () => {
+    async function fallar422(detail: unknown) {
+      fetchMock.mockResolvedValue(
+        new Response(JSON.stringify({ detail }), { status: 422 }),
+      );
+      return (await magLlamada("/api/projects", { method: "POST" }).catch(
+        (e: unknown) => e,
+      )) as MagError;
+    }
+
+    it("dice el campo y el motivo, y lo lleva también al mensaje", async () => {
+      const fallo = await fallar422([
+        { type: "missing", loc: ["body", "path"], msg: "Field required" },
+      ]);
+
+      expect(fallo).toBeInstanceOf(MagError);
+      expect(fallo.status).toBe(422);
+      expect(fallo.detail).toBe("path: Field required");
+      expect(fallo.message).toBe("422 en /api/projects: path: Field required");
+    });
+
+    it("con varios campos los enseña todos, separados", async () => {
+      const fallo = await fallar422([
+        { loc: ["body", "name"], msg: "Field required" },
+        { loc: ["body", "path"], msg: "Input should be a valid string" },
+      ]);
+
+      expect(fallo.detail).toBe(
+        "name: Field required; path: Input should be a valid string",
+      );
+    });
+
+    it("quita de `loc` el origen (body, query, path…) y conserva lo anidado", async () => {
+      const fallo = await fallar422([
+        { loc: ["query", "project"], msg: "Field required" },
+        {
+          loc: ["body", "reglas", 0, "veredicto"],
+          msg: "Input should be allow",
+        },
+        { loc: ["body", 2, "patron"], msg: "Field required" },
+      ]);
+
+      expect(fallo.detail).toBe(
+        "project: Field required; reglas[0].veredicto: Input should be allow; [2].patron: Field required",
+      );
+    });
+
+    it.each([
+      [
+        "un `loc` que solo dice el origen",
+        { loc: ["body"], msg: "Input should be a valid list" },
+      ],
+      ["un `loc` vacío", { loc: [], msg: "Input should be a valid list" }],
+      ["sin `loc`", { msg: "Input should be a valid list" }],
+      [
+        "un `loc` que no es una lista",
+        { loc: "body", msg: "Input should be a valid list" },
+      ],
+    ])("%s deja solo el motivo", async (_caso, entrada) => {
+      const fallo = await fallar422([entrada]);
+
+      expect(fallo.detail).toBe("Input should be a valid list");
+    });
+
+    it("no vuelca el esquema: ni `input` (puede llevar la maestra), ni `type`, `ctx` ni `url`", async () => {
+      const fallo = await fallar422([
+        {
+          type: "string_too_short",
+          loc: ["body", "clave"],
+          msg: "String should have at least 8 characters",
+          input: "secreta",
+          ctx: { min_length: 8 },
+          url: "https://errors.pydantic.dev/2.11/v/string_too_short",
+        },
+      ]);
+
+      expect(fallo.message).toBe(
+        "422 en /api/projects: clave: String should have at least 8 characters",
+      );
+      expect(fallo.message).not.toContain("secreta");
+      expect(fallo.message).not.toContain("string_too_short");
+      expect(fallo.message).not.toContain("pydantic");
+    });
+
+    it("con más de tres errores enseña tres y cuenta los demás", async () => {
+      const fallo = await fallar422(
+        ["a", "b", "c", "d", "e"].map((campo) => ({
+          loc: ["body", campo],
+          msg: "Field required",
+        })),
+      );
+
+      expect(fallo.detail).toBe(
+        "a: Field required; b: Field required; c: Field required; … y 2 más",
+      );
+    });
+
+    it("con exactamente tres no dice que falten más", async () => {
+      const fallo = await fallar422(
+        ["a", "b", "c"].map((campo) => ({
+          loc: ["body", campo],
+          msg: "Field required",
+        })),
+      );
+
+      expect(fallo.detail).toBe(
+        "a: Field required; b: Field required; c: Field required",
+      );
+    });
+
+    it("no repite un mismo error (una unión de tipos lo da una vez por rama)", async () => {
+      const fallo = await fallar422([
+        { loc: ["body", "port"], msg: "Input should be a valid integer" },
+        { loc: ["body", "port"], msg: "Input should be a valid integer" },
+        { loc: ["body", "port"], msg: "Input should be a valid string" },
+      ]);
+
+      expect(fallo.detail).toBe(
+        "port: Input should be a valid integer; port: Input should be a valid string",
+      );
+    });
+
+    it("salta las entradas que no son un error legible y sigue con las demás", async () => {
+      const fallo = await fallar422([
+        42,
+        null,
+        "texto",
+        { loc: ["body", "x"] },
+        { loc: ["body", "y"], msg: 7 },
+        { loc: ["body", "z"], msg: "   " },
+        { loc: ["body", "w"], msg: " Field required " },
+      ]);
+
+      expect(fallo.detail).toBe("w: Field required");
+    });
+
+    it("si ninguna entrada se lee, el mensaje es el de siempre", async () => {
+      const fallo = await fallar422([42, null, { loc: ["body", "x"] }]);
+
+      expect(fallo.detail).toBe("");
+      expect(fallo.message).toBe("422 en /api/projects");
+    });
+
+    it("mensajeDeFallo lo da a la pantalla tal cual", async () => {
+      const fallo = await fallar422([
+        { loc: ["body", "name"], msg: "Field required" },
+      ]);
+
+      expect(mensajeDeFallo(fallo, "respaldo")).toBe(
+        "422 en /api/projects: name: Field required",
+      );
+    });
+  });
 
   it("un cuerpo que no se puede leer no tapa el fallo con otro", async () => {
     const ilegible = new Response("x", { status: 502 });
