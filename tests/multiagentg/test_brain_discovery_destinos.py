@@ -13,6 +13,7 @@ como número (IPv4, IPv6, decimal) se resuelven de verdad.
 """
 
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -53,10 +54,24 @@ def conexiones(monkeypatch):
     return sin_salida(monkeypatch)
 
 
+def _llegarian_a_conectar(intentos):
+    """Los intentos cuyo host resuelve el sistema. `sin_salida` anota antes de
+    resolver; el `create_connection` real resuelve primero y, con un host que el
+    sistema no entiende (el decimal en Windows), falla sin abrir ningún socket."""
+    salen = []
+    for host, puerto in intentos:
+        try:
+            socket.getaddrinfo(host, puerto, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            continue
+        salen.append((host, puerto))
+    return salen
+
+
 @pytest.mark.parametrize("url", [*METADATOS, DECIMAL])
 def test_vivo_no_abre_ninguna_conexion_a_direcciones_de_enlace_local(url, conexiones):
     assert discovery.vivo(url, api_key="secreta") == []
-    assert conexiones == []
+    assert _llegarian_a_conectar(conexiones) == []
 
 
 @pytest.mark.parametrize("url", METADATOS)
