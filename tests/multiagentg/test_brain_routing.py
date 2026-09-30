@@ -242,3 +242,58 @@ def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
     router = BrainRouter(store_two_profiles, RecordingTransport())
     router.chat([{"role": "user", "content": "hi"}])
     assert seen == [None]
+
+
+def test_fallo_de_conexion_de_litellm_salta_de_cerebro(store_two_profiles):
+    """P-067: APIConnectionError cae al siguiente cerebro, no sube como 500.
+
+    Transporte LiteLLM real; solo la llamada a litellm.completion levanta el
+    error que el primer perfil daría con el servidor caído.
+    """
+    import litellm
+
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+
+    llamadas = []
+
+    def completion(**kwargs):
+        llamadas.append(kwargs["model"])
+        if len(llamadas) == 1:
+            raise litellm.APIConnectionError("sin conexión", "openai", "m")
+        return {"choices": [{"message": {"content": "desde el segundo"}}]}
+
+    router = BrainRouter(store_two_profiles, LiteLLMTransport(complete_fn=completion))
+    resultado = router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert resultado.profile_name == "local2"
+    assert resultado.hopped is True
+    assert resultado.text == "desde el segundo"
+    assert len(llamadas) == 2
+
+
+def test_servidor_que_responde_503_salta_de_cerebro_por_socket_real():
+    """P-067: con litellm real y dos servidores por socket, el 503 del primero
+    (ServiceUnavailableError) salta al segundo en vez de escapar del router."""
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok
+
+    with (
+        ServidorFalso(responder=lambda prompt: Respuesta(estado=503)) as caido,
+        ServidorFalso(responder=lambda prompt: ok("respuesta del vivo")) as vivo,
+    ):
+        perfiles = {
+            "caido": BrainProfile("caido", "local", caido.url, "m1", "A", ""),
+            "vivo": BrainProfile("vivo", "local", vivo.url, "m2", "A", ""),
+        }
+        tienda = BrainProfileStore(profiles=perfiles, default_profile="caido")
+        resultado = BrainRouter(tienda, LiteLLMTransport()).chat(
+            [{"role": "user", "content": "hi"}]
+        )
+        assert caido.chats()
+        assert len(vivo.chats()) == 1
+    assert resultado.profile_name == "vivo"
+    assert resultado.hopped is True
+    assert resultado.text == "respuesta del vivo"
