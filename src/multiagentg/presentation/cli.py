@@ -11,6 +11,7 @@ from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from multiagentg import __version__
+from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor
 
 
@@ -75,12 +76,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ia_parser = subparsers.add_parser(
-        "install-agent", help="Instalar un agente de código bajo demanda."
+        "install-agent",
+        help="Instalar un agente de código (enseña el comando y pide confirmación).",
     )
     ia_parser.add_argument(
-        "name", help="Nombre del agente (claude, codex, aider, opencode, etc.)"
+        "name", help=f"Agente a instalar: {', '.join(KNOWN_AGENTS)}."
     )
-    ia_parser.add_argument("--dry-run", action="store_true")
+    ia_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar el comando sin ejecutarlo."
+    )
+    ia_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano el comando que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     un_parser = subparsers.add_parser(
         "uninstall", help="Desinstalar MultiAgentG y limpiar estado."
@@ -487,10 +498,45 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+_AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
+
+
+def _confirmador(stream, *, yes: bool):
+    """Quién pregunta antes de tocar el sistema: enseña el comando y espera un sí.
+
+    Sin `--yes` lee la respuesta de la entrada estándar; si no hay nadie (EOF)
+    cuenta como un no, así que un CI sin terminal nunca instala por descuido.
+    """
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Comando: {mostrar_comando(plan.comando)}\n")
+        if yes:
+            acepta = True
+        else:
+            try:
+                respuesta = input(
+                    f"¿{plan.accion.capitalize()} {plan.agente.nombre} "
+                    "ejecutando ese comando? [s/N] "
+                )
+            except EOFError:
+                stream.write("\n")
+                respuesta = ""
+            acepta = respuesta.strip().lower() in _AFIRMATIVAS
+        if acepta:
+            stream.write("Ejecutando (puede tardar unos minutos)...\n")
+        return acepta
+
+    return confirmar
+
+
 def _run_install_agent(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.installer import install_agent
 
-    result = install_agent(args.name, dry_run=args.dry_run)
+    result = install_agent(
+        args.name,
+        dry_run=args.dry_run,
+        confirmar=_confirmador(stream, yes=args.yes),
+    )
     stream.write(f"{result.message}\n")
     if result.hint:
         stream.write(f"-> {result.hint}\n")

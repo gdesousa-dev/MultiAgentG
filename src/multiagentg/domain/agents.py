@@ -15,7 +15,7 @@ nombre (`@dsh/cli` no existe en npm y los paquetes `dsh`, `hermes` y `grok-cli`
 son otros proyectos), así que salen hasta que alguien aporte el paquete real.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 NPM = "npm"
@@ -95,3 +95,15 @@ def comando_desinstalar(agente: AgentSpec, gestor: str) -> tuple[str, ...]:
     if agente.gestor == UV:
         return (gestor, "tool", "uninstall", agente.paquete)
     raise ValueError(f"gestor sin receta de desinstalación: {agente.gestor}")
+
+
+def mostrar_comando(comando: Sequence[str]) -> str:
+    """El comando como se enseña al usuario: solo para mostrar.
+
+    Lo que se ejecuta es la lista, no este texto: las comillas dobles aquí sirven
+    para que un argumento con espacios se lea como uno.
+    """
+    return " ".join(
+        f'"{arg}"' if not arg or any(c.isspace() for c in arg) else arg
+        for arg in comando
+    )

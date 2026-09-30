@@ -102,6 +102,24 @@ Con una ref que no existe sale con código 2 y dice cuál. `--head` sin `--base`
 también es un error. El informe enseña el alcance (`alcance: N ficheros`) y las
 esquinas activas.
 
+### Agentes de código
+
+`mag doctor` dice cuáles están en el PATH y `mag install-agent` instala uno de
+verdad con el gestor que le toca (`npm` o `uv tool`). Antes de ejecutar nada
+enseña el comando exacto y pide confirmación; no usa shell y, al terminar,
+comprueba que el ejecutable quedó en el PATH y responde a `--version`:
+
+```bash
+uv run mag install-agent claude --dry-run   # solo enseña el comando
+uv run mag install-agent claude             # pregunta [s/N] y lo instala
+uv run mag install-agent claude --yes       # sin preguntar (CI, scripts)
+```
+
+Los agentes y cómo se instalan están en `src/multiagentg/domain/agents.py`: es la
+única lista y la leen el doctor y el instalador. Integridad: la del gestor (npm
+comprueba el `integrity` que publica el registro); MultiAgentG no añade firma ni
+sumas propias. Si el agente ya está en el PATH no se toca.
+
 ## Desarrollo
 
 ```bash

@@ -1,32 +1,31 @@
-"""Installer — Python-native, no bash/PowerShell.
+"""Instalador de agentes de código: el caso de uso unido al sistema real.
 
-Design principles:
-- Single codebase (Python)
-- No third-party CLIs installed by default — detect and offer
-- Signed and verifiable (SHA256SUMS + cosign)
-- Reversible, no auto-run post-install
+Principios:
+- Un solo código Python, sin bash ni PowerShell.
+- Ningún CLI de terceros se instala solo: `mag install-agent` enseña el comando
+  exacto, pide confirmación (o `--yes`) y solo entonces lo ejecuta.
+- Sin shell: cada comando es una lista de argumentos.
+- Tras instalar se comprueba que el ejecutable está en el PATH y responde.
+- Integridad: la que aplica el gestor (npm comprueba el `integrity` que el
+  registro publica para cada tarball). No hay firma cosign ni SHA256SUMS propios
+  de MultiAgentG, y `uv tool install` de un paquete de PyPI no trae una
+  verificación de hashes aplicable aquí: no se promete nada más.
 """
 
 import shutil
 import sys
-from dataclasses import dataclass
 from typing import TypeAlias
 
-from multiagentg.domain.agents import (
-    KNOWN_AGENTS,
-    buscar,
-    comando_instalar,
-    detectar,
+from multiagentg.application.agent_install import (
+    Confirmar,
+    EntornoAgentes,
+    InstallResult,
+    instalar_agente,
 )
+from multiagentg.domain.agents import detectar
+from multiagentg.infrastructure.installer.entorno import EntornoLocal
 
 JsonObject: TypeAlias = dict[str, object]
-
-
-@dataclass
-class InstallResult:
-    success: bool
-    message: str
-    hint: str = ""
 
 
 def detect_agents() -> dict[str, str | None]:
@@ -34,33 +33,18 @@ def detect_agents() -> dict[str, str | None]:
     return detectar(shutil.which)
 
 
-def install_agent(name: str, dry_run: bool = False) -> InstallResult:
+def install_agent(
+    name: str,
+    dry_run: bool = False,
+    confirmar: Confirmar | None = None,
+    entorno: EntornoAgentes | None = None,
+) -> InstallResult:
     """Install a single agent CLI on demand — never implicitly.
 
-    In real implementation, would invoke pipx/winget/brew.
-    For slice 5, returns instructions.
+    Runs the package manager for real, but only after `confirmar` accepts the
+    exact command; without a confirmation nothing is executed.
     """
-    agente = buscar(name)
-    if agente is None:
-        return InstallResult(
-            success=False,
-            message=f"Agente desconocido: {name}",
-            hint=f"Agentes conocidos: {', '.join(KNOWN_AGENTS)}",
-        )
-
-    if dry_run:
-        return InstallResult(
-            success=True,
-            message=f"[dry-run] Instalaría {name}",
-            hint="Ejecuta sin --dry-run para instalar",
-        )
-
-    # Real install would be here — for now, give instructions
-    return InstallResult(
-        success=False,
-        message=f"Instalación manual requerida para {name}",
-        hint=" ".join(comando_instalar(agente, agente.gestor)),
-    )
+    return instalar_agente(name, entorno or EntornoLocal(), confirmar, dry_run=dry_run)
 
 
 def uninstall(purge: bool = False, dry_run: bool = False) -> InstallResult:

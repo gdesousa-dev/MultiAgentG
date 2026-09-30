@@ -1,6 +1,7 @@
 """Slice 5 — Instalador firmado multiplataforma."""
 
 from multiagentg.infrastructure.installer import detect_agents, install_agent, uninstall
+from tests.multiagentg import gestor_falso
 
 
 def test_detect_agents_returns_dict():
@@ -17,7 +18,9 @@ def test_install_agent_unknown_fails():
     assert "desconocido" in result.message.lower()
 
 
-def test_install_agent_dry_run_succeeds():
+def test_install_agent_dry_run_succeeds(tmp_path, monkeypatch):
+    # PATH propio: en un puesto que ya tiene `claude` la respuesta sería «ya está».
+    gestor_falso.montar(tmp_path, monkeypatch)
     result = install_agent("claude", dry_run=True)
     assert result.success is True
     assert "dry-run" in result.message.lower()
