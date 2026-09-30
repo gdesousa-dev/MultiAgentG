@@ -4,6 +4,11 @@ Lleva la superficie de `mag brain` al navegador. Auth Bearer nuestra;
 la clave remota viaja solo en el body de connect y jamás se guarda.
 """
 
+import contextlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server.agent_server import create_app
@@ -82,6 +87,71 @@ def test_brains_connect_sin_modelos_es_400(tmp_path, monkeypatch):
     assert body.status_code == 400
 
 
+@contextlib.contextmanager
+def _ollama_falso():
+    """Servidor local que, como Ollama, solo contesta bajo /v1."""
+
+    class Manejador(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/v1/models":
+                self.send_response(404)
+                self.end_headers()
+                return
+            cuerpo = json.dumps({"data": [{"id": "qwen3:8b"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, format, *args):
+            pass
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+    servidor.daemon_threads = True
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{servidor.server_port}"
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def test_brains_connect_ollama_sin_v1_normaliza_y_descubre(tmp_path, monkeypatch):
+    """P-032: la URL sin /v1 daba 0 en vivo y un defecto que no está instalado."""
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with _ollama_falso() as base:
+        respuesta = _client(create_app(auth_token="t")).post(
+            "/api/brains/connect",
+            headers=HEADERS,
+            json={"name": "ollama", "base_url": base, "kind": "local"},
+        )
+    assert respuesta.status_code == 200
+    datos = respuesta.json()
+    assert datos["models"] == ["qwen3:8b"]
+    assert datos["base_url"] == base + "/v1"
+    assert datos["vivos"] == 1
+    assert "aviso" not in datos
+    perfil = load_brain_profiles(tmp_path).profiles["ollama"]
+    assert perfil.base_url == base + "/v1"
+    assert perfil.model == "qwen3:8b"
+
+
+def test_brains_connect_avisa_si_ningun_modelo_esta_en_vivo(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    respuesta = _client(create_app(auth_token="t")).post(
+        "/api/brains/connect",
+        headers=HEADERS,
+        json={"name": "ollama", "base_url": "http://127.0.0.1:1", "kind": "local"},
+    )
+    assert respuesta.status_code == 200
+    datos = respuesta.json()
+    assert datos["vivos"] == 0
+    assert "0 modelos en vivo" in datos["aviso"]
+    assert datos["base_url"] == "http://127.0.0.1:1/v1"
+
+
 def test_brains_sin_bearer_es_401(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     (tmp_path / "brains.toml").write_text(_base_toml(), encoding="utf-8")
@@ -136,7 +206,7 @@ def test_boveda_ciclo_y_v1_usa_boveda(tmp_path, monkeypatch):
 
     vistos = []
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         vistos.append(api_key)
         return {"choices": [{"message": {"content": "ok"}}]}
 

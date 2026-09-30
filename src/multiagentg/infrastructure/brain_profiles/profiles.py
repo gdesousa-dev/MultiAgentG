@@ -4,6 +4,10 @@ Kinds ``local`` and ``openai_compatible`` map onto an OpenAI-compatible
 HTTP API (Ollama exposes one at ``/v1``). ``kind = "arena"`` is rejected
 until an Arena API exists. API keys resolve only from the environment,
 never from disk.
+
+Each profile may set ``timeout_s`` (seconds to wait for one call) and
+``max_tokens`` (cap on generated tokens); the defaults are in
+``multiagentg.domain.brain``.
 """
 
 import os
@@ -14,8 +18,10 @@ from pathlib import Path
 from multiagentg.application.ladder.ranking import Band
 from multiagentg.domain.brain import (
     BRAIN_KINDS,
+    MAX_TOKENS_DEFECTO,
     MODEL_STATUS,
     PROFILE_NAME,
+    TIMEOUT_S_DEFECTO,
     BrainModel,
     BrainProfile,
 )
@@ -105,7 +111,25 @@ def _parse_profile(entry: object) -> BrainProfile:
         band=str(band_raw),
         api_key_env=api_key_env,
         models=_parse_models(name, entry.get("models", [])),
+        timeout_s=_parse_timeout(name, entry.get("timeout_s", TIMEOUT_S_DEFECTO)),
+        max_tokens=_parse_max_tokens(name, entry.get("max_tokens", MAX_TOKENS_DEFECTO)),
     )
+
+
+def _parse_timeout(perfil: str, raw: object) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw <= 0:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: timeout_s debe ser un número de segundos mayor que 0"
+        )
+    return float(raw)
+
+
+def _parse_max_tokens(perfil: str, raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: max_tokens debe ser un entero mayor que 0"
+        )
+    return raw
 
 
 def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:

@@ -4,9 +4,13 @@ Persistencia en TOML del state dir (tomlkit, sin comentarios rotos).
 Git real para worktrees, solo dentro de proyectos registrados.
 """
 
+import asyncio
+import math
 import re
 import subprocess
 from pathlib import Path
+
+from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
@@ -379,6 +383,14 @@ def register_mag_api(app, token) -> None:
     from multiagentg.infrastructure.agent_server.agent_server import (
         _check_bearer_or_401,
     )
+    from multiagentg.infrastructure.agent_server.limite_cuerpo import LimiteCuerpo
+
+    # Un límite por aplicación: los tests y cada servidor tienen el suyo.
+    app.state.limite_boveda = LimiteIntentos()
+    # Tope de cuerpo de TODA la aplicación (incluidas las rutas vendidas): se
+    # registra aquí porque es el punto propio por el que pasan las dos ramas de
+    # create_app. Starlette lo pone por dentro del CORS que se añade después.
+    app.add_middleware(LimiteCuerpo)
 
     class HookBody(BaseModel):
         mode: str
@@ -400,6 +412,10 @@ def register_mag_api(app, token) -> None:
             return fn(*args)
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+
+    async def _o_400_en_hilo(fn, *args):
+        """Como _o_400 para trabajo bloqueante (git, red): fuera del bucle."""
+        return await asyncio.to_thread(_o_400, fn, *args)
 
     @app.get("/api/prefs")
     async def prefs_get(request: Request):
@@ -435,18 +451,18 @@ def register_mag_api(app, token) -> None:
     async def worktrees_get(request: Request):
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
-        return {"worktrees": _o_400(listar_worktrees, proyecto)}
+        return {"worktrees": await _o_400_en_hilo(listar_worktrees, proyecto)}
 
     @app.post("/api/worktrees")
     async def worktrees_post(request: Request, body: WorktreeBody):
         _check_bearer_or_401(request, token)
-        return _o_400(crear_worktree, body.project, body.branch)
+        return await _o_400_en_hilo(crear_worktree, body.project, body.branch)
 
     @app.delete("/api/worktrees/{rama}")
     async def worktrees_delete(rama: str, request: Request):
         _check_bearer_or_401(request, token)
         proyecto = request.query_params.get("project") or ""
-        return _o_400(borrar_worktree, proyecto, rama)
+        return await _o_400_en_hilo(borrar_worktree, proyecto, rama)
 
     @app.get("/api/deshacer")
     async def deshacer_get(request: Request):
@@ -456,9 +472,8 @@ def register_mag_api(app, token) -> None:
         proyecto = request.query_params.get("project") or ""
         try:
             repo = str(_repo_de(proyecto))
-            items = [
-                {"ref": ref, "mensaje": mensaje} for ref, mensaje in ops.lista(repo)
-            ]
+            instantaneas = await asyncio.to_thread(ops.lista, repo)
+            items = [{"ref": ref, "mensaje": mensaje} for ref, mensaje in instantaneas]
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except ops.OpsError as e:
@@ -473,7 +488,9 @@ def register_mag_api(app, token) -> None:
         datos = body if isinstance(body, dict) else {}
         try:
             repo = str(_repo_de(str(datos.get("project", ""))))
-            ref = ops.instantanea(repo, str(datos.get("mensaje", "turno")))
+            ref = await asyncio.to_thread(
+                ops.instantanea, repo, str(datos.get("mensaje", "turno"))
+            )
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except ops.OpsError as e:
@@ -488,7 +505,9 @@ def register_mag_api(app, token) -> None:
         datos = body if isinstance(body, dict) else {}
         try:
             repo = str(_repo_de(str(datos.get("project", ""))))
-            ref = ops.deshacer(repo, str(datos.get("ref", "stash@{0}")))
+            ref = await asyncio.to_thread(
+                ops.deshacer, repo, str(datos.get("ref", "stash@{0}"))
+            )
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except ops.OpsError as e:
@@ -526,7 +545,7 @@ def register_mag_api(app, token) -> None:
                 detail="falta client_id (OAuth App) o MAG_GITHUB_CLIENT_ID",
             )
         try:
-            paso = dispositivo.iniciar(cid)
+            paso = await asyncio.to_thread(dispositivo.iniciar, cid)
         except GitHubError as e:
             raise HTTPException(status_code=502, detail=str(e)) from e
         return paso
@@ -550,14 +569,14 @@ def register_mag_api(app, token) -> None:
             codigo = str(body.get("device_code", "") or "")
         cid = cid or os.environ.get("MAG_GITHUB_CLIENT_ID", "")
         try:
-            hallado = dispositivo.sondear(cid, codigo)
+            hallado = await asyncio.to_thread(dispositivo.sondear, cid, codigo)
         except GitHubError as e:
             raise HTTPException(status_code=502, detail=str(e)) from e
         if hallado is None:
             return {"pendiente": True}
         boveda.guardar(_base(), activa, "MAG_GITHUB_TOKEN", hallado)
         try:
-            login = dispositivo.quien_soy(hallado)
+            login = await asyncio.to_thread(dispositivo.quien_soy, hallado)
         except GitHubError:
             login = ""
         return {"pendiente": False, "login": login}
@@ -577,7 +596,7 @@ def register_mag_api(app, token) -> None:
         _check_bearer_or_401(request, token)
         clave = body.get("clave", "") if isinstance(body, dict) else ""
         try:
-            boveda.crear_maestra(_base(), clave)
+            await asyncio.to_thread(boveda.crear_maestra, _base(), clave)
         except boveda.BovedaError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         return {"existe": True}
@@ -588,10 +607,21 @@ def register_mag_api(app, token) -> None:
 
         _check_bearer_or_401(request, token)
         clave = body.get("clave", "") if isinstance(body, dict) else ""
+        limite = request.app.state.limite_boveda
+        espera = limite.reservar()
+        if espera > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"demasiados intentos: reintenta en {math.ceil(espera)} s",
+                headers={"Retry-After": str(math.ceil(espera))},
+            )
         try:
-            activa = boveda.desbloquear(_base(), clave)
+            # El KDF (600k iteraciones) cuesta cientos de ms de CPU: en el
+            # bucle pararía todas las demás peticiones mientras dura.
+            activa = await asyncio.to_thread(boveda.desbloquear, _base(), clave)
         except boveda.BovedaError as e:
             raise HTTPException(status_code=401, detail=str(e)) from e
+        limite.acierto()
         _recordar_clave(request.app.state, activa)
         return {"desbloqueada": True}
 
@@ -641,7 +671,7 @@ def register_mag_api(app, token) -> None:
         from multiagentg.infrastructure.actualizar import comprobar
 
         _check_bearer_or_401(request, token)
-        return comprobar()
+        return await asyncio.to_thread(comprobar)
 
     @app.get("/api/logs")
     async def logs_get(request: Request):
@@ -670,7 +700,7 @@ def register_mag_api(app, token) -> None:
         destino = (
             Path(tempfile.gettempdir()) / f"mag-diagnostico-{int(time.time())}.zip"
         )
-        bitacora.exportar(_base(), destino)
+        await asyncio.to_thread(bitacora.exportar, _base(), destino)
         return FileResponse(
             destino, media_type="application/zip", filename=destino.name
         )
@@ -699,8 +729,8 @@ def register_mag_api(app, token) -> None:
         if not isinstance(consulta, str) or not consulta.strip():
             raise HTTPException(status_code=400, detail="consulta vacía")
         try:
-            hallados = investigar(
-                consulta.strip(), os.environ.get("TAVILY_API_KEY", "")
+            hallados = await asyncio.to_thread(
+                investigar, consulta.strip(), os.environ.get("TAVILY_API_KEY", "")
             )
         except InvestigacionError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e

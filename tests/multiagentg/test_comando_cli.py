@@ -35,7 +35,7 @@ def test_run_ejecuta_con_transporte_real_parcheado(capsys, tmp_path, monkeypatch
         encoding="utf-8",
     )
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert messages == [{"role": "user", "content": "Repite: hola"}]
         return {"choices": [{"message": {"content": "hola"}}]}
 

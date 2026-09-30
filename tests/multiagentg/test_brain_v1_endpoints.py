@@ -126,7 +126,7 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     _write_toml(tmp_path, _two_profiles_toml())
     import litellm
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert model == "openai/qwen3:8b"
         assert api_base == "http://127.0.0.1:11434/v1"
         assert messages == [{"role": "user", "content": "hi"}]
@@ -258,7 +258,7 @@ def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         seen.update(model=model, messages=messages, api_base=api_base, api_key=api_key)
         return {"choices": [{"message": {"content": "hola"}}]}
 
@@ -386,7 +386,7 @@ def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
         },
     ]
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert messages == [{"role": "user", "content": bloques}]
         return {"choices": [{"message": {"content": "veo un gato"}}]}
 

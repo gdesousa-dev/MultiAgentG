@@ -120,3 +120,51 @@ def test_modelo_con_status_malo_es_error(tmp_path):
     )
     with pytest.raises(BrainProfilesError):
         load_brain_profiles(tmp_path)
+
+
+_PERFIL_BASE = (
+    'default_profile = "l"\n[[profiles]]\nname = "l"\nkind = "local"\n'
+    'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+    'band = "A"\napi_key_env = ""\n'
+)
+
+
+def test_limites_por_defecto_estan_acotados(tmp_path):
+    from multiagentg.domain.brain import MAX_TOKENS_DEFECTO, TIMEOUT_S_DEFECTO
+
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE, encoding="utf-8")
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.timeout_s == TIMEOUT_S_DEFECTO
+    assert perfil.max_tokens == MAX_TOKENS_DEFECTO
+    # Nada de esperar los 6000 s de litellm ni de dejar la salida sin tope.
+    assert 0 < TIMEOUT_S_DEFECTO <= 600
+    assert 0 < MAX_TOKENS_DEFECTO <= 16_384
+
+
+def test_limites_se_leen_del_perfil(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        _PERFIL_BASE + "timeout_s = 45.5\nmax_tokens = 2048\n", encoding="utf-8"
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.timeout_s == 45.5
+    assert perfil.max_tokens == 2048
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "timeout_s = 0\n",
+        "timeout_s = -5\n",
+        'timeout_s = "rapido"\n',
+        "timeout_s = true\n",
+        "max_tokens = 0\n",
+        "max_tokens = -1\n",
+        "max_tokens = 1.5\n",
+        'max_tokens = "muchos"\n',
+        "max_tokens = false\n",
+    ],
+)
+def test_limites_invalidos_son_error(tmp_path, linea):
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
+    with pytest.raises(BrainProfilesError, match=r"timeout_s|max_tokens"):
+        load_brain_profiles(tmp_path)

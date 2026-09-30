@@ -32,6 +32,7 @@ Montaje completo:
   módulo importable sin vendor, política verificable.
 """
 
+import asyncio
 import json
 import os
 import secrets
@@ -417,7 +418,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 ),
             )
         try:
-            result = router.chat(body.messages, model=body.model)
+            # La llamada al LLM es síncrona y puede durar minutos: fuera del
+            # bucle, o el servidor entero se queda parado mientras tanto.
+            result = await asyncio.to_thread(
+                router.chat, body.messages, model=body.model
+            )
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
         except TransportFailure as e:
@@ -578,9 +583,9 @@ def _register_brains_routes(app, token):
     async def brains_connect(request: Request, body: ConnectBody):
         _check_bearer_or_401(request, token)
         fuente = body.catalogo or body.name
-        modelos = discovery.fusionar(
-            discovery.catalogo(fuente), discovery.vivo(body.base_url, body.key)
-        )
+        base_url = discovery.normalizar_base_url(fuente, body.base_url)
+        vivos = await asyncio.to_thread(discovery.vivo, base_url, body.key)
+        modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
         if not modelos:
             raise HTTPException(
                 status_code=400, detail="sin modelos: revisa base_url/clave"
@@ -597,7 +602,7 @@ def _register_brains_routes(app, token):
                 None,
                 name=body.name,
                 kind=body.kind,
-                base_url=body.base_url,
+                base_url=base_url,
                 band=body.band,
                 api_key_env=env_nombre,
                 modelos=modelos,
@@ -605,7 +610,15 @@ def _register_brains_routes(app, token):
             )
         except BrainProfilesError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {"name": body.name, "models": [m.id for m in modelos]}
+        respuesta: dict[str, object] = {
+            "name": body.name,
+            "models": [m.id for m in modelos],
+            "base_url": base_url,
+            "vivos": len(vivos),
+        }
+        if not vivos:
+            respuesta["aviso"] = discovery.aviso_sin_vivos(base_url)
+        return respuesta
 
     @app.patch("/api/brains/{perfil}/{modelo}")
     async def brains_toggle(

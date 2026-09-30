@@ -691,7 +691,8 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
             else:
                 clave = getpass.getpass("clave (no se muestra, no se guarda): ")
             fuente = args.catalogo or args.nombre
-            vivos = discovery.vivo(args.base_url, clave)
+            base_url = discovery.normalizar_base_url(fuente, args.base_url)
+            vivos = discovery.vivo(base_url, clave)
             modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
             if not modelos:
                 stream.write("sin modelos: revisa base_url/clave.\n")
@@ -707,7 +708,7 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
                 state,
                 name=args.nombre,
                 kind=args.kind,
-                base_url=args.base_url,
+                base_url=base_url,
                 band=args.band,
                 api_key_env=env_nombre,
                 modelos=modelos,
@@ -715,8 +716,12 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
             )
             stream.write(
                 f"conectado {args.nombre}: {len(modelos)} modelos "
-                f"({sum(1 for m in modelos if m.origen == 'vivo')} en vivo).\n"
+                f"({len(vivos)} en vivo).\n"
             )
+            if base_url != args.base_url:
+                stream.write(f"base_url guardada: {base_url}\n")
+            if not vivos:
+                stream.write("aviso: " + discovery.aviso_sin_vivos(base_url) + "\n")
             if env_nombre:
                 stream.write(
                     f"persiste la clave: setx {env_nombre} *** (nueva terminal).\n"
