@@ -338,7 +338,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
     db_path activa el ledger persistido (Fase B); sin él, solo memoria.
     """
     from fastapi import HTTPException, Request
-    from fastapi.responses import Response
+    from fastapi.responses import JSONResponse, Response
     from pydantic import BaseModel
 
     from multiagentg.application.brain_routing.router import (
@@ -359,6 +359,8 @@ def _register_brain_v1_routes(app, token, db_path=None):
         # content admite texto o bloques OpenAI (texto, image_url...):
         # se reenvían tal cual al transporte (LiteLLM los entiende).
         messages: list[dict[str, object]]
+        # Como en la API OpenAI: solo `true` pide SSE; falta o null es false.
+        stream: bool | None = None
 
     def _require_bearer(request: Request) -> None:
         _check_bearer_or_401(request, token)
@@ -430,11 +432,30 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 status_code=502,
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
-        chunk = {
+        routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
+        completion = {
             "id": "chatcmpl-" + secrets.token_hex(8),
-            "object": "chat.completion.chunk",
             "created": int(time.time()),
             "model": result.responded_model,
+        }
+        if not body.stream:
+            return JSONResponse(
+                {
+                    **completion,
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": result.text},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                headers=routed_via,
+            )
+        chunk = {
+            **completion,
+            "object": "chat.completion.chunk",
             "choices": [
                 {
                     "index": 0,
@@ -444,11 +465,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
             ],
         }
         sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
-        return Response(
-            content=sse,
-            media_type="text/event-stream",
-            headers={"X-Routed-Via": f"{profile.name}/{result.responded_model}"},
-        )
+        return Response(content=sse, media_type="text/event-stream", headers=routed_via)
 
 
 def _register_brains_routes(app, token):

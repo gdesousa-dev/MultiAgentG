@@ -4,6 +4,8 @@ La app es create_app() en taller: sin vendor, stub con auth propia.
 Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
 """
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -114,7 +116,8 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     """Feliz honesto: solo se evita la red (frontera litellm.completion).
 
     Router real + LiteLLMTransport real (su parseo dual-shape) + endpoint
-    real. Sin model en la petición: enruta por defecto.
+    real. Sin model en la petición: enruta por defecto. `stream: true`
+    explícito: es lo que pide el cliente que quiere SSE.
     """
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _write_toml(tmp_path, _two_profiles_toml())
@@ -132,7 +135,7 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     response = client.post(
         "/v1/chat/completions",
         headers=HEADERS,
-        json={"messages": [{"role": "user", "content": "hi"}]},
+        json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
     )
     assert response.status_code == 200
     assert "text/event-stream" in response.headers["content-type"]
@@ -141,6 +144,72 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     assert "hola" in body
     assert "qwen3:8b" in body
     assert body.strip().endswith("data: [DONE]")
+
+
+def _chat_sin_red(tmp_path, monkeypatch, cuerpo):
+    """POST /v1/chat/completions con el transporte real y solo la red cortada."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    client = _client(create_app(auth_token="t"))
+    mensajes = {"messages": [{"role": "user", "content": "hi"}]}
+    return client.post(
+        "/v1/chat/completions", headers=HEADERS, json={**mensajes, **cuerpo}
+    )
+
+
+def _comprobar_chat_completion_json(response):
+    assert response.status_code == 200
+    assert "application/json" in response.headers["content-type"]
+    assert response.headers["x-routed-via"] == "local/qwen3:8b"
+    body = response.json()
+    assert body["object"] == "chat.completion"
+    assert body["id"].startswith("chatcmpl-")
+    assert isinstance(body["created"], int)
+    assert body["model"] == "qwen3:8b"
+    assert body["choices"] == [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "hola"},
+            "finish_reason": "stop",
+        }
+    ]
+
+
+def test_v1_chat_stream_false_responde_json_no_sse(tmp_path, monkeypatch):
+    """P-032: `stream: false` explícito da un chat.completion JSON, no SSE."""
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": False})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_sin_stream_es_json_como_en_openai(tmp_path, monkeypatch):
+    """Sin `stream` vale false (API OpenAI y puerta vendida); el instalador F7
+    lee `choices[0].message.content` de esta respuesta sin pedir stream."""
+    response = _chat_sin_red(tmp_path, monkeypatch, {})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_stream_null_es_json(tmp_path, monkeypatch):
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": None})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_stream_true_sigue_siendo_sse(tmp_path, monkeypatch):
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": True})
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    lineas = [
+        linea for linea in response.text.splitlines() if linea.startswith("data: ")
+    ]
+    assert lineas[-1] == "data: [DONE]"
+    trozo = json.loads(lineas[0].removeprefix("data: "))
+    assert trozo["object"] == "chat.completion.chunk"
+    assert trozo["choices"][0]["delta"] == {"role": "assistant", "content": "hola"}
 
 
 def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
