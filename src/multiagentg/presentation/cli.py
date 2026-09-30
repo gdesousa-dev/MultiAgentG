@@ -1,5 +1,6 @@
-"""Command-line interface for MultiAgentG (mag: doctor, server, bench,
-ladder, modules, capas, loop-post-pr, install-agent, uninstall, health)."""
+"""Command-line interface for MultiAgentG (mag: version, doctor, server,
+install-agent, uninstall, bench, ladder, health, capas, loop-post-pr, brain,
+comando, deshacer, formato, env)."""
 
 import argparse
 import asyncio
@@ -48,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     server_parser = subparsers.add_parser(
-        "server", help="Arrancar servidor API local (127.0.0.1 + auth, batch)."
+        "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
     )
     server_parser.add_argument(
         "--host",
@@ -316,7 +317,7 @@ def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
-    # Bind lo decide el montaje batch de C11: siempre 127.0.0.1, haya auth o no.
+    # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
     # con SqliteStore epoch/cursor (única BD SQL).
@@ -417,8 +418,8 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         )
         if not VENDOR_AVAILABLE:
             stream.write(
-                "  Nota: taller 3.11 no importa vendor (PEP 695). "
-                "En CI 3.14 arranca buque completo.\n"
+                "  Aviso: el servidor de agentes vendido no se pudo importar "
+                "(faltan sus dependencias, P-017): solo hay /v1/* y las rutas propias.\n"
             )
 
         import threading

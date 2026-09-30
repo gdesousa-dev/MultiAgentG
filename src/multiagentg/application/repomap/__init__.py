@@ -1,14 +1,7 @@
-# Puerta del paquete repomap (nuestra): reexporta el mapa creado de aider,
-# el trozo de `special.py` y los puertos propios. Ver NOTICES.md.
-
 """El mapa del repo: símbolos y PageRank bajo un presupuesto de tokens.
 
-Nació como corte de `aider/repomap.py` (Apache-2.0, commit 5dc9490b) y vive aquí
-adaptado: sin `aider.*` a la vista, sin el `tqdm` ni el `Spinner` de su CLI, y
-con lo que toca el mundo detrás de tres puertos (`RepoIO`, `TokenCounter`,
-`TagCache`) cuyos adaptadores están en `infrastructure/repomap/`. El corte está
-declarado en `scripts/tool` (module C9) y se puede rehacer:
-`python3 scripts/tool C9`.
+Lo que toca el mundo va detrás de tres puertos (`RepoIO`, `TokenCounter`,
+`TagCache`) cuyos adaptadores están en `infrastructure/repomap/`.
 
 Qué aporta al agente: decirle qué hay en un repositorio sin leerlo entero. De
 cada fichero saca los símbolos con tree-sitter, construye el grafo

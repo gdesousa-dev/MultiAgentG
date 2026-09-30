@@ -1,21 +1,20 @@
-# Cableado batch del agent-server vendido detrás de mag.
-# Ver MEMORIA P-011 y HANDOFF §10.5. No es copia minimal: es buque completo.
-
 """Cablear el agent-server vendido detrás de mag (loopback y auth propias).
 
-Tres decisiones conservadas del minimal, ninguna heredada:
+Tres decisiones propias del montaje:
 
-- bind siempre 127.0.0.1. En __main__.py del componente, si nadie pasa --host y hay
-  auth, default 0.0.0.0; comodín explícito permitido. Aquí no.
+- bind siempre 127.0.0.1. Con el arranque por defecto del servidor vendido, si
+  nadie pasa --host y hay auth, se escucha en 0.0.0.0 y se permite un comodín
+  explícito. Aquí no.
 - auth siempre activa, la nuestra: token único, loopback, tiempo constante,
-  .env nunca commiteado. Fuera modelo cookies componente.
+  .env nunca commiteado. Sin modelo de cookies de sesión.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
-batch literal:
+Montaje completo:
 
 - Se monta api.py + conversation_service + event_service + persistence + sockets
-  del vendido (openhands-agent-server) detrás de mag, con parches propios.
+  del servidor vendido (openhands-agent-server) detrás de mag, con parches
+  propios.
 - Superficie completa Agent Canvas /api/* (conversaciones, sockets eventos,
   bash, git, files, settings, server_info) + /v1/* OpenAI-compatible.
 - Transporte multi-LLM vía LiteLLM: Arena, OpenAI-compatible remoto, local
@@ -23,18 +22,14 @@ batch literal:
   proveedor hardcodeado; informe dice qué modelo respondió.
 - Telemetría ninguna a terceros. Vendido arranca sin consent (sink apagado) y
   wiring jamás lo entrega.
-- Importar vendor en orden del __init__ original del componente (sdk.agent →
-  sdk.llm → sdk.tool → sdk.event) antes de tocar agent_server.* para evitar
-  ciclo tool→security→event→llm→tool, medido 2026-09-21.
+- Importar vendor en el orden sdk.agent → sdk.llm → sdk.tool → sdk.event antes
+  de tocar agent_server.* para evitar ciclo tool→security→event→llm→tool,
+  medido 2026-09-21.
 - _create_fastapi_instance pide version("openhands-agent-server") → título y
   versión propios (nuestro __version__).
 - Taller 3.11 no puede importar 3.12+ (PEP 695 en sdk/utils/paging.py): integración
   real se verifica en CI 3.14, con tests fuera de tests/multiagentg/. En taller,
   módulo importable sin vendor, política verificable.
-
-Ver scripts/tool: cierre api.py 313 módulos / 91.515 líneas completo,
-241 / 68.636 recortado, 25 externos. Deps: 12 nuevas declaradas, ninguna de las
-5 viejas (sqlalchemy/alembic/aiosqlite/wsproto no se importan, persisten JSON).
 """
 
 import json
@@ -54,11 +49,11 @@ DEFAULT_PORT = 8082
 
 
 def resolve_bind_host(host: str | None, *, auth_enabled: bool) -> str:
-    """Host de escucha. El del componente no se hereda.
+    """Host de escucha. El del servidor vendido no se hereda.
 
     auth_enabled se acepta para que el llamante no pueda reintroducir el
-    default del componente olvidando el argumento: True o False, el bind es el
-    loopback. Un comodín o cualquier otra interfaz se rechaza.
+    default del servidor vendido olvidando el argumento: True o False, el bind
+    es el loopback. Un comodín o cualquier otra interfaz se rechaza.
     """
     if not isinstance(auth_enabled, bool):
         raise TypeError("auth_enabled must be a bool")
@@ -87,7 +82,7 @@ class AgentServerMount:
     sola base), fija el bind y exige la auth nuestra. database_url, engine y
     persistence_dir existen para rechazar la segunda base, no para abrirla.
 
-    En batch, este montaje convive con FileStore del vendido (ficheros JSON)
+    Este montaje convive con FileStore del vendido (ficheros JSON)
     — SqliteStore sigue siendo la única BD SQL.
     """
 
@@ -129,7 +124,7 @@ class AgentServerMount:
         return self.store.cursor
 
     def database_choice(self) -> str:
-        """La base elegida: la nuestra, no la del componente."""
+        """La base elegida: la nuestra, no la del servidor vendido."""
         return "epoch/cursor"
 
     def authorize(
@@ -142,7 +137,7 @@ class AgentServerMount:
         session_api_key: str | None = None,
         workspace_cookie: str | None = None,
     ) -> None:
-        """Bearer + loopback. La sesión del componente no cuenta, aunque coincida."""
+        """Bearer + loopback. La sesión del servidor vendido no cuenta, aunque coincida."""
         del session_api_key, workspace_cookie
         check_request_security(
             client_host,
@@ -315,8 +310,8 @@ def _db_junto_a(conversations_path) -> Path | None:
 def _register_brain_v1_routes(app, token, db_path=None):
     """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
 
-    Misma función en las dos ramas de create_app (stub sin vendor y buque
-    con vendor): en la rama con vendor se llama ANTES de
+    Misma función en las dos ramas de create_app (stub sin vendor y servidor
+    completo con vendor): en la rama con vendor se llama ANTES de
     _vendor_add_api_routes para ganar al match por orden de registro.
     db_path activa el ledger persistido (Fase B); sin él, solo memoria.
     """
@@ -638,7 +633,7 @@ def _server_info_payload(vendor_disponible: bool) -> dict:
 
 
 def _register_server_info(app, vendor_disponible: bool):
-    """GET /api/server_info público en ambas ramas (stub y buque)."""
+    """GET /api/server_info público en ambas ramas (stub y servidor completo)."""
 
     @app.get("/api/server_info")
     async def server_info():
@@ -653,7 +648,7 @@ def create_app(
     config: object | None = None,
     static_files_path: Path | None = None,
 ):
-    """Crea la app FastAPI con el buque vendido detrás de mag."""
+    """Crea la app FastAPI con el servidor vendido completo detrás de mag."""
     token = _ensure_auth_token(auth_token)
 
     if not VENDOR_AVAILABLE:
@@ -722,8 +717,9 @@ def create_app(
         version=_get_version(),
         description=(
             "MultiAgentG Agent Server - REST/WebSocket interface for MultiAgentG "
-            "(batch: openhands.agent_server.api + conversation_service + "
-            "event_service + persistence + sockets, con política loopback/auth/telemetría propia)"
+            "(servidor de agentes vendido: openhands.agent_server.api + "
+            "conversation_service + event_service + persistence + sockets, con "
+            "política loopback/auth/telemetría propia)"
         ),
         lifespan=_vendor_api_lifespan,
         root_path=_vendor_get_root_path(vendor_config),

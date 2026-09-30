@@ -1,13 +1,13 @@
-"""C11 batch — el agent-server vendido detrás de mag.
+"""El agent-server montado detrás de mag.
 
-Vía batch decidida por dueño 2026-09-22 (P-011): montar api.py +
-conversation_service + event_service + persistence + sockets del vendido,
-con parches propios. Buque completo /api/* + /v1/*, LiteLLM como transporte.
+Se monta api.py + conversation_service + event_service + persistence +
+sockets del servidor, con parches propios. Superficie completa /api/* + /v1/*,
+LiteLLM como transporte.
 
-Criterios nuevos (modules.py acceptance):
-- bind SIEMPRE 127.0.0.1 (componente default 0.0.0.0 si hay auth)
-- auth nuestra manda: no se hereda modelo sesión componente
-- ninguna segunda base SQL: FileStore JSON del vendido convive con SqliteStore
+Criterios:
+- bind SIEMPRE 127.0.0.1 (el servidor por defecto abriría 0.0.0.0 si hay auth)
+- auth propia manda: no se hereda el modelo de sesión del servidor
+- ninguna segunda base SQL: FileStore JSON del servidor convive con SqliteStore
 - cualquier LLM OpenAI-compatible o local (litellm base_url/ollama, /v1/models)
 - nada hardcodeado: proveedor es config (base_url+modelo), informe dice modelo
 """
@@ -37,7 +37,7 @@ MOUNT = REPO / "src" / "multiagentg" / "infrastructure" / "agent_server"
 
 
 def test_bind_always_loopback_even_when_auth_on():
-    # componente con auth y sin --host abre 0.0.0.0; nosotros siempre loopback
+    # El servidor por defecto, con auth y sin --host, abre 0.0.0.0; aquí siempre loopback
     assert resolve_bind_host(None, auth_enabled=True) == LOOPBACK_HOST
     assert resolve_bind_host(None, auth_enabled=False) == LOOPBACK_HOST
     assert resolve_bind_host("", auth_enabled=True) == LOOPBACK_HOST
@@ -72,10 +72,10 @@ def test_auth_always_active():
     assert caught.value.status_code == 401
 
 
-def test_component_session_header_and_cookie_do_not_authorize():
+def test_server_session_header_and_cookie_do_not_authorize():
     store = SqliteStore(":memory:")
     mount = AgentServerMount(store, auth_token="secreto")
-    # Sin bearer, aunque coincida con token, no autoriza (modelo componente fuera)
+    # Sin bearer, aunque coincida con token, no autoriza (el modelo de sesión del servidor no se usa)
     with pytest.raises(SecurityError):
         mount.authorize(
             "127.0.0.1",
@@ -195,7 +195,7 @@ def test_no_telemetry_exporter_in_wiring():
 
 
 def test_create_app_returns_fastapi_with_routes():
-    # En taller 3.11 devuelve stub, en CI 3.14 buque completo. Ambos deben tener
+    # Sin el vendor devuelve la app de reserva; con él, la completa. Ambas deben tener
     # /api/server_info y /v1/models
     from fastapi.testclient import TestClient
 
@@ -241,7 +241,7 @@ def test_cli_rejects_wildcard():
     assert main(["server", "--host", "0.0.0.0"]) == 1
 
 
-def test_cli_uses_batch_wiring():
+def test_cli_uses_mount_wiring():
     text = (REPO / "src" / "multiagentg" / "presentation" / "cli.py").read_text(
         encoding="utf-8"
     )
@@ -251,7 +251,7 @@ def test_cli_uses_batch_wiring():
 
 
 def test_persistence_coexistence_documented():
-    # FileStore del vendido + SqliteStore única BD SQL
+    # FileStore del servidor + SqliteStore única BD SQL
     text = (MOUNT / "agent_server.py").read_text(encoding="utf-8")
     assert "FileStore" in text or "ficheros" in text.lower()
     assert "SqliteStore" in text or "epoch/cursor" in text

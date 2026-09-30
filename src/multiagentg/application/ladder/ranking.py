@@ -43,7 +43,7 @@ SEED_RANKINGS: tuple[ModelRanking, ...] = (
         True,
         None,
         "manual",
-        "Known frontier, verified via legacy",
+        "Known frontier",
     ),
     ModelRanking(
         "openai/gpt-4o", Band.S, 93.0, 128000, True, None, "manual", "Known frontier"

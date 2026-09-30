@@ -1,14 +1,13 @@
-"""module C5: reemplazo difuso de bloques SEARCH/REPLACE.
+"""Reemplazo difuso de bloques SEARCH/REPLACE.
 
 El modelo escribe el bloque que cree que hay y el que quiere que haya, y casi
 nunca copia exacto: recorta la indentación, se le cuela una línea en blanco al
-principio o elide con `...` lo que no cambia. El motor de aider lo aplica
-igual; si nada cuadra devuelve None, nunca un fichero a medias.
+principio o elide con `...` lo que no cambia. El motor lo aplica igual; si nada
+cuadra devuelve None, nunca un fichero a medias.
 
-Lo que se prueba aquí es el comportamiento, no el componente: cada caso dice qué
-tolera la puerta y qué devuelve cuando no tolera. Al final, como en cada module,
-los tests del corte: sin vendor, con procedencia, repetible, decidido línea a
-línea y visto por el registro.
+Lo que se prueba aquí es el comportamiento: cada caso dice qué tolera la puerta
+y qué devuelve cuando no tolera. Al final, la estructura: sin vendor, con aviso
+de licencia de terceros y con el paquete reexportando lo que anuncia.
 """
 
 import ast
@@ -157,7 +156,7 @@ def test_difflib_puro_cero_dependencias_nuevas():
             roots.add((node.module or "").split(".")[0])
     roots.discard("")
     fuera = sorted(r for r in roots if r not in sys.stdlib_module_names)
-    assert not fuera, f"el motor pide lo que el module no estrena: {fuera}"
+    assert not fuera, f"el motor pide dependencias nuevas: {fuera}"
 
 
 def test_el_motor_directo_es_el_de_la_puerta():
@@ -167,9 +166,9 @@ def test_el_motor_directo_es_el_de_la_puerta():
     assert replace_most_similar_chunk("uno\n", "tres\n", "TRES\n") is None
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import aider` u `openhands`, esto no es una copia."""
+    """Si queda un `import aider` u `openhands`, el paquete depende del vendor."""
     linked = ("aider", "openhands")
     offenders: list[str] = []
     for path in sorted(PATCH_PACKAGE.rglob("*.py")):
@@ -187,11 +186,11 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Ni el propio `aider`: copiar es dejar de necesitar el original."""
+    """Ni el propio `aider`: el paquete no necesita el original en runtime."""
     probe = subprocess.run(
         [
             sys.executable,
@@ -211,14 +210,13 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert probe.stdout.strip() == "False", "editar ha cargado el árbol vendido"
 
 
-def test_the_files_carry_their_provenance():
-    """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
-    # La cabecera es el primer párrafo (15 líneas: 8 notas de cambios); contar
-    # líneas a mano, como hacía C2 con 14, se queda corto cuando hay más notas.
-    head = REPLACE_MODULE.read_text(encoding="utf-8").split("\n\n")[0]
-    assert "componentes/aider/" in head, "replace.py no dice de dónde viene"
-    assert "Apache-2.0" in head
-    assert "NOTICES.md" in head
+def test_the_file_with_third_party_code_declares_its_license():
+    """`replace.py` dice en sus dos primeras líneas su titular y su licencia."""
+    primeras = REPLACE_MODULE.read_text(encoding="utf-8").splitlines()[:2]
+    assert "Aider-AI" in primeras[0], "replace.py no dice el titular"
+    assert "Licencia Apache-2.0" in primeras[0], "replace.py no dice su licencia"
+    assert "Modificado" in primeras[1], "replace.py no dice que está modificado"
+    assert "THIRD_PARTY_NOTICES.md" in primeras[1]
 
 
 def test_los_nombres_difusos_se_reexportan():

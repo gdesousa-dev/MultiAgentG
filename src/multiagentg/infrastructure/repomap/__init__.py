@@ -1,5 +1,3 @@
-# Puerta de los adaptadores de repomap (nuestra). Ver NOTICES.md.
-
 """Los adaptadores del mapa del repo: el mundo que el núcleo no toca.
 
 `DiskTagCache` pone la caché de símbolos en disco (`diskcache`) y `DiskRepoIO`

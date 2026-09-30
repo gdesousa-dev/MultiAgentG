@@ -86,8 +86,8 @@ def test_no_command_prints_help(capsys) -> None:
 
 
 def test_help_flag_is_handled_as_help_not_as_a_server() -> None:
-    # legacy's `legacy-server --help` starts the server instead of
-    # printing help. That is the defect this test pins down.
+    # An entry point that starts the server when given `--help` instead of
+    # printing help is a defect; this test pins it down.
     with pytest.raises(SystemExit) as excinfo:
         cli.main(["--help"])
     assert excinfo.value.code == 0
@@ -145,22 +145,21 @@ def test_la_version_de_pyproject_y_la_del_lock_no_se_separan() -> None:
     )
 
 
-def test_la_version_del_paquete_no_es_la_del_componente() -> None:
-    """Hasta `6.2.39` el número era el de upstream; desde ahí, es nuestro.
+def test_la_version_del_paquete_no_retrocede() -> None:
+    """La versión declarada no baja de `6.2.39`, el suelo histórico del paquete.
 
-    No es un detalle cosmético: `NOTICES.md` registra «Versión de origen:
-    6.2.39», y si alguien «arregla» la versión del paquete volviendo a copiar la
-    del componente, el bump que pide CONTRIBUTING desaparece y se pierde la señal de
-    que el fork ya cambió código. Se comprueba el orden, no el número exacto.
+    No es un detalle cosmético: si alguien «arregla» la versión del paquete
+    bajándola, el bump que pide CONTRIBUTING desaparece y se pierde la señal de
+    que el código ya cambió. Se comprueba el orden, no el número exacto.
     """
     import tomllib
 
     declarada = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))[
         "project"
     ]["version"]
-    origen = (6, 2, 39)  # la versión congelada en NOTICES.md
+    suelo = (6, 2, 39)
     actual = tuple(int(x) for x in declarada.split("."))
-    assert actual >= origen, f"{declarada} es anterior a la versión de origen {origen}"
+    assert actual >= suelo, f"{declarada} es anterior al suelo de versión {suelo}"
 
 
 def test_vendor_dir_finds_materialized_tree(tmp_path: Path) -> None:

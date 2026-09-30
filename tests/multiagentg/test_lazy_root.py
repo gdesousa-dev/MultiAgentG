@@ -158,7 +158,7 @@ def test_subpackages_are_resolved_as_modules(synthetic_package):
     """`openhands.sdk.git` debe devolver el módulo, no intentar buscar la API."""
     import fakesdk
 
-    # El parche trae la lista real de subpaquetes (leída del árbol del componente).
+    # El parche trae la lista real de subpaquetes (leída del árbol vendido).
     assert "security" in fakesdk._SUBPACKAGES
     (synthetic_package / "security").mkdir()
     (synthetic_package / "security" / "__init__.py").write_text("MARCA = 'security'\n")

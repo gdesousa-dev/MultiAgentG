@@ -1,9 +1,8 @@
 """La puerta que pregunta antes de tocar.
 
-Escrita por nosotros, no cortada de ningún componente: en AgentServer la pregunta la
-pintaba `rich` en la terminal, y el color se quedó fuera cuando C6 subió las
-políticas a dominio. Lo que faltaba era el otro lado —el `bool` de
-`should_confirm` no se convertía en nada— y aquí está, en su tamaño justo.
+Las políticas de confirmación viven en dominio y solo deciden con un `bool`
+(`should_confirm`); no pintan nada. Lo que faltaba era el otro lado —convertir
+ese `bool` en una pregunta— y aquí está, en su tamaño justo.
 
 El contrato es corto y sin efectos: recibe la política vigente, el riesgo de lo que
 se va a despachar y el comando; devuelve el `CodePrompt` del slice 1 con la

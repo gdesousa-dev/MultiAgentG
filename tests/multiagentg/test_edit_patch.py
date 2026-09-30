@@ -1,17 +1,15 @@
-"""module C4 — parches de texto: añadir, cambiar, borrar y mover sin dejar restos.
+"""Parches de texto: añadir, cambiar, borrar y mover sin dejar restos.
 
-El corte viene de `openhands/tools/apply_patch/` (MIT): el motor `core.py` se copia
-entero y la puerta (`apply_patch`) adapta el ejecutor del componente. Aquí se prueba
+La puerta es `apply_patch`, sobre el motor de `patching/patch.py`. Aquí se prueba
 en dos frentes:
 
-1. **Funcional**, con los casos que el propio componente probaba —añadir, cambiar,
-   borrar, mover, varios ficheros, varios trozos, contexto con fuzz, `*** End of
-   File`— más los tres criterios del module: que el I/O se pueda inyectar (aplicar
-   en memoria, sin tocar disco), que un parche imposible no deje nada a medias y
-   que no se pueda escribir fuera del taller.
-2. **De corte**: que el módulo no importe el árbol vendido, que el disco diga lo
-   que dice el plan (`tool C4 --check`) y que cada unidad entró con decisión
-   escrita.
+1. **Funcional**, con los casos habituales —añadir, cambiar, borrar, mover, varios
+   ficheros, varios trozos, contexto con fuzz, `*** End of File`— más tres
+   criterios: que el I/O se pueda inyectar (aplicar en memoria, sin tocar disco),
+   que un parche imposible no deje nada a medias y que no se pueda escribir fuera
+   del taller.
+2. **Estructural**: que el módulo no importe el árbol vendido y que el paquete
+   reexporte lo que anuncia.
 """
 
 import ast
@@ -49,7 +47,7 @@ def taller(tmp_path: Path) -> Path:
 
 # --------------------------------------------------------------- lo funcional
 def test_anadir_cambiar_y_borrar(taller: Path):
-    """Los tres casos del module, en tres parches, sobre el mismo taller."""
+    """Añadir, cambiar y borrar, en tres parches, sobre el mismo taller."""
     mensaje, fuzz, commit = apply_patch(
         _patch("*** Add File: nuevo.txt", "+hola"), taller
     )
@@ -252,7 +250,7 @@ def test_el_final_del_fichero(taller: Path):
 
 
 def test_borrar_un_fichero_que_no_existe_lo_dice_claro(taller: Path):
-    """El componente convierte el `FileNotFoundError` en un error del parche."""
+    """El `FileNotFoundError` se convierte en un error del parche."""
     with pytest.raises(DiffError, match="Missing File"):
         apply_patch(_patch("*** Delete File: missing.txt"), taller)
 
@@ -329,9 +327,9 @@ def test_los_dos_pasos_del_motor_se_pueden_usar_aparte(taller: Path):
     assert (taller / "sobra.txt").exists()
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import openhands`, esto no es una copia: es un enlace."""
+    """Si queda un `import openhands`, el paquete depende del árbol vendido."""
     offenders: list[str] = []
     for path in sorted(PATCH_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -347,7 +345,7 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_los_nombres_del_motor_se_reexportan():

@@ -97,7 +97,7 @@ OUTSIDE: tuple[str, ...] = (
     "sqlite3",
     "filelock",
     # caché de disco con sqlite dentro: mismo efecto que `sqlite3`, dicho con el
-    # nombre de la biblioteca que lo esconde (C9: la caché de símbolos del mapa
+    # nombre de la biblioteca que lo esconde (la caché de símbolos del mapa
     # del repo entra por el puerto `TagCache` y su adaptador vive en
     # `infrastructure`).
     "diskcache",
@@ -133,7 +133,7 @@ PORTS: dict[str, str] = {
     ),
     "multiagentg.infrastructure.api.server:UISource": "multiagentg.presentation.ui",
     # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
-    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError` (C9).
+    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError`.
     "multiagentg.application.repomap.sources:TagCache": (
         "multiagentg.infrastructure.repomap.cache:DiskTagCache"
     ),
@@ -478,8 +478,8 @@ def violations(root: Path | None = None) -> tuple[Violation, ...]:
                 for name in sorted(module.outside)
             )
 
-    # R5: sin ciclos. Un ciclo es lo que impide cortar, probar o sustituir un
-    # componente por separado, que es justo lo que se hace en cada module.
+    # R5: sin ciclos. Un ciclo es lo que impide entender, probar o sustituir un
+    # componente por separado.
     graph = components(root)
     problems.extend(
         Violation(

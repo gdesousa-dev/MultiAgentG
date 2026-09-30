@@ -1,8 +1,7 @@
 """Environment self-check for MultiAgentG.
 
-Replaces the ~70 ``verify_*`` shell functions in legacy's installer
-with testable Python. ``doctor`` reports; it never repairs anything unless the
-caller explicitly asks.
+Testable Python checks of the environment. ``doctor`` reports; it never
+repairs anything unless the caller explicitly asks.
 """
 
 import os
@@ -80,8 +79,7 @@ def check_python(current: tuple[int, ...] | None = None) -> Check:
 def check_port(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> Check:
     """Verify the server port is free.
 
-    Binds to ``host`` only. MultiAgentG never listens on ``0.0.0.0`` by default:
-    legacy does, with authentication off, and that is a defect.
+    Binds to ``host`` only. MultiAgentG never listens on ``0.0.0.0`` by default.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

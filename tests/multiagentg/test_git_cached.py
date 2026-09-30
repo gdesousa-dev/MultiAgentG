@@ -1,14 +1,14 @@
-"""module C3 — traerse un repositorio a la caché y refrescarlo, sin pisarse.
+"""Traerse un repositorio a la caché y refrescarlo, sin pisarse.
 
-El corte viene del SDK de AgentServer (`openhands/sdk/git/cached_repo.py`, MIT) y
-aquí se prueba en dos frentes:
+`try_cached_clone_or_update` (en `infrastructure/git/cached_repo.py`) se prueba
+en dos frentes:
 
 1. **Funcional**, contra un repositorio local de verdad: clonar, volver a pedirlo
    y que reutilice lo que ya hay, refrescarlo al último commit, fijar un ref, y el
    lock (mientras uno lo tiene cogido, el otro no lo pisa). Todo con un origen
    local (`file://`), sin red.
-2. **De corte**: que el módulo no importe el árbol vendido (si lo importa, no está
-   copiado: está enlazado) y que cada unidad entró con decisión escrita.
+2. **Estructural**: que el módulo no importe el árbol vendido y que el paquete
+   lo ofrezca en su puerta.
 """
 
 import ast
@@ -58,7 +58,7 @@ def _nuevo_commit(origen: Path) -> str:
     """Un commit más en el origen (lo que pasa mientras la caché duerme)."""
     (origen / "pieza.txt").write_text("entera\npicada\n", encoding="utf-8")
     _git(origen, "add", "-A")
-    _git(origen, "commit", "-qm", "segundo: el corte")
+    _git(origen, "commit", "-qm", "segundo: cambio")
     return _head(origen)
 
 
@@ -198,7 +198,7 @@ def test_el_helper_de_git_se_puede_injectar(tmp_path: Path):
 
 
 def test_la_fachada_del_paquete_lo_ofrece():
-    """Lo que trae el module no vive escondido: el paquete lo ofrece en su puerta."""
+    """Lo que trae el módulo no vive escondido: el paquete lo ofrece en su puerta."""
     paquete = importlib.import_module("multiagentg.infrastructure.git")
 
     assert paquete.try_cached_clone_or_update is try_cached_clone_or_update
@@ -206,9 +206,9 @@ def test_la_fachada_del_paquete_lo_ofrece():
     assert "try_cached_clone_or_update" in paquete.__all__
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import openhands`, esto no es una copia: es un enlace."""
+    """Si queda un `import openhands`, el paquete depende del árbol vendido."""
     offenders: list[str] = []
     for path in sorted(GIT_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -224,7 +224,7 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_la_dependencia_nueva_esta_declarada():

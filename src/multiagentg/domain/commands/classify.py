@@ -1,14 +1,10 @@
-# La regla del paquete commands (nuestra): LOW/HIGH/UNKNOWN sobre la vista\n# cortada de openhands-sdk; sin ella la vista describe y nadie decide.\n# Ver NOTICES.md.\n
-
 """Clasificar un comando de shell sin ejecutarlo: LOW, HIGH o UNKNOWN.
 
-Nuestro, no es copia. En AgentServer esta decisión la toma ``shell_semantics``
-(``security/defense_in_depth/``), que baja a los scripts anidados de
-`sh -c '…'` antes de jurar nada; esa caída no entra en este module, así que
-todo lo que no se puede leer por entero cae a UNKNOWN — que es la respuesta
-segura: con la política por defecto del dominio (``ConfirmRisky``,
-``confirm_unknown=True``), UNKNOWN pide confirmación. Lo desconocido nunca
-pasa de largo.
+Sin la regla, la vista describe y nadie decide. No se baja a los scripts
+anidados de `sh -c '…'`, así que todo lo que no se puede leer por entero cae a
+UNKNOWN — que es la respuesta segura: con la política por defecto del dominio
+(``ConfirmRisky``, ``confirm_unknown=True``), UNKNOWN pide confirmación. Lo
+desconocido nunca pasa de largo.
 
 Tres respuestas, ninguna a medias:
 
@@ -26,8 +22,8 @@ Tres respuestas, ninguna a medias:
 - ``UNKNOWN`` para todo lo demás: comandos compuestos (``a && b``,
   ``a | b``, ``(a)``), palabras opacas (``$VAR``, ``$(…)``, ``*``), texto
   que no parsea limpio y entrada que ni siquiera codifica en UTF-8. Bajar a
-  los scripts anidados, como hace ``shell_semantics`` en el componente, queda
-  para un trabajo posterior; mientras tanto, `sh -c '…'` es UNKNOWN.
+  los scripts anidados queda para un trabajo posterior; mientras tanto,
+  `sh -c '…'` es UNKNOWN.
 """
 
 from multiagentg.domain.commands.views import (

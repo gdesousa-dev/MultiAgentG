@@ -9,7 +9,7 @@ import importlib.util
 import logging
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import SimpleNamespace
 
 COMMAND = (
     Path(__file__).resolve().parents[2]
@@ -22,13 +22,12 @@ COMMAND = (
 
 
 def _cargar(monkeypatch):
-    logger = ModuleType("openhands.sdk.logger")
-    logger.get_logger = logging.getLogger
-    redact = ModuleType("openhands.sdk.utils.redact")
-    redact.redact_text_secrets = lambda texto, *args, **kwargs: texto
+    logger = SimpleNamespace(get_logger=logging.getLogger)
+    redact = SimpleNamespace(redact_text_secrets=lambda texto, *args, **kwargs: texto)
     monkeypatch.setitem(sys.modules, "openhands.sdk.logger", logger)
     monkeypatch.setitem(sys.modules, "openhands.sdk.utils.redact", redact)
     spec = importlib.util.spec_from_file_location("_command_bajo_prueba", COMMAND)
+    assert spec is not None and spec.loader is not None
     modulo = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(modulo)
     return modulo

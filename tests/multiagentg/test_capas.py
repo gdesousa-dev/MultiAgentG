@@ -1,15 +1,14 @@
 """La arquitectura por capas, comprobada.
 
 `docs/ARCHITECTURE_LAYERS.md` dice que las dependencias apuntan hacia abajo y que
-cada module aterriza en su capa. Esto lo comprueba sobre el AST de cada fichero,
+cada módulo vive en su capa. Esto lo comprueba sobre el AST de cada fichero,
 porque una arquitectura que no se verifica es un dibujo.
 
-Se comprueban cuatro cosas:
+Se comprueban tres cosas:
 
 - **R1** todo módulo está en una capa declarada (o es tooling, o la raíz);
 - **R2** ningún import sube de capa;
-- **R3** solo `presentation` importa `tooling`;
-- y que los destinos que anuncia cada module caen de verdad en su capa.
+- **R3** solo `presentation` importa `tooling`.
 """
 
 import ast
@@ -74,7 +73,7 @@ def test_domain_does_not_depend_on_other_layers():
     assert not culpables, f"el dominio importa de otra capa: {culpables}"
 
 
-def test_the_carved_git_package_is_infrastructure():
+def test_the_git_package_is_infrastructure():
     """El paquete git vive en infrastructure, no en la raíz del paquete."""
     assert not (PACKAGE_ROOT / "git").exists(), "queda el paquete viejo sin capa"
     package = PACKAGE_ROOT / "infrastructure" / "git"

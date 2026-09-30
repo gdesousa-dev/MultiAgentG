@@ -1,19 +1,18 @@
-"""C9 (contexto-repomap): símbolos y PageRank con un presupuesto de tokens.
+"""Mapa del repo: símbolos y PageRank con un presupuesto de tokens.
 
-La prueba primero, como manda la doctrina: esto estaba rojo antes de tallar
-nada. Lo que se exige aquí es lo que el registro promete para el module —un mapa
-de un repo grande que cabe en un presupuesto de tokens, cacheado en disco y
-determinista— más las garantías del corte (R1, R4/R6 y la repetibilidad).
+Lo que se exige aquí es lo que promete el mapa —un mapa de un repo grande que
+cabe en un presupuesto de tokens, cacheado en disco y determinista— más las
+garantías estructurales (R1, R4/R6 y la repetibilidad).
 
 Buena parte de las pruebas miden de verdad: generan un repo en un temporal y
 piden el mapa. Es lento a propósito (unos segundos la más grande) porque la
 alternativa sería mockear `tree_sitter`, `networkx` y `diskcache` a la vez, que
-es justo lo que la doctrina llama «prueba que se pasa sola».
+es justo una «prueba que se pasa sola».
 
-El mapa puede pasarse del presupuesto hasta un 15 %: es la tolerancia del
-componente (`ok_err = 0.15`), que se queda con el árbol que más se acerque aunque
-se pase un poco en vez de devolver uno mucho más pequeño. Las pruebas de tamaño
-llevan ese margen escrito en vez de esconderlo.
+El mapa puede pasarse del presupuesto hasta un 15 %: es su tolerancia
+(`ok_err = 0.15`), que se queda con el árbol que más se acerque aunque se pase
+un poco en vez de devolver uno mucho más pequeño. Las pruebas de tamaño llevan
+ese margen escrito en vez de esconderlo.
 """
 
 import ast
@@ -38,21 +37,20 @@ from multiagentg.application.repomap import (
 from multiagentg.infrastructure.repomap import CACHE_DIR, DiskRepoIO, DiskTagCache
 from multiagentg.tooling import layers
 
-module = "contexto-repomap"
 REPO = Path(__file__).resolve().parents[2]
 NUCLEO = REPO / "src" / "multiagentg" / "application" / "repomap"
 ADAPTADORES = REPO / "src" / "multiagentg" / "infrastructure" / "repomap"
 QUERIES = NUCLEO / "queries"
 
-#: Los dos ficheros que vienen del componente; el resto los escribimos nosotros.
-DEL_componente = ("important.py", "repomap.py")
+#: Los dos ficheros que llevan en su cabecera el aviso de licencia de terceros.
+CON_AVISO_DE_TERCEROS = ("important.py", "repomap.py")
 
-#: El criterio del registro dice «un repo de 100.000 líneas». Medido en el
+#: El criterio de aceptación dice «un repo de 100.000 líneas». Medido en el
 #: taller: 500 ficheros y 101.500 líneas se mapean en 7,8 s en esta máquina.
 GRANDE_FICHEROS = 500
 GRANDE_LINEAS = 200
 
-#: Tolerancia del componente: acepta un árbol que se pase del presupuesto hasta un
+#: Tolerancia del mapa: acepta un árbol que se pase del presupuesto hasta un
 #: 15 % si es lo que más se acerca.
 TOLERANCIA = 1.15
 
@@ -181,7 +179,7 @@ def repo_grande(tmp_path: Path) -> Path:
 def _cache(root: Path) -> Path:
     """Dónde poner la caché en las pruebas: fuera del repo que se mapea.
 
-    El adaptador la pone dentro del repo por defecto, como el componente. Aquí se
+    El adaptador la pone dentro del repo por defecto. Aquí se
     saca porque `find_src_files` recorre el disco y devolvería también
     `cache.db`, que acabaría dentro del propio mapa.
     """
@@ -210,10 +208,11 @@ def _defs_en(mapa: str, prefijo: str) -> int:
 
 # ------------------------------------------------------------ comportamiento
 def test_encuentra_los_ficheros_fuente_del_repo(repo_pequeno: Path) -> None:
-    """El recorrido del disco es del componente y sigue siendo suyo.
+    """El recorrido del disco devuelve todos los ficheros del árbol.
 
-    Ojo con el nombre, que engaña: el componente devuelve **todos** los ficheros del
-    árbol, no solo los de código. Ya decide el mapa qué se puede parsear.
+    Ojo con el nombre, que engaña: `find_src_files` devuelve **todos** los
+    ficheros del árbol, no solo los de código. Ya decide el mapa qué se puede
+    parsear.
     """
     nombres = sorted(Path(f).name for f in find_src_files(str(repo_pequeno)))
     assert nombres == [
@@ -231,7 +230,7 @@ def test_encuentra_los_ficheros_fuente_del_repo(repo_pequeno: Path) -> None:
 
 
 def test_el_mapa_cabe_en_el_presupuesto_de_tokens(repo_grande: Path) -> None:
-    """Criterio del registro: 100.000 líneas mapeadas dentro del presupuesto."""
+    """Criterio de aceptación: 100.000 líneas mapeadas dentro del presupuesto."""
     ficheros = find_src_files(str(repo_grande))
     assert len(ficheros) == GRANDE_FICHEROS
     lineas = sum(
@@ -254,7 +253,7 @@ def test_el_mapa_cabe_en_el_presupuesto_de_tokens(repo_grande: Path) -> None:
 
 
 def test_la_segunda_llamada_no_vuelve_a_parsear(repo_pequeno: Path) -> None:
-    """Criterio del registro: la caché de disco evita volver a parsear."""
+    """Criterio de aceptación: la caché de disco evita volver a parsear."""
     ficheros = find_src_files(str(repo_pequeno))
     with DiskTagCache(repo_pequeno, _cache(repo_pequeno)) as cache:
         primero = MapaEspia(
@@ -282,7 +281,7 @@ def test_la_segunda_llamada_no_vuelve_a_parsear(repo_pequeno: Path) -> None:
 
 
 def test_la_cache_vive_donde_se_le_diga(repo_pequeno: Path) -> None:
-    """Por defecto dentro del repo, como el componente; y se puede sacar de ahí."""
+    """Por defecto dentro del repo; y se puede sacar de ahí."""
     with DiskTagCache(repo_pequeno) as cache:
         cache["x"] = 1
     assert (repo_pequeno / CACHE_DIR).is_dir()
@@ -356,9 +355,9 @@ def test_el_mapa_es_determinista(repo_pequeno: Path) -> None:
 def test_el_mapa_sale_igual_en_otro_proceso(repo_pequeno: Path) -> None:
     """«Determinista» quiere decir también entre procesos, no solo en este.
 
-    El componente recorría conjuntos al montar el grafo (`idents`, `defines[ident]`,
-    `definers`, los ficheros sin etiquetas) y el orden de un conjunto de cadenas
-    depende de PYTHONHASHSEED. No cambia qué aristas tiene el grafo, pero sí el
+    Montar el grafo recorre conjuntos (`idents`, `defines[ident]`, `definers`,
+    los ficheros sin etiquetas) y el orden de un conjunto de cadenas depende de
+    PYTHONHASHSEED. No cambia qué aristas tiene el grafo, pero sí el
     orden en que `nx.pagerank` suma los pesos, y con miles de rangos casi
     empatados eso cambia qué ficheros entran en el mapa: medido antes de
     ordenar los recorridos, un repo de 500 ficheros daba tres mapas distintos
@@ -438,7 +437,7 @@ def test_los_ficheros_que_explican_el_repo_se_reconocen() -> None:
 def test_el_readme_sale_en_el_mapa_cuando_hay_sitio(repo_pequeno: Path) -> None:
     """Con presupuesto de sobra el mapa incluye los ficheros sin símbolos.
 
-    Medido, porque el componente promete otra cosa: `filter_important_files` existe
+    Medido, porque el nombre promete otra cosa: `filter_important_files` existe
     para poner esos ficheros al principio de la lista y que sobrevivan al corte,
     pero la rama nunca dispara —los ficheros sin símbolos ya van añadidos al
     final de `ranked_tags`, así que el filtro los descarta por repetidos—. Con un
@@ -457,7 +456,7 @@ def test_un_presupuesto_cero_no_da_mapa(repo_pequeno: Path) -> None:
 
 
 def test_si_la_cache_se_rompe_el_mapa_sigue_saliendo(repo_pequeno: Path) -> None:
-    """Política de recuperación del componente: sin caché hay mapa, solo más lento."""
+    """Política de recuperación: sin caché hay mapa, solo más lento."""
     mapa = _mapa(repo_pequeno, 4096, cache=CacheRota())
     assert mapa is not None
     assert "comun.py" in mapa
@@ -489,7 +488,7 @@ def test_las_consultas_de_tree_sitter_vienen_en_el_paquete() -> None:
     assert get_scm_fname("klingon") is None
 
 
-# ---------------------------------------------------------------------- corte
+# ---------------------------------------------------------------- estructura
 def _import_roots(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -502,15 +501,15 @@ def _import_roots(path: Path) -> list[str]:
 
 
 def test_no_quedan_imports_del_vendor() -> None:
-    """R1: el corte no sigue enlazado a los árboles vendidos."""
+    """R1: ningún módulo importa de los árboles vendidos."""
     offenders = [
         f"{path.name}:{root}"
         for paquete in (NUCLEO, ADAPTADORES)
         for path in sorted(paquete.rglob("*.py"))
         for root in _import_roots(path)
-        if root.split(".")[0] in {"aider", "openhands", "vendor", "legacy"}
+        if root.split(".")[0] in {"aider", "openhands", "vendor"}
     ]
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_el_nucleo_no_abre_red_ni_disco() -> None:
@@ -532,19 +531,20 @@ def test_el_puerto_de_la_cache_tiene_su_adaptador() -> None:
     )
 
 
-def test_los_ficheros_llevan_su_procedencia() -> None:
-    """Cada fichero dice de dónde viene; los nuestros lo dicen también."""
+def test_los_ficheros_con_codigo_de_terceros_declaran_su_licencia() -> None:
+    """El código de terceros modificado lo declara en las dos primeras líneas."""
     modulos = sorted(NUCLEO.glob("*.py")) + sorted(ADAPTADORES.glob("*.py"))
     assert len(modulos) == 7, [m.name for m in modulos]
-    for modulo in modulos:
-        head = modulo.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "NOTICES.md" in head, f"{modulo.name} no remite a la atribución"
-        if modulo.name in DEL_componente:
-            assert "componentes/aider/" in head, f"{modulo.name} no dice de dónde viene"
-            assert "Apache-2.0" in head, f"{modulo.name} no dice su licencia"
-            assert "module    : C9" in head, f"{modulo.name} no dice qué module lo cortó"
-        else:
-            assert "nuestr" in head, f"{modulo.name} no dice que es nuestro"
+    con_aviso = [m for m in modulos if m.name in CON_AVISO_DE_TERCEROS]
+    assert len(con_aviso) == len(CON_AVISO_DE_TERCEROS), [m.name for m in con_aviso]
+    for modulo in con_aviso:
+        primeras = modulo.read_text(encoding="utf-8").splitlines()[:2]
+        assert "Licencia Apache-2.0" in primeras[0], f"{modulo.name}: sin licencia"
+        assert "Aider-AI" in primeras[0], f"{modulo.name}: sin titular"
+        assert "Modificado" in primeras[1], f"{modulo.name}: no dice que se modificó"
+        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
+            f"{modulo.name}: no remite a los avisos de terceros"
+        )
 
 
 def test_la_puerta_reexporta_lo_que_dice() -> None:

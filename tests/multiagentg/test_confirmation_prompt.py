@@ -1,18 +1,17 @@
 """La puerta que pregunta antes de tocar (P-004).
 
-C6 talló la escala (`SecurityRisk`) y las políticas (`AlwaysConfirm`,
-`NeverConfirm`, `ConfirmRisky`) y dejó sin sitio su tercer criterio de
-aceptación: «se conecta con `CodePrompt` del slice 1, pregunta solo si toca». Las
-políticas contestaban un `bool` y nadie lo consultaba, así que el `bool` no se
-convertía en nada.
+La escala (`SecurityRisk`) y las políticas (`AlwaysConfirm`, `NeverConfirm`,
+`ConfirmRisky`) dejaban sin sitio un criterio de aceptación: «se conecta con
+`CodePrompt`, pregunta solo si toca». Las políticas contestaban un `bool` y nadie
+lo consultaba, así que el `bool` no se convertía en nada.
 
 Aquí está ese nada, en su tamaño justo: una función que recibe la política, el
 riesgo y el comando que se quiere despachar, y devuelve el `CodePrompt` con la
 pregunta pendiente —o `None` cuando no hay que preguntar—. No ejecuta, no lee la
 respuesta ni toca el transporte: el `status` lo mueve quien recoja la contestación.
 
-Es un módulo **nuestro**, no un corte: en el componente la pregunta la hacía `rich`
-en la terminal y eso se quedó fuera del dominio al cerrar C6.
+La pregunta no se pinta en la terminal: se modela como un `CodePrompt` y el
+dominio no sabe nada de `rich` ni de terminales.
 """
 
 import ast
@@ -60,8 +59,8 @@ def test_pregunta_cuando_el_riesgo_pasa_el_umbral() -> None:
     assert prompt.request_id == "req-1"
     assert prompt.form["command"] == "git push origin main"
     # El valor tal y como lo deletrea la escala del dominio: mayúsculas, porque es
-    # el `StrEnum` del componente, no una convención nuestra que la puerta pueda
-    # reescribir a su gusto (esto viaja al frontend).
+    # su `StrEnum`, no una convención que la puerta pueda reescribir a su gusto
+    # (esto viaja al frontend).
     assert prompt.form["risk"] == "HIGH"
     assert prompt.form["description"] == SecurityRisk.HIGH.description
     assert set(prompt.form["choices"]) == {"approve", "reject"}
@@ -77,8 +76,8 @@ def test_no_pregunta_cuando_no_toca() -> None:
 def test_el_umbral_incluye_su_propio_nivel() -> None:
     """`threshold=HIGH` con `HIGH` **sí** pregunta: la comparación es reflexiva.
 
-    Lo decidió así el componente (`is_riskier(umbral)`, no `>` a secas) y C6 lo copió
-    tal cual: con el umbral en lo máximo, lo máximo también se confirma. Queda
+    La política lo decide así (`is_riskier(umbral)`, no `>` a secas): con el
+    umbral en lo máximo, lo máximo también se confirma. Queda
     clavado porque el nombre del método sugiere lo contrario y «optimizarlo» sería
     inventarse una política desde la puerta.
     """
@@ -107,7 +106,7 @@ def test_nunca_preguntar_sigue_sin_preguntar_aun_con_lo_mas_peligroso() -> None:
 
 
 def test_unknown_es_consultado_como_lo_conservador() -> None:
-    """El riesgo sin clasificar se comporta como C6 lo decidió, no como aquí invente.
+    """El riesgo sin clasificar se comporta como decide la política, no la puerta.
 
     `ConfirmRisky` tiene `confirm_unknown=True` por defecto: la puerta lo respeta
     y pregunta, con el valor `unknown` escrito en el formulario para que quien
@@ -120,7 +119,7 @@ def test_unknown_es_consultado_como_lo_conservador() -> None:
 
 
 def test_los_campos_obligatorios_viajan_intactos() -> None:
-    """`request_id` puede ser cadena o entero: el modelo del slice 1 lo permite."""
+    """`request_id` puede ser cadena o entero: el modelo lo permite."""
     for rid in ("req-9", 9):
         prompt = _pregunta(AlwaysConfirm(), SecurityRisk.MEDIUM, request_id=rid)
         assert prompt.request_id == rid
@@ -141,7 +140,7 @@ def test_los_campos_obligatorios_viajan_intactos() -> None:
         )
 
 
-# ---------------------------------------------------------------- el corte
+# ------------------------------------------------------------------ la capa
 
 
 def test_la_puerta_vive_en_aplicacion_y_solo_mira_al_dominio() -> None:

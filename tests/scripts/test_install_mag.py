@@ -41,7 +41,7 @@ def test_brain_defaults_have_review_date():
         assert brains[profile]["modelo"], f"{profile} sin modelo sugerido"
 
 
-# sobre tests/scripts/test_installers.py:47-58 (misma helper de cuerpo entre llaves).
+# Cuerpo entre llaves de la declaración indicada (misma helper que test_installers.py).
 def _braced_body(text: str, declaration: str) -> str:
     start = text.index(declaration)
     brace_start = text.index("{", start)

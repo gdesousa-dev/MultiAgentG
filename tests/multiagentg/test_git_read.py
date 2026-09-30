@@ -1,13 +1,12 @@
-"""module C2 — leer un repositorio de verdad: estado, diff, commits.
+"""Leer un repositorio de verdad: estado, diff, commits.
 
-El corte viene del SDK de AgentServer (`openhands/sdk/git/`, MIT) y aquí se prueba
-en dos frentes:
+El paquete `infrastructure/git` se prueba en dos frentes:
 
 1. **Funcional**: sobre un repositorio temporal de verdad, con los tres casos que
    importan (añadido, modificado, borrado), sin red y sin depender del repo de
    MultiAgentG.
-2. **De corte**: que el módulo no importe el árbol vendido (si lo importa, no
-   está copiado: está enlazado) y que se pueda rehacer desde `scripts/tool`.
+2. **Estructural**: que el módulo no importe el árbol vendido y que los ficheros
+   con código de terceros modificado declaren su licencia.
 """
 
 import ast
@@ -68,7 +67,7 @@ def taller(tmp_path: Path) -> Path:
     (repo / "nueva.txt").write_text("recién traída\n", encoding="utf-8")  # AÑADIDO
     (repo / "otra.txt").unlink()  # BORRADO
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "segundo: el corte")
+    _git(repo, "commit", "-qm", "segundo: cambio")
 
     return repo
 
@@ -84,7 +83,7 @@ def test_three_cases_added_modified_deleted(taller: Path):
 
 
 def test_changes_in_repo_without_ref_uses_the_remote_default(taller: Path):
-    """Sin remoto, el component cae al propio HEAD: no inventa ni revienta."""
+    """Sin remoto, cae al propio HEAD: no inventa ni revienta."""
     changes = {str(c.path): c.status for c in get_changes_in_repo(taller)}
     assert changes == {}
 
@@ -109,13 +108,13 @@ def test_diff_of_a_deleted_file_is_the_deletion(taller: Path):
 def test_commits_list_newest_first_with_pagination(taller: Path):
     page = get_git_commits(taller)
     assert [c.subject for c in page.commits] == [
-        "segundo: el corte",
+        "segundo: cambio",
         "primero: la piedra",
     ]
     assert page.has_more is False
 
     short = get_git_commits(taller, limit=1)
-    assert [c.subject for c in short.commits] == ["segundo: el corte"]
+    assert [c.subject for c in short.commits] == ["segundo: cambio"]
     assert short.has_more is True
     assert short.commits[0].sha.startswith(short.commits[0].short_sha)
     assert short.commits[0].author == "Taller"
@@ -161,7 +160,7 @@ def test_closest_repo_is_found_from_a_subdirectory(taller: Path):
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        ("https://github.com/All-Hands-AI/AgentServer.git", True),
+        ("https://github.com/org/repo.git", True),
         ("git@github.com:org/repo.git", True),
         ("git://example.com/repo.git", True),
         ("file:///tmp/repo", True),
@@ -219,9 +218,9 @@ def test_redaction_functions():
     assert "x=1" in redacted
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import openhands`, esto no es una copia: es un enlace."""
+    """Si queda un `import openhands`, el paquete depende del árbol vendido."""
     offenders: list[str] = []
     for path in sorted(GIT_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -237,11 +236,11 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Ni el propio `openhands`: copiar es dejar de necesitar el original."""
+    """Ni el propio `openhands`: el paquete no necesita el original en runtime."""
     probe = subprocess.run(
         [
             sys.executable,
@@ -261,17 +260,17 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert probe.stdout.strip() == "False", "leer git ha cargado el árbol vendido"
 
 
-def test_the_files_carry_their_provenance():
-    """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita.
-
-    `__init__.py` lo escribimos nosotros (no es copia de nada), pero también tiene
-    que decir de dónde viene el paquete que envuelve.
-    """
-    for path in sorted(GIT_PACKAGE.rglob("*.py")):
-        head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:14])
-        if path.name == "__init__.py":
-            assert "openhands/sdk/git/" in head and "MIT" in head
-            continue
-        assert "componentes/openhands-sdk/" in head, f"{path.name} no dice de dónde viene"
-        assert "MIT" in head
-        assert "NOTICES.md" in head
+def test_the_files_with_third_party_code_declare_their_license():
+    """Todo módulo del paquete salvo `__init__.py` lleva el aviso de terceros."""
+    con_aviso = [
+        p for p in sorted(GIT_PACKAGE.rglob("*.py")) if p.name != "__init__.py"
+    ]
+    assert con_aviso, "no hay módulos que comprobar"
+    for path in con_aviso:
+        primeras = path.read_text(encoding="utf-8").splitlines()[:2]
+        assert "All-Hands-AI" in primeras[0], f"{path.name}: sin titular"
+        assert "Licencia MIT" in primeras[0], f"{path.name}: sin licencia"
+        assert "Modificado" in primeras[1], f"{path.name}: no dice que se modificó"
+        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
+            f"{path.name}: no remite a los avisos de terceros"
+        )
