@@ -36,7 +36,14 @@ Quién manda sobre quién, de mayor a menor:
    `git *` coincide con `git log; touch x` como texto, y no por eso ese guion
    es «git»; y `*` coincide con `$c x` sin saber qué es `$c`. Una regla `ask`
    no añade nada: es lo que el modo decida (con la base por defecto
-   `bash * ask`, `automatico` pediría todo y dejaría de ser un modo).
+   `bash * ask`, `automatico` pediría todo y dejaría de ser un modo). Hay formas
+   de `git` que ninguna regla `allow` dispensa, tampoco una `git *` heredada:
+   las que ejecutan un programa (`-c`, `config`, `rebase --exec`, `submodule
+   foreach`…) o destruyen (`reset --hard`, `clean`, `push --force`…), ver
+   `domain.commands.git_riesgo`. `bypass` no pregunta nada, eso también: es lo
+   que dice el modo. Lo que la puerta no ve es lo que ya está en el repositorio:
+   un `git status` en un `.git/config` con `core.fsmonitor` ejecuta ese programa
+   (P-077).
 
 Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
@@ -65,6 +72,7 @@ from multiagentg.domain.commands.analisis import (
     Palabra,
     analizar_guion,
 )
+from multiagentg.domain.commands.git_riesgo import riesgo_de_git
 from multiagentg.domain.commands.sondas import es_sonda_de_ui
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
@@ -277,6 +285,16 @@ def _lectura_incierta(
     )
 
 
+def _riesgo_de_git(guion: Analisis) -> str | None:
+    """Por qué un `git` del guion ejecuta un programa o destruye, si se ve."""
+    for invocacion in guion.invocaciones:
+        if (invocacion.programa or "").lower() == "git":
+            motivo = riesgo_de_git(invocacion.palabras)
+            if motivo is not None:
+                return motivo
+    return None
+
+
 def decidir_comando(
     comando: str, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -334,6 +352,7 @@ def decidir_comando(
         return Decision(
             Accion.PERMITIR, riesgo, f"modo {contexto.permiso}: riesgo {riesgo}"
         )
+    peligro = _riesgo_de_git(guion)
     if (
         riesgo != SecurityRisk.HIGH
         and analisis.simple is not None
@@ -342,14 +361,21 @@ def decidir_comando(
     ):
         permitida = regla_ganadora(contexto.reglas, _HERRAMIENTA_SHELL, analisis.simple)
         if permitida is not None and permitida.veredicto == "allow":
+            if peligro is None:
+                return Decision(
+                    Accion.PERMITIR,
+                    riesgo,
+                    f"la regla de permisos «bash {permitida.patron}» lo permite",
+                )
             return Decision(
-                Accion.PERMITIR,
+                Accion.CONFIRMAR,
                 riesgo,
-                f"la regla de permisos «bash {permitida.patron}» lo permite",
+                f"la regla «bash {permitida.patron}» no dispensa esto: {peligro}",
             )
-    return Decision(
-        Accion.CONFIRMAR, riesgo, f"modo {contexto.permiso}: riesgo {riesgo}"
-    )
+    motivo = f"modo {contexto.permiso}: riesgo {riesgo}"
+    if peligro is not None:
+        motivo += f"; {peligro}"
+    return Decision(Accion.CONFIRMAR, riesgo, motivo)
 
 
 def decidir_herramienta(
