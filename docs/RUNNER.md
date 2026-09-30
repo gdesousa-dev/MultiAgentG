@@ -41,6 +41,14 @@ permisos del usuario del runner.
    (`Start-ScheduledTask mag-runner` para arrancarlo ya). Con `-Servicio` lo
    instala como servicio de Windows (exige una consola elevada); con `-Efimero`
    el runner se da de baja tras un job.
+   El script también escribe `POWERSHELL_TELEMETRY_OPTOUT=1` en el fichero `.env`
+   de la carpeta del runner (sin tocar las demás líneas, p. ej. las de proxy):
+   PowerShell 7 manda telemetría salvo que esa variable valga 1 y el repo no
+   lleva telemetría a terceros (P-074). El runner lee `.env` al arrancar y cada
+   job hereda sus variables, así que hay que reiniciarlo (la tarea `mag-runner` o
+   el servicio) si ya estaba en marcha al volver a ejecutar el script. Los dos
+   workflows la repiten en su `env:`, de modo que un runner instalado a mano
+   sin ese `.env` tampoco la envía durante un job.
 5. **Ajustes del repo** (solo el dueño): *Settings → Actions → General → Fork
    pull request workflows*: **Require approval for all outside collaborators**, y
    protección de `main` exigiendo los checks de `tests.yml`.
