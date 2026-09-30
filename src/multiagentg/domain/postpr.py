@@ -79,6 +79,7 @@ class Hallazgo:
 class InformeRonda:
     pr: str
     rama: str
+    ficheros: tuple[str, ...] = ()
     foto_base: dict[str, str] = field(default_factory=dict)
     por_fase: dict[str, str] = field(default_factory=dict)
     no_resueltos: tuple[Hallazgo, ...] = ()

@@ -7,9 +7,10 @@ from multiagentg.domain.postpr import Severidad
 class DiffFalso:
     def __init__(self, ficheros):
         self._ficheros = ficheros
+        self.pedidos = []
 
     def diferencias(self, base, head):
-        assert base and head
+        self.pedidos.append((base, head))
         return self._ficheros
 
 
@@ -82,6 +83,45 @@ def test_comando_foto_a_medida_llega_al_check():
         comando_foto=["mag", "capas", "--check"],
     )
     assert vistos and vistos[0] == ("foto-base", ["mag", "capas", "--check"])
+
+
+def test_pide_el_diff_entre_las_refs_que_se_le_dan():
+    diff = DiffFalso(["pyproject.toml", "src/a.py"])
+    orquestador.ejecutar_ronda(
+        diff,
+        ChecksFalso(),
+        TasksFalso(),
+        pr="7",
+        rama="loop/post-7",
+        base="release/2",
+        head="feat/x",
+    )
+    assert diff.pedidos == [("release/2", "feat/x")]
+
+
+def test_el_diff_decide_las_esquinas_y_queda_en_el_informe():
+    con_manifiesto = orquestador.ejecutar_ronda(
+        DiffFalso(["pyproject.toml"]),
+        ChecksFalso(),
+        TasksFalso(),
+        pr="7",
+        rama="loop/post-7",
+        base="a",
+        head="b",
+    )
+    sin_cambios = orquestador.ejecutar_ronda(
+        DiffFalso([]),
+        ChecksFalso(),
+        TasksFalso(),
+        pr="7",
+        rama="loop/post-7",
+        base="a",
+        head="a",
+    )
+    assert con_manifiesto.ficheros == ("pyproject.toml",)
+    assert "5-config-deps" in con_manifiesto.foto_base["esquinas"]
+    assert sin_cambios.ficheros == ()
+    assert "5-config-deps" not in sin_cambios.foto_base["esquinas"]
 
 
 def test_nunca_pide_push_ni_main():

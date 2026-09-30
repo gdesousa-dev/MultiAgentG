@@ -137,6 +137,11 @@ PORTS: dict[str, str] = {
     "multiagentg.application.repomap.sources:TagCache": (
         "multiagentg.infrastructure.repomap.cache:DiskTagCache"
     ),
+    # Instalar un agente decide y verifica, pero ni busca en el PATH ni lanza
+    # procesos (R4): pide un entorno y el adaptador pone `shutil` y `subprocess`.
+    "multiagentg.application.agent_install:EntornoAgentes": (
+        "multiagentg.infrastructure.installer.entorno:EntornoLocal"
+    ),
 }
 
 

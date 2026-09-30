@@ -1,0 +1,264 @@
+"""`mag install-agent`: instala de verdad, pregunta antes y verifica que responde.
+
+Los gestores (`npm`, `uv`) son ejecutables falsos en una carpeta temporal que es
+todo el PATH del test (`gestor_falso.py`): se lanzan como procesos reales, así
+que un instalador que devolviera instrucciones, o que no ejecutara nada, falla.
+"""
+
+import io
+import os
+import shutil
+import sys
+
+import pytest
+
+from multiagentg.domain import agents
+from multiagentg.infrastructure.installer import (
+    EntornoLocal,
+    detect_agents,
+    install_agent,
+)
+from multiagentg.presentation import cli
+from tests.multiagentg import gestor_falso
+
+
+def _si(plan):
+    return True
+
+
+def test_instala_de_verdad_y_verifica_que_responde(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    assert shutil.which("claude") is None
+
+    resultado = install_agent("claude", confirmar=_si)
+
+    assert resultado.success is True, resultado
+    ruta = shutil.which("claude")
+    assert ruta is not None and os.path.dirname(ruta) == str(falsos.bin)
+    assert ruta in resultado.message
+    assert "fake-agent 1.2.3" in resultado.message
+    llamadas = falsos.llamadas()
+    assert [(c["gestor"], c["argv"]) for c in llamadas] == [
+        ("npm", ["install", "--global", "@anthropic-ai/claude-code"])
+    ]
+    assert detect_agents()["claude"] == ruta
+
+
+def test_un_agente_de_uv_lleva_el_python_que_admite(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    resultado = install_agent("aider", confirmar=_si)
+    assert resultado.success is True, resultado
+    assert [(c["gestor"], c["argv"]) for c in falsos.llamadas()] == [
+        ("uv", ["tool", "install", "--python", "3.12", "aider-chat"])
+    ]
+
+
+def test_la_confirmacion_recibe_el_comando_exacto_que_se_ejecuta(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    planes = []
+
+    def confirmar(plan):
+        planes.append(plan)
+        assert falsos.llamadas() == [], "se ejecutó antes de confirmar"
+        return True
+
+    install_agent("codex", confirmar=confirmar)
+
+    assert len(planes) == 1
+    plan = planes[0]
+    assert plan.agente.nombre == "codex"
+    assert plan.accion == "instalar"
+    assert os.path.basename(plan.comando[0]).split(".")[0] == "npm"
+    assert list(plan.comando[1:]) == falsos.llamadas()[0]["argv"]
+
+
+@pytest.mark.parametrize("respuesta", [lambda plan: False, None])
+def test_sin_confirmacion_no_se_ejecuta_nada(tmp_path, monkeypatch, respuesta):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    resultado = install_agent("claude", confirmar=respuesta)
+    assert resultado.success is False
+    assert "confirm" in resultado.message.lower()
+    assert falsos.llamadas() == []
+    assert falsos.presentes() == []
+
+
+def test_dry_run_enseña_el_comando_y_no_ejecuta(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    pedidos = []
+    resultado = install_agent(
+        "claude", dry_run=True, confirmar=lambda plan: pedidos.append(plan) or True
+    )
+    assert resultado.success is True
+    assert "dry-run" in resultado.message.lower()
+    assert "install --global @anthropic-ai/claude-code" in resultado.message
+    assert falsos.llamadas() == [] and pedidos == []
+    assert falsos.presentes() == []
+
+
+def test_si_ya_esta_instalado_no_toca_nada(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    falsos.poner_agente("claude")
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is True
+    assert "ya está instalado" in resultado.message
+    assert falsos.llamadas() == []
+
+
+def test_sin_el_gestor_dice_cual_falta(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert "npm" in resultado.message
+
+
+def test_si_el_gestor_falla_lo_dice_con_su_salida(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_GESTOR_FALLA", "1")
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert "falló" in resultado.message
+    assert "fallo simulado del gestor" in resultado.hint
+    assert falsos.presentes() == []
+
+
+def test_si_no_queda_en_el_path_no_da_la_instalacion_por_buena(tmp_path, monkeypatch):
+    gestor_falso.montar(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_GESTOR_SIN_BIN", "1")
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert "PATH" in resultado.message
+
+
+def test_si_el_ejecutable_no_responde_no_da_la_instalacion_por_buena(
+    tmp_path, monkeypatch
+):
+    gestor_falso.montar(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_AGENTE_ROTO", "1")
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert "--version" in resultado.message
+    assert "el agente no arranca" in resultado.hint
+
+
+def test_agente_desconocido_no_ejecuta_nada(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    resultado = install_agent("dsh", confirmar=_si)
+    assert resultado.success is False
+    assert "desconocido" in resultado.message.lower()
+    assert falsos.llamadas() == []
+
+
+def test_los_secretos_de_mag_no_llegan_al_gestor(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "token-de-mag-muy-secreto")
+    monkeypatch.setenv("FAKE_SECRETO_VISIBLE", "esto-si-pasa")
+    install_agent("claude", confirmar=_si)
+    (llamada,) = falsos.llamadas()
+    assert llamada["mag_token"] is None
+    assert llamada["secreto"] == "esto-si-pasa"
+
+
+def test_el_entorno_no_pasa_por_un_shell():
+    # Con shell, `;` separaría dos órdenes y `$HOME` se expandiría.
+    salida = EntornoLocal().ejecutar(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print(sys.argv[1])",
+            "a b; echo hola $HOME",
+        ],
+        30,
+    )
+    assert salida.codigo == 0
+    assert salida.texto.strip() == "a b; echo hola $HOME"
+
+
+def test_el_entorno_redacta_los_secretos_de_la_salida(monkeypatch):
+    monkeypatch.setenv("MI_API_KEY", "clave-larga-de-verdad-123")
+    salida = EntornoLocal().ejecutar(
+        [
+            sys.executable,
+            "-c",
+            "import os; print(os.environ['MI_API_KEY'])",
+        ],
+        30,
+    )
+    assert salida.codigo == 0
+    assert "clave-larga-de-verdad-123" not in salida.texto
+
+
+def test_un_ejecutable_inexistente_es_un_fallo_no_una_excepcion():
+    salida = EntornoLocal().ejecutar(["/no/existe/de/verdad"], 5)
+    assert salida.codigo != 0
+    assert "/no/existe/de/verdad" in salida.texto
+
+
+# ---- El CLI: pregunta antes de cada agente y dice qué va a ejecutar ----------
+
+
+def _mag(monkeypatch, entrada, *argv):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(entrada))
+    return cli.main(["install-agent", *argv])
+
+
+def test_cli_con_yes_instala_y_muestra_el_comando(tmp_path, monkeypatch, capsys):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    rc = _mag(monkeypatch, "", "claude", "--yes")
+    salida = capsys.readouterr().out
+    assert rc == 0, salida
+    assert "install --global @anthropic-ai/claude-code" in salida
+    assert "fake-agent 1.2.3" in salida
+    assert falsos.presentes() == ["claude"]
+
+
+def test_cli_pregunta_y_solo_instala_si_se_responde_que_si(
+    tmp_path, monkeypatch, capsys
+):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    rc = _mag(monkeypatch, "n\n", "claude")
+    salida = capsys.readouterr().out
+    assert rc == 1
+    assert "install --global @anthropic-ai/claude-code" in salida
+    assert falsos.presentes() == []
+    rc = _mag(monkeypatch, "s\n", "claude")
+    assert rc == 0, capsys.readouterr().out
+    assert falsos.presentes() == ["claude"]
+
+
+def test_cli_sin_terminal_y_sin_yes_cancela_y_dice_como_seguir(
+    tmp_path, monkeypatch, capsys
+):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    rc = _mag(monkeypatch, "", "claude")
+    salida = capsys.readouterr().out
+    assert rc == 1
+    assert "--yes" in salida
+    assert falsos.presentes() == []
+
+
+def test_cli_dry_run_no_ejecuta(tmp_path, monkeypatch, capsys):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    rc = _mag(monkeypatch, "", "claude", "--dry-run")
+    salida = capsys.readouterr().out
+    assert rc == 0, salida
+    assert "install --global @anthropic-ai/claude-code" in salida
+    assert falsos.llamadas() == []
+
+
+def test_cli_agente_desconocido_sale_con_error(tmp_path, monkeypatch, capsys):
+    gestor_falso.montar(tmp_path, monkeypatch)
+    rc = _mag(monkeypatch, "", "hermes", "--yes")
+    salida = capsys.readouterr().out
+    assert rc == 1
+    assert "desconocido" in salida.lower()
+    assert "claude" in salida
+
+
+def test_la_ayuda_lista_los_agentes_del_catalogo(capsys):
+    with pytest.raises(SystemExit) as salida:
+        cli.main(["install-agent", "--help"])
+    assert salida.value.code == 0
+    texto = capsys.readouterr().out
+    for agente in agents.KNOWN_AGENTS:
+        assert agente in texto
+    assert "--yes" in texto

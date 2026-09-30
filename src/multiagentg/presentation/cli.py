@@ -11,6 +11,7 @@ from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from multiagentg import __version__
+from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor
 
 
@@ -75,20 +76,49 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ia_parser = subparsers.add_parser(
-        "install-agent", help="Instalar un agente de código bajo demanda."
+        "install-agent",
+        help="Instalar un agente de código (enseña el comando y pide confirmación).",
     )
     ia_parser.add_argument(
-        "name", help="Nombre del agente (claude, codex, aider, opencode, etc.)"
+        "name", help=f"Agente a instalar: {', '.join(KNOWN_AGENTS)}."
     )
-    ia_parser.add_argument("--dry-run", action="store_true")
+    ia_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar el comando sin ejecutarlo."
+    )
+    ia_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano el comando que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     un_parser = subparsers.add_parser(
-        "uninstall", help="Desinstalar MultiAgentG y limpiar estado."
+        "uninstall",
+        help="Quitar un agente de código, o limpiar el estado local de MultiAgentG.",
     )
     un_parser.add_argument(
-        "--purge", action="store_true", help="Borrar también sesiones y datos."
+        "agent",
+        nargs="?",
+        default="",
+        help=f"Agente a quitar ({', '.join(KNOWN_AGENTS)}). Sin nombre, limpia "
+        "el estado local: lock y logs, o todo con --purge.",
     )
-    un_parser.add_argument("--dry-run", action="store_true")
+    un_parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="Sin agente: borrar todo el estado (sesiones, ajustes y secretos).",
+    )
+    un_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar qué haría sin hacerlo."
+    )
+    un_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano lo que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     bench_parser = subparsers.add_parser(
         "bench", help="Medir inteligencia de modelos (30 tareas)."
@@ -137,8 +167,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo", default=".", help="Repo sobre el que corre la ronda."
     )
     loop_parser.add_argument("--pr", default="", help="ID del PR que dispara.")
-    loop_parser.add_argument("--base", default="", help="Base del diff (ej. main).")
-    loop_parser.add_argument("--head", default="", help="Head del diff.")
+    loop_parser.add_argument(
+        "--base",
+        default="",
+        help="Base del diff (ej. main): se mira lo que cambió base...head, con head "
+        "= HEAD si no se da. Sin --base ni --head, solo los cambios sin commitear.",
+    )
+    loop_parser.add_argument(
+        "--head",
+        default="",
+        help="Punta del diff (rama, etiqueta o commit). Requiere --base.",
+    )
     loop_parser.add_argument("--extra", default="", help="Extra del humano.")
     loop_parser.add_argument(
         "--intentos", type=int, default=3, help="Reintentos por fase y lote."
@@ -478,24 +517,97 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+_AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
+
+
+def _preguntar(stream, pregunta: str, *, yes: bool) -> bool:
+    """Un sí explícito, o `--yes`. Sin nadie que conteste (EOF) es un no.
+
+    Así un CI sin terminal nunca instala ni borra por descuido.
+    """
+    if yes:
+        return True
+    try:
+        respuesta = input(pregunta)
+    except EOFError:
+        stream.write("\n")
+        return False
+    return respuesta.strip().lower() in _AFIRMATIVAS
+
+
+def _confirmador(stream, *, yes: bool):
+    """Quién pregunta antes de tocar el sistema: enseña el comando y espera un sí."""
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Comando: {mostrar_comando(plan.comando)}\n")
+        acepta = _preguntar(
+            stream,
+            f"¿{plan.accion.capitalize()} {plan.agente.nombre} "
+            "ejecutando ese comando? [s/N] ",
+            yes=yes,
+        )
+        if acepta:
+            stream.write("Ejecutando (puede tardar unos minutos)...\n")
+        return acepta
+
+    return confirmar
+
+
+def _confirmador_borrado(stream, *, yes: bool):
+    """Lo mismo para borrar estado: enseña la lista entera antes de preguntar."""
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Se borrará de {plan.directorio}:\n")
+        for ruta in plan.entradas:
+            marca = "/" if ruta.is_dir() and not ruta.is_symlink() else ""
+            stream.write(f"  {ruta.name}{marca}\n")
+        return _preguntar(
+            stream, f"¿Borrar {len(plan.entradas)} entradas? [s/N] ", yes=yes
+        )
+
+    return confirmar
+
+
+def _escribir_resultado(result, stream) -> int:
+    stream.write(f"{result.message}\n")
+    if result.hint:
+        stream.write(f"-> {result.hint}\n")
+    return 0 if result.success else 1
+
+
 def _run_install_agent(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.installer import install_agent
 
-    result = install_agent(args.name, dry_run=args.dry_run)
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    result = install_agent(
+        args.name,
+        dry_run=args.dry_run,
+        confirmar=_confirmador(stream, yes=args.yes),
+    )
+    return _escribir_resultado(result, stream)
 
 
 def _run_uninstall(args: argparse.Namespace, stream) -> int:
-    from multiagentg.infrastructure.installer import uninstall
+    from multiagentg.infrastructure.installer import uninstall, uninstall_agent
 
-    result = uninstall(purge=args.purge, dry_run=args.dry_run)
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    if args.agent:
+        if args.purge:
+            stream.write(
+                "Error: --purge es de la limpieza del estado; quita el nombre del "
+                "agente o el flag.\n"
+            )
+            return 2
+        result = uninstall_agent(
+            args.agent,
+            dry_run=args.dry_run,
+            confirmar=_confirmador(stream, yes=args.yes),
+        )
+    else:
+        result = uninstall(
+            purge=args.purge,
+            dry_run=args.dry_run,
+            confirmar=_confirmador_borrado(stream, yes=args.yes),
+        )
+    return _escribir_resultado(result, stream)
 
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
@@ -577,10 +689,15 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+#: Cuántos ficheros del alcance enseña la ronda antes de resumir el resto.
+_MAX_FICHEROS_ALCANCE = 20
+
+
 def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     import subprocess
 
     from multiagentg.application.postpr.orquestador import ejecutar_ronda
+    from multiagentg.application.postpr.puertos import DiffError
     from multiagentg.domain.postpr import Severidad
     from multiagentg.infrastructure.postpr import (
         EscanerTareas,
@@ -623,19 +740,35 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
         import shlex
 
         comando_foto = shlex.split(args.comando_foto, posix=False)
-    informe = ejecutar_ronda(
-        GitDiff(repo),
-        checks,
-        EscanerTareas(repo),
-        pr=args.pr or etiqueta,
-        rama=rama,
-        extra=args.extra,
-        intentos=args.intentos,
-        full=args.full,
-        solo=solo,
-        comando_foto=comando_foto,
-    )
+    base = args.base
+    head = args.head or ("HEAD" if base else "")
+    try:
+        informe = ejecutar_ronda(
+            GitDiff(repo),
+            checks,
+            EscanerTareas(repo),
+            pr=args.pr or etiqueta,
+            rama=rama,
+            base=base,
+            head=head,
+            extra=args.extra,
+            intentos=args.intentos,
+            full=args.full,
+            solo=solo,
+            comando_foto=comando_foto,
+        )
+    except DiffError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
     stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
+    n = len(informe.ficheros)
+    origen = f"{base}...{head}" if base else "cambios sin commitear"
+    stream.write(f"  alcance: {n} fichero{'' if n == 1 else 's'} ({origen})\n")
+    for ruta in informe.ficheros[:_MAX_FICHEROS_ALCANCE]:
+        stream.write(f"    {ruta}\n")
+    if n > _MAX_FICHEROS_ALCANCE:
+        stream.write(f"    ... y {n - _MAX_FICHEROS_ALCANCE} más\n")
+    stream.write(f"  esquinas: {informe.foto_base.get('esquinas', '')}\n")
     for fase, estado in informe.por_fase.items():
         stream.write(f"  {fase}: {estado}\n")
     bloqueantes = [

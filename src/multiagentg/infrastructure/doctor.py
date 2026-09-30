@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from multiagentg.domain.agents import detectar
+
 
 class Status(StrEnum):
     OK = "ok"
@@ -36,10 +38,6 @@ GLYPHS = {
 #: `mag doctor` en un intérprete intermedio.
 MIN_PYTHON = (3, 14)
 DEFAULT_PORT = 8082
-
-#: Coding agents MultiAgentG can drive. Presence is optional: the user installs
-#: them explicitly with ``mag install-agent``, never implicitly.
-KNOWN_AGENTS = ("claude", "codex", "aider", "opencode", "cline")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,8 +160,12 @@ def _try_lock(handle: int) -> bool:
 
 
 def check_agents() -> Check:
-    """Report which known coding agents are reachable on PATH."""
-    found = [name for name in KNOWN_AGENTS if shutil.which(name)]
+    """Report which known coding agents are reachable on PATH.
+
+    The catalog is ``multiagentg.domain.agents``: presence is optional, and the
+    user installs them explicitly with ``mag install-agent``, never implicitly.
+    """
+    found = [name for name, path in detectar(shutil.which).items() if path]
     if found:
         return Check("agentes", Status.OK, ", ".join(sorted(found)))
     return Check(

@@ -87,6 +87,54 @@ leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 Exit code 1 si algo bloquea. Los avisos no fallan: una instalación limpia sin
 agente es un estado normal.
 
+### Ronda post-PR
+
+`mag loop-post-pr` mira qué cambió el PR con un `git diff` real y activa las
+esquinas que tocan (manifiestos, migraciones, servidor...):
+
+```bash
+uv run mag loop-post-pr --base main                 # rama actual contra main (main...HEAD)
+uv run mag loop-post-pr --base main --head feat/x   # dos refs cualquiera
+uv run mag loop-post-pr                             # sin refs: solo lo no commiteado
+```
+
+Con una ref que no existe sale con código 2 y dice cuál. `--head` sin `--base`
+también es un error. El informe enseña el alcance (`alcance: N ficheros`) y las
+esquinas activas.
+
+### Agentes de código
+
+`mag doctor` dice cuáles están en el PATH y `mag install-agent` instala uno de
+verdad con el gestor que le toca (`npm` o `uv tool`). Antes de ejecutar nada
+enseña el comando exacto y pide confirmación; no usa shell y, al terminar,
+comprueba que el ejecutable quedó en el PATH y responde a `--version`:
+
+```bash
+uv run mag install-agent claude --dry-run   # solo enseña el comando
+uv run mag install-agent claude             # pregunta [s/N] y lo instala
+uv run mag install-agent claude --yes       # sin preguntar (CI, scripts)
+```
+
+`mag uninstall <agente>` hace lo contrario con el mismo gestor, con la misma
+confirmación, y comprueba que el ejecutable ya no está en el PATH. Sin nombre de
+agente limpia el estado local de MultiAgentG (`MULTIAGENTG_HOME`, por defecto
+`~/.multiagentg`): sin `--purge` solo lo que el arranque regenera (lock y logs);
+con `--purge`, todo, incluidas sesiones, ajustes y secretos. Enseña la lista
+antes de borrar, se niega mientras haya una instancia activa y nunca toca la
+raíz, tu carpeta personal ni un repositorio git:
+
+```bash
+uv run mag uninstall claude                 # pregunta [s/N] y lo quita
+uv run mag uninstall                        # limpia lock y logs
+uv run mag uninstall --purge --dry-run      # enseña todo lo que borraría
+uv run mag uninstall --purge --yes          # borra todo el estado sin preguntar
+```
+
+Los agentes y cómo se instalan están en `src/multiagentg/domain/agents.py`: es la
+única lista y la leen el doctor y el instalador. Integridad: la del gestor (npm
+comprueba el `integrity` que publica el registro); MultiAgentG no añade firma ni
+sumas propias. Si el agente ya está en el PATH no se toca.
+
 ## Desarrollo
 
 ```bash
