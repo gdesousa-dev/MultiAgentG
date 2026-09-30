@@ -16,12 +16,13 @@ Cuatro piezas:
   que no lo hay.
 - `sondas.py`: las cadenas fijas de solo lectura que la interfaz lanza sola
   (listado de ficheros, estado de git) y que la puerta de ejecución no debe
-  pedir confirmar; se reconocen por texto exacto.
+  pedir confirmar; se reconocen por texto exacto. No se reexporta aquí: se
+  importa de `multiagentg.domain.commands.sondas`, y la superficie de este
+  paquete no crece.
 """
 
 from multiagentg.domain.commands.classify import classify_command
 from multiagentg.domain.commands.shell import ParseResult, parse
-from multiagentg.domain.commands.sondas import es_sonda_de_ui
 from multiagentg.domain.commands.views import (
     ShellCommand,
     ShellPipeline,
@@ -46,7 +47,6 @@ __all__ = [
     "ShellWord",
     "classify_command",
     "command_basename",
-    "es_sonda_de_ui",
     "is_long_flag",
     "iter_commands",
     "iter_pipelines",

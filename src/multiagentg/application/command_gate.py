@@ -38,11 +38,11 @@ from enum import StrEnum
 from multiagentg.domain.commands import (
     ShellCommand,
     classify_command,
-    es_sonda_de_ui,
     iter_commands,
     node_text,
     parse_shell_program,
 )
+from multiagentg.domain.commands.sondas import es_sonda_de_ui
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
     AgentMode,
