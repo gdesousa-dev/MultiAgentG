@@ -16,6 +16,14 @@ def _destinos(guion: str) -> list[str]:
     return [palabra.texto for palabra in destinos_de_escritura(invocacion)]
 
 
+def _de(programa: str, guion: str) -> list[str]:
+    """Los destinos del primer comando `programa` del guion (puede haber más por dentro)."""
+    invocacion = next(
+        i for i in analizar_guion(guion).invocaciones if i.programa == programa
+    )
+    return [palabra.texto for palabra in destinos_de_escritura(invocacion)]
+
+
 @pytest.mark.parametrize(
     ("guion", "esperado"),
     [
@@ -145,3 +153,178 @@ def test_la_ruta_de_windows_conserva_como_se_escribio():
 def test_un_comando_que_no_escribe_no_devuelve_nada():
     for guion in ("echo a b", "git status", "grep a b", "python3 x.py"):
         assert _destinos(guion) == []
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("find prod -delete", ["prod"]),
+        ("find a b -name x -delete", ["a", "b"]),
+        ("find -delete", ["."]),
+        ("find . -delete", ["."]),
+        ("find -L prod -delete", ["prod"]),
+        ("find -H -D stat prod -delete", ["prod"]),
+        ("find prod '(' -name a -o -name b ')' -delete", ["prod"]),
+        ("find prod -name x", []),
+        ("find prod -type f -exec sed -i s/a/b/ {} +", ["prod"]),
+        ("find prod -execdir chmod 600 {} ;", ["prod"]),
+        ("find prod -exec rm {} ;", ["prod"]),
+        ("find prod -exec cat {} +", []),
+        ("find prod -exec cp {} copia/ ;", []),
+        ("find prod -exec mv {} copia/ ;", ["prod"]),
+        ("find prod -fprint lista.txt", ["lista.txt"]),
+        ("find prod -fprintf lista.txt %p", ["lista.txt"]),
+        ("find prod -delete -fls lista.txt", ["prod", "lista.txt"]),
+    ],
+)
+def test_find_devuelve_sus_raices_si_borra_o_lanza_un_comando_que_escribe(
+    guion, esperado
+):
+    assert _de("find", guion) == esperado
+
+
+def test_find_delete_es_tambien_un_rm_recursivo_de_sus_raices():
+    invocaciones = analizar_guion("find prod -name x -delete").invocaciones
+    assert [i.canonico for i in invocaciones] == [
+        "find prod -name x -delete",
+        "rm -r prod",
+    ]
+    assert analizar_guion("find prod -name x").invocaciones[0].programa == "find"
+    assert len(analizar_guion("find prod -name x").invocaciones) == 1
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("tar xf a.tar", ["."]),
+        ("tar xf a.tar -C prod", ["prod"]),
+        ("tar -xf a.tar -C prod", ["prod"]),
+        ("tar xzvf a.tgz -Cprod", ["prod"]),
+        ("tar -xzf a.tgz --directory=prod", ["prod"]),
+        ("tar --extract -f a.tar --directory prod", ["prod"]),
+        ("tar --get -f a.tar", ["."]),
+        ("tar -C prod -xf a.tar miembro", ["prod"]),
+        ("tar xf a.tar -O", []),
+        ("tar tf a.tar", []),
+        ("tar -tvf a.tar -C prod", []),
+        ("tar cf salida.tar prod", ["salida.tar"]),
+        ("tar -czf salida.tgz -C prod .", ["salida.tgz"]),
+        ("tar --create --file=salida.tar prod", ["salida.tar"]),
+        ("tar rf salida.tar x", ["salida.tar"]),
+        ("tar cf - prod", []),
+        ("unzip a.zip", ["."]),
+        ("unzip a.zip -d prod", ["prod"]),
+        ("unzip -o -d prod a.zip", ["prod"]),
+        ("unzip -dprod a.zip", ["prod"]),
+        ("unzip -l a.zip", []),
+        ("unzip -t a.zip", []),
+        ("unzip -p a.zip", []),
+        ("unzip -Z a.zip", []),
+        ("Expand-Archive a.zip", ["."]),
+        ("Expand-Archive -Path a.zip -DestinationPath prod", ["prod"]),
+        ("Expand-Archive a.zip -Dest prod", ["prod"]),
+        ("Compress-Archive -Path x -DestinationPath salida.zip", ["salida.zip"]),
+    ],
+)
+def test_tar_y_unzip_devuelven_donde_extraen_o_el_archivo_que_crean(guion, esperado):
+    assert _destinos(guion) == esperado
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("perl -pi -e s/a/b/ f g", ["f", "g"]),
+        ("perl -i -pe s/a/b/ f", ["f"]),
+        ("perl -pi.bak -e s/a/b/ f", ["f"]),
+        ("perl -i.bak -p -e x f", ["f"]),
+        ("perl -i guion.pl f", ["f"]),
+        ("perl -pe s/a/b/ f", []),
+        ("perl guion.pl f", []),
+        ("awk -i inplace x f", ["f"]),
+        ("gawk -i inplace x f g", ["f", "g"]),
+        ("gawk -iinplace x f", ["f"]),
+        ("gawk --include=inplace x f", ["f"]),
+        ("gawk -i inplace -f guion.awk f", ["f"]),
+        ("gawk -i inplace -v a=1 x FS=, f", ["f"]),
+        ("gawk -i inplace x", []),
+        ("awk x f", []),
+        ("gawk -i otra.awk x f", []),
+    ],
+)
+def test_perl_i_y_awk_inplace_devuelven_sus_ficheros(guion, esperado):
+    assert _destinos(guion) == esperado
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("patch f", ["f"]),
+        ("patch -p1 f", ["f"]),
+        ("patch -i d.diff f", ["f"]),
+        ("patch -o salida f", ["salida"]),
+        ("patch -d dir -p1", ["dir"]),
+        ("patch -d dir f", ["dir", "dir/f"]),
+        ("patch --directory=dir -p1", ["dir"]),
+        ("patch -r rechazos f", ["f", "rechazos"]),
+        ("patch --dry-run f", []),
+        # El límite: los ficheros están dentro del diff y no se nombran
+        ("patch -p1", []),
+        ("git apply cambios.diff", []),
+    ],
+)
+def test_patch_devuelve_lo_que_nombra_y_no_adivina_lo_que_hay_en_el_diff(
+    guion, esperado
+):
+    assert _destinos(guion) == esperado
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("chmod 777 f", ["f"]),
+        ("chmod -R 755 d", ["d"]),
+        ("chmod -R -f 600 a b", ["a", "b"]),
+        ("chmod -x f", ["f"]),
+        ("chmod -w,a+r f", ["f"]),
+        ("chmod u+x f", ["f"]),
+        ("chmod --reference=ref f", ["f"]),
+        ("chmod --reference ref f g", ["f", "g"]),
+        ("chmod 777", []),
+        ("chown yo f", ["f"]),
+        ("chown -R yo:grupo d", ["d"]),
+        ("chown --from=a b f", ["f"]),
+        ("chown --reference=ref f", ["f"]),
+        ("chgrp grupo f g", ["f", "g"]),
+    ],
+)
+def test_chmod_chown_y_chgrp_devuelven_lo_que_sigue_al_modo_o_al_dueno(guion, esperado):
+    assert _destinos(guion) == esperado
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("git checkout -- f", ["f"]),
+        ("git checkout HEAD -- f g", ["f", "g"]),
+        ("git checkout HEAD~1 -- .", ["."]),
+        ("git restore f", ["f"]),
+        ("git restore -s HEAD~1 f", ["f"]),
+        ("git restore --source=HEAD~1 --worktree f", ["f"]),
+        ("git restore --staged --worktree f", ["f"]),
+        ("git restore -SW f", ["f"]),
+        ("git -C d checkout -- f", ["d/f"]),
+        ("git -C d -C e restore f", ["d/e/f"]),
+        ("git --work-tree=d restore f", ["f"]),
+        ("git -C /abs restore /otra/f", ["/otra/f"]),
+        # Lo que no nombra rutas, o solo toca el índice
+        ("git checkout rama", []),
+        ("git checkout -b nueva", []),
+        ("git checkout f", []),
+        ("git restore --staged f", []),
+        ("git restore -S f", []),
+        ("git status f", []),
+        ("git diff -- f", []),
+    ],
+)
+def test_git_checkout_y_restore_devuelven_las_rutas_que_reescriben(guion, esperado):
+    assert _destinos(guion) == esperado

@@ -21,14 +21,16 @@ Quién manda sobre quién, de mayor a menor:
    `< fichero`, como ya valían para el editor de ficheros, y las `edit` para lo
    que un comando escribe, crea, mueve o borra: los destinos de `>`, `>>`, `2>`,
    `&>`… y los operandos de `cp`, `mv`, `tee`, `sed -i`, `dd of=`, `rm`,
-   `Set-Content`… (`domain.commands.escrituras`, P-078). Y las rutas
+   `Set-Content`… y los de `find -delete`, `tar -x`, `unzip`, `perl -i`, `awk -i
+   inplace`, `chmod` y `checkout -- ruta` (`domain.commands.escrituras`, P-078,
+   P-091). Y las rutas
    protegidas del contexto (el `.env` del estado, que lleva el token, y
    `/proc/*/environ`, `cmdline` y `mem`, que lo llevan también, P-075) las
    deniega cualquier comando o herramienta que las nombre, o un comodín del
    shell que pueda expandirse a ellas (`~/.multiagentg/.e*`), diga lo que diga
    `permisos.toml`. Lo relativo se prueba también desde los directorios a los
    que el guion hace `cd` (`cd ~/.multiagentg && cat .env`). Bash no se puede
-   cerrar del todo: `python -c`, `awk` o una variable que solo se expande al
+   cerrar del todo: `python -c`, `node -e`, `patch -p1 < diff` o una variable que solo se expande al
    ejecutar (`cd $D`) leen o escriben lo que esto no ve.
 2. Las sondas de solo lectura de la propia interfaz pasan (ver
    `domain.commands.sondas`), salvo lo anterior.

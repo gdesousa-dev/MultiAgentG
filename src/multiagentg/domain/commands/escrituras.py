@@ -5,8 +5,12 @@ los operandos de los comandos que cambian ficheros sin redirigir nada: `tee`,
 `cp`, `mv`, `install`, `ln`, `rsync`, `sed -i`, `dd of=`, `truncate`, `touch`,
 `mkdir`, `rm`, `shred`, `curl -o`, `wget -O` y los de PowerShell (`Set-Content`,
 `Add-Content`, `Out-File`, `Clear-Content`, `New-Item`, `Tee-Object`,
-`Remove-Item`, `Copy-Item`, `Move-Item` y sus alias). La puerta de ejecución les
-aplica las reglas `edit` y las rutas protegidas, como a las redirecciones.
+`Remove-Item`, `Copy-Item`, `Move-Item` y sus alias) y, desde P-091, los que
+escriben por dentro: `find -delete` y `-exec` (sus raíces), `tar` extrayendo o
+creando, `unzip -d`, `Expand-Archive`/`Compress-Archive`, `perl -i`, `awk -i
+inplace`, `patch`, `chmod`/`chown`/`chgrp` y `git checkout|restore -- rutas`. La
+puerta de ejecución les aplica las reglas `edit` y las rutas protegidas, como a
+las redirecciones.
 
 Se devuelven las palabras que son el fichero o directorio que se escribe. De un
 destino que es un directorio (`cp a b prod/`) se devuelve también el fichero que
@@ -14,19 +18,37 @@ caerá dentro (`prod/a`, `prod/b`): una regla `edit prod/*` ve `prod/a`, no `pro
 Lo que se lee (`cp prod/x copia`, `dd if=`, `touch -r ref`) no se devuelve: es
 asunto de las reglas `read`. Un origen de `mv` sí: desaparece.
 
-Lo que no ve, porque el guion está en otro lenguaje o la ruta se arma al
-ejecutar: `python -c`, `awk`, `perl -i`, `tar -x`, `unzip`, `find -delete`, una
-variable (`cp x $D`, que se marca no literal y la puerta no dispensa) o un `cd`
-antes del comando. Bash no se puede cerrar del todo.
+De `find`, `tar` y `unzip` se devuelve el directorio que se escribe (`find prod
+-delete` es `prod`, `tar xf a -C prod` es `prod`, `unzip a -d prod` es `prod`, y
+`.` si no dicen otro): una regla `edit prod/*` ve el directorio como lo ve con
+`rm -r prod`. Con `-exec`/`-execdir`, las raíces cuentan como destino si el
+comando que lanza escribe el `{}` (`-exec sed -i s/a/b/ {} +`). Además, `find …
+-delete` se lee como un `rm -r` de sus raíces (`domain.commands.analisis`), así
+que una regla `rm *` deny lo niega igual que a `rm`.
+
+Lo que no ve, porque el guion está en otro lenguaje, la ruta se arma al ejecutar
+o el fichero no se nombra en el comando: `python -c`, `node -e` y cualquier
+intérprete con un guion propio; `patch -p1 < cambios.diff` y `git apply` (los
+ficheros están dentro del diff; `patch` se ve con un operando o con `-d`); `git
+checkout rama` y `git stash pop`, que reescriben el árbol sin nombrar rutas;
+`tar --to-command` o `7z x`; una variable (`cp x $D`, que se marca no literal y
+la puerta no dispensa) o un `cd` antes del comando. Bash no se puede cerrar del
+todo.
 
 Sin efectos: solo lee las palabras que le pasan.
 """
 
 import posixpath
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
-from multiagentg.domain.commands.analisis import Invocacion, Palabra
+from multiagentg.domain.commands.analisis import (
+    Invocacion,
+    Palabra,
+    comandos_de_find,
+    raices_de_find,
+)
 
 __all__ = ["destinos_de_escritura"]
 
@@ -48,12 +70,31 @@ _CON_VALOR: Mapping[str, frozenset[str]] = {
     "sed": frozenset({"-e", "--expression", "-f", "--file", "-l", "--line-length"}),
     "curl": frozenset({"-o", "--output"}),
     "wget": frozenset({"-O", "--output-document"}),
+    "tar": frozenset({"-f", "--file", "-C", "--directory", "-T", "--files-from"})
+    | {"-X", "--exclude-from", "--exclude", "-I", "--use-compress-program"}
+    | {"--transform", "--xform", "-b", "--blocking-factor", "-L", "--tape-length"}
+    | {"-H", "--format", "--owner", "--group", "--mode", "--strip-components"},
+    "unzip": frozenset({"-d", "-P"}),
+    "perl": frozenset({"-e", "-E", "-I", "-M", "-m", "-x", "-C", "-l"}),
+    "awk": frozenset({"-f", "--file", "-v", "--assign", "-F", "--field-separator"})
+    | {"-e", "--source", "-E", "--exec", "-i", "--include", "-l", "--load"},
+    "patch": frozenset({"-p", "--strip", "-i", "--input", "-o", "--output"})
+    | {"-d", "--directory", "-r", "--reject-file", "-B", "--prefix", "-z"}
+    | {"--suffix", "-V", "--version-control", "-F", "--fuzz", "-D", "--ifdef"}
+    | {"-Y", "--basename-prefix", "-g", "--get"},
+    "chmod": frozenset({"--reference"}),
+    "chown": frozenset({"--reference", "--from"}),
+    "chgrp": frozenset({"--reference"}),
+    "git-restore": frozenset({"-s", "--source", "--pathspec-from-file", "--conflict"}),
 }
 #: Los parámetros de PowerShell que llevan un valor que no es una ruta.
 _PS_CON_VALOR = frozenset(
     {"-value", "-encoding", "-itemtype", "-stream", "-width", "-filter", "-include"}
     | {"-exclude", "-credential", "-delimiter", "-inputobject", "-variable"}
     | {"-newname"}
+)
+_PS_ARCHIVO = frozenset(
+    {"-path", "-literalpath", "-destinationpath", "-compressionlevel"}
 )
 
 _COPIAN = frozenset({"cp", "install", "ln", "rsync", "copy", "copy-item", "cpi"})
@@ -68,6 +109,7 @@ _PS_TODOS_LOS_OPERANDOS = frozenset(
 )
 _SALIDA_DE_DESCARGA = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document")}
 _MINIMO_DE_ABREVIATURA = 4
+_SALIDAS_DE_FIND = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +298,200 @@ def _dd(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
     )
 
 
+def _punto() -> Palabra:
+    return Palabra(".", True)
+
+
+def _es_unidad(texto: str) -> bool:
+    return len(texto) > 2 and texto[1] == ":" and texto[2] in "/\\"
+
+
+def _bajo(base: Palabra, ruta: Palabra) -> Palabra:
+    """`ruta` leída desde el directorio `base` (`-C prod checkout -- x` es `prod/x`)."""
+    if ruta.texto.startswith(("/", "~")) or _es_unidad(ruta.texto):
+        return ruta
+    crudo = (ruta.crudo or ruta.texto).removeprefix("./")
+    carpeta = (base.crudo or base.texto).rstrip("/\\")
+    return Palabra(
+        f"{base.texto.rstrip('/\\')}/{ruta.texto.removeprefix('./')}",
+        base.literal and ruta.literal,
+        f"{carpeta}/{crudo}",
+    )
+
+
+def _es_largo(partida: _Partida, *completas: str) -> bool:
+    return any(
+        _es_abreviatura(nombre, completa)
+        for nombre in partida.largas
+        for completa in completas
+    )
+
+
+def _find(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Las raíces de `find` si borra o lanza un comando que escribe el `{}`; y `-fprint`."""
+    escribe = any(palabra.texto == "-delete" for palabra in palabras) or any(
+        destino.texto == "{}"
+        for hijo in comandos_de_find(palabras)
+        for destino in destinos_de_escritura(hijo)
+    )
+    salidas = tuple(
+        palabras[i + 1]
+        for i, palabra in enumerate(palabras[:-1])
+        if palabra.texto in _SALIDAS_DE_FIND
+    )
+    return (*raices_de_find(palabras), *salidas) if escribe else salidas
+
+
+def _tar(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Dónde extrae `tar` (`-C`, o el directorio actual) o el archivo que crea."""
+    if palabras and not palabras[0].texto.startswith("-"):
+        primera = palabras[0]
+        antigua = Palabra(f"-{primera.texto}", primera.literal, f"-{primera.crudo}")
+        palabras = (antigua, *palabras[1:])
+    partida = _partir(palabras, _CON_VALOR["tar"])
+    extrae = "x" in partida.cortas or _es_largo(partida, "--extract", "--get")
+    crea = bool(partida.cortas & set("cru")) or _es_largo(
+        partida, "--create", "--append", "--update"
+    )
+    if extrae:
+        if "O" in partida.cortas or _es_largo(partida, "--to-stdout"):
+            return ()
+        return partida.valor("-C", "--directory") or (_punto(),)
+    if crea:
+        return tuple(a for a in partida.valor("-f", "--file") if a.texto != "-")
+    return ()
+
+
+def _unzip(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """`unzip -d dir` (o el directorio actual) si extrae; listar, probar y `-p` no."""
+    partida = _partir(palabras, _CON_VALOR["unzip"])
+    if partida.cortas & set("ltpvzZ"):
+        return ()
+    return partida.valor("-d") or (_punto(),)
+
+
+def _archivo_de_powershell(
+    programa: str, palabras: tuple[Palabra, ...]
+) -> tuple[Palabra, ...]:
+    """`Expand-Archive -DestinationPath` (o el directorio actual) y `Compress-Archive`."""
+    destino = _partir(palabras, _PS_ARCHIVO, powershell=True).valor("-destinationpath")
+    if programa == "expand-archive":
+        return destino or (_punto(),)
+    return destino
+
+
+def _perl(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Los ficheros de `perl -i` (`-pi -e guion f`, `-i.bak`); sin `-i` no escribe."""
+    partida = _partir(palabras, _CON_VALOR["perl"], cierran="i")
+    if "i" not in partida.cortas:
+        return ()
+    con_guion = any(nombre in partida.valores for nombre in ("-e", "-E"))
+    return partida.operandos if con_guion else partida.operandos[1:]
+
+
+_ASIGNACION_DE_AWK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _awk(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Los ficheros de `awk -i inplace` (la extensión de gawk); sin ella no escribe."""
+    partida = _partir(palabras, _CON_VALOR["awk"])
+    cargadas = partida.valor("-i", "--include")
+    if not any(ext.texto.lower().startswith("inplace") for ext in cargadas):
+        return ()
+    con_guion = any(
+        nombre in partida.valores
+        for nombre in ("-f", "--file", "-e", "--source", "-E", "--exec")
+    )
+    ficheros = partida.operandos if con_guion else partida.operandos[1:]
+    return tuple(f for f in ficheros if not _ASIGNACION_DE_AWK.match(f.texto))
+
+
+def _patch(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Lo que `patch` cambia si se ve: el fichero operando, `-o` y `-d`.
+
+    Sin operando (`patch -p1 < cambios.diff`) los ficheros están dentro del diff y
+    no se ven (límite del módulo).
+    """
+    partida = _partir(palabras, _CON_VALOR["patch"])
+    if _es_largo(partida, "--dry-run"):
+        return ()
+    salida = partida.valor("-o", "--output")
+    ficheros = salida or partida.operandos[:1]
+    carpetas = partida.valor("-d", "--directory")
+    if carpetas and not salida:
+        ficheros = (carpetas[-1], *(_bajo(carpetas[-1], f) for f in ficheros))
+    return (*ficheros, *partida.valor("-r", "--reject-file"))
+
+
+_OPCIONES_DE_PERMISOS = frozenset("RfcvhHLP")
+
+
+def _es_opcion_de_permisos(texto: str) -> bool:
+    if texto.startswith("--"):
+        return True
+    return texto.startswith("-") and set(texto[1:]) <= _OPCIONES_DE_PERMISOS
+
+
+def _permisos(programa: str, palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Los ficheros de `chmod`, `chown` y `chgrp`: lo que sigue al modo o al dueño.
+
+    Un modo como `-x` o `-w` empieza por guion: se distingue de las opciones
+    (`-R`, `-f`…) porque sus letras no lo son.
+    """
+    saltar = 1
+    if programa == "chmod":
+        modo = next(
+            (i for i, p in enumerate(palabras) if not _es_opcion_de_permisos(p.texto)),
+            None,
+        )
+        if modo is not None and palabras[modo].texto.startswith("-"):
+            palabras = palabras[:modo] + palabras[modo + 1 :]
+            saltar = 0
+    partida = _partir(palabras, _CON_VALOR[programa])
+    if partida.valor("--reference"):
+        return partida.operandos
+    return partida.operandos[saltar:]
+
+
+def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Las rutas de `git checkout -- rutas` y `git restore rutas` (y `-C dir`).
+
+    `git checkout rama` y `git apply` no nombran rutas: límite del módulo.
+    `git restore --staged` solo toca el índice y no escribe el árbol.
+    """
+    bases: list[Palabra] = []
+    i = 0
+    while i < len(palabras):
+        texto = palabras[i].texto
+        if texto in ("-C", "--work-tree") and i + 1 < len(palabras):
+            bases.append(palabras[i + 1])
+            i += 2
+        elif texto in ("-c", "--git-dir", "--namespace", "--super-prefix"):
+            i += 2
+        elif texto.startswith("-") and len(texto) > 1:
+            i += 1
+        else:
+            break
+    if i >= len(palabras):
+        return ()
+    subcomando, resto = palabras[i].texto, palabras[i + 1 :]
+    if subcomando == "checkout":
+        rutas = next(
+            (resto[j + 1 :] for j, p in enumerate(resto) if p.texto == "--"), ()
+        )
+    elif subcomando == "restore":
+        partida = _partir(resto, _CON_VALOR["git-restore"])
+        solo_indice = ("S" in partida.cortas or "--staged" in partida.largas) and not (
+            "W" in partida.cortas or "--worktree" in partida.largas
+        )
+        rutas = () if solo_indice else partida.operandos
+    else:
+        return ()
+    for base in reversed(bases):
+        rutas = tuple(_bajo(base, ruta) for ruta in rutas)
+    return rutas
+
+
 def destinos_de_escritura(invocacion: Invocacion) -> tuple[Palabra, ...]:
     """Las rutas que el comando escribe, crea, mueve o borra (ver el módulo).
 
@@ -274,6 +510,24 @@ def destinos_de_escritura(invocacion: Invocacion) -> tuple[Palabra, ...]:
         return _sed(palabras)
     if programa == "dd":
         return _dd(palabras)
+    if programa == "find":
+        return _find(palabras)
+    if programa == "tar":
+        return _tar(palabras)
+    if programa == "unzip":
+        return _unzip(palabras)
+    if programa in ("expand-archive", "compress-archive"):
+        return _archivo_de_powershell(programa, palabras)
+    if programa == "perl":
+        return _perl(palabras)
+    if programa in ("awk", "gawk"):
+        return _awk(palabras)
+    if programa == "patch":
+        return _patch(palabras)
+    if programa in ("chmod", "chown", "chgrp"):
+        return _permisos(programa, palabras)
+    if programa == "git":
+        return _git(palabras)
     if programa in _SALIDA_DE_DESCARGA:
         partida = _partir(palabras, _CON_VALOR[programa])
         return partida.valor(*_SALIDA_DE_DESCARGA[programa])
