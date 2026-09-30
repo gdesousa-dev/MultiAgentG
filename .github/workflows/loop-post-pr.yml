@@ -68,7 +68,7 @@ jobs:
         # interpoladas en el script: una expresión ${{ }} dentro de `run:` se
         # expande antes de que el shell lo lea.
         #
-        # Las refs van con `--base=<ref>` y no como dos argumentos: una ref que
+        # Las refs y el extra van con `--opcion=<valor>` y no como dos argumentos: uno que
         # empezara por «-» se leeria como opcion. Sin --base el CLI mira solo lo
         # no commiteado, y un checkout de CI esta limpio (alcance vacio, P-061).
         env:
@@ -81,5 +81,5 @@ jobs:
           if (-not $env:BASE) { throw "base es obligatoria: sin ella la ronda no ve ningun fichero del PR" }
           $argumentos = @("run", "--locked", "mag", "loop-post-pr", "--pr", $env:PR, "--base=$env:BASE", "--permitir-sucio")
           if ($env:HEAD) { $argumentos += "--head=$env:HEAD" }
-          if ($env:EXTRA) { $argumentos += @("--extra", $env:EXTRA) }
+          if ($env:EXTRA) { $argumentos += "--extra=$env:EXTRA" }
           uv @argumentos

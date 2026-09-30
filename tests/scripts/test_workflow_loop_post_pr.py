@@ -199,3 +199,15 @@ def test_la_documentacion_del_runner_explica_las_refs():
     doc = (RAIZ / "docs" / "RUNNER.md").read_text(encoding="utf-8")
     assert "-f base=" in doc, "falta como lanzar la ronda con sus refs"
     assert "origin/main" in doc, "con fetch-depth 0 las ramas son origin/<rama>"
+
+
+@pytest.mark.parametrize("extra", ["--no-toques-migraciones", "-x prioriza auth"])
+def test_un_extra_que_empieza_por_guion_llega_como_texto(repo_de_dos_commits, extra):
+    """P-076: `--extra` y su valor van en un solo argumento, como las refs."""
+    salida = _ejecutar_el_paso(
+        repo_de_dos_commits, {"pr": "17", "base": "HEAD~1", "extra": extra}
+    )
+    texto = salida.stdout + salida.stderr
+    assert salida.returncode == 0, texto
+    assert "expected one argument" not in texto
+    assert "alcance: 2 ficheros (HEAD~1...HEAD)" in salida.stdout, texto
