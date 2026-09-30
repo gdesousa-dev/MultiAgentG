@@ -378,8 +378,8 @@ def _mcp_llamada_real(ctx):
         "    mcp.run()\n",
         encoding="utf-8",
     )
-    estado, cuerpo = servidor.pedir(
-        "POST",
+    estado, cuerpo, fallo = _pedir_confirmando(
+        servidor,
         "/api/mcp/test",
         {
             "name": "verify",
@@ -391,8 +391,9 @@ def _mcp_llamada_real(ctx):
             },
             "tool_call": {"name": "sumar", "arguments": {"a": 2, "b": 40}},
         },
-        auth="sesion",
     )
+    if fallo:
+        return FALLO, fallo
     if estado != 200:
         return FALLO, f"/api/mcp/test respondió {estado}"
     datos = json.loads(cuerpo)
@@ -402,13 +403,18 @@ def _mcp_llamada_real(ctx):
 
 
 def _ejecutar_confirmando(servidor, comando: str, timeout: int):
-    """Ejecuta por la ruta bash confirmando antes: (estado, cuerpo, motivo_de_fallo).
+    """Ejecuta por la ruta bash confirmando antes: (estado, cuerpo, motivo_de_fallo)."""
+    peticion = {"command": comando, "cwd": str(servidor.tmp), "timeout": timeout}
+    return _pedir_confirmando(servidor, "/api/bash/execute_bash_command", peticion)
+
+
+def _pedir_confirmando(servidor, ruta: str, peticion: dict):
+    """POST que lanza un proceso, confirmando antes: (estado, cuerpo, motivo_de_fallo).
 
     Con el modo por defecto (`preguntar`) la primera petición tiene que volver
-    409 sin haber ejecutado nada; si ejecuta, la puerta no está cableada (P-021).
+    409 sin haber ejecutado nada; si ejecuta, la puerta no está cableada (P-021 en
+    la ruta bash, P-040 en los servidores MCP stdio).
     """
-    peticion = {"command": comando, "cwd": str(servidor.tmp), "timeout": timeout}
-    ruta = "/api/bash/execute_bash_command"
     estado, cuerpo = servidor.pedir("POST", ruta, peticion, auth="sesion")
     if estado == 200:
         return estado, cuerpo, "ejecutó sin pedir confirmación con el modo preguntar"
