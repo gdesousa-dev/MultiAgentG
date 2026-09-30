@@ -109,3 +109,118 @@ describe("MagBrains", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("MagBrains — conectar un proveedor (P-056)", () => {
+  const fetchMock = vi.fn();
+  let respuestaConnect: unknown;
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(MAG_TOKEN_KEY, "token-de-prueba");
+    respuestaConnect = { name: "x", models: ["m"], base_url: "u", vivos: 1 };
+    fetchMock.mockReset();
+    fetchMock.mockImplementation((ruta: string) =>
+      respuestaJson(
+        ruta === "/api/brains/connect" ? respuestaConnect : CEREBROS,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+  });
+
+  async function conectar(nombre: string, url: string, clave = "") {
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await user.click(screen.getByText("+ Connect provider"));
+    await user.type(await screen.findByLabelText("Nombre"), nombre);
+    await user.type(screen.getByLabelText("base_url"), url);
+    if (clave) await user.type(screen.getByLabelText(/Clave/), clave);
+    await user.click(screen.getByText("Conectar"));
+    await waitFor(() => {
+      expect(cuerpoDelConnect()).toBeDefined();
+    });
+  }
+
+  function cuerpoDelConnect() {
+    const llamadas = fetchMock.mock.calls as [string, RequestInit][];
+    const post = llamadas.find(([ruta]) => ruta === "/api/brains/connect");
+    return post ? JSON.parse(post[1].body as string) : undefined;
+  }
+
+  it("Ollama se conecta como local: sin ello quedaba como openai_compatible", async () => {
+    await conectar("ollama", "http://localhost:11434");
+
+    expect(cuerpoDelConnect()).toEqual({
+      name: "ollama",
+      base_url: "http://localhost:11434",
+      key: "",
+      kind: "local",
+    });
+  });
+
+  it("un proveedor remoto con clave se conecta como openai_compatible", async () => {
+    await conectar("nvidia", "https://integrate.api.nvidia.com/v1", "nvapi-x");
+
+    expect(cuerpoDelConnect()).toMatchObject({
+      name: "nvidia",
+      key: "nvapi-x",
+      kind: "openai_compatible",
+    });
+  });
+
+  it("enseña el aviso de «0 modelos en vivo» que devuelve el servidor", async () => {
+    respuestaConnect = {
+      name: "ollama",
+      models: ["llama3"],
+      base_url: "http://localhost:11434/v1",
+      vivos: 0,
+      aviso: "0 modelos en vivo: el servidor no respondió en /models.",
+    };
+
+    await conectar("ollama", "http://localhost:11434");
+
+    expect(await screen.findByTestId("mag-brains-aviso")).toHaveTextContent(
+      "0 modelos en vivo: el servidor no respondió en /models.",
+    );
+  });
+
+  it("sin aviso del servidor no enseña ninguno", async () => {
+    await conectar("ollama", "http://localhost:11434");
+
+    await screen.findByText("m-grande");
+    expect(screen.queryByTestId("mag-brains-aviso")).toBeNull();
+  });
+
+  it("el aviso de una conexión anterior se va al intentar otra", async () => {
+    respuestaConnect = {
+      name: "x",
+      models: [],
+      base_url: "u",
+      vivos: 0,
+      aviso: "viejo",
+    };
+    const user = userEvent.setup();
+    renderizar();
+    await screen.findByText("m-grande");
+    await user.click(screen.getByText("+ Connect provider"));
+    await user.type(await screen.findByLabelText("Nombre"), "uno");
+    await user.type(screen.getByLabelText("base_url"), "http://localhost:1/v1");
+    await user.click(screen.getByText("Conectar"));
+    expect(await screen.findByTestId("mag-brains-aviso")).toBeInTheDocument();
+
+    respuestaConnect = { name: "x", models: ["m"], base_url: "u", vivos: 1 };
+    await user.click(screen.getByText("+ Connect provider"));
+    await user.type(await screen.findByLabelText("Nombre"), "dos");
+    await user.type(screen.getByLabelText("base_url"), "http://localhost:2/v1");
+    await user.click(screen.getByText("Conectar"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("mag-brains-aviso")).toBeNull();
+    });
+  });
+});

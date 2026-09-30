@@ -22,7 +22,23 @@ interface MagProvider {
   models: MagModel[];
 }
 
-import { magLlamada as llamada, borrador, magToken, saveMagToken } from "./mag-api";
+import {
+  magLlamada as llamada,
+  borrador,
+  magToken,
+  saveMagToken,
+  tipoDeCerebro,
+} from "./mag-api";
+
+// Lo que responde POST /api/brains/connect: `aviso` solo viene cuando el
+// servidor no listó ningún modelo en vivo.
+interface MagConexion {
+  name: string;
+  models: string[];
+  base_url: string;
+  vivos: number;
+  aviso?: string;
+}
 
 export default function MagBrains() {
   const [token, setToken] = React.useState(magToken);
@@ -35,6 +51,7 @@ export default function MagBrains() {
   const [baseUrl, setBaseUrl] = React.useState(() => borrador("connect-url"));
   const [clave, setClave] = React.useState("");
   const [error, setError] = React.useState("");
+  const [aviso, setAviso] = React.useState("");
 
   const recargar = React.useCallback(async () => {
     if (!token) return;
@@ -92,11 +109,18 @@ export default function MagBrains() {
 
   const conectar = async () => {
     setError("");
+    setAviso("");
     try {
-      await llamada("/api/brains/connect", {
+      const conexion = (await llamada("/api/brains/connect", {
         method: "POST",
-        body: JSON.stringify({ name: nombre, base_url: baseUrl, key: clave }),
-      });
+        body: JSON.stringify({
+          name: nombre,
+          base_url: baseUrl,
+          key: clave,
+          kind: tipoDeCerebro(nombre, baseUrl, clave),
+        }),
+      })) as MagConexion;
+      setAviso(conexion.aviso ?? "");
       setNombre("");
       setBaseUrl("");
       setClave("");
@@ -160,6 +184,15 @@ export default function MagBrains() {
         </Button>
       </div>
       {error !== "" && <p className="text-sm text-danger">{error}</p>}
+      {aviso !== "" && (
+        <p
+          role="status"
+          data-testid="mag-brains-aviso"
+          className="text-sm text-warning"
+        >
+          {aviso}
+        </p>
+      )}
       <Input
         placeholder="Search models"
         value={busqueda}

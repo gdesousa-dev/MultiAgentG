@@ -18,7 +18,6 @@ import { useErrorMessageStore } from "#/stores/error-message-store";
 import { useOptimisticUserMessageStore } from "#/stores/optimistic-user-message-store";
 import { useConversationStateStore } from "#/stores/conversation-state-store";
 import { useCommandStore } from "#/stores/command-store";
-import { useBrowserStore } from "#/stores/browser-store";
 import { useGoalStore } from "#/stores/goal-store";
 import {
   isAgentServerEvent,
@@ -34,8 +33,6 @@ import {
   isExecuteBashObservationEvent,
   isDisplayableErrorEvent,
   isPlanningFileEditorObservationEvent,
-  isBrowserObservationEvent,
-  isBrowserNavigateActionEvent,
   isSwitchLLMObservationEvent,
   isCanvasUIActionEvent,
   isStreamingDeltaEvent,
@@ -160,7 +157,6 @@ export function ConversationWebSocketProvider({
   );
   const { setExecutionStatus } = useConversationStateStore();
   const { appendInput, appendOutput } = useCommandStore();
-  const resetBrowserStore = useBrowserStore((state) => state.reset);
 
   // Coalesce streaming deltas to ≤1 store commit/render per frame.
   // Separate batchers keep the main and planning streams from ever merging.
@@ -312,13 +308,12 @@ export function ConversationWebSocketProvider({
     // records the new loaded id in one `set`, so no subscriber can observe a
     // half-applied state (events gone but the old id still reported).
     clearEventsForConversation(nextId);
-    resetBrowserStore();
     // The metrics store is conversation-scoped state too: without a reset the
     // previous conversation's usage/cost keeps rendering in the new
     // conversation's meter until fresh WS stats arrive — and a brand-new
     // conversation sends none, so the stale figure stuck indefinitely.
     useMetricsStore.getState().resetMetrics();
-  }, [conversationId, clearEventsForConversation, resetBrowserStore]);
+  }, [conversationId, clearEventsForConversation]);
 
   useLayoutEffect(() => {
     if (!preloadedHistory || preloadedHistory.events.length === 0) {
@@ -686,22 +681,6 @@ export function ConversationWebSocketProvider({
               .map((c) => c.text)
               .join("\n");
             appendOutput(textContent);
-          }
-
-          // Handle BrowserObservation events - update browser store with screenshot
-          if (isBrowserObservationEvent(event)) {
-            const { screenshot_data: screenshotData } = event.observation;
-            if (screenshotData) {
-              const screenshotSrc = screenshotData.startsWith("data:")
-                ? screenshotData
-                : `data:image/png;base64,${screenshotData}`;
-              useBrowserStore.getState().setScreenshotSrc(screenshotSrc);
-            }
-          }
-
-          // Handle BrowserNavigateAction events - update browser store with URL
-          if (isBrowserNavigateActionEvent(event)) {
-            useBrowserStore.getState().setUrl(event.action.url);
           }
 
           if (

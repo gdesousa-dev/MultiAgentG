@@ -15,6 +15,7 @@ import {
 import {
   magDescarga,
   magLlamada,
+  mensajeDeEspera,
   borrador,
   magToken,
   saveMagToken,
@@ -160,6 +161,8 @@ export default function MagPreferences() {
   const [colaLogs, setColaLogs] = React.useState("");
   const [boveda, setBoveda] = React.useState({ existe: false, desbloqueada: false });
   const [maestra, setMaestra] = React.useState("");
+  // Aparte de `error`: `recargar` lo vacía y el desbloqueo fallido recarga.
+  const [errorBoveda, setErrorBoveda] = React.useState("");
   const [ghStatus, setGhStatus] = React.useState("");
   const [ghCid, setGhCid] = React.useState("");
   const [ghPaso, setGhPaso] = React.useState<Record<string, string>>({});
@@ -680,6 +683,15 @@ export default function MagPreferences() {
                   : "Bóveda creada: pega tu maestra."
                 : "Sin bóveda: crea tu maestra (mínimo 8 caracteres)."}
             </p>
+            {errorBoveda !== "" && (
+              <p
+                role="alert"
+                data-testid="mag-boveda-error"
+                className="mt-2 text-sm text-danger"
+              >
+                {errorBoveda}
+              </p>
+            )}
             <div className="mt-2 flex gap-2">
               <Input
                 type="password"
@@ -713,9 +725,13 @@ export default function MagPreferences() {
                           body: JSON.stringify({ clave: maestra }),
                         });
                         setMaestra("");
+                        setErrorBoveda("");
                       } catch (e) {
-                        setError(
-                          e instanceof Error ? e.message : "maestra incorrecta",
+                        setErrorBoveda(
+                          mensajeDeEspera(e) ??
+                            (e instanceof Error
+                              ? e.message
+                              : "maestra incorrecta"),
                         );
                       }
                       await recargar();

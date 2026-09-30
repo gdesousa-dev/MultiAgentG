@@ -11,7 +11,6 @@ import { useConversationId } from "#/hooks/use-conversation-id";
 // route's eager graph just because the terminal tab might be selected later.
 const FilesTab = lazy(() => import("#/routes/files-tab"));
 const CommitsTab = lazy(() => import("#/routes/commits-tab"));
-const BrowserTab = lazy(() => import("#/routes/browser-tab"));
 const PlannerTab = lazy(() => import("#/routes/planner-tab"));
 const TaskListTab = lazy(() => import("#/routes/task-list-tab"));
 const UsageTab = lazy(() => import("#/routes/usage-tab"));
@@ -21,7 +20,6 @@ const TAB_CONFIG = {
   tasklist: { component: TaskListTab },
   files: { component: FilesTab },
   commits: { component: CommitsTab },
-  browser: { component: BrowserTab },
   terminal: { component: Terminal },
   planner: { component: PlannerTab },
   usage: { component: UsageTab },

@@ -702,3 +702,40 @@ describe("buildStartConversationRequest — agentProfileId path", () => {
     expect(payload.secrets_encrypted).toBeUndefined();
   });
 });
+
+describe("buildStartConversationRequest — herramientas del agente", () => {
+  function nombresDeHerramientas(agentSettings: Settings["agent_settings"]) {
+    const payload = buildStartConversationRequest({
+      settings: makeSettings(agentSettings),
+    });
+    const tools = (
+      payload.agent_settings as { tools?: Array<{ name: string }> } | undefined
+    )?.tools;
+    return (tools ?? []).map((tool) => tool.name);
+  }
+
+  const base = {
+    agent_kind: "openhands",
+    llm: { model: "litellm_proxy/openai/gpt-5.5", api_key: "sk-test" },
+  };
+
+  it("pide las herramientas por defecto y no pide el navegador del agente (P-049)", () => {
+    const nombres = nombresDeHerramientas(base);
+
+    expect(nombres).toEqual(["terminal", "file_editor", "task_tracker"]);
+    expect(nombres).not.toContain("browser_tool_set");
+  });
+
+  it("descarta el navegador aunque lo traigan los ajustes guardados", () => {
+    const nombres = nombresDeHerramientas({
+      ...base,
+      tools: [
+        { name: "browser_tool_set", params: {} },
+        { name: "terminal", params: {} },
+      ],
+    });
+
+    expect(nombres).not.toContain("browser_tool_set");
+    expect(nombres).toContain("terminal");
+  });
+});

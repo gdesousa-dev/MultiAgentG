@@ -25076,23 +25076,6 @@
     "uk": "Налаштування застосунку",
     "ca": "Configuració de l'aplicació"
   },
-  "COMMON$BROWSER": {
-    "en": "Browser",
-    "ja": "ブラウザ",
-    "zh-CN": "浏览器",
-    "zh-TW": "瀏覽器",
-    "ko-KR": "브라우저",
-    "no": "Nettleser",
-    "it": "Browser",
-    "pt": "Navegador",
-    "es": "Navegador",
-    "ar": "المتصفح",
-    "fr": "Navigateur",
-    "tr": "Tarayıcı",
-    "de": "Browser",
-    "uk": "Браузер",
-    "ca": "Navegador"
-  },
   "COMMON$CHANGES": {
     "en": "Changes",
     "ja": "変更",

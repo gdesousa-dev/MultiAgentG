@@ -688,12 +688,7 @@ export const SETTINGS_HANDLERS = [
       uptime: 0,
       idle_time: 0,
       version: MOCK_AGENT_SERVER_VERSION,
-      usable_tools: [
-        "terminal",
-        "file_editor",
-        "task_tracker",
-        "browser_tool_set",
-      ],
+      usable_tools: ["terminal", "file_editor", "task_tracker"],
       agents: ["CodeActAgent"],
       default_agent: "CodeActAgent",
       models: MOCK_MODELS,

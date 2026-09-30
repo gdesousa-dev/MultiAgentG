@@ -1,4 +1,3 @@
-export * from "../components/browser";
 export * from "../components/conversation";
 export * from "../components/files";
 export * from "../components/settings";

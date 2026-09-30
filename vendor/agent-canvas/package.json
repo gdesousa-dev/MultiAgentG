@@ -167,11 +167,6 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
-    "./browser": {
-      "types": "./dist/components/browser/index.d.ts",
-      "import": "./dist/components/browser/index.js",
-      "require": "./dist/components/browser/index.cjs"
-    },
     "./conversation": {
       "types": "./dist/components/conversation/index.d.ts",
       "import": "./dist/components/conversation/index.js",
