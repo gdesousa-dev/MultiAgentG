@@ -1,34 +1,148 @@
-"""El árbol vendido commiteado es el que declara su manifiesto.
+"""Los árboles vendidos commiteados son los que declaran sus manifiestos.
 
-`vendor/openhands/MANIFEST.sha256` lista cada fichero del servidor vendido con
+`vendor/openhands/MANIFEST.sha256` (servidor de agentes) y
+`vendor/agent-canvas/MANIFEST.sha256` (interfaz) listan cada fichero vendido con
 su sha256. Si un patrón de `.gitignore` se come una parte del árbol (pasó con
 `workspace/`, que dejó fuera `sdk/workspace/` y `workspace/`), el clon limpio
 no puede importar el servidor aunque el puesto que lo commiteó sí. Los hashes
 se tomaron en Windows: se acepta el contenido con LF o con CRLF.
+
+Lo que se cambia a propósito no se oculta: cada fichero parcheado, eliminado o
+añadido por nosotros consta en una lista explícita de este fichero, y el test
+falla tanto si un fichero listado en el manifiesto se altera o se borra sin que
+esté declarado como si una declaración ya no es cierta. En la interfaz, además,
+todo fichero rastreado tiene que estar en el manifiesto o declarado propio
+(P-048: sin ello el manifiesto derivó sin que nadie lo viera).
 """
 
 import hashlib
 import subprocess
 from pathlib import Path
+from typing import NamedTuple
+
+import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
-VENDOR = RAIZ / "vendor" / "openhands"
+VENDOR = RAIZ / "vendor"
 
-# Parches propios sobre el vendor, cada uno con su test (HANDOFF §4, trampa 11).
-PARCHEADOS = {
-    "sdk/utils/command.py",
-    "sdk/llm/utils/telemetry.py",
-    "sdk/git/cached_repo.py",
-    "agent_server/skills_service.py",
-    "agent_server/tool_router.py",
-    "agent_server/conversation_router.py",
-    "agent_server/sub_agents_router.py",
+
+class Arbol(NamedTuple):
+    raiz: Path
+    #: Ficheros del manifiesto cuyo contenido cambió a propósito: no se comparan.
+    modificados: frozenset[str]
+    #: Ficheros del manifiesto borrados a propósito: siguen en él (es el registro
+    #: de lo que se vendió) pero ya no están en git.
+    eliminados: frozenset[str] = frozenset()
+    #: Ficheros rastreados que no vienen del manifiesto. `None`: no se exige.
+    propios: frozenset[str] | None = None
+    #: Carpetas enteras de ficheros propios (generados).
+    prefijos_propios: tuple[str, ...] = ()
+
+
+# Parches propios sobre el servidor vendido, cada uno con su test (HANDOFF §4,
+# trampa 11).
+PARCHEADOS = frozenset(
+    {
+        "sdk/utils/command.py",
+        "sdk/llm/utils/telemetry.py",
+        "sdk/git/cached_repo.py",
+        "agent_server/skills_service.py",
+        "agent_server/tool_router.py",
+        "agent_server/conversation_router.py",
+        "agent_server/sub_agents_router.py",
+    }
+)
+
+# Ficheros de la interfaz que cambiaron a propósito (HANDOFF §4, trampa 11).
+CANVAS_MODIFICADOS = frozenset(
+    {
+        # Marca «MultiAgentG», rutas y pantallas propias.
+        "package.json",
+        "src/components/features/command-menu/command-menu-items.tsx",
+        "src/components/features/command-menu/command-menu.tsx",
+        "src/components/features/onboarding/steps/choose-agent-step.tsx",
+        "src/constants/settings-nav.tsx",
+        "src/hooks/use-app-title.test.tsx",
+        "src/hooks/use-app-title.ts",
+        "src/i18n/translation.json",
+        "src/root.tsx",
+        "src/routes.ts",
+        "src/routes/llm-settings.tsx",
+        "src/themes/color-themes.ts",
+        # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
+        "src/api/agent-server-adapter.test.ts",
+        "src/api/agent-server-adapter.ts",
+        "src/api/canvas-ui-client-tool.ts",
+        "src/components/features/conversation/conversation-tabs/conversation-tab-content/conversation-tab-content.tsx",
+        "src/components/features/conversation/conversation-tabs/conversation-tabs-context-menu.tsx",
+        "src/components/features/conversation/conversation-tabs/conversation-tabs.tsx",
+        "src/contexts/conversation-websocket-context.tsx",
+        "src/lib/index.ts",
+        "src/mocks/settings-handlers.ts",
+        "src/services/canvas-ui.ts",
+        "src/stores/conversation-store.ts",
+        "src/types/agent-server/type-guards.ts",
+        "src/utils/conversation-local-storage.ts",
+    }
+)
+
+# Ficheros de la interfaz que se vendieron y se quitaron a propósito: el
+# navegador del agente (P-049).
+CANVAS_ELIMINADOS = frozenset(
+    {
+        "src/components/browser/index.ts",
+        "src/components/features/browser/browser-chrome-bar.tsx",
+        "src/components/features/browser/browser-snapshot.tsx",
+        "src/components/features/browser/browser.tsx",
+        "src/components/features/browser/empty-browser-message.tsx",
+        "src/routes/browser-tab.tsx",
+        "src/stores/browser-store.ts",
+    }
+)
+
+# Ficheros de la interfaz que son nuestros: no vienen del manifiesto.
+CANVAS_PROPIOS = frozenset(
+    {
+        "LICENSE",
+        "MANIFEST.sha256",
+        # Pantallas propias y sus tests.
+        "src/routes/mag-api.test.ts",
+        "src/routes/mag-api.ts",
+        "src/routes/mag-brains.test.tsx",
+        "src/routes/mag-brains.tsx",
+        "src/routes/mag-preferences.test.tsx",
+        "src/routes/mag-preferences.tsx",
+        "src/routes/mag-shortcuts.ts",
+        # Soporte de la suite de vitest.
+        "__mocks__/zustand.ts",
+        "test-utils.tsx",
+        "vitest.setup.ts",
+        # Tests de lo que se quitó o se cambió (P-049).
+        "src/api/canvas-ui-client-tool.test.ts",
+        "src/components/features/conversation/conversation-tabs/conversation-tabs.test.tsx",
+        "src/services/canvas-ui.test.ts",
+        "src/utils/conversation-local-storage.test.ts",
+        # Generado por `npm run make-i18n`; los locales los vigila
+        # test_vendor_canvas_i18n.py.
+        "src/i18n/declaration.ts",
+    }
+)
+
+ARBOLES = {
+    "openhands": Arbol(raiz=VENDOR / "openhands", modificados=PARCHEADOS),
+    "agent-canvas": Arbol(
+        raiz=VENDOR / "agent-canvas",
+        modificados=CANVAS_MODIFICADOS,
+        eliminados=CANVAS_ELIMINADOS,
+        propios=CANVAS_PROPIOS,
+        prefijos_propios=("public/locales/",),
+    ),
 }
 
 
-def _entradas() -> dict[str, str]:
+def _entradas(raiz: Path) -> dict[str, str]:
     entradas = {}
-    for linea in (VENDOR / "MANIFEST.sha256").read_text(encoding="utf-8").splitlines():
+    for linea in (raiz / "MANIFEST.sha256").read_text(encoding="utf-8").splitlines():
         if not linea.strip() or linea.startswith("#"):
             continue
         digest, ruta = linea.split("  ", 1)
@@ -37,32 +151,229 @@ def _entradas() -> dict[str, str]:
     return entradas
 
 
-def _rastreados() -> set[str]:
+def _rastreados(raiz: Path) -> set[str]:
+    carpeta = raiz.relative_to(RAIZ).as_posix()
     salida = subprocess.run(
-        ["git", "ls-files", "-z", "vendor/openhands"],
+        ["git", "ls-files", "-z", carpeta],
         cwd=RAIZ,
         capture_output=True,
         check=True,
     ).stdout.decode("utf-8")
-    prefijo = "vendor/openhands/"
+    prefijo = carpeta + "/"
     return {r[len(prefijo) :] for r in salida.split("\0") if r}
 
 
-def test_cada_fichero_del_manifiesto_esta_en_git():
-    faltan = sorted(set(_entradas()) - _rastreados())
-    assert faltan == []
+def _coincide(datos: bytes, digest: str) -> bool:
+    """El hash del manifiesto es el del contenido tal cual, en LF o en CRLF."""
+    lf = datos.replace(b"\r\n", b"\n")
+    variantes = {
+        hashlib.sha256(v).hexdigest() for v in (datos, lf, lf.replace(b"\n", b"\r\n"))
+    }
+    return digest in variantes
 
 
-def test_cada_fichero_coincide_con_su_hash():
+def sin_git(arbol: Arbol, entradas: dict[str, str], rastreados: set[str]) -> list[str]:
+    """Ficheros del manifiesto que git no tiene (salvo los eliminados a propósito)."""
+    return sorted(set(entradas) - rastreados - arbol.eliminados)
+
+
+def hash_distinto(
+    arbol: Arbol, entradas: dict[str, str], rastreados: set[str]
+) -> list[str]:
+    """Ficheros del manifiesto, presentes, cuyo contenido no es el suyo."""
     distintos = []
-    for ruta, digest in _entradas().items():
-        if ruta in PARCHEADOS:
+    for ruta, digest in entradas.items():
+        if ruta in arbol.modificados or ruta not in rastreados:
             continue
-        datos = (VENDOR / ruta).read_bytes()
-        lf = datos.replace(b"\r\n", b"\n")
-        variantes = {
-            hashlib.sha256(v).hexdigest() for v in (lf, lf.replace(b"\n", b"\r\n"))
-        }
-        if digest not in variantes:
+        fichero = arbol.raiz / ruta
+        if not fichero.is_file() or not _coincide(fichero.read_bytes(), digest):
             distintos.append(ruta)
-    assert distintos == []
+    return sorted(distintos)
+
+
+def declaraciones_falsas(
+    arbol: Arbol, entradas: dict[str, str], rastreados: set[str]
+) -> list[str]:
+    """Declaraciones de excepción que ya no son ciertas: hay que quitarlas."""
+    falsas = []
+    for ruta in sorted(arbol.modificados):
+        if ruta not in entradas:
+            falsas.append(f"{ruta}: modificado, pero no consta en el manifiesto")
+        elif ruta not in rastreados:
+            falsas.append(f"{ruta}: modificado, pero git no lo tiene (¿eliminado?)")
+        elif _coincide((arbol.raiz / ruta).read_bytes(), entradas[ruta]):
+            falsas.append(f"{ruta}: modificado, pero coincide con el manifiesto")
+    for ruta in sorted(arbol.eliminados):
+        if ruta not in entradas:
+            falsas.append(f"{ruta}: eliminado, pero no consta en el manifiesto")
+        if ruta in rastreados:
+            falsas.append(f"{ruta}: eliminado, pero git lo sigue teniendo")
+    for ruta in sorted(arbol.propios or ()):
+        if ruta in entradas:
+            falsas.append(f"{ruta}: propio, pero consta en el manifiesto")
+        if ruta not in rastreados:
+            falsas.append(f"{ruta}: propio, pero git no lo tiene")
+    return falsas
+
+
+def sin_declarar(
+    arbol: Arbol, entradas: dict[str, str], rastreados: set[str]
+) -> list[str]:
+    """Ficheros rastreados que ni vienen del manifiesto ni se declaran propios."""
+    if arbol.propios is None:
+        return []
+    return sorted(
+        ruta
+        for ruta in rastreados - set(entradas)
+        if ruta not in arbol.propios and not ruta.startswith(arbol.prefijos_propios)
+    )
+
+
+@pytest.fixture(params=sorted(ARBOLES))
+def arbol_real(request) -> tuple[Arbol, dict[str, str], set[str]]:
+    arbol = ARBOLES[request.param]
+    return arbol, _entradas(arbol.raiz), _rastreados(arbol.raiz)
+
+
+def test_cada_fichero_del_manifiesto_esta_en_git(arbol_real):
+    assert sin_git(*arbol_real) == []
+
+
+def test_cada_fichero_coincide_con_su_hash(arbol_real):
+    assert hash_distinto(*arbol_real) == []
+
+
+def test_las_excepciones_declaradas_son_ciertas(arbol_real):
+    assert declaraciones_falsas(*arbol_real) == []
+
+
+def test_todo_fichero_rastreado_esta_en_el_manifiesto_o_declarado_propio(arbol_real):
+    assert sin_declarar(*arbol_real) == []
+
+
+def test_la_interfaz_declara_sus_propios_ficheros():
+    assert ARBOLES["agent-canvas"].propios is not None
+
+
+# El detector, sobre un árbol de juguete: sin git y sin tocar el real.
+
+
+@pytest.fixture
+def juguete(tmp_path: Path) -> tuple[Path, dict[str, str], set[str]]:
+    contenidos = {
+        "a.txt": b"uno\ndos\n",
+        "b.txt": b"tres\n",
+        "c.bin": b"\x00\r\n\xff\r\n",
+    }
+    for ruta, datos in contenidos.items():
+        (tmp_path / ruta).write_bytes(datos)
+    entradas = {r: hashlib.sha256(d).hexdigest() for r, d in contenidos.items()}
+    return tmp_path, entradas, set(contenidos)
+
+
+def test_un_arbol_intacto_no_da_problemas(juguete):
+    raiz, entradas, rastreados = juguete
+    arbol = Arbol(raiz=raiz, modificados=frozenset(), propios=frozenset())
+    assert sin_git(arbol, entradas, rastreados) == []
+    assert hash_distinto(arbol, entradas, rastreados) == []
+    assert declaraciones_falsas(arbol, entradas, rastreados) == []
+    assert sin_declarar(arbol, entradas, rastreados) == []
+
+
+def test_un_fichero_alterado_se_detecta(juguete):
+    raiz, entradas, rastreados = juguete
+    (raiz / "b.txt").write_bytes(b"tres y medio\n")
+    arbol = Arbol(raiz=raiz, modificados=frozenset())
+    assert hash_distinto(arbol, entradas, rastreados) == ["b.txt"]
+
+
+def test_un_fichero_borrado_del_disco_se_detecta(juguete):
+    raiz, entradas, rastreados = juguete
+    (raiz / "a.txt").unlink()
+    arbol = Arbol(raiz=raiz, modificados=frozenset())
+    assert hash_distinto(arbol, entradas, rastreados) == ["a.txt"]
+
+
+def test_un_fichero_que_git_no_tiene_se_detecta(juguete):
+    raiz, entradas, rastreados = juguete
+    rastreados.discard("b.txt")
+    arbol = Arbol(raiz=raiz, modificados=frozenset())
+    assert sin_git(arbol, entradas, rastreados) == ["b.txt"]
+
+
+def test_se_acepta_el_contenido_con_crlf_y_con_lf(juguete):
+    raiz, entradas, rastreados = juguete
+    (raiz / "a.txt").write_bytes(b"uno\r\ndos\r\n")
+    arbol = Arbol(raiz=raiz, modificados=frozenset())
+    assert hash_distinto(arbol, entradas, rastreados) == []
+    entradas["a.txt"] = hashlib.sha256(b"uno\r\ndos\r\n").hexdigest()
+    (raiz / "a.txt").write_bytes(b"uno\ndos\n")
+    assert hash_distinto(arbol, entradas, rastreados) == []
+
+
+def test_un_binario_con_crlf_dentro_se_compara_tal_cual(juguete):
+    raiz, entradas, rastreados = juguete
+    arbol = Arbol(raiz=raiz, modificados=frozenset())
+    assert hash_distinto(arbol, entradas, rastreados) == []
+    (raiz / "c.bin").write_bytes(b"\x00\r\n\xfe\r\n")
+    assert hash_distinto(arbol, entradas, rastreados) == ["c.bin"]
+
+
+def test_lo_declarado_modificado_no_se_compara_pero_no_puede_estar_intacto(juguete):
+    raiz, entradas, rastreados = juguete
+    arbol = Arbol(raiz=raiz, modificados=frozenset({"b.txt"}))
+    (raiz / "b.txt").write_bytes(b"tres y medio\n")
+    assert hash_distinto(arbol, entradas, rastreados) == []
+    assert declaraciones_falsas(arbol, entradas, rastreados) == []
+    (raiz / "b.txt").write_bytes(b"tres\n")
+    assert declaraciones_falsas(arbol, entradas, rastreados) == [
+        "b.txt: modificado, pero coincide con el manifiesto"
+    ]
+
+
+def test_una_declaracion_de_modificado_sobre_un_fichero_desconocido_o_perdido(juguete):
+    raiz, entradas, rastreados = juguete
+    rastreados.discard("a.txt")
+    arbol = Arbol(raiz=raiz, modificados=frozenset({"a.txt", "z.txt"}))
+    assert declaraciones_falsas(arbol, entradas, rastreados) == [
+        "a.txt: modificado, pero git no lo tiene (¿eliminado?)",
+        "z.txt: modificado, pero no consta en el manifiesto",
+    ]
+
+
+def test_lo_eliminado_a_proposito_es_lo_unico_que_puede_faltar_en_git(juguete):
+    raiz, entradas, rastreados = juguete
+    rastreados.discard("b.txt")
+    (raiz / "b.txt").unlink()
+    arbol = Arbol(raiz=raiz, modificados=frozenset(), eliminados=frozenset({"b.txt"}))
+    assert sin_git(arbol, entradas, rastreados) == []
+    assert declaraciones_falsas(arbol, entradas, rastreados) == []
+    rastreados.add("b.txt")
+    assert declaraciones_falsas(arbol, entradas, rastreados) == [
+        "b.txt: eliminado, pero git lo sigue teniendo"
+    ]
+
+
+def test_un_fichero_nuevo_hay_que_declararlo_propio(juguete):
+    raiz, entradas, rastreados = juguete
+    rastreados |= {"mio.ts", "generado/x.json"}
+    arbol = Arbol(raiz=raiz, modificados=frozenset(), propios=frozenset())
+    assert sin_declarar(arbol, entradas, rastreados) == ["generado/x.json", "mio.ts"]
+    arbol = Arbol(
+        raiz=raiz,
+        modificados=frozenset(),
+        propios=frozenset({"mio.ts"}),
+        prefijos_propios=("generado/",),
+    )
+    assert sin_declarar(arbol, entradas, rastreados) == []
+
+
+def test_un_propio_que_ya_no_existe_o_que_consta_en_el_manifiesto_es_falso(juguete):
+    raiz, entradas, rastreados = juguete
+    arbol = Arbol(
+        raiz=raiz, modificados=frozenset(), propios=frozenset({"fantasma.ts", "a.txt"})
+    )
+    assert declaraciones_falsas(arbol, entradas, rastreados) == [
+        "a.txt: propio, pero consta en el manifiesto",
+        "fantasma.ts: propio, pero git no lo tiene",
+    ]
