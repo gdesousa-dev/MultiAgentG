@@ -8,7 +8,7 @@ los operandos de los comandos que cambian ficheros sin redirigir nada: `tee`,
 `Remove-Item`, `Copy-Item`, `Move-Item` y sus alias) y, desde P-091, los que
 escriben por dentro: `find -delete` y `-exec` (sus raíces), `tar` extrayendo o
 creando, `unzip -d`, `Expand-Archive`/`Compress-Archive`, `perl -i`, `awk -i
-inplace`, `patch`, `chmod`/`chown`/`chgrp` y `git checkout|restore -- rutas`. La
+inplace`, `patch`, `chmod`/`chown`/`chgrp` y `git checkout|restore|rm|mv`. La
 puerta de ejecución les aplica las reglas `edit` y las rutas protegidas, como a
 las redirecciones.
 
@@ -86,6 +86,7 @@ _CON_VALOR: Mapping[str, frozenset[str]] = {
     "chown": frozenset({"--reference", "--from"}),
     "chgrp": frozenset({"--reference"}),
     "git-restore": frozenset({"-s", "--source", "--pathspec-from-file", "--conflict"}),
+    "git-mv": frozenset(),
 }
 #: Los parámetros de PowerShell que llevan un valor que no es una ruta.
 _PS_CON_VALOR = frozenset(
@@ -453,11 +454,19 @@ def _permisos(programa: str, palabras: tuple[Palabra, ...]) -> tuple[Palabra, ..
     return partida.operandos[saltar:]
 
 
+def _es_ensayo(partida: _Partida) -> bool:
+    """`-n` o `--dry-run`: git dice qué haría y no toca nada."""
+    return "n" in partida.cortas or "--dry-run" in partida.largas
+
+
 def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
-    """Las rutas de `git checkout -- rutas` y `git restore rutas` (y `-C dir`).
+    """Las rutas de `git checkout -- rutas`, `git restore`, `git rm` y `git mv` (y `-C dir`).
 
     `git checkout rama` y `git apply` no nombran rutas: límite del módulo.
-    `git restore --staged` solo toca el índice y no escribe el árbol.
+    `git restore --staged` y `git rm --cached` solo tocan el índice; `-n` y
+    `--dry-run` no tocan nada. `git mv` cuenta como `mv`: origen, destino y lo
+    que caería dentro si el destino ya es un directorio (no se sabe desde aquí).
+    `--pathspec-from-file` lee las rutas de un fichero: límite, como en `restore`.
     """
     bases: list[Palabra] = []
     i = 0
@@ -485,6 +494,16 @@ def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
             "W" in partida.cortas or "--worktree" in partida.largas
         )
         rutas = () if solo_indice else partida.operandos
+    elif subcomando == "rm":
+        partida = _partir(resto, ())
+        solo_indice = "--cached" in partida.largas or _es_ensayo(partida)
+        rutas = () if solo_indice else partida.operandos
+    elif subcomando == "mv":
+        rutas = (
+            ()
+            if _es_ensayo(_partir(resto, ()))
+            else _copias("git-mv", resto, mueve=True)
+        )
     else:
         return ()
     for base in reversed(bases):
