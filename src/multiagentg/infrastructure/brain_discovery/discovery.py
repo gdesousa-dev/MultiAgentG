@@ -1,12 +1,7 @@
 """De dónde salen los modelos: catálogo offline y lista viva del servidor."""
 
-import json
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-
 from multiagentg.domain.brain import BrainModel
+from multiagentg.infrastructure.brain_health import SondaHttp
 
 try:
     import litellm
@@ -91,73 +86,20 @@ def aviso_sin_vivos(base_url: str) -> str:
     )
 
 
-ESQUEMAS_PERMITIDOS = ("http", "https")
-# Una lista de modelos real pesa de decenas a cientos de KB; 4 MiB de margen.
-MAX_BYTES_RESPUESTA = 4 * 1024 * 1024
-
-
-class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def _leer_acotado(respuesta, maximo: int, plazo_seg: float) -> bytes:
-    """Lee como mucho `maximo` bytes y como mucho `plazo_seg` segundos.
-
-    El timeout del socket es por lectura: un servidor que gotea un byte cada
-    pocos segundos nunca lo dispara, por eso hay además un plazo total.
-    """
-    limite_tiempo = time.monotonic() + plazo_seg
-    partes: list[bytes] = []
-    total = 0
-    while True:
-        trozo = respuesta.read1(min(65536, maximo + 1 - total))
-        if not trozo:
-            return b"".join(partes)
-        total += len(trozo)
-        if total > maximo:
-            raise ValueError("respuesta demasiado grande")
-        if time.monotonic() > limite_tiempo:
-            raise TimeoutError("respuesta demasiado lenta")
-        partes.append(trozo)
-
-
 def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
     """Ids que sirve el servidor en /v1/models ([] si no responde).
 
-    La base_url la escribe el usuario (o la UI): la petición se acota para que
-    no sirva de palanca contra otros destinos (P-033). Solo http y https (con
-    file:// se leería un fichero local como lista de modelos); ningún redirect
-    se sigue (urllib reenvía la cabecera Authorization al destino, sea de quien
-    sea; quien redirige da una URL mal escrita, no un destino nuevo); la
-    respuesta tiene tope de bytes y de tiempo total. El loopback, y la red
-    local, siguen permitidos: Ollama en la misma máquina es el caso normal.
+    No tiene camino propio: es la sonda de `mag health` (`SondaHttp`) con la
+    salida reducida a la lista de ids (P-071), así que hereda sus límites. La
+    base_url la escribe el usuario (o la UI) y la petición se acota para que no
+    sirva de palanca contra otros destinos (P-033): solo http y https, ningún
+    redirect se sigue (la cabecera Authorization iría al destino, sea de quien
+    sea), la respuesta tiene tope de bytes y de tiempo total. El loopback, y la
+    red local, siguen permitidos: Ollama en la misma máquina es el caso normal.
+    Cualquier fallo (servidor caído, código HTTP, cuerpo que no es una lista de
+    modelos) da []; quien necesite saber cuál usa `SondaHttp().probar`.
     """
-    url = base_url.rstrip("/") + "/models"
-    pedido = urllib.request.Request(url)
-    if api_key:
-        pedido.add_header("Authorization", "Bearer " + api_key)
-    try:
-        if urllib.parse.urlsplit(url).scheme not in ESQUEMAS_PERMITIDOS:
-            return []
-        abridor = urllib.request.build_opener(_SinRedirecciones)
-        with abridor.open(pedido, timeout=timeout_seg) as respuesta:
-            crudo = _leer_acotado(respuesta, MAX_BYTES_RESPUESTA, timeout_seg)
-        datos = json.loads(crudo.decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        return []
-    except Exception:
-        return []
-    if not isinstance(datos, dict) or not isinstance(datos.get("data"), list):
-        return []
-    return sorted(
-        {
-            item["id"]
-            for item in datos["data"]
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        }
-    )
+    return list(SondaHttp().probar(base_url, api_key or None, timeout_seg).modelos)
 
 
 def fusionar(conocidos: list[str], vivos: list[str]) -> list[BrainModel]:

@@ -1,11 +1,22 @@
 """Adaptador HTTP del puerto SondaCerebro (infrastructure).
 
-Pide `GET {base_url}/models` y mide lo que tarda. A diferencia de
-`brain_discovery.vivo` —que devuelve `[]` ante cualquier error—, distingue un
-servidor caído de uno que responde sin modelos, y conserva el código HTTP.
+Pide `GET {base_url}/models` y mide lo que tarda. Es el ÚNICO camino que hay para
+preguntarle a un cerebro qué modelos sirve: `mag health` usa el resultado entero
+y `brain_discovery.vivo` lo reduce a la lista de ids (P-071). Distingue un
+servidor caído de uno que responde sin modelos y conserva el código HTTP.
 
-Dos precauciones: no sigue redirecciones (una redirección a otro host llevaría
-la cabecera Authorization con la clave) y lee como mucho `MAX_BYTES`.
+La URL la escribe el usuario (o la interfaz), así que la petición se acota:
+
+- solo http y https (con file:// se leería un fichero local como lista);
+- no sigue redirecciones: urllib reenviaría la cabecera Authorization al
+  destino, sea de quien sea, y quien redirige da una URL mal escrita, no un
+  destino nuevo;
+- lee como mucho `MAX_BYTES` y como mucho `timeout_s` segundos EN TOTAL: el
+  timeout del socket es por lectura y un servidor que gotea un byte cada pocos
+  segundos nunca lo dispara.
+
+El loopback y la red local siguen permitidos: Ollama en la misma máquina es el
+caso normal.
 """
 
 import http.client
@@ -17,7 +28,10 @@ import urllib.request
 
 from multiagentg.application.brain_routing.sonda import ResultadoSonda
 
-MAX_BYTES = 1024 * 1024
+ESQUEMAS_PERMITIDOS = ("http", "https")
+# Una lista de modelos real pesa de decenas a cientos de KB y la de un agregador
+# puede pasar de 1 MiB: 4 MiB de margen sin dejar que un servidor llene la memoria.
+MAX_BYTES = 4 * 1024 * 1024
 
 
 class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
@@ -59,25 +73,58 @@ def _modelos_de(cuerpo: bytes) -> tuple[str, ...] | None:
     )
 
 
+def _leer_acotado(respuesta, maximo: int, plazo_s: float) -> bytes:
+    """Lee hasta `maximo` + 1 bytes (uno de más delata que se pasó) y `plazo_s` s.
+
+    Lanza TimeoutError si el cuerpo no termina a tiempo.
+    """
+    limite_tiempo = time.monotonic() + plazo_s
+    partes: list[bytes] = []
+    total = 0
+    while total <= maximo:
+        trozo = respuesta.read1(min(65536, maximo + 1 - total))
+        if not trozo:
+            break
+        total += len(trozo)
+        partes.append(trozo)
+        if time.monotonic() > limite_tiempo:
+            raise TimeoutError("respuesta demasiado lenta")
+    return b"".join(partes)
+
+
+def _tope_legible(maximo: int) -> str:
+    mib = 1024 * 1024
+    return (
+        f"{maximo // mib} MiB"
+        if maximo >= mib and maximo % mib == 0
+        else (f"{maximo} bytes")
+    )
+
+
 class SondaHttp:
     def probar(
         self, base_url: str, api_key: str | None, timeout_s: float
     ) -> ResultadoSonda:
-        if urllib.parse.urlsplit(base_url).scheme not in ("http", "https"):
+        try:
+            esquema = urllib.parse.urlsplit(base_url).scheme
+        except ValueError:
+            esquema = ""
+        if esquema not in ESQUEMAS_PERMITIDOS:
             return ResultadoSonda(
                 alcanzable=False, error="esquema no soportado (solo http o https)"
             )
-        pedido = urllib.request.Request(
-            base_url.rstrip("/") + "/models", headers={"Accept": "application/json"}
-        )
-        if api_key:
-            pedido.add_header("Authorization", "Bearer " + api_key)
         inicio = time.perf_counter()
         try:
+            pedido = urllib.request.Request(
+                base_url.rstrip("/") + "/models",
+                headers={"Accept": "application/json"},
+            )
+            if api_key:
+                pedido.add_header("Authorization", "Bearer " + api_key)
             abrir = urllib.request.build_opener(_SinRedirecciones).open
             with abrir(pedido, timeout=timeout_s) as respuesta:
                 estado = respuesta.status
-                cuerpo = respuesta.read(MAX_BYTES + 1)
+                cuerpo = _leer_acotado(respuesta, MAX_BYTES, timeout_s)
         except urllib.error.HTTPError as exc:
             exc.close()
             return ResultadoSonda(
@@ -93,7 +140,7 @@ class SondaHttp:
                 alcanzable=True,
                 latencia_ms=latencia,
                 http_status=estado,
-                error="la respuesta pasa de 1 MiB",
+                error=f"la respuesta pasa de {_tope_legible(MAX_BYTES)}",
             )
         modelos = _modelos_de(cuerpo)
         return ResultadoSonda(

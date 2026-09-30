@@ -162,7 +162,7 @@ def test_la_sonda_http_no_lee_respuestas_enormes() -> None:
     with ServidorFalso(cuerpo_modelos=b"x" * (MAX_BYTES + 10)) as srv:
         resultado = SondaHttp().probar(srv.url, None, 5.0)
     assert resultado.alcanzable and not resultado.lista_valida
-    assert "1 MiB" in resultado.error
+    assert f"pasa de {MAX_BYTES // (1024 * 1024)} MiB" in resultado.error
 
 
 @pytest.mark.parametrize("url", ["file:///etc/hostname", "ftp://x/y", "x.example/v1"])
