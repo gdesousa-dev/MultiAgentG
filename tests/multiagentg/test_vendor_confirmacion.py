@@ -79,7 +79,7 @@ def hook(cliente, nombre, valor):
 
 with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as c:
     # 1. Modo por defecto (preguntar): el comando no corre y pide confirmar.
-    estado, cuerpo = ejecutar(c, "touch uno.txt")
+    estado, cuerpo = ejecutar(c, "echo hola > uno.txt")
     detalle = cuerpo.get("detail", {})
     salida["preguntar_estado"] = estado
     salida["preguntar_detalle"] = detalle
@@ -89,11 +89,11 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     confirmacion = detalle.get("confirmacion", "")
     r = c.post(f"/api/confirmaciones/{confirmacion}", headers=BEARER)
     salida["confirmar_estado"] = r.status_code
-    estado, _ = ejecutar(c, "touch uno.txt")
+    estado, _ = ejecutar(c, "echo hola > uno.txt")
     salida["reintento_estado"] = estado
     salida["reintento_fichero"] = existe("uno.txt")
     (trabajo / "uno.txt").unlink()
-    estado, _ = ejecutar(c, "touch uno.txt")
+    estado, _ = ejecutar(c, "echo hola > uno.txt")
     salida["segundo_reintento_estado"] = estado
     salida["segundo_reintento_fichero"] = existe("uno.txt")
 
@@ -106,17 +106,17 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     ).status_code
 
     # 4. Aprobar un comando no autoriza otro.
-    estado, cuerpo = ejecutar(c, "touch dos.txt")
+    estado, cuerpo = ejecutar(c, "echo hola > dos.txt")
     c.post(
         f"/api/confirmaciones/{cuerpo.get('detail', {}).get('confirmacion', '')}",
         headers=BEARER,
     )
-    estado_otro, _ = ejecutar(c, "touch tres.txt")
+    estado_otro, _ = ejecutar(c, "echo hola > tres.txt")
     salida["otro_comando_estado"] = estado_otro
     salida["otro_comando_fichero"] = existe("tres.txt")
 
     # 5. La otra ruta REST de la misma familia (en segundo plano) también.
-    estado, _ = ejecutar(c, "touch cuatro.txt", "/api/bash/start_bash_command")
+    estado, _ = ejecutar(c, "echo hola > cuatro.txt", "/api/bash/start_bash_command")
     salida["start_estado"] = estado
     salida["start_fichero"] = existe("cuatro.txt")
 
@@ -126,7 +126,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
 
     # 7. bypass: como hoy, sin preguntar.
     modo(c, permiso="bypass")
-    estado, _ = ejecutar(c, "touch cinco.txt")
+    estado, _ = ejecutar(c, "echo hola > cinco.txt")
     salida["bypass_estado"] = estado
     salida["bypass_fichero"] = existe("cinco.txt")
 
@@ -138,7 +138,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
 
     # 9. El modo plan no ejecuta (salvo lectura y sondas).
     modo(c, agente="plan", permiso="bypass")
-    estado, cuerpo = ejecutar(c, "touch seis.txt")
+    estado, cuerpo = ejecutar(c, "echo hola > seis.txt")
     salida["plan_estado"] = estado
     salida["plan_detalle"] = cuerpo.get("detail", {})
     salida["plan_fichero"] = existe("seis.txt")
@@ -148,7 +148,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     # 10. El hook pre_tool en deny bloquea todo, incluso con bypass.
     modo(c, agente="build", permiso="bypass")
     hook(c, "pre_tool", "deny")
-    estado, cuerpo = ejecutar(c, "touch siete.txt")
+    estado, cuerpo = ejecutar(c, "echo hola > siete.txt")
     salida["hook_estado"] = estado
     salida["hook_detalle"] = cuerpo.get("detail", {})
     salida["hook_fichero"] = existe("siete.txt")
@@ -166,13 +166,13 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     r = c.post("/api/conversations", headers=SESION, json=cuerpo_conv)
     identificador = r.json()["id"]
     ruta = f"/api/conversations/{identificador}/bash/execute_bash_command"
-    estado, _ = ejecutar(c, "touch ocho.txt", ruta)
+    estado, _ = ejecutar(c, "echo hola > ocho.txt", ruta)
     salida["conversacion_estado"] = estado
     salida["conversacion_fichero"] = existe("ocho.txt")
 
     # 12. El socket de eventos de bash (el de la interfaz) también.
     with c.websocket_connect("/sockets/bash-events", headers=SESION) as ws:
-        ws.send_json({"command": "touch nueve.txt", "cwd": str(trabajo)})
+        ws.send_json({"command": "echo hola > nueve.txt", "cwd": str(trabajo)})
         evento = ws.receive_json()
     salida["socket_evento"] = evento
     salida["socket_fichero"] = existe("nueve.txt")
@@ -210,7 +210,7 @@ def test_con_preguntar_el_comando_no_se_ejecuta_y_pide_confirmacion(resultado):
     assert resultado["preguntar_fichero"] is False
     detalle = resultado["preguntar_detalle"]
     assert detalle["error"] == "requiere_confirmacion"
-    assert detalle["comando"] == "touch uno.txt"
+    assert detalle["comando"] == "echo hola > uno.txt"
     assert detalle["riesgo"] == "UNKNOWN"
     assert detalle["confirmar"] == {
         "metodo": "POST",

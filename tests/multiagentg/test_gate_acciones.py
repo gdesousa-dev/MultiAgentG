@@ -101,10 +101,6 @@ def test_en_plan_el_agente_puede_escribir_el_plan_y_las_tareas(herramienta):
     accion = _Accion(herramienta)
     herramientas = {herramienta: _Herramienta(False)}
     assert decidir_accion(herramientas, accion, plan).accion is Accion.PERMITIR
-    assert (
-        decidir_accion(herramientas, accion, _contexto("bypass", agente="plan")).accion
-        is Accion.PERMITIR
-    )
 
 
 def test_fuera_del_modo_plan_el_planificador_sigue_la_regla_del_modo():

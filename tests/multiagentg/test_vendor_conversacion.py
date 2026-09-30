@@ -13,6 +13,7 @@ que `respond_to_confirmation` acepta o rechaza.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -191,7 +192,7 @@ def aceptar(cliente, cid, acepta, motivo="no quiero"):
 
 with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as c:
     # 1. preguntar: hereda AlwaysConfirm, espera y, al aceptar, ejecuta.
-    cid, politica = crear(c, f"touch {trabajo}/uno.txt")
+    cid, politica = crear(c, "echo hola > uno.txt")
     salida["preguntar_politica"] = politica
     salida["preguntar_estado"] = esperar(c, cid, FINALES)
     salida["preguntar_fichero_antes"] = existe("uno.txt")
@@ -200,7 +201,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     salida["preguntar_fichero_despues"] = existe("uno.txt")
 
     # 2. preguntar y rechazar: no se ejecuta y el agente ve el rechazo.
-    cid, _ = crear(c, f"touch {trabajo}/dos.txt")
+    cid, _ = crear(c, "echo hola > dos.txt")
     salida["rechazo_estado"] = esperar(c, cid, FINALES)
     aceptar(c, cid, False, "no lo quiero")
     time.sleep(1)
@@ -220,13 +221,13 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     salida["planificador_estado"] = esperar(c, cid, FINALES)
 
     # 3. La política que pide el cliente no rebaja el modo.
-    cid, politica = crear(c, f"touch {trabajo}/tres.txt", {"kind": "NeverConfirm"})
+    cid, politica = crear(c, "echo hola > tres.txt", {"kind": "NeverConfirm"})
     salida["cliente_nunca_politica"] = politica
     salida["cliente_nunca_estado"] = esperar(c, cid, FINALES)
     salida["cliente_nunca_fichero"] = existe("tres.txt")
 
     # 3b. Rebajar la política de una conversación ya creada por la API tampoco.
-    cid, _ = crear(c, f"touch {trabajo}/tres_b.txt")
+    cid, _ = crear(c, "echo hola > tres_b.txt")
     salida["rebaja_estado_1"] = esperar(c, cid, FINALES)
     aceptar(c, cid, False, "primero no")
     esperar(c, cid, ("idle", "finished", "error", "stuck"))
@@ -239,14 +240,14 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     c.post(
         f"/api/conversations/{cid}/events",
         headers=SESION,
-        json=mensaje(f"touch {trabajo}/tres_c.txt"),
+        json=mensaje("echo hola > tres_c.txt"),
     )
     salida["rebaja_estado_2"] = esperar(c, cid, ("waiting_for_confirmation", "error"))
     salida["rebaja_fichero"] = existe("tres_c.txt")
 
     # 4. bypass: como hoy, sin preguntar.
     modo(c, permiso="bypass")
-    cid, politica = crear(c, f"touch {trabajo}/cuatro.txt")
+    cid, politica = crear(c, "echo hola > cuatro.txt")
     salida["bypass_politica"] = politica
     salida["bypass_estado"] = esperar(c, cid, FINALES)
     salida["bypass_fichero"] = existe("cuatro.txt")
@@ -256,7 +257,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     r = c.post(
         f"/api/conversations/{cid}/events",
         headers=SESION,
-        json=mensaje(f"touch {trabajo}/cinco.txt"),
+        json=mensaje("echo hola > cinco.txt"),
     )
     assert r.status_code == 200, r.text
     salida["cambio_estado"] = esperar(c, cid, ("waiting_for_confirmation", "error"))
@@ -266,13 +267,13 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     modo(c, permiso="automatico")
     cid, _ = crear(c, "ls")
     salida["auto_lectura_estado"] = esperar(c, cid, FINALES)
-    cid, _ = crear(c, f"touch {trabajo}/seis.txt")
+    cid, _ = crear(c, "echo hola > seis.txt")
     salida["auto_escritura_estado"] = esperar(c, cid, FINALES)
     salida["auto_escritura_fichero"] = existe("seis.txt")
 
     # 7. Una regla deny rechaza la acción sin preguntar, aunque sea bypass.
     modo(c, permiso="bypass")
-    cid, _ = crear(c, f"rm {trabajo}/cuatro.txt")
+    cid, _ = crear(c, "rm cuatro.txt")
     salida["deny_estado"] = esperar(c, cid, FINALES)
     salida["deny_fichero"] = existe("cuatro.txt")
     salida["deny_motivos"] = rechazos(c, cid)
@@ -288,7 +289,7 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
 
     # 8. El modo plan no ejecuta.
     modo(c, agente="plan", permiso="bypass")
-    cid, _ = crear(c, f"touch {trabajo}/siete.txt")
+    cid, _ = crear(c, "echo hola > siete.txt")
     salida["plan_estado"] = esperar(c, cid, FINALES)
     salida["plan_fichero"] = existe("siete.txt")
     salida["plan_motivos"] = rechazos(c, cid)
@@ -299,6 +300,8 @@ print("RESULTADO " + json.dumps(salida))
 
 @pytest.fixture(scope="module")
 def resultado(tmp_path_factory):
+    if sys.platform != "win32" and shutil.which("tmux") is None:
+        pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
     tmp = tmp_path_factory.mktemp("conversacion")
     home = tmp / "home"
     home.mkdir()
