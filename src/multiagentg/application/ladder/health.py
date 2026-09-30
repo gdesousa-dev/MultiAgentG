@@ -13,10 +13,14 @@ from multiagentg.domain.failures import FailureKind
 
 
 class HealthStore(Protocol):
-    """Puerto de salud persistida: el router lee al nacer y escribe al fallar."""
+    """Puerto de salud persistida: el router lee al nacer y escribe al fallar.
+
+    `guardar` dice si la entrada quedó persistida (False si no pudo); ni ella ni
+    `cargar` tumban al llamador si el almacén falla.
+    """
 
     def cargar(self) -> dict[str, ProviderHealth]: ...
-    def guardar(self, salud: ProviderHealth) -> None: ...
+    def guardar(self, salud: ProviderHealth) -> bool: ...
 
 
 JsonObject: TypeAlias = dict[str, object]

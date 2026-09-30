@@ -14,6 +14,7 @@ from pathlib import Path
 from multiagentg.application.ladder.health import HealthState, ProviderHealth
 from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 from multiagentg.presentation import cli
+from tests.multiagentg.bd_rota import bloquear_escrituras, escribir_basura
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 AHORA_MS = int(time.time() * 1000)
@@ -314,6 +315,54 @@ def test_purge_expired_limpia_de_verdad_el_registro(tmp_path, capsys) -> None:
     finally:
         conexion.close()
     assert estados == {"caducado": "ok", "vigente": "exhausted"}
+
+
+def test_purge_expired_con_bd_de_solo_lectura_informa_cero_y_avisa(
+    tmp_path, capsys
+) -> None:
+    """P-069: sin poder escribir, «Purgadas N» no puede decir N > 0."""
+    db = tmp_path / "mag.db"
+    SaludSqlite(db).guardar(
+        ProviderHealth("caducado", "m", HealthState.COOLING, reset_at=1, fails=3)
+    )
+    bloquear_escrituras(db)
+    with ServidorFalso() as srv:
+        _brains(tmp_path, _perfil("vivo", srv.url))
+        _health(tmp_path, "--purge-expired")
+    out = capsys.readouterr().out
+    assert "Purgadas 0 entradas expiradas" in out
+    assert "Aviso" in out and "1 entrada" in out and "readonly" in out
+    conexion = sqlite3.connect(db)
+    try:
+        estados = dict(
+            conexion.execute("SELECT provider_id, state FROM provider_health")
+        )
+    finally:
+        conexion.close()
+    assert estados == {"caducado": "cooling"}
+
+
+def test_purge_expired_con_bd_ilegible_no_dice_purgadas(tmp_path, capsys) -> None:
+    escribir_basura(tmp_path / "mag.db")
+    with ServidorFalso() as srv:
+        _brains(tmp_path, _perfil("vivo", srv.url))
+        codigo = _health(tmp_path, "--purge-expired")
+    out = capsys.readouterr().out
+    assert codigo == 0
+    assert "Purgadas" not in out
+    assert "no se pudo leer" in out
+    assert "ningún fallo activo" not in out
+
+
+def test_health_con_bd_ilegible_no_dice_que_no_hay_fallos(tmp_path, capsys) -> None:
+    """«Sin fallos» y «no pude mirar» son cosas distintas (P-069)."""
+    escribir_basura(tmp_path / "mag.db")
+    with ServidorFalso() as srv:
+        _brains(tmp_path, _perfil("vivo", srv.url))
+        _health(tmp_path)
+    out = capsys.readouterr().out
+    assert "ningún fallo activo" not in out
+    assert "Registro de fallos (mag.db): no se pudo leer" in out
 
 
 def test_purge_expired_sin_registro_no_inventa_nada(tmp_path, capsys) -> None:

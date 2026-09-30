@@ -187,7 +187,7 @@ def test_salud_sqlite_purga_solo_lo_vencido(tmp_path) -> None:
     salud.guardar(ProviderHealth("c", "m", HealthState.COOLING, reset_at=10_000))
     salud.guardar(ProviderHealth("d", "m", HealthState.AUTH_DEAD))
     assert len(salud.todas()) == 4
-    assert salud.purgar_expirados(ahora_ms=5_000) == 2
+    assert salud.purgar_expirados(ahora_ms=5_000).persistidas == 2
     estados = {h.provider_id: h.state for h in salud.todas()}
     assert estados == {
         "a": HealthState.OK,
@@ -195,4 +195,4 @@ def test_salud_sqlite_purga_solo_lo_vencido(tmp_path) -> None:
         "c": HealthState.COOLING,
         "d": HealthState.AUTH_DEAD,
     }
-    assert salud.purgar_expirados(ahora_ms=5_000) == 0
+    assert salud.purgar_expirados(ahora_ms=5_000).persistidas == 0

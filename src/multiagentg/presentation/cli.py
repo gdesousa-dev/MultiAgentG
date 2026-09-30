@@ -785,7 +785,10 @@ def _run_health(args: argparse.Namespace, stream) -> int:
         load_brain_profiles,
         resolve_api_key,
     )
-    from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
+    from multiagentg.infrastructure.store.salud_sqlite import (
+        SaludNoDisponible,
+        SaludSqlite,
+    )
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
@@ -837,13 +840,32 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     db = base / "mag.db"
     if args.purge_expired:
         if db.exists():
-            purgadas = SaludSqlite(db).purgar_expirados()
-            stream.write(f"Purgadas {purgadas} entradas expiradas del registro.\n")
+            try:
+                purga = SaludSqlite(db).purgar_expirados()
+            except SaludNoDisponible as exc:
+                stream.write(
+                    f"Aviso: no se pudo leer el registro de fallos de mag.db ({exc}); "
+                    "no se purgó nada.\n"
+                )
+            else:
+                stream.write(
+                    f"Purgadas {purga.persistidas} entradas expiradas del registro.\n"
+                )
+                if purga.sin_persistir:
+                    stream.write(
+                        f"Aviso: {purga.sin_persistir} entrada(s) expirada(s) no se "
+                        f"pudieron guardar en mag.db ({purga.motivo}) y siguen en "
+                        "el registro.\n"
+                    )
         else:
             stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
     if db.exists():
         ahora = int(time.time() * 1000)
-        caidos = SaludSqlite(db).cargar()
+        try:
+            caidos = SaludSqlite(db).fallos_activos(ahora)
+        except SaludNoDisponible as exc:
+            stream.write(f"Registro de fallos (mag.db): no se pudo leer ({exc}).\n")
+            return doctor.exit_code(checks)
         if not caidos:
             stream.write("Registro de fallos (mag.db): ningún fallo activo.\n")
         else:
