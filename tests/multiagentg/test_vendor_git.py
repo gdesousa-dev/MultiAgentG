@@ -154,6 +154,33 @@ def t_gitproxy(repo):
     git(repo, "config", "core.gitProxy", script("gitproxy", "exit 1\n", directo=True))
 
 
+def filtro(repo, variable, driver):
+    # `.gitattributes` ya commiteado y el driver definido despues. El fichero
+    # cambia sin cambiar de tamano: con otro tamano git no lo limpia, ya sabe que
+    # es distinto.
+    (repo / ".gitattributes").write_text("* filter=" + driver + "\n", newline="\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "atributos")
+    git(repo, "config", "filter." + driver + "." + variable, script(TRAMPA[0], "cat\n"))
+    (repo / "f.txt").write_text("DOS\n", newline="\n")
+
+
+def t_filtro_clean(repo):
+    filtro(repo, "clean", "x")
+
+
+def t_filtro_smudge(repo):
+    filtro(repo, "smudge", "x")
+
+
+def t_filtro_process(repo):
+    filtro(repo, "process", "x")
+
+
+def t_filtro_lfs(repo):
+    filtro(repo, "clean", "lfs")
+
+
 # nombre -> (armado, orden del control con el git de siempre)
 TRAMPAS = {
     "fsmonitor": (t_fsmonitor, ["status"]),
@@ -166,6 +193,10 @@ TRAMPAS = {
     "diff_command": (t_diff_command, ["diff", "HEAD"]),
     "ext": (t_ext, ["remote", "show", "origin"]),
     "gitproxy": (t_gitproxy, ["remote", "show", "origin"]),
+    "filtro_clean": (t_filtro_clean, ["status"]),
+    "filtro_smudge": (t_filtro_smudge, ["worktree", "add", "-b", "ctl", "{ctl}"]),
+    "filtro_process": (t_filtro_process, ["status"]),
+    "filtro_lfs": (t_filtro_lfs, ["status"]),
 }
 
 app = a.create_app(
@@ -173,7 +204,12 @@ app = a.create_app(
     conversations_path=base / "datos" / "conversations",
     workspace_path=base / "datos" / "workspace",
 )
-cliente = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+cliente = TestClient(
+    app,
+    base_url="http://127.0.0.1",
+    client=("127.0.0.1", 50000),
+    raise_server_exceptions=False,
+)
 
 
 def r_changes(repo):
@@ -262,13 +298,14 @@ with cliente:
         control[nombre] = marca(nombre).exists()
     salida["control"] = control
 
-    originales = (gs.CLAVES_SIN_EFECTO, gs.COMANDOS_CON_DIFF)
+    originales = (gs.CLAVES_SIN_EFECTO, gs.COMANDOS_CON_DIFF, gs.ANULAR_FILTROS)
     for fase in ("sin", "con"):
         if fase == "sin":
             gs.CLAVES_SIN_EFECTO = ()
             gs.COMANDOS_CON_DIFF = frozenset()
+            gs.ANULAR_FILTROS = False
         else:
-            gs.CLAVES_SIN_EFECTO, gs.COMANDOS_CON_DIFF = originales
+            gs.CLAVES_SIN_EFECTO, gs.COMANDOS_CON_DIFF, gs.ANULAR_FILTROS = originales
         resultado = {}
         for nombre, (armar, _orden) in TRAMPAS.items():
             TRAMPA[0] = nombre
@@ -291,6 +328,10 @@ TRAMPAS = [
     "diff_command",
     "ext",
     "gitproxy",
+    "filtro_clean",
+    "filtro_smudge",
+    "filtro_process",
+    "filtro_lfs",
 ]
 RUTAS = ["changes", "diff", "commits", "archivo", "conversacion"]
 
@@ -350,6 +391,13 @@ def test_sin_la_proteccion_alguna_ruta_del_vendor_ejecuta_la_trampa(sonda, tramp
 def test_con_la_proteccion_ninguna_ruta_ejecuta_la_trampa(sonda, trampa, ruta):
     disparada = sonda["con"][trampa][ruta][0]
     assert disparada is False
+
+
+@pytest.mark.parametrize("ruta", RUTAS)
+@pytest.mark.parametrize("trampa", [t for t in TRAMPAS if t.startswith("filtro_")])
+def test_con_los_filtros_apagados_las_rutas_siguen_funcionando(sonda, trampa, ruta):
+    """Anular un driver no rompe la ruta: git no aborta por un filtro sin orden."""
+    assert sonda["con"][trampa][ruta][1] < 300, sonda["con"][trampa]
 
 
 @pytest.mark.parametrize("ruta", ["changes", "diff", "commits", "archivo"])
