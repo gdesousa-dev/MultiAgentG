@@ -12,20 +12,14 @@ import sys
 from dataclasses import dataclass
 from typing import TypeAlias
 
-JsonObject: TypeAlias = dict[str, object]
-
-KNOWN_AGENTS = (
-    "claude",
-    "codex",
-    "aider",
-    "opencode",
-    "cline",
-    "hermes",
-    "dsh",
-    "grok",
-    "copilot",
-    "aider",
+from multiagentg.domain.agents import (
+    KNOWN_AGENTS,
+    buscar,
+    comando_instalar,
+    detectar,
 )
+
+JsonObject: TypeAlias = dict[str, object]
 
 
 @dataclass
@@ -36,12 +30,8 @@ class InstallResult:
 
 
 def detect_agents() -> dict[str, str | None]:
-    """Detect which coding agents are on PATH."""
-    result = {}
-    for name in KNOWN_AGENTS:
-        path = shutil.which(name)
-        result[name] = path
-    return result
+    """Detect which coding agents are on PATH (the catalog is the domain's)."""
+    return detectar(shutil.which)
 
 
 def install_agent(name: str, dry_run: bool = False) -> InstallResult:
@@ -50,7 +40,8 @@ def install_agent(name: str, dry_run: bool = False) -> InstallResult:
     In real implementation, would invoke pipx/winget/brew.
     For slice 5, returns instructions.
     """
-    if name not in KNOWN_AGENTS:
+    agente = buscar(name)
+    if agente is None:
         return InstallResult(
             success=False,
             message=f"Agente desconocido: {name}",
@@ -65,22 +56,10 @@ def install_agent(name: str, dry_run: bool = False) -> InstallResult:
         )
 
     # Real install would be here — for now, give instructions
-    instructions = {
-        "claude": "npm install -g @anthropic-ai/claude-code",
-        "codex": "npm install -g @openai/codex",
-        "aider": "pipx install aider-chat",
-        "opencode": "npm install -g opencode-ai",
-        "cline": "Instala desde VS Code marketplace",
-        "hermes": "cargo install hermes",
-        "dsh": "npm install -g @dsh/cli (requiere Node >=22.6)",
-        "grok": "pipx install grok-cli",
-        "copilot": "npm install -g @github/copilot",
-    }
-
     return InstallResult(
         success=False,
         message=f"Instalación manual requerida para {name}",
-        hint=instructions.get(name, f"Busca instalación de {name}"),
+        hint=" ".join(comando_instalar(agente, agente.gestor)),
     )
 
 
