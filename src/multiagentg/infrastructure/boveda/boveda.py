@@ -17,6 +17,18 @@ def _rutas(state_dir):
     return base / "boveda.toml", base / "secretos.enc"
 
 
+def _escribir_atomico(ruta: Path, datos: bytes) -> None:
+    """Escribe a un temporal contiguo y lo mueve encima: sin ficheros a medias."""
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    temporal = ruta.with_name(ruta.name + ".tmp")
+    try:
+        temporal.write_bytes(datos)
+        os.replace(temporal, ruta)
+    except BaseException:
+        temporal.unlink(missing_ok=True)
+        raise
+
+
 def existe(state_dir) -> bool:
     """Hay bóveda creada (maestra definida)."""
     meta, _datos = _rutas(state_dir)
@@ -53,8 +65,7 @@ def crear_maestra(state_dir, password: str) -> None:
     doc = tomlkit.document()
     doc["sal"] = sal.hex()
     doc["testigo"] = _fernet(clave).encrypt(b"mag-boveda-ok").decode("ascii")
-    meta.parent.mkdir(parents=True, exist_ok=True)
-    meta.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    _escribir_atomico(meta, tomlkit.dumps(doc).encode("utf-8"))
 
 
 def desbloquear(state_dir, password: str) -> bytes:
@@ -70,9 +81,11 @@ def desbloquear(state_dir, password: str) -> bytes:
         raise BovedaError(f"bóveda ilegible: {exc}") from exc
     clave = _derivar(password or "", sal)
     try:
-        assert _fernet(clave).decrypt(testigo) == b"mag-boveda-ok"
+        correcta = _fernet(clave).decrypt(testigo) == b"mag-boveda-ok"
     except Exception as exc:
         raise BovedaError("maestra incorrecta") from exc
+    if not correcta:
+        raise BovedaError("maestra incorrecta")
     return clave
 
 
@@ -80,8 +93,10 @@ def _leer_todo(state_dir, clave: bytes) -> dict:
     _meta, datos = _rutas(state_dir)
     try:
         crudo = datos.read_bytes()
-    except OSError:
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise BovedaError(f"secretos ilegibles: {exc}") from exc
     try:
         decodificado = _fernet(clave).decrypt(crudo).decode("utf-8")
         valor = json.loads(decodificado)
@@ -92,8 +107,9 @@ def _leer_todo(state_dir, clave: bytes) -> dict:
 
 def _guardar_todo(state_dir, clave: bytes, secretos: dict) -> None:
     _meta, datos = _rutas(state_dir)
-    datos.parent.mkdir(parents=True, exist_ok=True)
-    datos.write_bytes(_fernet(clave).encrypt(json.dumps(secretos).encode("utf-8")))
+    _escribir_atomico(
+        datos, _fernet(clave).encrypt(json.dumps(secretos).encode("utf-8"))
+    )
 
 
 def guardar(state_dir, clave: bytes, nombre: str, valor: str) -> None:
@@ -133,6 +149,6 @@ def rotar_clave(state_dir, anterior: str, nueva: str) -> bytes:
     doc = tomlkit.document()
     doc["sal"] = sal.hex()
     doc["testigo"] = _fernet(clave_nueva).encrypt(b"mag-boveda-ok").decode("ascii")
-    meta.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    _escribir_atomico(meta, tomlkit.dumps(doc).encode("utf-8"))
     _guardar_todo(state_dir, clave_nueva, secretos)
     return clave_nueva
