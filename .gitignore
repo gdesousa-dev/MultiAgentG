@@ -18,7 +18,7 @@ llama_cache
 vendor/agent-canvas/node_modules/
 vendor/agent-canvas/build/
 vendor/agent-canvas/.vercel/
-workspace/
+/workspace/
 
 *.gitcredentials
 *.rej
