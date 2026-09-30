@@ -1474,7 +1474,6 @@
   "FILES$HIDE_FILE_TREE": "Masquer l'arborescence des fichiers",
   "COMMON$PLANNER": "Planificateur",
   "COMMON$APPLICATION_SETTINGS": "Paramètres de l'application",
-  "COMMON$BROWSER": "Navigateur",
   "COMMON$CHANGES": "Modifications",
   "COMMON$CLICK_HERE": "Cliquez ici",
   "COMMON$CLOSE_CONVERSATION_STOP_RUNTIME": "Arrêter la conversation (runtime)",
