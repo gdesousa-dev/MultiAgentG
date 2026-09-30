@@ -980,3 +980,35 @@ describe("MagPreferences — los fallos del servidor se ven", () => {
     expect(screen.getByPlaceholderText("maestra")).toHaveValue("");
   });
 });
+
+// Las reglas read y edit gobiernan también lo que lee y escribe el terminal del
+// agente (P-041, P-078): la pantalla no puede decir que solo valen para el
+// editor de ficheros (P-093).
+describe("MagPreferences — texto de Permisos", () => {
+  beforeEach(() => {
+    window.sessionStorage.setItem(MAG_TOKEN_KEY, "token-de-prueba");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((ruta: string) => Promise.resolve(json(RESPUESTAS[ruta] ?? {}))),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.sessionStorage.clear();
+  });
+
+  it("dice que read y edit valen también para el terminal", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <MagPreferences />
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByText("Permisos"));
+    const texto = (await screen.findByText(/Gana la última coincidente/))
+      .textContent;
+    expect(texto).toMatch(/read y edit[^.;]*terminal/);
+    expect(texto).not.toMatch(/con read y edit, al editor de ficheros/);
+  });
+});

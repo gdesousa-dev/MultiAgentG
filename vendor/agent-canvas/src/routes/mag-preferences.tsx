@@ -1052,10 +1052,10 @@ export default function MagPreferences() {
               Gana la última coincidente; sin coincidencia, ask. deny: se
               niega siempre, también con bypass · allow: no pide confirmación
               (solo un comando simple y nunca uno de riesgo alto) · ask: lo
-              que decida el modo. Se aplican a bash (la ruta bash y el
-              terminal del agente) y, con read y edit, al editor de ficheros
-              del agente; las reglas de otras herramientas no se aplican
-              todavía.
+              que decida el modo. bash gobierna los comandos (la ruta bash y el
+              terminal del agente); read y edit, lo que el agente lee y
+              escribe, tanto con el editor de ficheros como con el terminal;
+              las reglas de otras herramientas no se aplican todavía.
             </p>
             {reglas.map((r, i) => (
               <div key={i} className="flex items-center gap-2 border-b py-1">
