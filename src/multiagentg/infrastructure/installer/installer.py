@@ -1,6 +1,6 @@
 """Installer — Python-native, no bash/PowerShell.
 
-Principles from PLAN-instalador-y-failover.md §A:
+Design principles:
 - Single codebase (Python)
 - No third-party CLIs installed by default — detect and offer
 - Signed and verifiable (SHA256SUMS + cosign)

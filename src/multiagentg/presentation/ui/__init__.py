@@ -1,9 +1,7 @@
 """Resolución de la interfaz de MultiAgentG.
 
-El slice 7 (HTML + JS plano, 278 líneas) se **descartó** el 2026-09-17: la
-interfaz es ahora **Agent Canvas** de AgentServer, vendida en `vendor/agent-canvas`
-y construida por su propio `npm run build` (React 19 + Vite 8, SPA con
-`ssr: false`).
+La interfaz es **Agent Canvas**, vendida en `vendor/agent-canvas` y construida
+por su propio `npm run build` (React 19 + Vite 8, SPA con `ssr: false`).
 
 Este módulo solo responde a la pregunta "¿dónde está el build?". No construye
 nada: construir requiere Node >= 24 y ese paso es del usuario, no del arranque

@@ -1,6 +1,3 @@
-# Puerta del paquete loops (nuestra): reexporta `stuck.py` y `thresholds.py`
-# (openhands-sdk, MIT) y el vocabulario propio de `events.py`. Ver NOTICES.md.
-
 """Detectar bucles: mismo comando, mismo error — y cortarlos a tiempo.
 
 El agente se atasca de formas conocidas: repite la misma acción y recibe la
@@ -12,8 +9,7 @@ racha de errores justo en el umbral, ofrece **una** advertencia
 (`get_action_error_nudge`) para que el modelo corrija la llamada.
 
 Es política de sesión, no dominio ni infraestructura: no ejecuta nada y no sabe
-de dónde salen los eventos —los recibe por el puerto `EventLog`—. La talla está
-en `scripts/tool` (module C8).
+de dónde salen los eventos —los recibe por el puerto `EventLog`—.
 """
 
 from multiagentg.application.loops.events import (

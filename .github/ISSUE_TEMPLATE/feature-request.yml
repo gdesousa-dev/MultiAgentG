@@ -1,22 +1,22 @@
-name: Feature request
-description: Suggest an improvement to legacy.
+name: Propuesta de mejora
+description: Sugiere una mejora para MultiAgentG.
 labels:
   - enhancement
 body:
   - type: textarea
-    id: what
+    id: que
     attributes:
-      label: What?
-      description: What would you like legacy to do?
-      placeholder: Describe the feature.
+      label: ¿Qué?
+      description: ¿Qué te gustaría que hiciera MultiAgentG?
+      placeholder: Describe la funcionalidad.
     validations:
       required: true
 
   - type: textarea
-    id: why
+    id: porque
     attributes:
-      label: Why?
-      description: Why would this be useful?
-      placeholder: Describe the problem or use case this would address.
+      label: ¿Por qué?
+      description: ¿Por qué sería útil?
+      placeholder: Describe el problema o el caso de uso que resolvería.
     validations:
       required: true

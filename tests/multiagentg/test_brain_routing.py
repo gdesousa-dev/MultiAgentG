@@ -1,0 +1,244 @@
+import pytest
+
+from multiagentg.application.brain_routing.router import (
+    BrainRouter,
+    UnknownProfileError,
+)
+from multiagentg.application.brain_routing.transport import (
+    TextChunk,
+    TransportFailure,
+)
+from multiagentg.domain.brain import BrainProfile
+from multiagentg.domain.failures import FailureKind
+from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+
+@pytest.fixture
+def store_two_profiles():
+    profiles = {
+        "local": BrainProfile(
+            "local",
+            "local",
+            "http://127.0.0.1:11434/v1",
+            "qwen3:8b",
+            "A",
+            "",
+        ),
+        "local2": BrainProfile(
+            "local2",
+            "local",
+            "http://127.0.0.1:11434/v1",
+            "qwen3:8b",
+            "A",
+            "",
+        ),
+    }
+    return BrainProfileStore(profiles=profiles, default_profile="local")
+
+
+class FakeTransport:
+    def __init__(self, script):
+        self.script = script
+        self.calls = []
+
+    def complete(self, profile, messages, api_key):
+        self.calls.append(profile.name)
+        kind, payload = self.script[profile.name]
+        if kind == "ok":
+            return [TextChunk(payload)]
+        raise TransportFailure(payload)
+
+
+def test_resolve_unknown_model_is_404_not_a_guess(store_two_profiles):
+    router = BrainRouter(store_two_profiles, FakeTransport({}))
+    with pytest.raises(UnknownProfileError):
+        router.resolve("no-existe")
+
+
+def _perfil_apagado():
+    from multiagentg.domain.brain import BrainModel
+
+    return BrainProfile(
+        "apagado",
+        "openai_compatible",
+        "https://x.example/v1",
+        "m-off",
+        "A",
+        "",
+        (BrainModel("m-off", False, "active", "manual"),),
+    )
+
+
+def test_resolve_disabled_profile_is_unknown(store_two_profiles):
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+    perfiles = dict(store_two_profiles.profiles)
+    perfiles["apagado"] = _perfil_apagado()
+    tienda = BrainProfileStore(profiles=perfiles, default_profile="local")
+    with pytest.raises(UnknownProfileError):
+        BrainRouter(tienda, FakeTransport({})).resolve("apagado")
+
+
+def test_failover_skips_fully_disabled_profile(store_two_profiles):
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+    perfiles = dict(store_two_profiles.profiles)
+    perfiles["apagado"] = _perfil_apagado()
+    tienda = BrainProfileStore(profiles=perfiles, default_profile="local")
+    router = BrainRouter(
+        tienda,
+        FakeTransport(
+            {
+                "local": ("fail", FailureKind.UPSTREAM),
+                "local2": ("fail", FailureKind.UPSTREAM),
+            }
+        ),
+    )
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert "apagado" not in router.transport.calls
+
+
+def test_hook_deny_bloquea_turno_sin_llamar_transporte(store_two_profiles):
+    class PuertaDeny:
+        def modo(self, nombre):
+            assert nombre == "pre_message"
+            return "deny"
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaDeny(),
+    )
+    with pytest.raises(TransportFailure) as exc:
+        router.chat([{"role": "user", "content": "hi"}])
+    assert exc.value.kind == FailureKind.PERMISSION
+    assert router.transport.calls == []
+
+
+def test_hook_allow_deja_pasar(store_two_profiles):
+    class PuertaAllow:
+        def modo(self, nombre):
+            return "allow"
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaAllow(),
+    )
+    assert router.chat([{"role": "user", "content": "hi"}]).text == "hola"
+
+
+def test_fallo_queda_anotado_con_retry_after(store_two_profiles):
+    from multiagentg.application.ladder.health import HealthState
+
+    class Falla429:
+        def complete(self, profile, messages, api_key):
+            raise TransportFailure(
+                FailureKind.RATE_LIMIT, "limite", retry_after_ms=90_000
+            )
+
+    router = BrainRouter(store_two_profiles, Falla429())
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    anotado = router.ladder.health["local"]
+    assert anotado.state == HealthState.COOLING
+    assert anotado.last_error == "limite"
+
+
+def test_default_profile_used_without_model(store_two_profiles):
+    router = BrainRouter(store_two_profiles, FakeTransport({"local": ("ok", "hola")}))
+    result = router.chat([{"role": "user", "content": "hi"}])
+    assert result.text == "hola"
+    assert result.profile_name == "local"
+    assert result.responded_model == "qwen3:8b"
+    assert result.hopped is False
+
+
+def test_failover_stays_in_band(store_two_profiles):
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport(
+            {"local": ("fail", FailureKind.UPSTREAM), "local2": ("ok", "segundo")}
+        ),
+    )
+    result = router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert result.profile_name == "local2"
+    assert result.hopped is True
+    assert router.transport.calls == ["local", "local2"]
+
+
+def test_failover_chains_and_exhausts(store_two_profiles):
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport(
+            {
+                "local": ("fail", FailureKind.UPSTREAM),
+                "local2": ("fail", FailureKind.UPSTREAM),
+            }
+        ),
+    )
+    with pytest.raises(TransportFailure):
+        router.chat([{"role": "user", "content": "hi"}], model="local")
+    assert router.transport.calls == ["local", "local2", "local", "local2"]
+
+
+def test_api_key_resolved_per_attempt_including_hops(monkeypatch):
+    """La clave resuelta llega al transporte en el intento inicial y en el hop.
+
+    Dos perfiles con distinta var: valores distintos prueban resolución por
+    intento, no una sola vez al principio.
+    """
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    monkeypatch.setenv("MAG_BRAIN_A_KEY", "secreto-a")
+    monkeypatch.setenv("MAG_BRAIN_B_KEY", "secreto-b")
+    profiles = {
+        "a": BrainProfile(
+            "a",
+            "openai_compatible",
+            "https://a.example/v1",
+            "m-a",
+            "A",
+            "MAG_BRAIN_A_KEY",
+        ),
+        "b": BrainProfile(
+            "b",
+            "openai_compatible",
+            "https://b.example/v1",
+            "m-b",
+            "A",
+            "MAG_BRAIN_B_KEY",
+        ),
+    }
+    store = BrainProfileStore(profiles=profiles, default_profile="a")
+    seen = []
+
+    class RecordingTransport:
+        def complete(self, profile, messages, api_key):
+            seen.append((profile.name, api_key))
+            if profile.name == "a":
+                raise TransportFailure(FailureKind.UPSTREAM, "cae a")
+            return [TextChunk("ok-b")]
+
+    router = BrainRouter(store, RecordingTransport(), key_resolver=resolve_api_key)
+    result = router.chat([{"role": "user", "content": "hi"}], model="a")
+    assert result.profile_name == "b"
+    assert result.hopped is True
+    assert seen == [("a", "secreto-a"), ("b", "secreto-b")]
+    assert router.last_profile is not None
+    assert router.last_profile.name == "b"
+
+
+def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
+    """Sin resolver, el router sigue pasando None (comportamiento actual)."""
+    seen = []
+
+    class RecordingTransport:
+        def complete(self, profile, messages, api_key):
+            seen.append(api_key)
+            return [TextChunk("hola")]
+
+    router = BrainRouter(store_two_profiles, RecordingTransport())
+    router.chat([{"role": "user", "content": "hi"}])
+    assert seen == [None]

@@ -1,0 +1,292 @@
+"""Endpoints /v1 reales en la rama sin vendor (Task 4).
+
+La app es create_app() en taller: sin vendor, stub con auth propia.
+Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from multiagentg.application.brain_routing.transport import TransportFailure
+from multiagentg.domain.failures import FailureKind
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+    LiteLLMTransport,
+)
+
+HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+
+
+def _client(app):
+    # TestClient finge ser 127.0.0.1: sin esto, scope["client"] es
+    # "testclient" y la auth nuestra (loopback de verdad) da 403 siempre.
+    # El Bearer se sigue comprobando de verdad (ver test_v1_routes_keep_our_auth).
+    return TestClient(app, client=("127.0.0.1", 50000))
+
+
+def _write_toml(path, body):
+    (path / "brains.toml").write_text(body, encoding="utf-8")
+
+
+def _two_profiles_toml():
+    return (
+        'default_profile = "local"\n'
+        '[[profiles]]\nname = "local"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles]]\nname = "remoto"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = ""\n'
+    )
+
+
+def test_v1_models_lists_profiles(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.get("/v1/models", headers=HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    assert [m["id"] for m in body["data"]] == ["local", "remoto"]
+    assert body["data"][0] == {
+        "id": "local",
+        "object": "model",
+        "owned_by": "local",
+    }
+
+
+def test_v1_chat_unknown_model_is_404(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "no-existe", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 404
+    assert "no-existe" in response.text
+
+
+def test_v1_without_toml_is_500_but_server_info_is_200(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))  # sin brains.toml
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.get("/v1/models", headers=HEADERS)
+    assert response.status_code == 500
+    assert "brains.toml" in response.text
+    assert client.get("/api/server_info", headers=HEADERS).status_code == 200
+
+
+def test_server_info_existe_en_cualquier_rama(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    rutas = [r.path for r in create_app(auth_token="t").routes]
+    assert "/api/server_info" in rutas
+
+
+def test_v1_chat_missing_key_names_the_var(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.delenv("MAG_BRAIN_X", raising=False)
+    _write_toml(
+        tmp_path,
+        'default_profile = "x"\n'
+        '[[profiles]]\nname = "x"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = "MAG_BRAIN_X"\n',
+    )
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 500
+    assert "MAG_BRAIN_X" in response.text
+    assert "secreto" not in response.text
+
+
+def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch):
+    """Feliz honesto: solo se evita la red (frontera litellm.completion).
+
+    Router real + LiteLLMTransport real (su parseo dual-shape) + endpoint
+    real. Sin model en la petición: enruta por defecto.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        assert model == "openai/qwen3:8b"
+        assert api_base == "http://127.0.0.1:11434/v1"
+        assert messages == [{"role": "user", "content": "hi"}]
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    assert response.headers["x-routed-via"] == "local/qwen3:8b"
+    body = response.text
+    assert "hola" in body
+    assert "qwen3:8b" in body
+    assert body.strip().endswith("data: [DONE]")
+
+
+def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
+    """El 502 no reenvía el texto del upstream (puede traer secretos)."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+
+    def boom(self, profile, messages, api_key):
+        raise TransportFailure(FailureKind.UPSTREAM, "falló con sk-falso-12345")
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", boom)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 502
+    assert "sk-falso-12345" not in response.text
+    # El transporte siempre falla: el ladder vuelca de local (banda A, único)
+    # a remoto (banda B) y el 502 nombra al que falló en último intento,
+    # no al inicial pedido.
+    assert "remoto" in response.text
+
+
+def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
+    """La clave resuelta del entorno llega a litellm.completion (no al sentinel).
+
+    Misma técnica que el happy-path: solo se evita la red en la frontera
+    litellm.completion; router + endpoint reales.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setenv("MAG_BRAIN_X", "secreto-x")
+    _write_toml(
+        tmp_path,
+        'default_profile = "x"\n'
+        '[[profiles]]\nname = "x"\nkind = "openai_compatible"\n'
+        'base_url = "https://x.example/v1"\nmodel = "m"\n'
+        'band = "B"\napi_key_env = "MAG_BRAIN_X"\n',
+    )
+    import litellm
+
+    seen = {}
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        seen.update(model=model, messages=messages, api_base=api_base, api_key=api_key)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert seen["api_key"] == "secreto-x"
+
+
+def test_v1_chat_502_names_last_profile_after_hop(tmp_path, monkeypatch):
+    """Tras un hop, el 502 nombra el perfil del último intento, no el inicial."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(
+        tmp_path,
+        'default_profile = "uno"\n'
+        '[[profiles]]\nname = "uno"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "m-uno"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles]]\nname = "dos"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "m-dos"\n'
+        'band = "A"\napi_key_env = ""\n',
+    )
+
+    def boom(self, profile, messages, api_key):
+        raise TransportFailure(FailureKind.UPSTREAM, "cae siempre")
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", boom)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "uno", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 502
+    assert "el perfil 'dos'" in response.text
+
+
+def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = create_app(auth_token="t")
+    client = _client(app)
+    no_auth = {"host": "127.0.0.1"}
+    assert client.get("/v1/models", headers=no_auth).status_code == 401
+    assert (
+        client.post(
+            "/v1/chat/completions",
+            headers=no_auth,
+            json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+        ).status_code
+        == 401
+    )
+
+
+def test_our_v1_routes_win_over_vendor():
+    """Con vendor, las nuestras se registran antes que las vendidas.
+
+    En taller (3.11) no hay vendor: skip motivado solo por esa ausencia.
+    En CI 3.14 el vendor existe y el test corre de verdad.
+    """
+    pytest.importorskip("openhands.agent_server")
+    app = create_app(auth_token="t")
+    v1 = [r.path for r in app.routes if r.path.startswith("/v1")]
+    assert v1.index("/v1/models") < v1.index("/v1/chat/completions")
+    # ninguna otra /v1 antes que las nuestras
+    assert all(p in ("/v1/models", "/v1/chat/completions") for p in v1[:2])
+
+
+def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
+    """Imagen pegada (data URL) llega intacta al transporte."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    bloques = [
+        {"type": "text", "text": "qué hay aquí"},
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
+        },
+    ]
+
+    def fake_completion(*, model, messages, api_base, api_key):
+        assert messages == [{"role": "user", "content": bloques}]
+        return {"choices": [{"message": {"content": "veo un gato"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"messages": [{"role": "user", "content": bloques}]},
+    )
+    assert response.status_code == 200
+    assert "veo un gato" in response.text

@@ -1,13 +1,13 @@
-"""C11 batch — el agent-server vendido detrás de mag.
+"""El agent-server montado detrás de mag.
 
-Vía batch decidida por dueño 2026-09-22 (P-011): montar api.py +
-conversation_service + event_service + persistence + sockets del vendido,
-con parches propios. Buque completo /api/* + /v1/*, LiteLLM como transporte.
+Se monta api.py + conversation_service + event_service + persistence +
+sockets del servidor, con parches propios. Superficie completa /api/* + /v1/*,
+LiteLLM como transporte.
 
-Criterios nuevos (modules.py acceptance):
-- bind SIEMPRE 127.0.0.1 (componente default 0.0.0.0 si hay auth)
-- auth nuestra manda: no se hereda modelo sesión componente
-- ninguna segunda base SQL: FileStore JSON del vendido convive con SqliteStore
+Criterios:
+- bind SIEMPRE 127.0.0.1 (el servidor por defecto abriría 0.0.0.0 si hay auth)
+- auth propia manda: no se hereda el modelo de sesión del servidor
+- ninguna segunda base SQL: FileStore JSON del servidor convive con SqliteStore
 - cualquier LLM OpenAI-compatible o local (litellm base_url/ollama, /v1/models)
 - nada hardcodeado: proveedor es config (base_url+modelo), informe dice modelo
 """
@@ -17,6 +17,7 @@ import socket
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
 from multiagentg.infrastructure.agent_server import (
@@ -36,7 +37,7 @@ MOUNT = REPO / "src" / "multiagentg" / "infrastructure" / "agent_server"
 
 
 def test_bind_always_loopback_even_when_auth_on():
-    # componente con auth y sin --host abre 0.0.0.0; nosotros siempre loopback
+    # El servidor por defecto, con auth y sin --host, abre 0.0.0.0; aquí siempre loopback
     assert resolve_bind_host(None, auth_enabled=True) == LOOPBACK_HOST
     assert resolve_bind_host(None, auth_enabled=False) == LOOPBACK_HOST
     assert resolve_bind_host("", auth_enabled=True) == LOOPBACK_HOST
@@ -71,10 +72,10 @@ def test_auth_always_active():
     assert caught.value.status_code == 401
 
 
-def test_component_session_header_and_cookie_do_not_authorize():
+def test_server_session_header_and_cookie_do_not_authorize():
     store = SqliteStore(":memory:")
     mount = AgentServerMount(store, auth_token="secreto")
-    # Sin bearer, aunque coincida con token, no autoriza (modelo componente fuera)
+    # Sin bearer, aunque coincida con token, no autoriza (el modelo de sesión del servidor no se usa)
     with pytest.raises(SecurityError):
         mount.authorize(
             "127.0.0.1",
@@ -159,13 +160,7 @@ def test_epoch_cursor_single_db(tmp_path: Path):
 
 
 def test_vendor_wired_imports_declared():
-    # C11 importa openhands.* a propósito: debe estar declarado
-    from multiagentg.tooling import modules
-
-    module = modules.get("C11")
-    assert module.vendor_wired, "C11 debe declarar vendor_wired"
-    assert len(module.vendor_wired) > 40
-
+    # El montaje importa el servidor del vendor a propósito
     # El fichero debe importar openhands.agent_server
     text = (MOUNT / "agent_server.py").read_text(encoding="utf-8")
     assert "openhands.agent_server" in text or "openhands.sdk" in text
@@ -200,7 +195,7 @@ def test_no_telemetry_exporter_in_wiring():
 
 
 def test_create_app_returns_fastapi_with_routes():
-    # En taller 3.11 devuelve stub, en CI 3.14 buque completo. Ambos deben tener
+    # Sin el vendor devuelve la app de reserva; con él, la completa. Ambas deben tener
     # /api/server_info y /v1/models
     from fastapi.testclient import TestClient
 
@@ -246,7 +241,7 @@ def test_cli_rejects_wildcard():
     assert main(["server", "--host", "0.0.0.0"]) == 1
 
 
-def test_cli_uses_batch_wiring():
+def test_cli_uses_mount_wiring():
     text = (REPO / "src" / "multiagentg" / "presentation" / "cli.py").read_text(
         encoding="utf-8"
     )
@@ -256,7 +251,7 @@ def test_cli_uses_batch_wiring():
 
 
 def test_persistence_coexistence_documented():
-    # FileStore del vendido + SqliteStore única BD SQL
+    # FileStore del servidor + SqliteStore única BD SQL
     text = (MOUNT / "agent_server.py").read_text(encoding="utf-8")
     assert "FileStore" in text or "ficheros" in text.lower()
     assert "SqliteStore" in text or "epoch/cursor" in text
@@ -276,3 +271,112 @@ def test_no_hardcoded_provider_in_execution_path():
     # Criterio simple: no debe contener "gpt-4" o "claude" como default en código
     # Permitimos en strings de doc, pero no como valor de variable provider
     assert "base_url" in text.lower() or "litellm" in text.lower()
+
+
+def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> FastAPI:
+    import asyncio
+
+    import uvicorn
+
+    import multiagentg.infrastructure.store.sqlite as sqlite_module
+
+    seen: dict[str, FastAPI] = {}
+    opened: list = []
+
+    def fake_run(app, **kwargs):
+        seen["app"] = app
+
+    real_start = sqlite_module.SqliteStore.start
+
+    async def tracking_start(self):
+        opened.append(self)
+        return await real_start(self)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
+    try:
+        assert main([*argv, "--port", "18101", "--data-dir", str(tmp_path)]) == 0
+    finally:
+        for store in opened:
+            asyncio.run(store.close())
+    return seen["app"]
+
+
+def test_cli_auth_token_flag_reaches_app(tmp_path: Path, monkeypatch) -> None:
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-x"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-x"
+
+
+def test_cli_auth_token_env_reaches_app(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-env"
+
+
+def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-flag"
+
+
+def test_stub_serves_built_ui(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
+    app = create_app(auth_token="t", static_files_path=tmp_path)
+    client = TestClient(app)
+    assert client.get("/static/index.html").status_code == 200
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code in (302, 307)
+    assert root.headers["location"] == "/static/index.html"
+
+
+def test_stub_without_ui_serves_server_info_at_root() -> None:
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="t")
+    client = TestClient(app)
+    assert client.get("/api/server_info").status_code == 200
+
+
+def test_stub_spa_fallback_serves_index(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
+    app = create_app(auth_token="t", static_files_path=tmp_path)
+    client = TestClient(app)
+    response = client.get("/static/conversation/abc")
+    assert response.status_code == 200
+    assert "canvas" in response.text
+
+
+def test_server_info_exposes_no_raw_vendor_error() -> None:
+    """server_info es pública por diseño: sin texto crudo con rutas (F-08)."""
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="t")
+    data = TestClient(app).get("/api/server_info").json()
+    assert isinstance(data["vendor_error"], bool)
+
+
+def test_token_env_comes_from_state_dir_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El .env adoptado es el del state dir, nunca el del CWD (F-12)."""
+    from multiagentg.infrastructure.agent_server import agent_server
+
+    for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    state = tmp_path / "home"
+    state.mkdir()
+    (state / ".env").write_text("SESSION_API_KEY = estatal-123\n", encoding="utf-8")
+    elsewhere = tmp_path / "otro"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text("SESSION_API_KEY = intruso-456\n", encoding="utf-8")
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(state))
+    monkeypatch.chdir(elsewhere)
+    assert agent_server._read_token_from_env() == "estatal-123"

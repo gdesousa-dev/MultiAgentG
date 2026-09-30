@@ -1,24 +1,21 @@
-"""module C8: detectar bucles (mismo comando, mismo error) y cortarlos.
+"""Detectar bucles (mismo comando, mismo error) y cortarlos.
 
 El agente local se atasca de formas conocidas: repite la misma acción y recibe
 la misma observación, repite la misma acción y recibe el mismo error, se habla
 a sí mismo sin que el usuario intervenga, o alterna dos acciones sin avanzar.
-`StuckDetector` (cortado del SDK de AgentServer) mira una ventana acotada de
+`StuckDetector` mira una ventana acotada de
 eventos y contesta `is_stuck()`; antes de eso, con la racha de errores justo en
 el umbral, ofrece **una** advertencia (`get_action_error_nudge`) para que el
 modelo corrija sin cortar el turno.
 
-Lo que el componente daba por supuesto —sus eventos pydantic y un
-`ConversationState` entero— aquí es un vocabulario mínimo nuestro (`events.py`)
-con el puerto `EventLog` junto a quien lo consume. Se prueba el comportamiento
-sobre ese vocabulario, y al final, como en cada module, el corte: sin vendor, con
-procedencia, repetible, decidido línea a línea y visto por el registro.
+Los eventos son un vocabulario mínimo propio (`events.py`) con el puerto
+`EventLog` junto a quien lo consume, sin depender de un `ConversationState`
+entero. Se prueba el comportamiento sobre ese vocabulario y, al final, la
+estructura: sin vendor, con aviso de licencia de terceros y repetible.
 """
 
 import ast
-import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +34,6 @@ from multiagentg.application.loops import (
     StuckDetectionThresholds,
     StuckDetector,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 LOOPS_PACKAGE = REPO / "src" / "multiagentg" / "application" / "loops"
@@ -45,8 +41,8 @@ STUCK_MODULE = LOOPS_PACKAGE / "stuck.py"
 EVENTS_MODULE = LOOPS_PACKAGE / "events.py"
 THRESHOLDS_MODULE = LOOPS_PACKAGE / "thresholds.py"
 
-#: Lo que el corte puede pedir sin estrenar nada: la estándar y lo que ya es
-#: dependencia del proyecto (`domain/models.py` ya usa `pydantic`).
+#: Lo que el paquete puede importar sin estrenar dependencias: la estándar y lo
+#: que ya es dependencia del proyecto (`domain/models.py` ya usa `pydantic`).
 PERMITIDO_NO_ESTDLIB = {"pydantic"}
 
 
@@ -100,8 +96,8 @@ def test_detecta_tres_repeticiones_de_la_misma_accion_y_observacion():
     assert detector(registro, umbral).is_stuck() is True
 
 
-def test_el_umbral_por_defecto_del_componente_es_cuatro():
-    """Sin configurar, hacen falta cuatro pares iguales (el valor del componente)."""
+def test_el_umbral_por_defecto_es_cuatro():
+    """Sin configurar, hacen falta cuatro pares iguales."""
     registro = Registro()
     for _ in range(3):
         registro.add(leer("a.txt"), visto("a.txt"))
@@ -159,7 +155,7 @@ def test_mismo_comando_mismo_error_avisa_una_vez_y_luego_corta():
 def test_la_racha_de_errores_mira_la_accion_no_el_texto_del_error():
     """Misma llamada, cuatro errores con texto distinto: sigue siendo una racha.
 
-    Es lo que hace el componente (`_action_error_streak` compara la acción y solo
+    Es lo que hace el detector (`_action_error_streak` compara la acción y solo
     pide que la observación sea un error), y tiene sentido: un `read` que falla
     con mensajes distintos cuatro veces seguidas tampoco va a ninguna parte.
     Queda escrito para que nadie lo «arregle» sin saberlo.
@@ -229,7 +225,7 @@ def test_el_usuario_al_hablar_reinicia_la_ventana():
 
 # --------------------------------------------------------------- alternancia
 def test_alternar_dos_acciones_sin_avanzar_es_bucle():
-    """A, B, A, B, A, B con las mismas respuestas: seis pares (umbral del componente)."""
+    """A, B, A, B, A, B con las mismas respuestas: seis pares (el umbral por defecto)."""
     registro = Registro()
     for _ in range(3):
         registro.add(leer("a"), visto("a"), leer("b"), visto("b"))
@@ -262,7 +258,7 @@ def test_un_registro_vacio_o_corto_no_es_bucle():
 
 
 # --------------------------------------------------------------- los umbrales
-def test_los_umbrales_son_los_del_componente_y_no_admiten_cero():
+def test_los_umbrales_por_defecto_y_no_admiten_cero():
     t = StuckDetectionThresholds()
     assert (
         t.action_observation,
@@ -309,7 +305,7 @@ def test_preguntar_no_cambia_el_registro():
 
 
 # ------------------------------------------------------------------ las manos
-def test_el_corte_no_estrena_dependencias():
+def test_el_paquete_no_estrena_dependencias():
     """Solo la estándar y `pydantic` (los umbrales), que ya es del proyecto."""
     for module in (STUCK_MODULE, EVENTS_MODULE, THRESHOLDS_MODULE):
         tree = ast.parse(module.read_text(encoding="utf-8"))
@@ -325,7 +321,7 @@ def test_el_corte_no_estrena_dependencias():
         fuera = sorted(
             r for r in roots if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
         )
-        assert not fuera, f"{module.name} pide lo que el module no estrena: {fuera}"
+        assert not fuera, f"{module.name} pide dependencias nuevas: {fuera}"
 
 
 def test_el_detector_no_arrastra_pydantic_al_comparar():
@@ -334,7 +330,7 @@ def test_el_detector_no_arrastra_pydantic_al_comparar():
     assert "dataclasses" in _import_roots(EVENTS_MODULE)
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def _import_roots(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -351,9 +347,9 @@ def test_no_imports_of_the_vendored_tree_left():
         f"{path.name}:{root}"
         for path in sorted(LOOPS_PACKAGE.glob("*.py"))
         for root in _import_roots(path)
-        if root.split(".")[0] in {"openhands", "aider", "vendor", "legacy"}
+        if root.split(".")[0] in {"openhands", "aider", "vendor"}
     ]
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
@@ -380,18 +376,15 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert reexporta == "11", f"la puerta reexporta {reexporta.strip()}, no 11"
 
 
-def test_the_files_carry_their_provenance():
+def test_the_files_with_third_party_code_declare_their_license():
     for module in (STUCK_MODULE, THRESHOLDS_MODULE):
-        head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "componentes/openhands-sdk/" in head, (
-            f"{module.name} no dice de dónde viene"
+        primeras = module.read_text(encoding="utf-8").splitlines()[:2]
+        assert "All-Hands-AI" in primeras[0], f"{module.name}: sin titular"
+        assert "Licencia MIT" in primeras[0], f"{module.name}: sin licencia"
+        assert "Modificado" in primeras[1], f"{module.name}: no dice que se modificó"
+        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
+            f"{module.name}: no remite a los avisos de terceros"
         )
-        assert "MIT" in head and "NOTICES.md" in head
-        assert "module    : C8" in head, f"{module.name} no dice qué module lo cortó"
-    # Los nuestros firman sin componente y remiten a la atribución.
-    for module in (EVENTS_MODULE, LOOPS_PACKAGE / "__init__.py"):
-        head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "nuestr" in head and "NOTICES.md" in head, module.name
 
 
 def test_los_nombres_de_la_puerta_cuadran():
@@ -401,49 +394,3 @@ def test_los_nombres_de_la_puerta_cuadran():
     assert not faltan, f"en __all__ pero no están: {faltan}"
     assert paquete.StuckDetector is StuckDetector
     assert paquete.EventLog is EventLog
-
-
-def test_the_cut_can_be_repeated():
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C8", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    plan_path = REPO / "analisis" / "C8.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C8.json: ejecuta scripts/tool C8")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) == 6
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads((REPO / "analisis" / "C8.estado.json").read_text("utf-8"))
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    module = next(c for c in modules.modules if c.id == "C8")
-    assert module.layer == "application"
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []

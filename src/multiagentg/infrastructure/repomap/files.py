@@ -1,11 +1,7 @@
-# Adaptador del puerto RepoIO (nuestro): disco y logging en vez del CLI de
-# aider. Ver NOTICES.md.
-
 """El `io` del mapa contra el disco de verdad.
 
-El componente usaba el `InputOutput` de su CLI: leer ficheros con su propia caché y
-pintar por terminal. Un agente que trabaja en segundo plano no pinta nada, así
-que aquí se lee del disco y se registra por `logging`.
+Un agente que trabaja en segundo plano no pinta nada por terminal, así que aquí
+se lee del disco y se registra por `logging`.
 """
 
 import logging

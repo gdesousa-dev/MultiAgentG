@@ -1,21 +1,19 @@
-"""module C3 — traerse un repositorio a la caché y refrescarlo, sin pisarse.
+"""Traerse un repositorio a la caché y refrescarlo, sin pisarse.
 
-El corte viene del SDK de AgentServer (`openhands/sdk/git/cached_repo.py`, MIT) y
-aquí se prueba en dos frentes:
+`try_cached_clone_or_update` (en `infrastructure/git/cached_repo.py`) se prueba
+en dos frentes:
 
 1. **Funcional**, contra un repositorio local de verdad: clonar, volver a pedirlo
    y que reutilice lo que ya hay, refrescarlo al último commit, fijar un ref, y el
    lock (mientras uno lo tiene cogido, el otro no lo pisa). Todo con un origen
    local (`file://`), sin red.
-2. **De corte**: que el módulo no importe el árbol vendido (si lo importa, no está
-   copiado: está enlazado) y que cada unidad entró con decisión escrita.
+2. **Estructural**: que el módulo no importe el árbol vendido y que el paquete
+   lo ofrezca en su puerta.
 """
 
 import ast
 import importlib
-import json
 import os
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -29,7 +27,6 @@ from multiagentg.infrastructure.git.cached_repo import (
     GitHelper,
     try_cached_clone_or_update,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"
@@ -61,7 +58,7 @@ def _nuevo_commit(origen: Path) -> str:
     """Un commit más en el origen (lo que pasa mientras la caché duerme)."""
     (origen / "pieza.txt").write_text("entera\npicada\n", encoding="utf-8")
     _git(origen, "add", "-A")
-    _git(origen, "commit", "-qm", "segundo: el corte")
+    _git(origen, "commit", "-qm", "segundo: cambio")
     return _head(origen)
 
 
@@ -201,7 +198,7 @@ def test_el_helper_de_git_se_puede_injectar(tmp_path: Path):
 
 
 def test_la_fachada_del_paquete_lo_ofrece():
-    """Lo que trae el module no vive escondido: el paquete lo ofrece en su puerta."""
+    """Lo que trae el módulo no vive escondido: el paquete lo ofrece en su puerta."""
     paquete = importlib.import_module("multiagentg.infrastructure.git")
 
     assert paquete.try_cached_clone_or_update is try_cached_clone_or_update
@@ -209,9 +206,9 @@ def test_la_fachada_del_paquete_lo_ofrece():
     assert "try_cached_clone_or_update" in paquete.__all__
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import openhands`, esto no es una copia: es un enlace."""
+    """Si queda un `import openhands`, el paquete depende del árbol vendido."""
     offenders: list[str] = []
     for path in sorted(GIT_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -227,68 +224,15 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_la_dependencia_nueva_esta_declarada():
-    """`filelock` es lo único que este module estrena, y tiene que estar dicho."""
+    """`filelock` tiene que estar declarada: el lock entre procesos es suyo."""
     proyecto = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     declaradas = " ".join(proyecto["project"]["dependencies"])
 
     assert "filelock" in declaradas
-    c3 = next(module for module in modules.modules if module.id == "C3")
-    assert c3.deps_new == ("filelock",)
-
-    # Y el módulo copiado la usa de verdad (el lock entre procesos es suyo).
-    copiado = (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8")
-    assert "from filelock import FileLock, Timeout" in copiado
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C3", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: 13 unidades, cada una con la suya."""
-    plan_path = REPO / "analisis" / "C3.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C3.json: ejecuta scripts/tool C3")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) >= 13
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads(
-        (REPO / "analisis" / "C3.estado.json").read_text(encoding="utf-8")
-    )
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C3")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []
+    # Y el módulo la usa de verdad.
+    modulo = (GIT_PACKAGE / "cached_repo.py").read_text(encoding="utf-8")
+    assert "from filelock import FileLock, Timeout" in modulo

@@ -13,14 +13,11 @@ Este repositorio sigue una **arquitectura por capas estándar** (Presentation �
 
 Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
 
+Estado de implementación por capas:
 - Presentación ✅
 - Application ✅ (parcial)
 - Domain ✅
 - Infrastructure ✅
-
-Plan completo de migración en `docs/plans/PLAN_CAPAS.md`.
-
-depender de clones externos. Qué copiar de cada uno y con qué licencia está en
 
 ---
 
@@ -35,8 +32,6 @@ uv sync
 ```
 
 ## Uso
-
-La superficie nueva:
 
 ```bash
 uv run mag version --verbose
@@ -56,6 +51,7 @@ src/multiagentg/
 ├── application/     bench · ladder
 ├── infrastructure/  api · store · runner · git · installer · doctor
 ├── presentation/    cli · ui
+└── tooling/         layers   (herramienta de desarrollo, fuera del orden)
 ```
 
 Seis reglas, y se comprueban, no se dibujan (R1 capa declarada · R2 nada sube de
@@ -91,12 +87,10 @@ leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 Exit code 1 si algo bloquea. Los avisos no fallan: una instalación limpia sin
 agente es un estado normal.
 
-funcionando sin cambios durante la migración. Su documentación original está en
-
 ## Desarrollo
 
 ```bash
-uv run pytest          # ambas suites: la heredada y la nueva
+uv run pytest          # suites multiagentg y scripts
 uv run ruff check .
 uv run ty check src
 ```
@@ -110,7 +104,7 @@ Arquitectura por capas estándar de la industria:
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                   Presentation Layer                        │
-│  (UI Web + Electron Desktop + CLI Entry Points)              │
+│  (UI Web Canvas + Tauri Desktop + CLI)                            │
 ├─────────────────────────────────────────────────────────────┤
 │                    Application Layer                         │
 │  (Business Logic, Session Management, Task Orchestration)   │
@@ -137,18 +131,17 @@ saldrá de `mag bench`, no de una lista tecleada a mano.
 
 ## Deuda conocida
 
-  ficheros**. Pendiente de migración según plan en `docs/plans/PLAN_CAPAS.md`.
-- **`REPO_ARCHIVE_URL`** apunta a `gdesousa-dev/MultiAgentG` (owner desde el
-  2026-09-19). El repo es privado: el instalador por `zip` solo funciona con
-  acceso al repositorio.
-- **Electron Desktop** está en desarrollo, ver [`electron/`](electron/) para estado actual.
+- **Problemas abiertos**: todo lo detectado y aún sin arreglar está en
+  `PROBLEMAS.md`, con su evidencia y su plan.
+- **App de escritorio**: la ventana Tauri (`desktop-tauri/`) la construye F8
+  del instalador; se distribuye con `installer/install-mag-online.iss`
+  (setup de ~2 MB, GUI única que descarga e instala pieza a pieza).
 
-## Origen y licencia
-
-Deriva de free-claude-code, Copyright (c) 2026 Ali Khokhar, MIT.
-El detalle de qué se copia y qué se descarta está en
+## Licencia
 
 MIT. Ver [`LICENSE`](LICENSE).
+
+Avisos de código de terceros: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 "Claude" y "Claude Code" son marcas de Anthropic. Este proyecto no está
 afiliado ni respaldado por Anthropic.

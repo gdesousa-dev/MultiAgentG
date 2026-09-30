@@ -97,7 +97,7 @@ OUTSIDE: tuple[str, ...] = (
     "sqlite3",
     "filelock",
     # caché de disco con sqlite dentro: mismo efecto que `sqlite3`, dicho con el
-    # nombre de la biblioteca que lo esconde (C9: la caché de símbolos del mapa
+    # nombre de la biblioteca que lo esconde (la caché de símbolos del mapa
     # del repo entra por el puerto `TagCache` y su adaptador vive en
     # `infrastructure`).
     "diskcache",
@@ -133,7 +133,7 @@ PORTS: dict[str, str] = {
     ),
     "multiagentg.infrastructure.api.server:UISource": "multiagentg.presentation.ui",
     # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
-    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError` (C9).
+    # `diskcache` detrás, traduciendo sus fallos a `TagCacheError`.
     "multiagentg.application.repomap.sources:TagCache": (
         "multiagentg.infrastructure.repomap.cache:DiskTagCache"
     ),
@@ -478,8 +478,8 @@ def violations(root: Path | None = None) -> tuple[Violation, ...]:
                 for name in sorted(module.outside)
             )
 
-    # R5: sin ciclos. Un ciclo es lo que impide cortar, probar o sustituir un
-    # componente por separado, que es justo lo que se hace en cada module.
+    # R5: sin ciclos. Un ciclo es lo que impide entender, probar o sustituir un
+    # componente por separado.
     graph = components(root)
     problems.extend(
         Violation(
@@ -637,22 +637,10 @@ def check(root: Path | None = None) -> int:
     if problems:
         print(f"[fail] {len(problems)} violaciones de capas")
         for problem in problems:
-            print(f"  {problem}")
+            try:
+                print(f"  {problem}")
+            except UnicodeEncodeError:
+                print("  " + str(problem).encode("ascii", "replace").decode("ascii"))
         return 1
     print("[ ok ] capas: R1..R6 se cumplen")
     return 0
-
-
-def destinations() -> dict[str, str]:
-    """Destino por capa que anuncia cada module (para el registro del creado).
-
-    Se importa aquí, dentro de la función, para que `layers` no dependa de
-    `modules` (que sí depende de `layers`): la flecha va en un solo sentido.
-    """
-    from multiagentg.tooling import modules
-
-    return {
-        module.id: f"{PACKAGE}/{module.layer}/{module.package}"
-        for module in modules.modules
-        if module.layer
-    }

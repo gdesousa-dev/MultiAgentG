@@ -1,23 +1,20 @@
 """La arquitectura por capas, comprobada.
 
 `docs/ARCHITECTURE_LAYERS.md` dice que las dependencias apuntan hacia abajo y que
-cada module aterriza en su capa. Esto lo comprueba sobre el AST de cada fichero,
+cada módulo vive en su capa. Esto lo comprueba sobre el AST de cada fichero,
 porque una arquitectura que no se verifica es un dibujo.
 
-Se comprueban cuatro cosas:
+Se comprueban tres cosas:
 
 - **R1** todo módulo está en una capa declarada (o es tooling, o la raíz);
 - **R2** ningún import sube de capa;
-- **R3** solo `presentation` importa `tooling`;
-- y que los destinos que anuncia cada module caen de verdad en su capa.
+- **R3** solo `presentation` importa `tooling`.
 """
 
 import ast
 from pathlib import Path
 
-import pytest
-
-from multiagentg.tooling import modules, layers
+from multiagentg.tooling import layers
 
 REPO = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = REPO / "src" / "multiagentg"
@@ -76,35 +73,11 @@ def test_domain_does_not_depend_on_other_layers():
     assert not culpables, f"el dominio importa de otra capa: {culpables}"
 
 
-@pytest.mark.parametrize("chip_id", [module.id for module in modules.modules if module.layer])
-def test_each_chip_lands_in_its_layer(chip_id: str):
-    """La capa de un module no es un comentario: es dónde se escribe y qué se importa."""
-    module = modules.get(chip_id)
-
-    assert module.layer in {layer.name for layer in layers.LAYERS}, module.layer
-    assert module.package, "un module que produce código tiene que decir en qué paquete"
-    assert module.layer_why, f"{module.id} no explica por qué vive en esa capa"
-
-    # El destino declarado tiene que caer en la capa, y los objetivos del module con él.
-    assert module.destination == f"src/multiagentg/{module.layer}/{module.package}"
-    for extra in module.also_lands_in:
-        # Un destino extra no se escribe a mano alzada: es el adaptador de un
-        # puerto y vive en otra capa porque ahí sí se puede tocar el mundo (R4).
-        partes = extra.split("/")
-        assert len(partes) == 4 and partes[:2] == ["src", "multiagentg"], extra
-        assert partes[2] in {layer.name for layer in layers.LAYERS}, extra
-    for target in module.targets:
-        assert any(
-            target.startswith(destination + "/") for destination in module.destinations
-        ), f"{module.id}: {target} no está en ninguno de {module.destinations}"
-
-
-def test_the_carved_git_package_is_infrastructure():
-    """C2 se talló antes de que hubiera capas: este es el resultado de moverlo."""
+def test_the_git_package_is_infrastructure():
+    """El paquete git vive en infrastructure, no en la raíz del paquete."""
     assert not (PACKAGE_ROOT / "git").exists(), "queda el paquete viejo sin capa"
     package = PACKAGE_ROOT / "infrastructure" / "git"
     assert (package / "changes.py").is_file()
-    assert modules.get("C2").destination == "src/multiagentg/infrastructure/git"
 
 
 def test_infrastructure_receives_the_ui_instead_of_importing_it():

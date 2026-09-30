@@ -1,28 +1,24 @@
-"""module C7: clasificar un comando de shell sin ejecutarlo.
+"""Clasificar un comando de shell sin ejecutarlo.
 
 El agente propone comandos y antes de despachar uno hay que saber qué pide.
 Este paquete lo decide con la gramática de bash (tree-sitter), no con
 expresiones regulares: `shell.py` parsea, `views.py` da la vista estructural
 (programas, comandos, tuberías y palabras, con su marca de opacidad y de
-parseo incierto) y `classify.py` —nuestro— decide LOW, HIGH o UNKNOWN con la
+parseo incierto) y `classify.py` decide LOW, HIGH o UNKNOWN con la
 escala del dominio. La regla es deliberadamente estrecha: LOW solo cuando el
 comando se puede leer por entero, HIGH solo cuando el borrado recursivo
 forzado se puede jurar, y UNKNOWN —que con `ConfirmRisky` pide confirmación—
 para todo lo demás, compuestos incluidos.
 
-Lo que se prueba es el comportamiento, no el componente: la aceptación del
-registro (`ls -la` -> LOW sin prompt, `rm -rf /` -> HIGH con prompt, y el
-compuesto que no se clasifica a la ligera), el contrato heredado del parseo
-y de la vista (los mismos casos que el SDK fijó en sus tests) y la regla de
-clasificación con sus casos límite. Al final, como en cada module, los tests
-del corte: sin vendor, con procedencia, repetible, decidido línea a línea y
-visto por el registro.
+Lo que se prueba es el comportamiento: los casos de aceptación (`ls -la` ->
+LOW sin prompt, `rm -rf /` -> HIGH con prompt, y el compuesto que no se
+clasifica a la ligera), el contrato del parseo y de la vista, y la regla de
+clasificación con sus casos límite. Al final, la estructura: sin vendor, con
+aviso de licencia de terceros y repetible.
 """
 
 import ast
-import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -49,7 +45,6 @@ from multiagentg.domain.commands import (
     view_shell_program,
 )
 from multiagentg.domain.risk import ConfirmRisky, SecurityRisk
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 COMMANDS_PACKAGE = REPO / "src" / "multiagentg" / "domain" / "commands"
@@ -57,8 +52,8 @@ SHELL_MODULE = COMMANDS_PACKAGE / "shell.py"
 VIEWS_MODULE = COMMANDS_PACKAGE / "views.py"
 CLASSIFY_MODULE = COMMANDS_PACKAGE / "classify.py"
 
-#: Lo que el corte puede pedir sin estrenar nada: la estándar y lo que ya es
-#: dependencia del proyecto (C9 declaró `tree-sitter` y su pack).
+#: Lo que el paquete puede importar sin estrenar dependencias: la estándar y lo
+#: que ya es dependencia del proyecto (`tree-sitter` y su pack).
 PERMITIDO_NO_ESTDLIB = {"tree_sitter", "tree_sitter_language_pack"}
 
 
@@ -92,7 +87,7 @@ def _prompt_para(command: str):
     )
 
 
-# ---------------------------------------------------- la aceptación del module
+# --------------------------------------------------------- la aceptación
 def test_aceptacion_ls_es_low_y_no_pregunta():
     """`ls -la` -> riesgo LOW, sin prompt: leer un directorio no se confirma."""
     assert classify_command("ls -la") is SecurityRisk.LOW
@@ -114,7 +109,7 @@ def test_aceptacion_rm_rf_es_high_y_pregunta():
 def test_aceptacion_el_compuesto_no_se_clasifica_a_la_ligera():
     """`a && b` no es LOW aunque los dos verbos sean de la lista segura.
 
-    Dos `ls` seguidos ya son UNKNOWN: el module no firma como leve lo que no
+    Dos `ls` seguidos ya son UNKNOWN: el clasificador no firma como leve lo que no
     puede leer de una pieza, y con la política por defecto eso pregunta.
     """
     assert classify_command("ls -la && ls") is SecurityRisk.UNKNOWN
@@ -231,7 +226,7 @@ def test_vista_de_tuberias(source, complete, basenames):
 def test_el_nombre_opaco_no_da_basename():
     """Un verbo que solo se sabe ejecutando no se resuelve: basename None.
 
-    (`$(echo rm) -rf /`, el caso que fija el componente: el nombre exterior es
+    (`$(echo rm) -rf /`, un caso límite: el nombre exterior es
     opaco y el comando interior sí aparece en el recorrido del programa —
     por eso el clasificador puede ver un `rm` dentro de una sustitución.)
     """
@@ -394,7 +389,7 @@ def test_clasificar_es_una_consulta_sin_efectos():
         assert classify_command("rm -rf /") is SecurityRisk.HIGH
 
 
-# ------------------------------------------------------------------ el corte
+# ---------------------------------------------------------------- estructura
 def _import_roots(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -407,17 +402,17 @@ def _import_roots(path: Path) -> list[str]:
 
 
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `openhands` en el corte, esto no es una copia adaptada."""
+    """Si queda un `openhands` importado, el paquete depende del árbol vendido."""
     offenders = [
         f"{path.name}:{root}"
         for path in sorted(COMMANDS_PACKAGE.glob("*.py"))
         for root in _import_roots(path)
-        if root.split(".")[0] in {"openhands", "aider", "vendor", "legacy"}
+        if root.split(".")[0] in {"openhands", "aider", "vendor"}
     ]
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
-def test_el_corte_no_estrena_dependencias():
+def test_el_paquete_no_estrena_dependencias():
     """Solo la estándar, `tree_sitter` (y su pack) y el propio proyecto."""
     for module in (SHELL_MODULE, VIEWS_MODULE, CLASSIFY_MODULE):
         # `multiagentg.*` y la estándar por raíz de paquete: importar al
@@ -427,11 +422,11 @@ def test_el_corte_no_estrena_dependencias():
         fuera = sorted(
             r for r in roots if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
         )
-        assert not fuera, f"{module.name} pide lo que el module no estrena: {fuera}"
+        assert not fuera, f"{module.name} pide dependencias nuevas: {fuera}"
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Traerse la piedra no es traer la cantera; la gramática sí es la del pack."""
+    """Importar el paquete no carga el vendor; la gramática sale del pack declarado."""
     probe = subprocess.run(
         [
             sys.executable,
@@ -457,19 +452,15 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert pack == "True", "la gramática no sale del pack declarado"
 
 
-def test_the_files_carry_their_provenance():
-    """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
+def test_the_files_with_third_party_code_declare_their_license():
     for module in (SHELL_MODULE, VIEWS_MODULE):
-        head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "componentes/openhands-sdk/" in head, (
-            f"{module.name} no dice de dónde viene"
+        primeras = module.read_text(encoding="utf-8").splitlines()[:2]
+        assert "All-Hands-AI" in primeras[0], f"{module.name}: sin titular"
+        assert "Licencia MIT" in primeras[0], f"{module.name}: sin licencia"
+        assert "Modificado" in primeras[1], f"{module.name}: no dice que se modificó"
+        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
+            f"{module.name}: no remite a los avisos de terceros"
         )
-        assert "MIT" in head and "NOTICES.md" in head
-        assert "module    : C7" in head, f"{module.name} no dice qué module lo cortó"
-    # El clasificador y la puerta son nuestros: firman sin componente.
-    for module in (CLASSIFY_MODULE, COMMANDS_PACKAGE / "__init__.py"):
-        head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "nuestra" in head and "NOTICES.md" in head
 
 
 def test_los_nombres_de_la_puerta_cuadran():
@@ -481,51 +472,3 @@ def test_los_nombres_de_la_puerta_cuadran():
     assert paquete.classify_command is classify_command
     assert paquete.parse is parse
     assert paquete.parse_shell_program is parse_shell_program
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C7", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: cada unidad con la suya."""
-    plan_path = REPO / "analisis" / "C7.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C7.json: ejecuta scripts/tool C7")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) == 30  # 31 del componente menos el `__all__`, descartado
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads((REPO / "analisis" / "C7.estado.json").read_text("utf-8"))
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C7")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []

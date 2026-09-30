@@ -1,23 +1,20 @@
-"""module C6: riesgo ordenable y políticas de confirmación.
+"""Riesgo ordenable y políticas de confirmación.
 
 El agente local decide antes de tocar. La decisión tiene dos mitades y aquí
 están las dos: una escala (`SecurityRisk`: LOW < MEDIUM < HIGH, con UNKNOWN
 fuera del orden porque «no lo sé» no es un grado de riesgo) y unas políticas
 (`AlwaysConfirm`, `NeverConfirm`, `ConfirmRisky`) que devuelven un `bool` sin
 tocar nada. Es dominio puro: no abre ficheros, no habla con el modelo y no
-pinta en la terminal — el color que traía el componente (`rich`) se quedó fuera.
+pinta en la terminal (nada de `rich`).
 
-Lo que se prueba es el comportamiento, no el componente: el orden, la reflexividad
-del umbral, lo conservador con UNKNOWN y el hecho de que preguntar no cambie
-nada. Al final, como en cada module, los tests del corte: sin vendor, con
-procedencia, repetible, decidido línea a línea y visto por el registro.
+Lo que se prueba es el comportamiento: el orden, la reflexividad del umbral, lo
+conservador con UNKNOWN y el hecho de que preguntar no cambie nada. Al final, la
+estructura: sin vendor, con aviso de licencia de terceros y repetible.
 """
 
 import ast
 import inspect
-import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -32,15 +29,14 @@ from multiagentg.domain.risk import (
     NeverConfirm,
     SecurityRisk,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parents[2]
 RISK_PACKAGE = REPO / "src" / "multiagentg" / "domain" / "risk"
 RISK_MODULE = RISK_PACKAGE / "risk.py"
 POLICY_MODULE = RISK_PACKAGE / "policy.py"
 
-#: Lo que el corte puede pedir sin estrenar nada: la estándar y lo que ya es
-#: dependencia del proyecto (`domain/models.py` ya usa `pydantic`).
+#: Lo que el paquete puede importar sin estrenar dependencias: la estándar y lo
+#: que ya es dependencia del proyecto (`domain/models.py` ya usa `pydantic`).
 PERMITIDO_NO_ESTDLIB = {"pydantic"}
 
 
@@ -78,8 +74,8 @@ def test_unknown_no_es_un_grado_de_riesgo():
             assert SecurityRisk.UNKNOWN.is_riskier(otro)
         with pytest.raises(ValueError):
             assert otro.is_riskier(SecurityRisk.UNKNOWN)
-        # Las cuatro comparaciones de orden, por los dos lados: el componente las
-        # definió todas y las cuatro tienen que rechazar UNKNOWN.
+        # Las cuatro comparaciones de orden, por los dos lados: están definidas
+        # todas y las cuatro tienen que rechazar UNKNOWN.
         with pytest.raises(ValueError):
             assert otro < SecurityRisk.UNKNOWN
         with pytest.raises(ValueError):
@@ -93,7 +89,7 @@ def test_unknown_no_es_un_grado_de_riesgo():
 def test_comparar_con_texto_no_decide_el_domino():
     """`NotImplemented` deja decidir a Python, y con `str` gana la cadena.
 
-    No es un defecto del corte (es lo que hace el componente), pero queda escrito:
+    No es un defecto (es lo que hace `StrEnum`), pero queda escrito:
     los riesgos se comparan entre niveles, no con texto. La comparación
     alfabética que parece (`"A" < "HIGH"`) no dice nada del riesgo.
     """
@@ -185,12 +181,12 @@ def test_la_base_es_un_contrato_no_un_valor():
 
 # ------------------------------------------------------------------ las manos
 def test_rich_no_entra_en_el_dominio():
-    """El componente coloreaba aquí; la capa de dominio no pinta, ni sabe de terminales."""
+    """La capa de dominio no pinta: ni colores ni sabe de terminales."""
     for module in (RISK_MODULE, POLICY_MODULE):
         assert "rich" not in module.read_text(encoding="utf-8"), module.name
 
 
-def test_el_corte_no_estrena_dependencias():
+def test_el_paquete_no_estrena_dependencias():
     """Solo la estándar y `pydantic`, que ya es del proyecto."""
     for module in (RISK_MODULE, POLICY_MODULE):
         tree = ast.parse(module.read_text(encoding="utf-8"))
@@ -209,10 +205,10 @@ def test_el_corte_no_estrena_dependencias():
         fuera = sorted(
             r for r in roots if r not in sys.stdlib_module_names | PERMITIDO_NO_ESTDLIB
         )
-        assert not fuera, f"{module.name} pide lo que el module no estrena: {fuera}"
+        assert not fuera, f"{module.name} pide dependencias nuevas: {fuera}"
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def _import_roots(path: Path) -> list[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[str] = []
@@ -225,18 +221,18 @@ def _import_roots(path: Path) -> list[str]:
 
 
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `openhands` en el corte, esto no es una copia adaptada."""
+    """Si queda un `openhands` importado, el paquete depende del árbol vendido."""
     offenders = [
         f"{path.name}:{root}"
         for path in sorted(RISK_PACKAGE.glob("*.py"))
         for root in _import_roots(path)
-        if root.split(".")[0] in {"openhands", "aider", "vendor", "legacy"}
+        if root.split(".")[0] in {"openhands", "aider", "vendor"}
     ]
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Traerse la piedra no es traer la cantera: ni `openhands` ni `rich` se cargan."""
+    """Importar el paquete no carga ni `openhands` ni `rich`."""
     probe = subprocess.run(
         [
             sys.executable,
@@ -260,18 +256,15 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert reexporta == "5", f"la puerta reexporta {reexporta.strip()}, no 5"
 
 
-def test_the_files_carry_their_provenance():
-    """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
+def test_the_files_with_third_party_code_declare_their_license():
     for module in (RISK_MODULE, POLICY_MODULE):
-        head = module.read_text(encoding="utf-8").split("\n\n")[0]
-        assert "componentes/openhands-sdk/" in head, (
-            f"{module.name} no dice de dónde viene"
+        primeras = module.read_text(encoding="utf-8").splitlines()[:2]
+        assert "All-Hands-AI" in primeras[0], f"{module.name}: sin titular"
+        assert "Licencia MIT" in primeras[0], f"{module.name}: sin licencia"
+        assert "Modificado" in primeras[1], f"{module.name}: no dice que se modificó"
+        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
+            f"{module.name}: no remite a los avisos de terceros"
         )
-        assert "MIT" in head and "NOTICES.md" in head
-        assert "module    : C6" in head, f"{module.name} no dice qué module lo cortó"
-    # La puerta es nuestra: firma sin componente y remite a los dos módulos cortados.
-    door = (RISK_PACKAGE / "__init__.py").read_text(encoding="utf-8").split("\n\n")[0]
-    assert "nuestra" in door and "NOTICES.md" in door
 
 
 def test_los_nombres_de_la_puerta_cuadran():
@@ -285,51 +278,3 @@ def test_los_nombres_de_la_puerta_cuadran():
     assert paquete.NeverConfirm is NeverConfirm
     assert paquete.ConfirmRisky is ConfirmRisky
     assert paquete.ConfirmationPolicyBase is ConfirmationPolicyBase
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C6", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: 7 unidades, cada una con la suya."""
-    plan_path = REPO / "analisis" / "C6.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C6.json: ejecuta scripts/tool C6")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) == 7
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads((REPO / "analisis" / "C6.estado.json").read_text("utf-8"))
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C6")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []

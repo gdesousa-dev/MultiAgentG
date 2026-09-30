@@ -1,7 +1,3 @@
-# Adaptador del puerto TagCache (nuestro): `diskcache` en un directorio del
-# repo. El componente abría la caché dentro del propio mapa; aquí el núcleo no
-# toca disco (R4). Ver NOTICES.md.
-
 """La caché de símbolos en disco: `diskcache` detrás del puerto `TagCache`.
 
 El núcleo pide una caché y no sabe qué hay detrás; aquí hay sqlite en un
@@ -23,7 +19,7 @@ from multiagentg.application.repomap.sources import TagCacheError
 LOGGER = logging.getLogger(__name__)
 
 #: Versión del formato de la caché: cambia cuando cambia lo que se guarda, para
-#: que una caché vieja no se lea como nueva. El componente hacía lo mismo.
+#: que una caché vieja no se lea como nueva.
 CACHE_VERSION = 1
 
 #: El directorio de la caché, dentro del repo que se mapea.
@@ -36,11 +32,11 @@ CACHE_ERRORS = (sqlite3.OperationalError, sqlite3.DatabaseError, OSError)
 class DiskTagCache:
     """`TagCache` sobre `diskcache`: la clave es el fichero, el valor sus etiquetas.
 
-    Por defecto la caché vive dentro del repo que se mapea, como en el componente
-    (aider la pone en `.aider.tags.cache.v3/`). Eso tiene un efecto que conviene
-    conocer: si la lista de ficheros sale de recorrer el disco en vez de salir de
-    git, la propia caché aparece en el mapa. `cache_dir` existe para ponerla en
-    otro sitio; el núcleo no se entera ni de una cosa ni de la otra.
+    Por defecto la caché vive dentro del repo que se mapea. Eso tiene un efecto
+    que conviene conocer: si la lista de ficheros sale de recorrer el disco en
+    vez de salir de git, la propia caché aparece en el mapa. `cache_dir` existe
+    para ponerla en otro sitio; el núcleo no se entera ni de una cosa ni de la
+    otra.
 
     Quien crea el adaptador es dueño de su conexión: debe usarlo con `with`
     o llamar a `close()` en un `finally`. RepoMap solo recibe una caché prestada.

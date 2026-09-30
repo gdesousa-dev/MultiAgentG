@@ -2,16 +2,22 @@
 
 Implements provider_health table with states ok|cooling|exhausted|auth_dead
 and reset_at handling.
-
-From PLAN-instalador-y-failover.md §C.2
 """
 
 import time
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TypeAlias
+from typing import Protocol, TypeAlias
 
 from multiagentg.domain.failures import FailureKind
+
+
+class HealthStore(Protocol):
+    """Puerto de salud persistida: el router lee al nacer y escribe al fallar."""
+
+    def cargar(self) -> dict[str, ProviderHealth]: ...
+    def guardar(self, salud: ProviderHealth) -> None: ...
+
 
 JsonObject: TypeAlias = dict[str, object]
 
@@ -56,7 +62,7 @@ def failure_to_health_update(
 ) -> ProviderHealth:
     """Map a FailureKind to a health state update.
 
-    Rules from PLAN-instalador-y-failover.md:
+    Rules:
     - RATE_LIMIT → cooling, reset_at = now + Retry-After (or 60s)
     - QUOTA_EXHAUSTED → exhausted, reset_at from provider or +24h
     - AUTHENTICATION → auth_dead, no reset_at

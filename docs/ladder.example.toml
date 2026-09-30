@@ -32,13 +32,14 @@
 
 [failover]
 # Cuántos proveedores puede tocar UNA petición antes de rendirse.
-# legacy no limita esto; su propio README avisa de que una petición fallida
-# "puede alcanzar y consumir uso de más de un proveedor antes de tener éxito".
+# Sin límite, una petición fallida puede alcanzar y consumir uso de más de un
+# proveedor antes de tener éxito.
 max_attempts_per_request = 3
 
 # Dónde se permite el salto de modelo. Ver sección C.5 del plan.
 # "turn_boundary" = seguro para un agente que ejecuta en disco.
-# "midstream"     = lo que hace legacy; correcto para chat, arriesgado aquí.
+# "midstream"     = salta de modelo a mitad de respuesta; correcto para chat,
+#                   arriesgado aquí.
 hop_policy = "turn_boundary"
 
 # Al bajar de banda, avisar en la sesión (no solo en el log).
@@ -214,7 +215,7 @@ supports_tools = true
 
 
 # ============================================================================
-# SIN MEDIR — modelos del catálogo de legacy que NO puedo clasificar con honradez.
+# SIN MEDIR — modelos del catálogo que NO puedo clasificar con honradez.
 # Son posteriores a mi conocimiento. `score = null` + `source = "unknown"`.
 # El router los EXCLUYE hasta que `agent bench` les dé un valor.
 # ============================================================================
@@ -224,7 +225,7 @@ ref = "nvidia_nim/nvidia/nemotron-3-super-120b-a12b"
 band = "unmeasured"
 score = null
 source = "unknown"
-notes = "Modelo por defecto de legacy. Además el proveedor está descartado (ver B.3)."
+notes = "Modelo por defecto del catálogo. Además el proveedor está descartado (ver B.3)."
 
 [[model]]
 ref = "zai/glm-5.2"
@@ -262,7 +263,7 @@ ref = "anthropic/claude-fable-5"
 band = "unmeasured"
 score = null
 source = "unknown"
-notes = "Aparece como alias de cliente en el código de legacy."
+notes = "Aparece como alias de cliente en el catálogo."
 
 [[model]]
 ref = "poolside/poolside/laguna-s-2.1"

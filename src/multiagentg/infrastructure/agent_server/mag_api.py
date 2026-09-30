@@ -1,0 +1,741 @@
+"""APIs mag para la UI unificada: prefs, hooks, projects y worktrees.
+
+Persistencia en TOML del state dir (tomlkit, sin comentarios rotos).
+Git real para worktrees, solo dentro de proyectos registrados.
+"""
+
+import re
+import subprocess
+from pathlib import Path
+
+HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
+MODOS_HOOK = ("allow", "deny", "ask")
+TEMAS = ("dark", "light", "auto")
+
+PREFS_DEFECTO = {
+    "appearance": {"theme": "dark"},
+    "general": {
+        "auto_accept": False,
+        "wrap_lines": True,
+        "pinch_zoom": False,
+        "terminal_placement": "side",
+        "follow_up": "steer",
+        "tabs": "horizontal",
+    },
+    "notifications": {"enabled": True},
+    "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
+    "agent": {"mode": "build", "permission": "preguntar"},
+}
+
+_NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
+
+
+class MagApiError(ValueError):
+    """Error 4xx con mensaje para la UI."""
+
+
+def _base():
+    from multiagentg.infrastructure import doctor
+
+    return doctor.default_state_dir()
+
+
+def _leer_toml(ruta: Path, defecto: dict):
+    import tomlkit
+
+    try:
+        texto = ruta.read_text(encoding="utf-8-sig")
+    except OSError:
+        return tomlkit.item(defecto)
+    try:
+        return tomlkit.parse(texto)
+    except ValueError as exc:
+        raise MagApiError(f"{ruta.name} corrupto: {exc}") from exc
+
+
+def _guardar_toml(ruta: Path, doc) -> None:
+    import tomlkit
+
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    except OSError as exc:
+        raise MagApiError(f"no se puede escribir {ruta.name}: {exc}") from exc
+
+
+def leer_prefs() -> dict:
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    salida = {}
+    for seccion, valores in PREFS_DEFECTO.items():
+        bloque = doc.get(seccion, {})
+        salida[seccion] = {
+            clave: bloque.get(clave, valor) for clave, valor in valores.items()
+        }
+    return salida
+
+
+def guardar_prefs(parche: dict) -> dict:
+    if not isinstance(parche, dict):
+        raise MagApiError("body debe ser objeto")
+    for seccion in parche:
+        if seccion not in PREFS_DEFECTO:
+            raise MagApiError(f"sección desconocida: {seccion!r}")
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    for seccion, valores in parche.items():
+        if not isinstance(valores, dict):
+            raise MagApiError(f"{seccion} debe ser objeto")
+        bloque = doc.get(seccion)
+        if bloque is None:
+            import tomlkit
+
+            bloque = tomlkit.table()
+            doc[seccion] = bloque
+        for clave, valor in valores.items():
+            if clave not in PREFS_DEFECTO[seccion]:
+                raise MagApiError(f"clave desconocida: {seccion}.{clave}")
+            bloque[clave] = valor
+    nuevo = {}
+    for seccion, valores in PREFS_DEFECTO.items():
+        bloque = doc.get(seccion, {})
+        nuevo[seccion] = {
+            clave: bloque.get(clave, valor) for clave, valor in valores.items()
+        }
+    _validar_prefs(nuevo)
+    _guardar_toml(_base() / "prefs.toml", doc)
+    return nuevo
+
+
+def _validar_prefs(actual: dict) -> None:
+    if actual["appearance"]["theme"] not in TEMAS:
+        raise MagApiError("theme debe ser dark, light o auto")
+    if actual["general"]["terminal_placement"] not in ("side", "bottom"):
+        raise MagApiError("terminal_placement debe ser side o bottom")
+    if actual["general"]["follow_up"] not in ("steer", "queue"):
+        raise MagApiError("follow_up debe ser steer o queue")
+    if actual["general"]["tabs"] not in ("horizontal", "vertical"):
+        raise MagApiError("tabs debe ser horizontal o vertical")
+    if not isinstance(actual["notifications"]["enabled"], bool):
+        raise MagApiError("notifications.enabled debe ser bool")
+    for clave, valor in actual["shortcuts"].items():
+        if not isinstance(valor, str) or not valor:
+            raise MagApiError(f"shortcuts.{clave} debe ser texto no vacío")
+    if actual["agent"]["mode"] not in ("plan", "build"):
+        raise MagApiError("agent.mode debe ser plan o build")
+    if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
+        raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
+
+
+def leer_hooks() -> list[dict[str, str]]:
+    doc = _leer_toml(_base() / "hooks.toml", {})
+    return [
+        {"name": nombre, "mode": doc.get(nombre, "allow")} for nombre in HOOKS_CONOCIDOS
+    ]
+
+
+def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
+    if nombre not in HOOKS_CONOCIDOS:
+        raise MagApiError(f"hook desconocido: {nombre!r}")
+    if modo not in MODOS_HOOK:
+        raise MagApiError(f"mode debe ser uno de {', '.join(MODOS_HOOK)}")
+    doc = _leer_toml(_base() / "hooks.toml", {})
+    doc[nombre] = modo
+    _guardar_toml(_base() / "hooks.toml", doc)
+    return {"name": nombre, "mode": modo}
+
+
+def modo_hook(nombre: str) -> str:
+    for hook in leer_hooks():
+        if hook["name"] == nombre:
+            return hook["mode"]
+    return "allow"
+
+
+def boveda_existe() -> bool:
+    from multiagentg.infrastructure.boveda import boveda
+
+    return boveda.existe(_base())
+
+
+def boveda_clave_activa(app_state) -> bytes | None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if not isinstance(claves, dict):
+        return None
+    return claves.get(str(_base()))
+
+
+def _recordar_clave(app_state, clave: bytes) -> None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if not isinstance(claves, dict):
+        claves = {}
+        app_state.boveda_clave = claves
+    claves[str(_base())] = clave
+
+
+def _olvidar_clave(app_state) -> None:
+    claves = getattr(app_state, "boveda_clave", None)
+    if isinstance(claves, dict):
+        claves.pop(str(_base()), None)
+
+
+def resolver_clave_con_boveda(app_state, perfil):
+    from multiagentg.infrastructure.boveda import boveda
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    clave = resolve_api_key(perfil)
+    if clave:
+        return clave
+    if not perfil.api_key_env:
+        return None
+    activa = boveda_clave_activa(app_state)
+    if activa is None:
+        return None
+    return boveda.leer(_base(), activa, perfil.api_key_env)
+
+
+TEMAS_BUILT_IN = (
+    "openhands-deepsea",
+    "openhands-neutral",
+    "openhands-neo",
+    "mag-claro",
+)
+
+
+def leer_temas(proyecto: str = "") -> list[dict[str, object]]:
+    import json
+
+    temas: list[dict[str, object]] = [
+        {"name": nombre, "origen": "built-in", "vars": {}} for nombre in TEMAS_BUILT_IN
+    ]
+    vistos = {nombre for nombre, _, _ in [(t["name"], None, None) for t in temas]}
+    carpetas = [(_base() / "themes", "usuario")]
+    if proyecto:
+        carpetas.append((_repo_de(proyecto) / ".mag-themes", "proyecto"))
+    for carpeta, origen in carpetas:
+        try:
+            ficheros = sorted(carpeta.glob("*.json"))
+        except OSError:
+            continue
+        for ruta in ficheros:
+            try:
+                datos = json.loads(ruta.read_text(encoding="utf-8"))
+            except OSError, ValueError:
+                continue
+            nombre = datos.get("name", "") if isinstance(datos, dict) else ""
+            vars_ = datos.get("vars", {}) if isinstance(datos, dict) else {}
+            if not isinstance(nombre, str) or not nombre or not isinstance(vars_, dict):
+                continue
+            if nombre in vistos:
+                continue
+            vistos.add(nombre)
+            temas.append({"name": nombre, "origen": origen, "vars": vars_})
+    return temas
+
+
+def leer_permisos() -> list[dict[str, str]]:
+    from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
+
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("reglas", None)
+    if crudas is None:
+        return [
+            {"herramienta": r.herramienta, "patron": r.patron, "veredicto": r.veredicto}
+            for r in REGLAS_DEFECTO
+        ]
+    salida = []
+    for item in crudas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada regla debe ser tabla")
+        fila = {
+            "herramienta": str(item.get("herramienta", "")),
+            "patron": str(item.get("patron", "")),
+            "veredicto": str(item.get("veredicto", "")),
+        }
+        if not fila["herramienta"] or not fila["patron"]:
+            raise MagApiError("regla sin herramienta o patrón")
+        from multiagentg.domain.risk.reglas import VEREDICTOS
+
+        if fila["veredicto"] not in VEREDICTOS:
+            raise MagApiError(f"veredicto no válido: {fila['veredicto']!r}")
+        salida.append(fila)
+    return salida
+
+
+def guardar_permisos(reglas: list) -> list[dict[str, str]]:
+    import tomlkit
+
+    if not isinstance(reglas, list):
+        raise MagApiError("reglas debe ser lista")
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    lista = tomlkit.aot()
+    for item in reglas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada regla debe ser tabla")
+        fila = tomlkit.table()
+        fila["herramienta"] = str(item.get("herramienta", ""))
+        fila["patron"] = str(item.get("patron", ""))
+        fila["veredicto"] = str(item.get("veredicto", ""))
+        lista.append(fila)
+    doc["reglas"] = lista
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return leer_permisos()
+
+
+def leer_projects() -> list[dict[str, str]]:
+    doc = _leer_toml(_base() / "projects.toml", {})
+    return [
+        {"name": item["name"], "path": item["path"]}
+        for item in doc.get("projects", [])
+        if isinstance(item, dict) and item.get("name") and item.get("path")
+    ]
+
+
+def alta_project(nombre: str, ruta: str) -> dict[str, str]:
+    if not _NOMBRE.fullmatch(nombre or ""):
+        raise MagApiError("name no válido (a-z, 0-9, _ o -, máx 32)")
+    destino = Path(ruta or "")
+    if not destino.is_dir():
+        raise MagApiError(f"path no existe: {ruta!r}")
+    doc = _leer_toml(_base() / "projects.toml", {})
+    lista = doc.get("projects")
+    if lista is None:
+        import tomlkit
+
+        lista = tomlkit.aot()
+        doc["projects"] = lista
+    for item in lista:
+        if isinstance(item, dict) and item.get("name") == nombre:
+            raise MagApiError(f"proyecto {nombre!r} ya existe")
+    import tomlkit
+
+    fila = tomlkit.table()
+    fila["name"] = nombre
+    fila["path"] = str(destino)
+    lista.append(fila)
+    _guardar_toml(_base() / "projects.toml", doc)
+    return {"name": nombre, "path": str(destino)}
+
+
+def _repo_de(proyecto: str) -> Path:
+    for item in leer_projects():
+        if item["name"] == proyecto:
+            return Path(item["path"])
+    raise MagApiError(f"proyecto {proyecto!r} no registrado")
+
+
+def _git(repo: Path, *args: str) -> str:
+    salido = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if salido.returncode != 0:
+        raise MagApiError("git falló: " + (salido.stderr.strip() or " ".join(args)))
+    return salido.stdout
+
+
+def listar_worktrees(proyecto: str) -> list[dict[str, str]]:
+    import contextlib
+
+    repo = _repo_de(proyecto)
+    with contextlib.suppress(MagApiError):
+        _git(repo, "worktree", "prune")
+    salida = []
+    entrada = {}
+    for linea in _git(repo, "worktree", "list", "--porcelain").splitlines():
+        if linea.startswith("worktree "):
+            entrada = {"path": linea[len("worktree ") :], "branch": ""}
+        elif linea.startswith("branch ") and entrada:
+            entrada["branch"] = linea[len("branch ") :].split("/")[-1]
+            salida.append(entrada)
+            entrada = {}
+    return salida
+
+
+def crear_worktree(proyecto: str, rama: str) -> dict[str, str]:
+    if not _NOMBRE.fullmatch(rama or ""):
+        raise MagApiError("branch no válida (a-z, 0-9, _ o -, máx 32)")
+    repo = _repo_de(proyecto)
+    destino = repo / ".worktrees" / rama
+    if destino.exists():
+        raise MagApiError(f"worktree {rama!r} ya existe")
+    _git(repo, "worktree", "add", str(destino), "-b", rama)
+    return {"path": str(destino), "branch": rama}
+
+
+def borrar_worktree(proyecto: str, rama: str) -> dict[str, object]:
+    repo = _repo_de(proyecto)
+    destino = repo / ".worktrees" / rama
+    _git(repo, "worktree", "remove", "--force", str(destino))
+    return {"branch": rama, "removed": True}
+
+
+def register_mag_api(app, token) -> None:
+    """Rutas /api/prefs|hooks|projects|worktrees con Bearer nuestro."""
+    from fastapi import HTTPException, Request
+    from pydantic import BaseModel
+
+    from multiagentg.infrastructure.agent_server.agent_server import (
+        _check_bearer_or_401,
+    )
+
+    class HookBody(BaseModel):
+        mode: str
+
+    class ProjectBody(BaseModel):
+        name: str
+        path: str
+
+    class WorktreeBody(BaseModel):
+        project: str
+        branch: str
+
+    class ModosBody(BaseModel):
+        agent: str = ""
+        permission: str = ""
+
+    def _o_400(fn, *args):
+        try:
+            return fn(*args)
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/prefs")
+    async def prefs_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return _o_400(leer_prefs)
+
+    @app.put("/api/prefs")
+    async def prefs_put(request: Request, body: dict):
+        _check_bearer_or_401(request, token)
+        return _o_400(guardar_prefs, body)
+
+    @app.get("/api/hooks")
+    async def hooks_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"hooks": _o_400(leer_hooks)}
+
+    @app.patch("/api/hooks/{nombre}")
+    async def hooks_patch(nombre: str, request: Request, body: HookBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(fijar_hook, nombre, body.mode)
+
+    @app.get("/api/projects")
+    async def projects_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"projects": _o_400(leer_projects)}
+
+    @app.post("/api/projects")
+    async def projects_post(request: Request, body: ProjectBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(alta_project, body.name, body.path)
+
+    @app.get("/api/worktrees")
+    async def worktrees_get(request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        return {"worktrees": _o_400(listar_worktrees, proyecto)}
+
+    @app.post("/api/worktrees")
+    async def worktrees_post(request: Request, body: WorktreeBody):
+        _check_bearer_or_401(request, token)
+        return _o_400(crear_worktree, body.project, body.branch)
+
+    @app.delete("/api/worktrees/{rama}")
+    async def worktrees_delete(rama: str, request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        return _o_400(borrar_worktree, proyecto, rama)
+
+    @app.get("/api/deshacer")
+    async def deshacer_get(request: Request):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        try:
+            repo = str(_repo_de(proyecto))
+            items = [
+                {"ref": ref, "mensaje": mensaje} for ref, mensaje in ops.lista(repo)
+            ]
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return {"instantaneas": items}
+
+    @app.post("/api/deshacer/foto")
+    async def deshacer_foto(request: Request, body: dict):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        datos = body if isinstance(body, dict) else {}
+        try:
+            repo = str(_repo_de(str(datos.get("project", ""))))
+            ref = ops.instantanea(repo, str(datos.get("mensaje", "turno")))
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"ref": ref}
+
+    @app.post("/api/deshacer/volver")
+    async def deshacer_volver(request: Request, body: dict):
+        from multiagentg.infrastructure import ops_historial as ops
+
+        _check_bearer_or_401(request, token)
+        datos = body if isinstance(body, dict) else {}
+        try:
+            repo = str(_repo_de(str(datos.get("project", ""))))
+            ref = ops.deshacer(repo, str(datos.get("ref", "stash@{0}")))
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ops.OpsError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        return {"restaurado": ref}
+
+    @app.get("/api/comandos")
+    async def comandos_get(request: Request):
+        _check_bearer_or_401(request, token)
+        nombres: list = ["init"]
+        carpeta = _base() / "comandos"
+        try:
+            for ruta in sorted(carpeta.glob("*.md")):
+                if ruta.stem not in nombres:
+                    nombres.append(ruta.stem)
+        except OSError:
+            pass
+        return {"comandos": nombres}
+
+    @app.post("/api/github/iniciar")
+    async def github_iniciar(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.github import dispositivo
+        from multiagentg.infrastructure.github.dispositivo import GitHubError
+
+        _check_bearer_or_401(request, token)
+        cid = ""
+        if isinstance(body, dict) and body.get("client_id"):
+            cid = str(body["client_id"])
+        cid = cid or os.environ.get("MAG_GITHUB_CLIENT_ID", "")
+        if not cid:
+            raise HTTPException(
+                status_code=400,
+                detail="falta client_id (OAuth App) o MAG_GITHUB_CLIENT_ID",
+            )
+        try:
+            paso = dispositivo.iniciar(cid)
+        except GitHubError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        return paso
+
+    @app.post("/api/github/sondear")
+    async def github_sondear(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.boveda import boveda
+        from multiagentg.infrastructure.github import dispositivo
+        from multiagentg.infrastructure.github.dispositivo import GitHubError
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        cid = ""
+        codigo = ""
+        if isinstance(body, dict):
+            cid = str(body.get("client_id", "") or "")
+            codigo = str(body.get("device_code", "") or "")
+        cid = cid or os.environ.get("MAG_GITHUB_CLIENT_ID", "")
+        try:
+            hallado = dispositivo.sondear(cid, codigo)
+        except GitHubError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        if hallado is None:
+            return {"pendiente": True}
+        boveda.guardar(_base(), activa, "MAG_GITHUB_TOKEN", hallado)
+        try:
+            login = dispositivo.quien_soy(hallado)
+        except GitHubError:
+            login = ""
+        return {"pendiente": False, "login": login}
+
+    @app.get("/api/boveda")
+    async def boveda_estado(request: Request):
+        _check_bearer_or_401(request, token)
+        return {
+            "existe": boveda_existe(),
+            "desbloqueada": boveda_clave_activa(request.app.state) is not None,
+        }
+
+    @app.post("/api/boveda/crear")
+    async def boveda_crear(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        clave = body.get("clave", "") if isinstance(body, dict) else ""
+        try:
+            boveda.crear_maestra(_base(), clave)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"existe": True}
+
+    @app.post("/api/boveda/desbloquear")
+    async def boveda_desbloquear(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        clave = body.get("clave", "") if isinstance(body, dict) else ""
+        try:
+            activa = boveda.desbloquear(_base(), clave)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=401, detail=str(e)) from e
+        _recordar_clave(request.app.state, activa)
+        return {"desbloqueada": True}
+
+    @app.post("/api/boveda/bloquear")
+    async def boveda_bloquear(request: Request):
+        _check_bearer_or_401(request, token)
+        _olvidar_clave(request.app.state)
+        return {"desbloqueada": False}
+
+    @app.get("/api/boveda/secretos")
+    async def boveda_secretos(request: Request):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        return {"nombres": boveda.nombres(_base(), activa)}
+
+    @app.post("/api/boveda/secretos")
+    async def boveda_guardar(request: Request, body: dict):
+        from multiagentg.infrastructure.boveda import boveda
+
+        _check_bearer_or_401(request, token)
+        activa = boveda_clave_activa(request.app.state)
+        if activa is None:
+            raise HTTPException(status_code=401, detail="bóveda bloqueada")
+        nombre = body.get("nombre", "") if isinstance(body, dict) else ""
+        valor = body.get("valor", "") if isinstance(body, dict) else ""
+        try:
+            boveda.guardar(_base(), activa, nombre, valor)
+        except boveda.BovedaError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"guardado": nombre}
+
+    @app.get("/api/themes")
+    async def themes_get(request: Request):
+        _check_bearer_or_401(request, token)
+        proyecto = request.query_params.get("project") or ""
+        try:
+            return {"themes": leer_temas(proyecto)}
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/actualizaciones")
+    async def actualizaciones_get(request: Request):
+        from multiagentg.infrastructure.actualizar import comprobar
+
+        _check_bearer_or_401(request, token)
+        return comprobar()
+
+    @app.get("/api/logs")
+    async def logs_get(request: Request):
+        from multiagentg.infrastructure.logs import bitacora
+
+        _check_bearer_or_401(request, token)
+        raiz = _base() / "logs"
+        runs = sorted(
+            [p for p in raiz.glob("*") if p.is_dir()],
+            key=lambda p: p.name,
+        )
+        if not runs:
+            return {"tail": ""}
+        return {"tail": bitacora.cola(runs[-1], lineas=200)}
+
+    @app.get("/api/diagnostico")
+    async def diagnostico_get(request: Request):
+        import tempfile
+        import time
+
+        from fastapi.responses import FileResponse
+
+        from multiagentg.infrastructure.logs import bitacora
+
+        _check_bearer_or_401(request, token)
+        destino = (
+            Path(tempfile.gettempdir()) / f"mag-diagnostico-{int(time.time())}.zip"
+        )
+        bitacora.exportar(_base(), destino)
+        return FileResponse(
+            destino, media_type="application/zip", filename=destino.name
+        )
+
+    @app.get("/api/permisos")
+    async def permisos_get(request: Request):
+        _check_bearer_or_401(request, token)
+        return {"reglas": _o_400(leer_permisos)}
+
+    @app.put("/api/permisos")
+    async def permisos_put(request: Request, body: list[dict[str, str]]):
+        _check_bearer_or_401(request, token)
+        return {"reglas": _o_400(guardar_permisos, body)}
+
+    @app.post("/api/investigar")
+    async def investigar_post(request: Request, body: dict):
+        import os
+
+        from multiagentg.infrastructure.web.investigar import (
+            InvestigacionError,
+            investigar,
+        )
+
+        _check_bearer_or_401(request, token)
+        consulta = body.get("consulta", "") if isinstance(body, dict) else ""
+        if not isinstance(consulta, str) or not consulta.strip():
+            raise HTTPException(status_code=400, detail="consulta vacía")
+        try:
+            hallados = investigar(
+                consulta.strip(), os.environ.get("TAVILY_API_KEY", "")
+            )
+        except InvestigacionError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"resultados": hallados}
+
+    @app.get("/api/modos")
+    async def modos_get(request: Request):
+        from multiagentg.domain.risk.modes import (
+            AgentMode,
+            PermissionMode,
+            politica_vendor,
+            puede_ejecutar,
+        )
+
+        _check_bearer_or_401(request, token)
+        actual = _o_400(leer_prefs)["agent"]
+        return {
+            "agent": actual["mode"],
+            "permission": actual["permission"],
+            "puede_ejecutar": puede_ejecutar(AgentMode(actual["mode"])),
+            "politica_vendor": politica_vendor(PermissionMode(actual["permission"])),
+        }
+
+    @app.put("/api/modos")
+    async def modos_put(request: Request, body: ModosBody):
+        _check_bearer_or_401(request, token)
+        parche = {}
+        if body.agent:
+            parche["agent"] = {"mode": body.agent}
+        if body.permission:
+            parche["agent"] = {
+                **parche.get("agent", {}),
+                "permission": body.permission,
+            }
+        actual = _o_400(leer_prefs)["agent"]
+        if parche:
+            actual = _o_400(guardar_prefs, parche)["agent"]
+        return {"agent": actual["mode"], "permission": actual["permission"]}

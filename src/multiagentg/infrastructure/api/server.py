@@ -20,6 +20,7 @@ from typing import Any, Protocol, TypeAlias
 from multiagentg import __version__
 from multiagentg.domain.harness import CodeStore
 from multiagentg.domain.models import CodeSession
+from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.api.security import (
     SecurityError,
     check_request_security,
@@ -48,7 +49,7 @@ class ServerConfig:
         self.host = host
         self.port = port
         self.auth_token = auth_token or secrets.token_urlsafe(32)
-        self.data_dir = data_dir or (Path.home() / ".multiagentg")
+        self.data_dir = data_dir or doctor.default_state_dir()
 
     @property
     def is_secure_default(self) -> bool:
@@ -118,6 +119,31 @@ def create_app(
 
     cfg = config or ServerConfig()
     st = store
+
+    def _confine_to_data_dir(raw: object) -> Path:
+        """Resuelve una ruta de la API dentro del data_dir (fail-closed).
+
+        Las rutas relativas cuelgan de `cfg.data_dir`; las absolutas deben
+        estar ya dentro. Cualquier escape (`..`, absoluta externa) o valor
+        ausente/vacío se rechaza: estas rutas heredadas no salen del
+        directorio de datos (F-06).
+        """
+        if not isinstance(raw, str) or not raw.strip():
+            raise HTTPException(status_code=400, detail="path requerido")
+        root = cfg.data_dir.resolve()
+        candidate = Path(raw.strip())
+        resolved = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (root / candidate).resolve()
+        )
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise HTTPException(
+                status_code=403, detail="path fuera del directorio de datos"
+            ) from None
+        return resolved
 
     from fastapi.responses import FileResponse, JSONResponse
     from fastapi.staticfiles import StaticFiles
@@ -292,7 +318,7 @@ def create_app(
     @app.post("/admin/api/file")
     async def get_file(request: Request, _: None = Depends(require_secure)):
         body = await request.json()
-        file_path = Path(body.get("path"))
+        file_path = _confine_to_data_dir(body.get("path"))
 
         if not file_path.exists():
             raise HTTPException(status_code=404, detail="File not found")
@@ -303,7 +329,7 @@ def create_app(
     @app.put("/admin/api/file")
     async def save_file(request: Request, _: None = Depends(require_secure)):
         body = await request.json()
-        file_path = Path(body.get("path"))
+        file_path = _confine_to_data_dir(body.get("path"))
         content = body.get("content", "")
 
         file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -315,10 +341,10 @@ def create_app(
     async def send_instruction(request: Request, _: None = Depends(require_secure)):
         body = await request.json()
         message = body.get("message", "")
-        folder = body.get("folder", str(Path.cwd()))
+        folder = _confine_to_data_dir(body.get("folder") or str(cfg.data_dir))
 
         # Guardar instrucción en INSTRUCCIONES.md
-        instructions_file = Path(folder) / "INSTRUCCIONES.md"
+        instructions_file = folder / "INSTRUCCIONES.md"
         instructions_file.write_text(
             f"# Instrucción {datetime.now().isoformat()}\n\n{message}\n"
         )

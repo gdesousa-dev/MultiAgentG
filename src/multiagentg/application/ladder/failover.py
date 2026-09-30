@@ -1,6 +1,5 @@
 """Failover by bands — exhaust band before dropping.
 
-From PLAN-instalador-y-failover.md §C.4-C.8
 Key rules:
 - Bands S/A/B/C, not flat list
 - hop_policy = turn_boundary (don't switch mid-turn if tool calls executed)

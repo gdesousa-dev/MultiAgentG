@@ -11,8 +11,7 @@ def _resolve_version() -> str:
     """Return the installed distribution version.
 
     Reading the packaging metadata keeps a single source of truth: `pyproject.toml`.
-    A hard-coded string here drifts, and this repository already carries the
-    upstream version number in its contract tests.
+    A hard-coded string here drifts.
     """
     try:
         return _distribution_version(_DISTRIBUTION_NAME)

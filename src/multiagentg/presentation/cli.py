@@ -1,7 +1,10 @@
-"""Command-line interface for MultiAgentG — slices 0-7 + C11 batch."""
+"""Command-line interface for MultiAgentG (mag: version, doctor, server,
+install-agent, uninstall, bench, ladder, health, capas, loop-post-pr, brain,
+comando, deshacer, formato, env)."""
 
 import argparse
 import asyncio
+import os
 import platform
 import sys
 from collections.abc import Sequence
@@ -46,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     server_parser = subparsers.add_parser(
-        "server", help="Arrancar servidor API local (127.0.0.1 + auth, batch)."
+        "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
     )
     server_parser.add_argument(
         "--host",
@@ -55,6 +58,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
+    server_parser.add_argument(
+        "--auth-token",
+        default=None,
+        help=(
+            "Token Bearer para /v1 y /api (precede a MAG_AUTH_TOKEN; "
+            "sin ninguno se genera uno por arranque que no se muestra). "
+            "Ojo: el flag queda visible en la lista de procesos; "
+            "prefiere MAG_AUTH_TOKEN."
+        ),
+    )
+    server_parser.add_argument(
+        "--app",
+        action="store_true",
+        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
 
     ia_parser = subparsers.add_parser(
         "install-agent", help="Instalar un agente de código bajo demanda."
@@ -94,35 +112,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--purge-expired", action="store_true", help="Purgar entradas expiradas"
     )
 
-    chips_parser = subparsers.add_parser(
-        "modules",
-        help="Cortes atómicos sobre componentes/: estado, siguiente corte y verificación.",
-    )
-    chips_parser.add_argument(
-        "--next", action="store_true", help="Orden de trabajo del siguiente module."
-    )
-    chips_parser.add_argument(
-        "--show", metavar="ID", default=None, help="Detalle de un module concreto."
-    )
-    chips_parser.add_argument(
-        "--list",
-        dest="list_all",
-        action="store_true",
-        help="Todos los modules con su presupuesto.",
-    )
-    chips_parser.add_argument(
-        "--verify",
-        metavar="ID",
-        default=None,
-        help="Comprueba un module: evidencia + que lo copiado no importe openhands.*",
-    )
-    chips_parser.add_argument(
-        "--unidades",
-        metavar="ID",
-        default=None,
-        help="Detalle unidad por unidad: qué se leyó, qué se decidió y qué se talló.",
-    )
-
     layers_parser = subparsers.add_parser(
         "capas", help="Arquitectura por capas: mapa real y regla de dependencias."
     )
@@ -140,55 +129,143 @@ def build_parser() -> argparse.ArgumentParser:
         help="Inventario de puertos: qué contrato y quién lo implementa.",
     )
 
-    components_parser = subparsers.add_parser(
-        "components", help="componentes OSS: qué robar de AgentServer, aider y SWE-agent."
+    loop_parser = subparsers.add_parser(
+        "loop-post-pr",
+        help="Ronda guiada post-PR: foto base, refactor, hardening, tareas e informe.",
     )
-    components_parser.add_argument(
-        "--modules", action="store_true", help="Mapa hueco → fichero concreto."
+    loop_parser.add_argument(
+        "--repo", default=".", help="Repo sobre el que corre la ronda."
     )
-    components_parser.add_argument(
-        "--gaps",
+    loop_parser.add_argument("--pr", default="", help="ID del PR que dispara.")
+    loop_parser.add_argument("--base", default="", help="Base del diff (ej. main).")
+    loop_parser.add_argument("--head", default="", help="Head del diff.")
+    loop_parser.add_argument("--extra", default="", help="Extra del humano.")
+    loop_parser.add_argument(
+        "--intentos", type=int, default=3, help="Reintentos por fase y lote."
+    )
+    loop_parser.add_argument(
+        "--full", action="store_true", help="Fuerza las 10 esquinas."
+    )
+    loop_parser.add_argument(
+        "--solo",
+        default="",
+        help="Limita a esquinas (coma: 6-seguridad,7-contratos-migraciones).",
+    )
+    loop_parser.add_argument(
+        "--comando-foto",
+        default="",
+        help="Verificación de foto base para otros proyectos "
+        '(ej. "pytest -q", "npm test"). Vacío = capas --check de MultiAgentG.',
+    )
+    loop_parser.add_argument(
+        "--permitir-sucio",
         action="store_true",
-        help="Resumen por hueco (fetch, edicion, permisos…).",
+        help="Arranca con árbol sucio (solo pruebas).",
     )
-    components_parser.add_argument(
-        "--status",
-        action="store_true",
-        help="Estado de los árboles vs manifiesto/commit.",
+
+    brain_parser = subparsers.add_parser(
+        "brain", help="Cerebros: listar, conectar, toggles y por defecto."
     )
-    components_parser.add_argument(
-        "--import",
-        dest="do_import",
-        action="store_true",
-        help="Copiar los árboles completos a componentes/ (versionado) con su manifiesto.",
+    brain_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml (por defecto el del doctor).",
     )
-    components_parser.add_argument(
-        "--with-assets",
-        action="store_true",
-        help="No omitir binarios grandes al importar (vídeos, zips, gifs).",
+    brain_sub = brain_parser.add_subparsers(dest="brain_cmd")
+
+    brain_sub.add_parser("list", help="Proveedores y modelos con on/off.")
+
+    providers_parser = brain_sub.add_parser(
+        "providers", help="Catálogo para escoger y conectar."
     )
-    components_parser.add_argument(
-        "--plan",
-        action="store_true",
-        help="Imprimir los comandos de clonado (no ejecuta nada).",
+    providers_parser.add_argument(
+        "--buscar", default="", help="Filtra por texto (ej. gemi)."
     )
-    components_parser.add_argument(
-        "--fetch",
-        action="store_true",
-        help="Clonar los componentes que falten (descarga red).",
+
+    connect_parser = brain_sub.add_parser(
+        "connect", help="Conectar proveedor: descubre modelos solo."
     )
-    components_parser.add_argument(
-        "--NOTICES", action="store_true", help="Bloques listos para NOTICES.md."
+    connect_parser.add_argument("nombre", help="Nombre del perfil (ej. nvidia).")
+    connect_parser.add_argument("--base-url", required=True)
+    connect_parser.add_argument(
+        "--kind",
+        default="openai_compatible",
+        choices=["local", "openai_compatible"],
     )
-    components_parser.add_argument(
-        "--root",
-        type=Path,
-        default=None,
-        help=(
-            "Raíz de los árboles de componentes (por defecto componentes/). "
-            "La caché de clones va al lado, en .componentes-cache/."
-        ),
+    connect_parser.add_argument("--band", default="B")
+    connect_parser.add_argument(
+        "--catalogo",
+        default="",
+        help="Clave del catálogo (por defecto el nombre).",
     )
+    connect_parser.add_argument(
+        "--key", default="", help="Clave para descubrir (no se guarda)."
+    )
+
+    toggle_parser = brain_sub.add_parser("toggle", help="on/off a un modelo.")
+    toggle_parser.add_argument("perfil")
+    toggle_parser.add_argument("modelo")
+    toggle_grupo = toggle_parser.add_mutually_exclusive_group(required=True)
+    toggle_grupo.add_argument("--on", action="store_true")
+    toggle_grupo.add_argument("--off", action="store_true")
+
+    use_parser = brain_sub.add_parser("use", help="Modelo por defecto.")
+    use_parser.add_argument("perfil")
+    use_parser.add_argument("modelo")
+
+    comando_parser = subparsers.add_parser(
+        "comando", help="Comandos custom (/test...) y /init del repo."
+    )
+    comando_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y comandos/ (por defecto el del doctor).",
+    )
+    comando_sub = comando_parser.add_subparsers(dest="comando_cmd")
+
+    comando_sub.add_parser("list", help="Comandos disponibles.")
+    run_parser = comando_sub.add_parser("run", help="Renderiza y ejecuta uno.")
+    run_parser.add_argument("nombre")
+    run_parser.add_argument("args", nargs="*")
+    run_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+    init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
+    init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+
+    deshacer_parser = subparsers.add_parser(
+        "deshacer", help="Undo total del repo (instantáneas git)."
+    )
+    deshacer_parser.add_argument("--repo", default=".")
+    deshacer_parser.add_argument("--foto", default="", help="Congelar con mensaje.")
+    deshacer_parser.add_argument("--volver", default="", help="Ref a restaurar.")
+    deshacer_parser.add_argument(
+        "--listar", action="store_true", help="Instantáneas disponibles."
+    )
+
+    formato_parser = subparsers.add_parser(
+        "formato", help="Formatea por lenguaje (ruff, prettier, rustfmt, gofmt)."
+    )
+    formato_parser.add_argument("rutas", nargs="*", help="Ficheros o dirs.")
+    formato_parser.add_argument(
+        "--check", action="store_true", help="No escribe, solo informa."
+    )
+
+    env_parser = subparsers.add_parser(
+        "env", help="Pool de claves: preview, importar y exportar .env."
+    )
+    env_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con .env (por defecto el del doctor).",
+    )
+    env_sub = env_parser.add_subparsers(dest="env_cmd")
+
+    import_parser = env_sub.add_parser("import", help="Preview (y --apply).")
+    import_parser.add_argument("fichero")
+    import_parser.add_argument(
+        "--apply", action="store_true", help="Fusiona de verdad."
+    )
+    export_parser = env_sub.add_parser("export", help="Vuelca claves a fichero.")
+    export_parser.add_argument("fichero")
 
     return parser
 
@@ -210,11 +287,47 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
     return doctor.exit_code(checks)
 
 
+def _vendor_dir(anchor: Path | None = None) -> Path | None:
+    """Raíz vendor con el SDK vendido, si está materializada.
+
+    Puro y sin imports del vendor (testeable sin tenerlo).
+    """
+    base = Path(anchor) if anchor is not None else Path(__file__)
+    for parent in base.resolve().parents:
+        candidate = parent / "vendor"
+        if (candidate / "openhands").is_dir():
+            return candidate
+    return None
+
+
+def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
+    """Espera al servidor (sondeo) sin colgar: True si respondió 200."""
+    import time
+    import urllib.request
+
+    intentos = max(1, espera_seg // 2)
+    for _n in range(intentos):
+        try:
+            with urllib.request.urlopen(url, timeout=3) as respuesta:
+                if respuesta.status == 200:
+                    return True
+        except Exception:
+            time.sleep(2)
+    return False
+
+
 def _run_server(args: argparse.Namespace, stream) -> int:
-    # Bind lo decide el montaje batch de C11: siempre 127.0.0.1, haya auth o no.
+    # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
     # con SqliteStore epoch/cursor (única BD SQL).
+    # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
+    # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
+    # de ese import (medido en vivo 2026-09-24). Solo el arranque real toca
+    # sys.path.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
@@ -225,11 +338,33 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     from multiagentg.infrastructure.api.server import ServerConfig as LegacyConfig
 
+    # Flag > entorno > generado (el generado no se muestra: sin flag ni env,
+    # /v1 queda inusable — P-016). Vacío cuenta como ausente, nunca como token.
+    auth_token = args.auth_token or os.environ.get("MAG_AUTH_TOKEN") or None
     try:
-        legacy_cfg = LegacyConfig(host=host, port=args.port, data_dir=args.data_dir)
+        legacy_cfg = LegacyConfig(
+            host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
+        )
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
+
+    try:
+        from multiagentg.application.onboarding import completar_arranque
+
+        proyecto = completar_arranque(legacy_cfg.data_dir, crear_proyecto=True)
+        if proyecto is not None:
+            stream.write(f"Primer arranque: proyecto en {proyecto}\n")
+    except Exception as e:
+        stream.write(f"Aviso: onboarding sin completar ({e})\n")
+
+    try:
+        from multiagentg.infrastructure.logs import bitacora
+
+        run_log = bitacora.iniciar(legacy_cfg.data_dir)
+        bitacora.escribir(run_log, "server", "arranque", {"port": args.port})
+    except Exception as e:
+        stream.write(f"Aviso: bitácora sin iniciar ({e})\n")
 
     try:
         import uvicorn
@@ -258,6 +393,10 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             auth_token=legacy_cfg.auth_token,
         )
 
+        from multiagentg.presentation.ui import is_built as ui_is_built
+        from multiagentg.presentation.ui import ui_dir as ui_dir_of
+
+        static_dir = ui_dir_of() if ui_is_built() else None
         app, mount = create_app_for_mag(
             store,
             host=mount.host,
@@ -265,6 +404,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             auth_token=mount.auth_token,
             conversations_path=conversations_path,
             workspace_path=workspace_path,
+            static_files_path=static_dir,
         )
 
         stream.write(
@@ -278,10 +418,37 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         )
         if not VENDOR_AVAILABLE:
             stream.write(
-                "  Nota: taller 3.11 no importa vendor (PEP 695). "
-                "En CI 3.14 arranca buque completo.\n"
+                "  Aviso: el servidor de agentes vendido no se pudo importar "
+                "(faltan sus dependencias, P-017): solo hay /v1/* y las rutas propias.\n"
             )
 
+        import threading
+        import webbrowser
+
+        if args.app:
+            url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
+            url_app = f"http://{mount.host}:{mount.port}/static/index.html"
+            hilo = threading.Thread(
+                target=uvicorn.run,
+                kwargs={
+                    "app": app,
+                    "host": mount.host,
+                    "port": mount.port,
+                    "log_level": "info",
+                },
+                daemon=True,
+            )
+            hilo.start()
+            # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
+            # esta ventana, el hilo muere y con él el servidor.
+            if _abrir_cuando_listo(url_salud):
+                stream.write(f"Abriendo {url_app}\n")
+                webbrowser.open(url_app)
+            else:
+                stream.write("El servidor no respondió a tiempo.\n")
+                return 1
+            hilo.join()
+            return 0
         uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
         return 0
     except Exception as e:
@@ -391,165 +558,331 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
     return 0
 
 
-def _run_chips(args: argparse.Namespace, stream) -> int:
-    from multiagentg.tooling import modules as ledger
+def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
+    import subprocess
 
-    if args.unidades:
-        module = ledger.get(args.unidades)
-        stream.write(ledger.render_units(module) + "\n")
-        return 0
+    from multiagentg.application.postpr.orquestador import ejecutar_ronda
+    from multiagentg.domain.postpr import Severidad
+    from multiagentg.infrastructure.postpr import (
+        EscanerTareas,
+        GitDiff,
+        ProcesoChecks,
+    )
 
-    if args.verify:
-        module = ledger.get(args.verify)
-        present, missing = ledger.evidence(module)
-        stream.write(f"module {module.label} — {module.title}\n")
-        stream.write(
-            f"  evidencia presente : {len(present)}/{len(module.targets)} ficheros\n"
+    if args.intentos < 1:
+        stream.write("Error: --intentos debe ser >= 1.\n")
+        return 2
+    repo = str(Path(args.repo).resolve())
+    if not args.permitir_sucio:
+        sucio = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
         )
-        for path in present:
-            stream.write(f"    [ok] {path}\n")
-        for path in missing:
-            stream.write(f"    [--] {path}\n")
-        offenders = ledger.leftover_vendored_imports(module)
-        if offenders:
-            stream.write(
-                f"  enlazado al vendor : {len(offenders)} imports de openhands.*\n"
-            )
-            for offender in offenders[:10]:
-                stream.write(f"    [!] {offender}\n")
-        elif module.vendor_wired:
-            stream.write("  enlazado al vendor : a propósito (module cableado)\n")
-            stream.write(f"    motivo: {module.vendor_wired}\n")
-        else:
-            stream.write("  enlazado al vendor : ninguno (sobre verdad)\n")
-        stream.write(f"  origen medido      : {ledger.source_loc(module)} líneas\n")
-        return 0 if not missing and not offenders else 1
+        if sucio.returncode != 0 or sucio.stdout.strip():
+            stream.write("Error: árbol sucio; commitea antes o usa --permitir-sucio.\n")
+            return 2
+    etiqueta = args.pr or args.head[:7] or "local"
+    rama = "loop/post-" + etiqueta
+    solo = tuple(s.strip() for s in args.solo.split(",") if s.strip())
+    aqui_src = str(Path(__file__).resolve().parents[2])
+    entorno = dict(os.environ)
+    ya_este = [x for x in entorno.get("PYTHONPATH", "").split(os.pathsep) if x]
+    if aqui_src not in ya_este:
+        entorno["PYTHONPATH"] = os.pathsep.join([aqui_src, *ya_este])
+    checks = ProcesoChecks(cwd=repo, env=entorno)
+    comando_foto = [
+        sys.executable,
+        "-m",
+        "multiagentg.presentation.cli",
+        "capas",
+        "--check",
+    ]
+    if args.comando_foto.strip():
+        import shlex
 
-    if args.show:
-        module = ledger.get(args.show)
-        state = ledger.state(module, {c.id: ledger.state(c, {}) for c in ledger.modules})
-        stream.write(ledger.render_work_order(module, state) + "\n")
-        return 0
+        comando_foto = shlex.split(args.comando_foto, posix=False)
+    informe = ejecutar_ronda(
+        GitDiff(repo),
+        checks,
+        EscanerTareas(repo),
+        pr=args.pr or etiqueta,
+        rama=rama,
+        extra=args.extra,
+        intentos=args.intentos,
+        full=args.full,
+        solo=solo,
+        comando_foto=comando_foto,
+    )
+    stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
+    for fase, estado in informe.por_fase.items():
+        stream.write(f"  {fase}: {estado}\n")
+    bloqueantes = [
+        h for h in informe.no_resueltos if h.severidad == Severidad.BLOQUEANTE
+    ]
+    for hallazgo in informe.no_resueltos:
+        stream.write(
+            f"  [{hallazgo.severidad}] {hallazgo.esquina}: {hallazgo.detalle}\n"
+        )
+    stream.write("siguiente: " + informe.siguiente_prompt + "\n")
+    return 1 if bloqueantes else 0
 
-    if args.next:
-        upcoming = ledger.next_chip()
-        if upcoming is None:
-            stream.write("No queda ningún module: las piedras están terminadas.\n")
+
+def _run_brain(args: argparse.Namespace, stream) -> int:
+    import getpass
+    import re
+
+    from multiagentg.domain.brain import modelos_activos
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_discovery import discovery
+    from multiagentg.infrastructure.brain_profiles import profiles
+    from multiagentg.infrastructure.brain_profiles.profiles import BrainProfilesError
+
+    state = Path(args.state_dir) if args.state_dir else None
+
+    def estado_clave(perfil) -> str:
+        if not perfil.api_key_env:
+            return "sin clave (no pide)"
+        if doctor is not None and profiles.resolve_api_key(perfil) is not None:
+            return "clave ok"
+        return "falta clave"
+
+    try:
+        if args.brain_cmd == "list" or args.brain_cmd is None:
+            tienda = profiles.load_brain_profiles(state)
+            stream.write(f"default: {tienda.default_profile}\n")
+            for nombre, perfil in tienda.profiles.items():
+                stream.write(
+                    f"- {nombre} [{perfil.kind}/{perfil.band}] {estado_clave(perfil)}\n"
+                )
+                activos = modelos_activos(perfil)
+                for modelo in perfil.models or ():
+                    marca = "on" if modelo.id in activos else "off"
+                    stream.write(f"    [{marca}] {modelo.id} ({modelo.origen})\n")
+                if not perfil.models:
+                    stream.write(f"    [on] {perfil.model} (único)\n")
             return 0
-        module, state = upcoming
-        stream.write(ledger.render_work_order(module, state) + "\n")
-        stream.write(
-            "\nRegla: este module, entero y solo este; **un commit** por unidad\n"
-            "creada, cada uno verificado. El module no entra de una pieza: se talla.\n"
-        )
-        return 0
-
-    if args.list_all:
-        for module in ledger.modules:
-            deps = ", ".join(module.deps_new) if module.deps_new else "—"
-            stream.write(
-                f"{module.id:<6}{module.loc:>7} líneas  {module.kind.value:<8} {module.title}\n"
+        if args.brain_cmd == "connect":
+            if args.key:
+                clave = args.key
+            elif args.kind == "local":
+                clave = ""
+            else:
+                clave = getpass.getpass("clave (no se muestra, no se guarda): ")
+            fuente = args.catalogo or args.nombre
+            vivos = discovery.vivo(args.base_url, clave)
+            modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
+            if not modelos:
+                stream.write("sin modelos: revisa base_url/clave.\n")
+                return 1
+            env_nombre = (
+                ""
+                if args.kind == "local"
+                else "MAG_BRAIN_"
+                + re.sub(r"[^A-Z0-9]", "_", args.nombre.upper())
+                + "_API_KEY"
             )
-            stream.write(f"{'':<6}{'':>7}          deps nuevas: {deps}\n")
-        return 0
+            profiles.conectar_perfil(
+                state,
+                name=args.nombre,
+                kind=args.kind,
+                base_url=args.base_url,
+                band=args.band,
+                api_key_env=env_nombre,
+                modelos=modelos,
+                modelo_por_defecto=modelos[0].id,
+            )
+            stream.write(
+                f"conectado {args.nombre}: {len(modelos)} modelos "
+                f"({sum(1 for m in modelos if m.origen == 'vivo')} en vivo).\n"
+            )
+            if env_nombre:
+                stream.write(
+                    f"persiste la clave: setx {env_nombre} *** (nueva terminal).\n"
+                )
+            return 0
+        if args.brain_cmd == "toggle":
+            profiles.fijar_enabled(state, args.perfil, args.modelo, bool(args.on))
+            stream.write(
+                f"{args.perfil}/{args.modelo}: {'on' if args.on else 'off'}.\n"
+            )
+            return 0
+        if args.brain_cmd == "use":
+            profiles.fijar_defecto(state, args.perfil, args.modelo)
+            stream.write(f"por defecto: {args.perfil}/{args.modelo}.\n")
+            return 0
+        if args.brain_cmd == "providers":
+            try:
+                tienda = profiles.load_brain_profiles(state)
+                conectados = set(tienda.profiles)
+            except BrainProfilesError:
+                conectados = set()
+            texto = args.buscar.strip().lower()
+            for nombre in discovery.proveedores_conocidos():
+                if texto and texto not in nombre:
+                    continue
+                marca = "conectado" if nombre in conectados else "nuevo"
+                total = len(discovery.catalogo(nombre))
+                stream.write(f"- {nombre} [{marca}] {total} modelos conocidos\n")
+            stream.write("conecta con: mag brain connect <nombre> --base-url <url>\n")
+            return 0
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 1
+    return 2
 
-    stream.write(ledger.render_status() + "\n")
+
+def _run_comando(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.application import comandos as motor
+    from multiagentg.infrastructure import comandos_tienda as tienda
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    base_estado = _Ruta(args.state_dir) if args.state_dir else None
+    dirs = []
+    try:
+        estado = base_estado or doctor.default_state_dir()
+        dirs = [estado / "comandos"]
+    except Exception:
+        pass
+
+    if args.comando_cmd == "list" or args.comando_cmd is None:
+        vistos = []
+        for d in dirs:
+            try:
+                for f in sorted(_Ruta(d).glob("*.md")):
+                    if f.stem not in vistos:
+                        vistos.append(f.stem)
+            except OSError:
+                continue
+        vistos.append("init")
+        for nombre in sorted(set(vistos)):
+            stream.write(f"- {nombre}\n")
+        return 0
+    if args.comando_cmd == "init":
+        repo = _Ruta(args.repo)
+        perfil = tienda.analizar_repo(repo)
+        stream.write(tienda.PLANTILLA_INIT.format(**perfil))
+        return 0
+    # run
+    texto = tienda.cargar(args.nombre, [str(d) for d in dirs])
+    if texto is None:
+        stream.write(f"Error: comando {args.nombre!r} no existe.\n")
+        return 1
+    _desc, _agente, _modelo, cuerpo = motor.parsear_frontal(texto)
+    repo = _Ruta(args.repo)
+    prompt = tienda.renderizar(cuerpo, list(args.args), repo)
+    try:
+        from multiagentg.infrastructure import reglas as reglas_repo
+
+        prompt = reglas_repo.contexto(repo) + prompt
+    except Exception:
+        pass
+    try:
+        tienda_store = load_brain_profiles(base_estado)
+    except BrainProfilesError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    from multiagentg.application.brain_routing.router import BrainRouter
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+
+    try:
+        resultado = BrainRouter(
+            tienda_store, LiteLLMTransport(), key_resolver=resolve_api_key
+        ).chat([{"role": "user", "content": prompt}])
+    except Exception as e:
+        stream.write(f"Error ejecutando: {e}\n")
+        return 1
+    stream.write(resultado.text + "\n")
     return 0
 
 
-def _run_components(args: argparse.Namespace, stream) -> int:
-    from multiagentg.tooling import components as catalog
+def _run_deshacer(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
 
-    root = catalog.components_root(args.root)
+    from multiagentg.infrastructure import ops_historial as ops
 
-    if args.plan:
-        for line in catalog.user_commands(root):
-            stream.write(line + "\n")
+    repo = str(_Ruta(args.repo).resolve())
+    try:
+        if args.foto:
+            ref = ops.instantanea(repo, args.foto)
+            stream.write(f"congelado {ref}.\n")
+            return 0
+        if args.volver:
+            ref = ops.deshacer(repo, args.volver)
+            stream.write(f"restaurado {ref}.\n")
+            return 0
+        for ref, mensaje in ops.lista(repo):
+            stream.write(f"{ref} {mensaje}\n")
         return 0
+    except ops.OpsError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
 
-    if args.fetch:
-        cache = catalog.clone_cache_dir(root)
-        stream.write(f"Clonando componentes en {cache} (caché, ignorada por git)...\n")
-        statuses = catalog.fetch(root)
-        for status in statuses:
-            stream.write(status.render() + "\n")
-        stream.write("\nAhora: mag components --import  (copia los árboles a componentes/)\n")
-        return catalog.exit_code(statuses)
 
-    if args.do_import:
-        cache = catalog.clone_cache_dir(root)
-        if not cache.is_dir():
-            stream.write(
-                f"No hay caché de clones en {cache}. Ejecuta antes: mag components --fetch\n"
-            )
+def _run_formato(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import formato
+
+    objetivos = [str(r) for r in args.rutas] or ["."]
+    fallos = 0
+    for objetivo in objetivos:
+        ruta = _Ruta(objetivo)
+        if ruta.is_dir():
+            trabajos = formato.paseo(ruta, check=args.check)
+        elif ruta.is_file():
+            estado, detalle = formato.formatear(ruta, check=args.check)
+            trabajos = [(str(ruta), estado, detalle)]
+        else:
+            stream.write(f"no existe: {objetivo}\n")
+            fallos += 1
+            continue
+        for cual, estado, detalle in trabajos:
+            stream.write(f"{estado}: {cual} ({detalle})\n")
+            if estado == "error" or (args.check and estado == "cambiado"):
+                fallos += 1
+    return 1 if fallos else 0
+
+
+def _run_env(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import doctor, env_pool
+
+    base = _Ruta(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    destino = base / ".env"
+    if args.env_cmd == "export":
+        pares = env_pool.leer_env(destino)
+        if not pares:
+            stream.write("sin claves que exportar.\n")
             return 1
-        stream.write(f"Importando árboles completos a {root}...\n")
-        reports = catalog.import_all(cache, root, with_assets=args.with_assets)
-        for report in reports:
-            stream.write(report.render() + "\n")
-        total_files = sum(r.copied for r in reports)
-        total_mb = sum(r.total_bytes for r in reports) / 1e6
-        skipped = sum(r.skipped for r in reports)
-        stream.write(f"\n{total_files} ficheros, {total_mb:.1f} MB dentro del repo")
-        if skipped:
-            stream.write(
-                f" ({skipped} assets grandes omitidos; lista en componentes/*.skipped.txt)"
-            )
-        stream.write("\nManifiestos: componentes/<repo>.sha256\n")
-        return 0
-
-    if args.modules:
-        current = None
-        for module in catalog.MODULES:
-            if module.gap is not current:
-                current = module.gap
-                stream.write(f"\n[{current.value}]\n")
-            stream.write(
-                f"  {module.verdict.value:<11} {module.loc:>6}  {module.component_id}/{module.path}\n"
-            )
-            stream.write(f"  {'':<11} {'':>6}  → {module.note}\n")
-        stream.write(f"\nTotal mapeado: {sum(m.loc for m in catalog.MODULES)} líneas. ")
-        stream.write(f"Módulos marcados 'copiar': {catalog.copy_budget()} líneas.\n")
-        return 0
-
-    if args.gaps:
-        for gap in catalog.Gap:
-            modules = catalog.modules_for(gap)
-            loc = sum(m.loc for m in modules)
-            stream.write(
-                f"{gap.value:<10} {len(modules):>2} ficheros  {loc:>6} líneas\n"
-            )
-        return 0
-
-    if args.NOTICES:
-        for component in catalog.components:
-            stream.write(catalog.NOTICES_block(component) + "\n")
-        return 0
-
-    if args.status:
-        statuses = catalog.checkout_status(root)
-        for status in statuses:
-            stream.write(status.render() + "\n")
-        return catalog.exit_code(statuses)
-
-    stream.write(
-        f"{'componente':<18} {'Licencia':<12} {'Prod':>7} {'Tests':>8} {'Veredicto':<11} Repo\n"
-    )
-    stream.write("-" * 110 + "\n")
-    for component in catalog.components:
-        tests = str(component.tests_loc) if component.tests_loc else "n/d"
-        stream.write(
-            f"{component.id:<18} {component.short_license:<12} {component.prod_loc:>7} "
-            f"{tests:>8} {component.verdict.value:<11} {component.repo}@{component.short_commit}\n"
+        _Ruta(args.fichero).write_text(
+            "".join(f"{k}={v}\n" for k, v in pares), encoding="utf-8"
         )
-    stream.write(
-        "\nLíneas medidas con wc -l sobre el clon del commit pinneado (2026-09-17).\n"
-    )
-    stream.write("GPL-3.0 ! = copyleft: solo lectura, no se copia código.\n")
-    stream.write(
-        f"Raíz de clones: {root}  (mag components --plan | --fetch | --status | --modules)\n"
-    )
-    stream.write("Detalle y veredictos: docs/componentes.md\n")
+        stream.write(f"exportadas {len(pares)} a {args.fichero}.\n")
+        return 0
+    pares = env_pool.leer_env(args.fichero)
+    if not pares:
+        stream.write("el fichero no trae claves.\n")
+        return 1
+    for linea in env_pool.vista_previa(pares):
+        stream.write(linea + "\n")
+    if not args.apply:
+        stream.write("preview: repite con --apply para fusionar.\n")
+        return 0
+    n = env_pool.fusionar(destino, pares)
+    stream.write(f"fusionadas {n} en {destino}.\n")
     return 0
 
 
@@ -576,10 +909,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_health(args, sys.stdout)
     if args.command == "capas":
         return _run_layers(args, sys.stdout)
-    if args.command == "modules":
-        return _run_chips(args, sys.stdout)
-    if args.command == "components":
-        return _run_components(args, sys.stdout)
+    if args.command == "loop-post-pr":
+        return _run_loop_postpr(args, sys.stdout)
+    if args.command == "brain":
+        return _run_brain(args, sys.stdout)
+    if args.command == "comando":
+        return _run_comando(args, sys.stdout)
+    if args.command == "deshacer":
+        return _run_deshacer(args, sys.stdout)
+    if args.command == "formato":
+        return _run_formato(args, sys.stdout)
+    if args.command == "env":
+        return _run_env(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

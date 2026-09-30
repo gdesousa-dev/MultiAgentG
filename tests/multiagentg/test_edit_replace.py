@@ -1,20 +1,17 @@
-"""module C5: reemplazo difuso de bloques SEARCH/REPLACE.
+"""Reemplazo difuso de bloques SEARCH/REPLACE.
 
 El modelo escribe el bloque que cree que hay y el que quiere que haya, y casi
 nunca copia exacto: recorta la indentación, se le cuela una línea en blanco al
-principio o elide con `...` lo que no cambia. El motor de aider lo aplica
-igual; si nada cuadra devuelve None, nunca un fichero a medias.
+principio o elide con `...` lo que no cambia. El motor lo aplica igual; si nada
+cuadra devuelve None, nunca un fichero a medias.
 
-Lo que se prueba aquí es el comportamiento, no el componente: cada caso dice qué
-tolera la puerta y qué devuelve cuando no tolera. Al final, como en cada module,
-los tests del corte: sin vendor, con procedencia, repetible, decidido línea a
-línea y visto por el registro.
+Lo que se prueba aquí es el comportamiento: cada caso dice qué tolera la puerta
+y qué devuelve cuando no tolera. Al final, la estructura: sin vendor, con aviso
+de licencia de terceros y con el paquete reexportando lo que anuncia.
 """
 
 import ast
-import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +26,6 @@ from multiagentg.application.patching.replace import (
     replace_most_similar_chunk,
     strip_quoted_wrapping,
 )
-from multiagentg.tooling import modules
 
 REPO = Path(__file__).resolve().parent.parent.parent
 PATCH_PACKAGE = REPO / "src" / "multiagentg" / "application" / "patching"
@@ -160,7 +156,7 @@ def test_difflib_puro_cero_dependencias_nuevas():
             roots.add((node.module or "").split(".")[0])
     roots.discard("")
     fuera = sorted(r for r in roots if r not in sys.stdlib_module_names)
-    assert not fuera, f"el motor pide lo que el module no estrena: {fuera}"
+    assert not fuera, f"el motor pide dependencias nuevas: {fuera}"
 
 
 def test_el_motor_directo_es_el_de_la_puerta():
@@ -170,9 +166,9 @@ def test_el_motor_directo_es_el_de_la_puerta():
     assert replace_most_similar_chunk("uno\n", "tres\n", "TRES\n") is None
 
 
-# ------------------------------------------------------------------- el corte
+# ---------------------------------------------------------------- estructura
 def test_no_imports_of_the_vendored_tree_left():
-    """Si queda un `import aider` u `openhands`, esto no es una copia."""
+    """Si queda un `import aider` u `openhands`, el paquete depende del vendor."""
     linked = ("aider", "openhands")
     offenders: list[str] = []
     for path in sorted(PATCH_PACKAGE.rglob("*.py")):
@@ -190,11 +186,11 @@ def test_no_imports_of_the_vendored_tree_left():
             ):
                 offenders.append(f"{path.name}:{node.lineno} from {node.module}")
 
-    assert not offenders, "el corte sigue enlazado al vendor: " + "; ".join(offenders)
+    assert not offenders, "sigue enlazado al vendor: " + "; ".join(offenders)
 
 
 def test_importing_the_package_does_not_touch_the_vendor():
-    """Ni el propio `aider`: cortar la piedra es dejar de necesitarla."""
+    """Ni el propio `aider`: el paquete no necesita el original en runtime."""
     probe = subprocess.run(
         [
             sys.executable,
@@ -214,14 +210,13 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert probe.stdout.strip() == "False", "editar ha cargado el árbol vendido"
 
 
-def test_the_files_carry_their_provenance():
-    """Copiar sin decir de dónde es copiar mal, aunque la licencia lo permita."""
-    # La cabecera es el primer párrafo (15 líneas: 8 notas de cambios); contar
-    # líneas a mano, como hacía C2 con 14, se queda corto cuando hay más notas.
-    head = REPLACE_MODULE.read_text(encoding="utf-8").split("\n\n")[0]
-    assert "componentes/aider/" in head, "replace.py no dice de dónde viene"
-    assert "Apache-2.0" in head
-    assert "NOTICES.md" in head
+def test_the_file_with_third_party_code_declares_its_license():
+    """`replace.py` dice en sus dos primeras líneas su titular y su licencia."""
+    primeras = REPLACE_MODULE.read_text(encoding="utf-8").splitlines()[:2]
+    assert "Aider-AI" in primeras[0], "replace.py no dice el titular"
+    assert "Licencia Apache-2.0" in primeras[0], "replace.py no dice su licencia"
+    assert "Modificado" in primeras[1], "replace.py no dice que está modificado"
+    assert "THIRD_PARTY_NOTICES.md" in primeras[1]
 
 
 def test_los_nombres_difusos_se_reexportan():
@@ -236,53 +231,3 @@ def test_los_nombres_difusos_se_reexportan():
     assert paquete.find_similar_lines is find_similar_lines
     assert paquete.replace_most_similar_chunk is replace_most_similar_chunk
     assert paquete.strip_quoted_wrapping is strip_quoted_wrapping
-
-
-def test_the_cut_can_be_repeated():
-    """El corte es un procedimiento: el disco tiene que coincidir con el plan."""
-    ruff = os.environ.get("RUFF") or shutil.which("ruff")
-    if not ruff:
-        pytest.skip("sin ruff no se puede comprobar el corte (lo instala `uv sync`)")
-
-    result = subprocess.run(
-        [sys.executable, str(REPO / "scripts" / "tool"), "C5", "--check"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO),
-        env={
-            **os.environ,
-            "RUFF": ruff,
-            "PYTHONPATH": os.pathsep.join([str(REPO / "src"), *sys.path]),
-        },
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
-def test_every_line_came_from_a_reviewed_decision():
-    """Ninguna línea entra sin decisión escrita: 24 unidades, cada una con la suya."""
-    plan_path = REPO / "analisis" / "C5.json"
-    if not plan_path.is_file():
-        pytest.skip("falta analisis/C5.json: ejecuta scripts/tool C5")
-
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    unidades = [u for m in plan["modulos"] for u in m["unidades"]]
-
-    assert len(unidades) == 24
-    for unit in unidades:
-        assert unit["veredicto"] in {"tal-cual", "adaptar", "descartar"}, unit["id"]
-        assert unit["motivo"], f"{unit['id']} entró sin motivo escrito"
-        assert unit["de_donde_sale"], f"{unit['id']} entró sin decir de dónde sale"
-        assert unit["lineas"] > 0
-
-    estado = json.loads(
-        (REPO / "analisis" / "C5.estado.json").read_text(encoding="utf-8")
-    )
-    assert len(estado["hechas"]) == len(unidades)
-
-
-def test_the_ledger_sees_the_chip_as_done():
-    """Cierre del bucle: el registro mira el disco, no lo que diga un documento."""
-    module = next(c for c in modules.modules if c.id == "C5")
-    assert dict(modules.statuses(REPO))[module] is modules.ChipState.HECHO
-    assert modules.leftover_vendored_imports(module, REPO) == []

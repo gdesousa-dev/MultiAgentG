@@ -1,6 +1,5 @@
 """Model ranking — bands, not flat list.
 
-From PLAN-instalador-y-failover.md §C.3-C.4
 Bands S/A/B/C, failover exhausts band before dropping.
 Ranking is measured via mag bench, not opinionated.
 """
@@ -44,7 +43,7 @@ SEED_RANKINGS: tuple[ModelRanking, ...] = (
         True,
         None,
         "manual",
-        "Known frontier, verified via legacy",
+        "Known frontier",
     ),
     ModelRanking(
         "openai/gpt-4o", Band.S, 93.0, 128000, True, None, "manual", "Known frontier"
@@ -189,7 +188,3 @@ def sort_by_intelligence(rankings: list[ModelRanking]) -> list[ModelRanking]:
         return (band_order[r.band], -score, r.model_ref)
 
     return sorted(rankings, key=sort_key)
-
-
-def filter_by_band(rankings: list[ModelRanking], band: Band) -> list[ModelRanking]:
-    return [r for r in rankings if r.band == band]

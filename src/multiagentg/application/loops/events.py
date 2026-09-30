@@ -1,14 +1,10 @@
-# Vocabulario del paquete loops (nuestro): los eventos que compara `stuck.py`
-# (cortado de openhands-sdk) y el puerto `EventLog`. Ver NOTICES.md.
-
 """Los eventos que el detector de bucles sabe comparar, y de dónde los lee.
 
-Nuestro, no es copia. El componente razona sobre sus eventos pydantic
-(`openhands/sdk/event/`) y sobre un `ConversationState` entero; el detector solo
-necesita saber de cada evento quién lo emite, qué herramienta, con qué
-argumentos y qué devolvió. Eso es lo que hay aquí, como `dataclass` congelados y
-solo con nombre (`kw_only`): el detector lee, no escribe, y la igualdad que le
-importa la define él (`_event_eq`), no el `id`.
+El detector no necesita el estado completo de una conversación: solo saber de
+cada evento quién lo emite, qué herramienta, con qué argumentos y qué devolvió.
+Eso es lo que hay aquí, como `dataclass` congelados y solo con nombre
+(`kw_only`): el detector lee, no escribe, y la igualdad que le importa la define
+él (`_event_eq`), no el `id`.
 
 `EventLog` es el puerto: quien tenga el historial —la sesión, el store del slice
 1, una lista en un test— le da al detector la ventana que pide (`limit`), y nada
