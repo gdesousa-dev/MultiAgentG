@@ -14,9 +14,11 @@ from multiagentg.application.command_gate import (
     decidir_comando,
 )
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.risk.reglas import Regla
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     agente_sin_efectos,
     decidir_accion,
+    es_tecla,
     pasar_por_la_puerta,
 )
 
@@ -47,6 +49,8 @@ HERRAMIENTAS = {
     "terminal": _Herramienta(False),
     "file_editor": _Herramienta(False),
     "grep": _Herramienta(True),
+    "glob": _Herramienta(True),
+    "apply_patch": _Herramienta(False),
     "browser": _Herramienta(False),
 }
 
@@ -121,6 +125,147 @@ def test_las_herramientas_de_solo_lectura_pasan_con_automatico_y_las_demas_piden
     assert navegar.accion is Accion.CONFIRMAR
     declarada_baja = _Accion("browser", security_risk="LOW")
     assert decidir_accion(HERRAMIENTAS, declarada_baja, auto).accion is Accion.PERMITIR
+
+
+# Las teclas al proceso en marcha no son comandos (P-042)
+
+
+@pytest.mark.parametrize("permiso", ["preguntar", "automatico", "bypass"])
+@pytest.mark.parametrize(
+    "tecla", ["C-c", "C-d", "C-z", "C-C", "ENTER", "UP", "DOWN", "TAB", "ESC", "BS"]
+)
+def test_una_tecla_al_proceso_en_marcha_no_es_un_comando(tecla, permiso):
+    accion = _Accion("terminal", command=tecla, is_input=True)
+    decision = decidir_accion(HERRAMIENTAS, accion, _contexto(permiso))
+    assert decision.accion is Accion.PERMITIR
+    assert "no es un comando" in decision.motivo
+
+
+def test_la_misma_tecla_sin_is_input_si_es_un_comando():
+    accion = _Accion("terminal", command="C-c")
+    decision = decidir_accion(HERRAMIENTAS, accion, _contexto("preguntar"))
+    assert decision.accion is Accion.CONFIRMAR
+
+
+@pytest.mark.parametrize(
+    ("entrada", "esperado"),
+    [
+        # El texto puede quedarse en el terminal y ejecutarse cuando el proceso
+        # en marcha termine: sigue siendo un comando, con sus reglas.
+        ("touch x", Accion.CONFIRMAR),
+        ("y", Accion.CONFIRMAR),
+        ("rm x", Accion.DENEGAR),
+        ("C-c; rm x", Accion.DENEGAR),
+        ("C-cc", Accion.CONFIRMAR),
+    ],
+)
+def test_el_texto_al_proceso_en_marcha_sigue_siendo_un_comando(entrada, esperado):
+    accion = _Accion("terminal", command=entrada, is_input=True)
+    assert decidir_accion(HERRAMIENTAS, accion, _contexto()).accion is esperado
+
+
+def test_una_tecla_tambien_obedece_al_hook_pre_tool():
+    accion = _Accion("terminal", command="C-c", is_input=True)
+    bloqueada = decidir_accion(
+        HERRAMIENTAS, accion, _contexto("bypass", pre_tool="deny")
+    )
+    assert bloqueada.accion is Accion.DENEGAR
+    pregunta = decidir_accion(HERRAMIENTAS, accion, _contexto("bypass", pre_tool="ask"))
+    assert pregunta.accion is Accion.CONFIRMAR
+
+
+def test_es_tecla():
+    assert es_tecla("C-c") and es_tecla(" C-d ") and es_tecla("ENTER")
+    assert not es_tecla("C-cc") and not es_tecla("enter now") and not es_tecla("")
+    assert not es_tecla("ls")
+
+
+# Las herramientas con ruta aportan su ruta a las reglas (P-042)
+
+PARCHE = (
+    "*** Begin Patch\n"
+    "*** Update File: src/a.py\n"
+    "@@\n-x\n+y\n"
+    "*** Add File: src/b.py\n+nuevo\n"
+    "*** Delete File: src/c.py\n"
+    "*** End Patch"
+)
+
+
+def _parche(*lineas):
+    return "*** Begin Patch\n" + "\n".join(lineas) + "\n*** End Patch"
+
+
+def test_apply_patch_es_un_edit_como_el_editor_de_ficheros():
+    accion = _Accion("apply_patch", patch=PARCHE)
+    assert decidir_accion(HERRAMIENTAS, accion, _contexto()).accion is Accion.CONFIRMAR
+    assert (
+        decidir_accion(HERRAMIENTAS, accion, _contexto("bypass")).accion
+        is Accion.PERMITIR
+    )
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "*** Update File: prod/config.toml",
+        "*** Add File: prod/nuevo.toml",
+        "*** Delete File: prod/config.toml",
+        "*** Move to: prod/movido.toml",
+    ],
+)
+@pytest.mark.parametrize("permiso", ["preguntar", "automatico", "bypass"])
+def test_una_regla_edit_deny_niega_el_parche_en_todos_los_modos(linea, permiso):
+    reglas = (Regla("edit", "prod/*", "deny"),)
+    parche = _parche("*** Update File: src/a.py", "@@", "-x", "+y", linea)
+    accion = _Accion("apply_patch", patch=parche)
+    decision = decidir_accion(HERRAMIENTAS, accion, _contexto(permiso, reglas=reglas))
+    assert decision.accion is Accion.DENEGAR
+    assert "prod/" in decision.motivo
+
+
+def test_un_parche_solo_se_dispensa_si_se_dispensan_todos_sus_ficheros():
+    reglas = (Regla("edit", "src/*", "allow"),)
+    dentro = _Accion("apply_patch", patch=_parche("*** Add File: src/a.py", "+x"))
+    fuera = _Accion(
+        "apply_patch",
+        patch=_parche("*** Add File: src/a.py", "+x", "*** Add File: otro/b.py", "+y"),
+    )
+    assert (
+        decidir_accion(HERRAMIENTAS, dentro, _contexto(reglas=reglas)).accion
+        is Accion.PERMITIR
+    )
+    assert (
+        decidir_accion(HERRAMIENTAS, fuera, _contexto(reglas=reglas)).accion
+        is Accion.CONFIRMAR
+    )
+
+
+def test_en_plan_no_se_puede_aplicar_un_parche():
+    plan = _contexto("bypass", agente="plan")
+    accion = _Accion("apply_patch", patch=PARCHE)
+    assert decidir_accion(HERRAMIENTAS, accion, plan).accion is Accion.DENEGAR
+
+
+@pytest.mark.parametrize("herramienta", ["grep", "glob"])
+@pytest.mark.parametrize("permiso", ["preguntar", "automatico", "bypass"])
+def test_grep_y_glob_con_ruta_obedecen_las_reglas_read(herramienta, permiso):
+    # Gana la ÚLTIMA regla que coincide: el deny va después del allow general.
+    reglas = (Regla("read", "*", "allow"), Regla("read", "/p/secreto/*", "deny"))
+    contexto = _contexto(permiso, reglas=reglas)
+    negada = _Accion(herramienta, pattern="x", path="/p/secreto/datos")
+    assert decidir_accion(HERRAMIENTAS, negada, contexto).accion is Accion.DENEGAR
+    permitida = _Accion(herramienta, pattern="x", path="/p/src")
+    assert decidir_accion(HERRAMIENTAS, permitida, contexto).accion is Accion.PERMITIR
+
+
+def test_grep_sin_ruta_sigue_como_una_herramienta_de_solo_lectura():
+    auto = _contexto("automatico")
+    assert decidir_accion(HERRAMIENTAS, _Accion("grep"), auto).accion is Accion.PERMITIR
+    assert (
+        decidir_accion(HERRAMIENTAS, _Accion("grep", path=None), _contexto()).accion
+        is Accion.CONFIRMAR
+    )
 
 
 def test_una_herramienta_desconocida_no_rompe_la_puerta():

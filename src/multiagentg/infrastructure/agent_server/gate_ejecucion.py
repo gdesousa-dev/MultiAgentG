@@ -47,6 +47,7 @@ sus botones de aceptar y rechazar (`.../events/respond_to_confirmation`).
 
 import functools
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -59,7 +60,8 @@ from multiagentg.application.command_gate import (
     ContextoDePuerta,
     Decision,
     decidir_comando,
-    decidir_herramienta,
+    decidir_entrada,
+    decidir_recursos,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
@@ -291,11 +293,31 @@ _HERRAMIENTAS_DE_PLAN = frozenset({"planning_file_editor", "task_tracker"})
 _SIN_EFECTOS = frozenset({"finish", "think", "glob", "grep"}) | _HERRAMIENTAS_DE_PLAN
 _TERMINAL = "terminal"
 _EDITOR = "file_editor"
+_BUSQUEDAS = frozenset({"grep", "glob"})
+_PARCHE = "apply_patch"
+#: Las rutas que nombra un parche: lo que crea, cambia, borra o mueve.
+_RUTAS_DEL_PARCHE = re.compile(
+    r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+?)[ \t]*$",
+    re.MULTILINE,
+)
+#: Las teclas con nombre que la herramienta terminal manda a un proceso en marcha
+#: (`C-c`, `C-d`, `UP`, `ENTER`…): no son texto que un shell pueda ejecutar.
+_TECLAS = frozenset(
+    {"UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PGUP", "PGDN"}
+    | {"TAB", "ESC", "BS", "ENTER"}
+)
+_CONTROL = re.compile(r"C-[A-Za-z]")
 
 
 def agente_sin_efectos(nombres) -> bool:
     """True si todas las herramientas de un agente son de las que no cambian nada."""
     return set(nombres) <= _SIN_EFECTOS
+
+
+def es_tecla(texto: str) -> bool:
+    """True si el texto es una tecla con nombre y no algo que escribir en el terminal."""
+    texto = texto.strip()
+    return bool(_CONTROL.fullmatch(texto)) or texto in _TECLAS
 
 
 def _comando_de_terminal(accion) -> str | None:
@@ -305,15 +327,29 @@ def _comando_de_terminal(accion) -> str | None:
     return comando if isinstance(comando, str) else None
 
 
-def _recurso_del_editor(accion) -> tuple[str, str] | None:
-    """`(read|edit, ruta)` de una acción del editor de ficheros, si lo es."""
-    if accion.tool_name != _EDITOR:
-        return None
-    ruta = getattr(accion.action, "path", None)
-    if not isinstance(ruta, str):
-        return None
-    leer = getattr(accion.action, "command", None) == "view"
-    return ("read" if leer else "edit", ruta)
+def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
+    """Las rutas `(read|edit, ruta)` sobre las que actúa una acción del agente.
+
+    El editor de ficheros lee o edita la suya; `grep` y `glob`, si traen ruta, la
+    leen; `apply_patch` edita cada fichero del parche (incluidos los destinos de
+    un `Move to`). El resto de las herramientas no tienen ruta.
+    """
+    datos = accion.action
+    if accion.tool_name == _EDITOR:
+        ruta = getattr(datos, "path", None)
+        if not isinstance(ruta, str):
+            return ()
+        leer = getattr(datos, "command", None) == "view"
+        return (("read" if leer else "edit", ruta),)
+    if accion.tool_name in _BUSQUEDAS:
+        ruta = getattr(datos, "path", None)
+        return (("read", ruta),) if isinstance(ruta, str) and ruta else ()
+    if accion.tool_name == _PARCHE:
+        parche = getattr(datos, "patch", None)
+        if not isinstance(parche, str):
+            return ()
+        return tuple(("edit", ruta) for ruta in _RUTAS_DEL_PARCHE.findall(parche))
+    return ()
 
 
 def _riesgo_declarado(accion) -> SecurityRisk:
@@ -329,26 +365,30 @@ def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision
     """La decisión para una acción del agente (un `ActionEvent` del vendor).
 
     Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
-    ruta bash, así que un comando se trata igual venga de donde venga. El editor
-    de ficheros aporta su ruta a las reglas `read`/`edit`. El resto de las
-    herramientas solo dependen de los modos, del hook y de si se declaran de
-    solo lectura.
+    ruta bash, así que un comando se trata igual venga de donde venga; una tecla
+    para el proceso en marcha (`is_input`) no es un comando. Las herramientas con
+    ruta (editor de ficheros, `grep`, `glob`, `apply_patch`) la aportan a las
+    reglas `read`/`edit`. El resto solo dependen de los modos, del hook y de si
+    se declaran de solo lectura.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
+        entrada = getattr(accion.action, "is_input", False) is True
+        if entrada and es_tecla(comando):
+            return decidir_entrada(contexto)
         return decidir_comando(comando, contexto)
-    recurso = _recurso_del_editor(accion)
+    recursos = _recursos_de(accion)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
-        or (recurso is not None and recurso[0] == "read")
+        or (bool(recursos) and all(tipo == "read" for tipo, _ in recursos))
         or accion.tool_name in _HERRAMIENTAS_DE_PLAN
     )
-    return decidir_herramienta(
+    return decidir_recursos(
         solo_lectura=solo_lectura,
         riesgo=_riesgo_declarado(accion),
         contexto=contexto,
-        recurso=recurso,
+        recursos=recursos,
     )
 
 

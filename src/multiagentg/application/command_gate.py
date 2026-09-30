@@ -10,9 +10,12 @@ Quién manda sobre quién, de mayor a menor:
 
 1. `deny` no se negocia y vale en todos los modos, `bypass` incluido: el hook
    `pre_tool` en `deny`, el modo de agente `plan` (propone, no ejecuta; solo se
-   salva la lectura probada) y una regla de permisos `deny`. Las reglas miran el
-   texto de cada comando simple del guion, su forma con la ruta del programa
-   recortada y las asignaciones de entorno quitadas; no bajan a `sh -c '…'`.
+   salva la lectura probada) y una regla de permisos `deny`. Las reglas miran
+   lo que el guion lanza y no solo cómo está escrito (`domain.commands.analisis`):
+   el texto de cada comando simple, su forma sin comillas, sin la ruta del
+   programa y sin asignaciones, y los de dentro de `sh -c '…'`, `pwsh -Command`,
+   `cmd /c`, `eval` y de los envoltorios (`sudo`, `env`, `xargs`…). Lo que ni
+   así se ve (`$c x`) no se puede negar: por eso no se dispensa (punto 5).
 2. Las sondas de solo lectura de la propia interfaz pasan (ver
    `domain.commands.sondas`), salvo lo anterior.
 3. El hook `pre_tool` en `ask` (o con un valor que no es allow/deny/ask) pide
@@ -22,26 +25,26 @@ Quién manda sobre quién, de mayor a menor:
    `bypass` nada.
 5. Una regla `allow` dispensa la confirmación que el modo pediría, pero solo de
    un comando simple entero (sin lista, tubería, sustitución, redirección ni
-   asignaciones) y nunca de uno HIGH: el patrón `git *` coincide con
-   `git log; touch x` como texto, y no por eso ese guion es «git». Una regla
-   `ask` no añade nada: es lo que el modo decida (con la base por defecto
+   asignaciones), de un programa que se ve y nunca de uno HIGH: el patrón
+   `git *` coincide con `git log; touch x` como texto, y no por eso ese guion
+   es «git»; y `*` coincide con `$c x` sin saber qué es `$c`. Una regla `ask`
+   no añade nada: es lo que el modo decida (con la base por defecto
    `bash * ask`, `automatico` pediría todo y dejaría de ser un modo).
 
 Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
 
-import posixpath
 from dataclasses import dataclass
 from enum import StrEnum
 
 from multiagentg.domain.commands import (
-    ShellCommand,
     classify_command,
     iter_commands,
     node_text,
     parse_shell_program,
 )
+from multiagentg.domain.commands.analisis import analizar_guion
 from multiagentg.domain.commands.sondas import es_sonda_de_ui
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
@@ -56,7 +59,9 @@ __all__ = [
     "ContextoDePuerta",
     "Decision",
     "decidir_comando",
+    "decidir_entrada",
     "decidir_herramienta",
+    "decidir_recursos",
 ]
 
 _HERRAMIENTA_SHELL = "bash"
@@ -95,40 +100,17 @@ class ContextoDePuerta:
 class _Analisis:
     candidatos: tuple[str, ...]
     simple: str | None
+    #: Algo del guion solo se sabe al ejecutar: ninguna regla `allow` lo dispensa.
+    incierto: bool
 
 
-def _texto_canonico(comando: ShellCommand) -> str | None:
-    """El comando sin asignaciones ni redirecciones y con el programa por su nombre."""
-    if comando.name is None:
-        return None
-    nombre = comando.name.text
-    if not comando.name.opaque:
-        nombre = posixpath.basename(nombre) or nombre
-    return " ".join([nombre, *(palabra.text for palabra in comando.words)])
-
-
-def _analizar(comando: str) -> _Analisis:
-    """Los textos contra los que se prueban las reglas y el comando simple entero.
-
-    `candidatos` lleva la cadena completa y, por cada comando simple del guion
-    (también los de dentro de `$( )` y de las tuberías), su texto y su forma
-    canónica. `simple` es el texto del comando cuando el guion ENTERO es uno
-    solo y sin nada alrededor: el único caso en que una regla `allow` vale.
-    """
-    candidatos: list[str] = [comando]
+def _comando_simple(comando: str) -> str | None:
+    """El texto del comando cuando el guion ENTERO es uno solo y sin nada alrededor."""
     try:
         programa = parse_shell_program(comando)
     except UnicodeEncodeError:
-        return _Analisis(tuple(candidatos), None)
-
+        return None
     comandos = tuple(iter_commands(programa))
-    for elemento in comandos:
-        candidatos.append(node_text(programa, elemento.node))
-        canonico = _texto_canonico(elemento)
-        if canonico is not None:
-            candidatos.append(canonico)
-
-    simple = None
     raiz = programa.parse_result.tree.root_node.named_children
     if (
         not programa.parse_result.has_error
@@ -138,8 +120,29 @@ def _analizar(comando: str) -> _Analisis:
         and not comandos[0].assignments
         and not comandos[0].has_error
     ):
-        simple = node_text(programa, comandos[0].node)
-    return _Analisis(tuple(dict.fromkeys(candidatos)), simple)
+        return node_text(programa, comandos[0].node)
+    return None
+
+
+def _analizar(comando: str) -> _Analisis:
+    """Los textos contra los que se prueban las reglas y el comando simple entero.
+
+    `candidatos` lleva la cadena completa y, por cada comando simple que lanza
+    el guion —también los de dentro de `$( )`, de las tuberías, de los guiones
+    de `sh -c` y de los envoltorios—, su texto y su forma sin comillas, sin ruta
+    de programa, sin asignaciones y sin redirecciones. `simple` es el texto del
+    comando cuando el guion ENTERO es uno solo y sin nada alrededor: el único
+    caso en que una regla `allow` vale.
+    """
+    guion = analizar_guion(comando)
+    candidatos: list[str] = [comando]
+    for invocacion in guion.invocaciones:
+        candidatos.append(invocacion.original)
+        if invocacion.canonico is not None:
+            candidatos.append(invocacion.canonico)
+    return _Analisis(
+        tuple(dict.fromkeys(candidatos)), _comando_simple(comando), guion.dinamico
+    )
 
 
 def _regla_que_deniega(reglas: tuple[Regla, ...], analisis: _Analisis):
@@ -184,7 +187,11 @@ def decidir_comando(comando: str, contexto: ContextoDePuerta) -> Decision:
         return Decision(
             Accion.PERMITIR, riesgo, f"modo {contexto.permiso}: riesgo {riesgo}"
         )
-    if riesgo != SecurityRisk.HIGH and analisis.simple is not None:
+    if (
+        riesgo != SecurityRisk.HIGH
+        and analisis.simple is not None
+        and not analisis.incierto
+    ):
         permitida = regla_ganadora(contexto.reglas, _HERRAMIENTA_SHELL, analisis.simple)
         if permitida is not None and permitida.veredicto == "allow":
             return Decision(
@@ -253,3 +260,51 @@ def decidir_herramienta(
     return Decision(
         Accion.CONFIRMAR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
     )
+
+
+def decidir_entrada(contexto: ContextoDePuerta) -> Decision:
+    """Qué hacer con una tecla enviada a un proceso que ya corre (`C-c`, `ENTER`…).
+
+    No es un comando: no lanza nada nuevo, el proceso ya pasó por la puerta al
+    arrancar. Solo el hook `pre_tool` la alcanza, como a cualquier herramienta.
+    """
+    if contexto.pre_tool == "deny":
+        return Decision(
+            Accion.DENEGAR, SecurityRisk.LOW, "el hook pre_tool está en deny"
+        )
+    if contexto.pre_tool != "allow":
+        return Decision(
+            Accion.CONFIRMAR, SecurityRisk.LOW, "el hook pre_tool está en ask"
+        )
+    return Decision(
+        Accion.PERMITIR,
+        SecurityRisk.LOW,
+        "tecla a un proceso que ya corre: no es un comando",
+    )
+
+
+_ORDEN = {Accion.PERMITIR: 0, Accion.CONFIRMAR: 1, Accion.DENEGAR: 2}
+
+
+def decidir_recursos(
+    *,
+    solo_lectura: bool,
+    riesgo: SecurityRisk,
+    contexto: ContextoDePuerta,
+    recursos: tuple[tuple[str, str], ...] = (),
+) -> Decision:
+    """La decisión más estricta sobre todas las rutas de una acción.
+
+    Un parche o una búsqueda nombran varias rutas (`(herramienta, ruta)`, como en
+    `decidir_herramienta`): basta que una sea denegada para denegar la acción, y
+    solo se dispensa si se dispensan todas. Sin rutas, es `decidir_herramienta`.
+    """
+    decisiones = [
+        decidir_herramienta(
+            solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto, recurso=recurso
+        )
+        for recurso in recursos
+    ] or [
+        decidir_herramienta(solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto)
+    ]
+    return max(decisiones, key=lambda decision: _ORDEN[decision.accion])
