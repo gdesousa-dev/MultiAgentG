@@ -21,10 +21,10 @@ export function saveMagToken(valor: string): void {
   else window.sessionStorage.removeItem(MAG_TOKEN_KEY);
 }
 
-export async function magLlamada(
+async function magPeticion(
   ruta: string,
   init?: RequestInit,
-): Promise<unknown> {
+): Promise<Response> {
   const respuesta = await fetch(ruta, {
     ...init,
     headers: {
@@ -36,5 +36,20 @@ export async function magLlamada(
   if (!respuesta.ok) {
     throw new Error(`${respuesta.status} en ${ruta}`);
   }
-  return respuesta.json() as Promise<unknown>;
+  return respuesta;
+}
+
+export async function magLlamada(
+  ruta: string,
+  init?: RequestInit,
+): Promise<unknown> {
+  return (await magPeticion(ruta, init)).json() as Promise<unknown>;
+}
+
+// Para las rutas que devuelven un fichero (p. ej. el zip de diagnóstico).
+export async function magDescarga(
+  ruta: string,
+  init?: RequestInit,
+): Promise<Blob> {
+  return (await magPeticion(ruta, init)).blob();
 }

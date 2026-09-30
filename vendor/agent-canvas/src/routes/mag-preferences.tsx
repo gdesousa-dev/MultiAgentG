@@ -12,7 +12,13 @@ import {
   readPersistedColorTheme,
   type ColorThemeKey,
 } from "#/themes/color-themes";
-import { magLlamada, borrador, magToken, saveMagToken } from "./mag-api";
+import {
+  magDescarga,
+  magLlamada,
+  borrador,
+  magToken,
+  saveMagToken,
+} from "./mag-api";
 
 type Seccion =
   | "general"
@@ -551,14 +557,16 @@ export default function MagPreferences() {
                     setError("pega el token mag primero (sección Login).");
                     return;
                   }
-                  const r = await fetch("/api/diagnostico", {
-                    headers: { Authorization: `Bearer ${magToken()}` },
-                  });
-                  if (!r.ok) {
-                    setError(`diagnóstico: ${r.status}`);
+                  let zip: Blob;
+                  try {
+                    zip = await magDescarga("/api/diagnostico");
+                  } catch (e) {
+                    setError(
+                      `diagnóstico: ${e instanceof Error ? e.message : "fallo"}`,
+                    );
                     return;
                   }
-                  const url = URL.createObjectURL(await r.blob());
+                  const url = URL.createObjectURL(zip);
                   const a = document.createElement("a");
                   a.href = url;
                   a.download = "mag-diagnostico.zip";

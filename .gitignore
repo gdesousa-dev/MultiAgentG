@@ -17,6 +17,8 @@ llama_cache
 .vscode
 vendor/agent-canvas/node_modules/
 vendor/agent-canvas/build/
+# Tipos de las rutas que genera `react-router typegen` (npm run typecheck).
+vendor/agent-canvas/.react-router/
 vendor/agent-canvas/.vercel/
 /workspace/
 
@@ -27,6 +29,8 @@ vendor/agent-canvas/.vercel/
 
 node_modules/
 package-lock.json
+# El lock del canvas sí se versiona: el instalador hace `npm ci`, que exige lock.
+!vendor/agent-canvas/package-lock.json
 .aider*
 .superpowers/
 Microsoft/
