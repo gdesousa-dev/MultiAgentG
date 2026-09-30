@@ -620,16 +620,24 @@ def _register_brains_routes(app, token):
         exigir_cupo(request.app.state.limite_connect)
         fuente = body.catalogo or body.name
         base_url = discovery.normalizar_base_url(fuente, body.base_url)
+
+        def _evaluar_destino() -> tuple[str, str]:
+            return (
+                discovery.motivo_de_bloqueo(base_url),
+                discovery.aviso_clave_en_claro(base_url, body.key),
+            )
+
         # La resolución del nombre bloquea: fuera del bucle, como la consulta.
-        bloqueo = await asyncio.to_thread(discovery.motivo_de_bloqueo, base_url)
+        bloqueo, aviso_clave = await asyncio.to_thread(_evaluar_destino)
         if bloqueo:
             raise HTTPException(status_code=400, detail=bloqueo)
         vivos = await asyncio.to_thread(discovery.vivo, base_url, body.key)
         modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
         if not modelos:
-            raise HTTPException(
-                status_code=400, detail="sin modelos: revisa base_url/clave"
-            )
+            detalle = "sin modelos: revisa base_url/clave"
+            if aviso_clave:
+                detalle += ". " + aviso_clave
+            raise HTTPException(status_code=400, detail=detalle)
         env_nombre = (
             ""
             if body.kind == "local"
@@ -656,8 +664,11 @@ def _register_brains_routes(app, token):
             "base_url": base_url,
             "vivos": len(vivos),
         }
+        avisos = [aviso_clave] if aviso_clave else []
         if not vivos:
-            respuesta["aviso"] = discovery.aviso_sin_vivos(base_url)
+            avisos.append(discovery.aviso_sin_vivos(base_url))
+        if avisos:
+            respuesta["aviso"] = " ".join(avisos)
         return respuesta
 
     @app.patch("/api/brains/{perfil}/{modelo}")

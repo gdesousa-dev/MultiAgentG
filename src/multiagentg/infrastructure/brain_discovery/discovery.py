@@ -149,6 +149,17 @@ def _direcciones(url: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address
     return direcciones
 
 
+def _bloqueo(direcciones: list[ipaddress.IPv4Address | ipaddress.IPv6Address]) -> str:
+    for ip in direcciones:
+        if any(ip in red for red in _ENLACE_LOCAL):
+            return (
+                f"destino no permitido: {ip} es una dirección de enlace local "
+                "(en la nube, el servicio de metadatos). Usa la dirección del "
+                "servidor de modelos, en esta máquina o en tu red."
+            )
+    return ""
+
+
 def motivo_de_bloqueo(base_url: str) -> str:
     """Por qué el descubrimiento no consulta este destino ('' si puede).
 
@@ -158,14 +169,42 @@ def motivo_de_bloqueo(base_url: str) -> str:
     (la respuesta solo se usa si es una lista de modelos y el resto se descarta),
     pero deja lanzar una petición GET a ciegas.
     """
-    for ip in _direcciones(base_url):
-        if any(ip in red for red in _ENLACE_LOCAL):
-            return (
-                f"destino no permitido: {ip} es una dirección de enlace local "
-                "(en la nube, el servicio de metadatos). Usa la dirección del "
-                "servidor de modelos, en esta máquina o en tu red."
-            )
-    return ""
+    return _bloqueo(_direcciones(base_url))
+
+
+def _clave_en_claro_a_host_publico(
+    base_url: str, direcciones: list[ipaddress.IPv4Address | ipaddress.IPv6Address]
+) -> bool:
+    """True si una clave enviada a `base_url` viajaría sin cifrar por internet.
+
+    Con `http://` la clave va en claro por todo el camino. Hacia esta máquina o
+    hacia una red propia (LAN, loopback, redes superpuestas como Tailscale: nada
+    de eso es una dirección global) es el caso normal de Ollama y no se toca;
+    basta una dirección global entre las del host para que cuente como público.
+    Un nombre que no resuelve no es nada: la conexión fallará sola.
+    """
+    try:
+        esquema = urllib.parse.urlsplit(base_url).scheme
+    except ValueError:
+        return False
+    return esquema == "http" and any(ip.is_global for ip in direcciones)
+
+
+def aviso_clave_en_claro(base_url: str, api_key: str) -> str:
+    """Texto para el usuario si `vivo` retiene la clave por ir en claro ('' si no)."""
+    if not api_key:
+        return ""
+    if not _clave_en_claro_a_host_publico(base_url, _direcciones(base_url)):
+        return ""
+    return (
+        "La clave no se envió al descubrir los modelos: "
+        + base_url
+        + " usa http sin cifrar y "
+        + str(urllib.parse.urlsplit(base_url).hostname)
+        + " no es de tu red local, así que cualquiera en el camino la leería. "
+        "Usa https. Si sigues con esta URL, la clave también viajará sin cifrar "
+        "cada vez que se use este cerebro."
+    )
 
 
 class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
@@ -203,18 +242,21 @@ def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
     se sigue (urllib reenvía la cabecera Authorization al destino, sea de quien
     sea; quien redirige da una URL mal escrita, no un destino nuevo); la
     respuesta tiene tope de bytes y de tiempo total. No se sale a direcciones de
-    enlace local (metadatos de la nube: `motivo_de_bloqueo`). El loopback, y la
-    red local, siguen permitidos: Ollama en la misma máquina es el caso normal.
+    enlace local (metadatos de la nube: `motivo_de_bloqueo`) y la clave no se
+    envía por http sin cifrar a un host público (`aviso_clave_en_claro`). El
+    loopback, y la red local, siguen permitidos: Ollama en la misma máquina, o en
+    otra del LAN por http, es el caso normal.
     """
     url = base_url.rstrip("/") + "/models"
     pedido = urllib.request.Request(url)
-    if api_key:
-        pedido.add_header("Authorization", "Bearer " + api_key)
     try:
         if urllib.parse.urlsplit(url).scheme not in ESQUEMAS_PERMITIDOS:
             return []
-        if motivo_de_bloqueo(url):
+        direcciones = _direcciones(url)
+        if _bloqueo(direcciones):
             return []
+        if api_key and not _clave_en_claro_a_host_publico(url, direcciones):
+            pedido.add_header("Authorization", "Bearer " + api_key)
         abridor = urllib.request.build_opener(_SinRedirecciones)
         with abridor.open(pedido, timeout=timeout_seg) as respuesta:
             crudo = _leer_acotado(respuesta, MAX_BYTES_RESPUESTA, timeout_seg)
