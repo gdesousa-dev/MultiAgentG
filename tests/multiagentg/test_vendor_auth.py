@@ -1,9 +1,11 @@
-"""La auth del servidor vendido contra el vendor real (P-020).
+"""La auth y el CORS del servidor vendido, contra el vendor real (P-020, P-022).
 
-El vendor compara la clave de sesión con `in` (sin tiempo constante) y, con
-`OH_DEFERRED_INIT=true`, monta un `POST /api/init` abierto. Aquí se comprueba, en
-un proceso aparte con `vendor/` en la ruta, que el montaje de `mag` lo arregla sin
-tocar el vendor: lo mismo que hace `mag server`, con HTTP y WebSockets reales.
+El vendor compara la clave de sesión con `in` (sin tiempo constante), con
+`OH_DEFERRED_INIT=true` monta un `POST /api/init` abierto y contesta el CORS de
+las rutas del workspace reflejando cualquier origen con credenciales. Aquí se
+comprueba, en un proceso aparte con `vendor/` en la ruta, que el montaje de `mag`
+lo arregla sin tocar el vendor: lo mismo que hace `mag server`, con HTTP y
+WebSockets reales.
 """
 
 import json
@@ -86,6 +88,7 @@ auth = json.dumps({"type": "auth", "session_api_key": TOKEN})
 mala = json.dumps({"type": "auth", "session_api_key": "mala"})
 cabecera = {"X-Session-API-Key": TOKEN}
 buscar = "/api/conversations/search"
+taller = "/api/conversations/%s/workspace/f.txt" % cid
 
 app = crear("uno")
 claves = app.state.config.session_api_keys
@@ -108,6 +111,17 @@ with TestClient(app, base_url="http://127.0.0.1") as c:
         "/v1/responses", json={}, headers={"Authorization": "Bearer " + TOKEN}
     ).status_code
     resultado["init"] = c.post("/api/init", json={"session_api_keys": []}).status_code
+    for nombre, origen in (("evil", "https://evil.example"), ("local", "http://127.0.0.1:8082")):
+        previo = c.options(
+            taller,
+            headers={"Origin": origen, "Access-Control-Request-Method": "GET"},
+        )
+        resultado["cors_previo_" + nombre] = previo.headers.get("access-control-allow-origin")
+        simple = c.get(taller, headers={"Origin": origen, **cabecera})
+        resultado["cors_simple_" + nombre] = simple.headers.get("access-control-allow-origin")
+    resultado["cors_api_evil"] = c.options(
+        buscar, headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"}
+    ).headers.get("access-control-allow-origin")
     resultado["ws_cabecera"] = ws(c, "/sockets/events/" + cid, cabeceras=cabecera)
     resultado["ws_primer_mensaje_ok"] = ws(c, "/sockets/events/" + cid, enviar=auth)
     estado, n = contar(lambda: ws(c, "/sockets/events/" + cid, enviar=mala))
@@ -212,6 +226,14 @@ def test_el_init_diferido_no_se_puede_activar_por_entorno(sonda):
     assert sonda["init"] == 404
     assert sonda["diferido_init"] == 404
     assert sonda["diferido_http_ok"] == 200
+
+
+def test_el_cors_del_workspace_solo_acepta_origenes_loopback(sonda):
+    assert sonda["cors_previo_evil"] is None
+    assert sonda["cors_simple_evil"] is None
+    assert sonda["cors_previo_local"] == "http://127.0.0.1:8082"
+    assert sonda["cors_simple_local"] == "http://127.0.0.1:8082"
+    assert sonda["cors_api_evil"] is None
 
 
 def test_los_websockets_siguen_autenticando_por_primer_mensaje_y_cabecera(sonda):

@@ -10,7 +10,8 @@ Tres decisiones propias del montaje:
   y loopback (cliente, Host y Origin). Las /api/* y /sockets/* del servidor
   vendido piden ese mismo token en X-Session-API-Key (o en el primer mensaje del
   WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`; el
-  init diferido del vendor queda apagado. Sin modelo de cookies de sesión propio.
+  init diferido del vendor queda apagado y el CORS de las rutas del workspace es
+  el del resto (solo loopback). Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -175,7 +176,9 @@ try:
     )
     from openhands.agent_server.config import Config as VendorConfig
     from openhands.agent_server.config import load_config as vendor_load_config
-    from openhands.agent_server.middleware import CORSDispatcher as VendorCORS
+    from openhands.agent_server.middleware import (
+        LocalhostCORSMiddleware as VendorCORS,
+    )
 
     VENDOR_AVAILABLE = True
 except Exception as exc:
@@ -768,6 +771,9 @@ def create_app(
 
     _vendor_setup_static_files(app, vendor_config)
     _mount_own_static(app, static_files_path)
+    # CORS: la política de localhost del vendor para TODAS las rutas. No su
+    # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
+    # origen con credenciales: una web ajena podría leer los ficheros (P-022).
     app.add_middleware(
         VendorCORS,
         allow_origins=vendor_config.allow_cors_origins,
