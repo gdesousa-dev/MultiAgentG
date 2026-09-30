@@ -1,11 +1,10 @@
 """La auth y el CORS del servidor vendido, contra el vendor real (P-020, P-022).
 
-El vendor compara la clave de sesión con `in` (sin tiempo constante), con
-`OH_DEFERRED_INIT=true` monta un `POST /api/init` abierto y contesta el CORS de
-las rutas del workspace reflejando cualquier origen con credenciales. Aquí se
-comprueba, en un proceso aparte con `vendor/` en la ruta, que el montaje de `mag`
-lo arregla sin tocar el vendor: lo mismo que hace `mag server`, con HTTP y
-WebSockets reales.
+El vendor compara la clave de sesión con `in`, acepta la clave por la URL de los
+WebSockets (que uvicorn deja en su log) y contesta el CORS de las rutas del
+workspace reflejando cualquier origen con credenciales. Aquí se comprueba, en un
+proceso aparte con `vendor/` en la ruta, que el montaje de `mag` lo arregla sin
+tocar el vendor: lo mismo que hace `mag server`, con HTTP y WebSockets reales.
 """
 
 import json
@@ -122,6 +121,11 @@ with TestClient(app, base_url="http://127.0.0.1") as c:
     resultado["cors_api_evil"] = c.options(
         buscar, headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"}
     ).headers.get("access-control-allow-origin")
+    resultado["ws_query"] = ws(c, "/sockets/events/%s?session_api_key=%s" % (cid, TOKEN))
+    resultado["ws_query_sesion"] = ws(c, "/sockets/session/%s?session_api_key=%s" % (cid, TOKEN))
+    resultado["ws_query_bash"] = ws(
+        c, "/sockets/bash-events?session_api_key=" + TOKEN, espera=False
+    )
     resultado["ws_cabecera"] = ws(c, "/sockets/events/" + cid, cabeceras=cabecera)
     resultado["ws_primer_mensaje_ok"] = ws(c, "/sockets/events/" + cid, enviar=auth)
     estado, n = contar(lambda: ws(c, "/sockets/events/" + cid, enviar=mala))
@@ -165,6 +169,10 @@ resultado["real_http_ok"] = httpx.get("http://%s%s" % (base, buscar), headers=ca
 resultado["real_http_mala"] = httpx.get(
     "http://%s%s" % (base, buscar), headers={"X-Session-API-Key": "x"}
 ).status_code
+resultado["real_http_clave_en_la_url"] = httpx.get(
+    "http://%s%s?session_api_key=%s" % (base, buscar, TOKEN), headers=cabecera
+).status_code
+resultado["real_ws_query"] = ws_real("/sockets/events/%s?session_api_key=%s" % (cid, TOKEN))
 resultado["real_ws_primer_mensaje"] = ws_real("/sockets/events/" + cid, enviar=auth)
 servidor.should_exit = True
 hilo.join(timeout=60)
@@ -184,6 +192,10 @@ def sonda(tmp_path_factory: pytest.TempPathFactory) -> dict:
     entorno["USERPROFILE"] = str(home)
     for clave in ("OH_PERSISTENCE_DIR", "OH_DEFERRED_INIT"):
         entorno.pop(clave, None)
+    # litellm enmascara por su cuenta `session_api_key=` en los loggers de uvicorn
+    # al importarse, y se apaga con esta variable. Se apaga aquí para probar el
+    # enmascarado de `mag`, que no puede depender de una librería ni de su entorno.
+    entorno["LITELLM_DISABLE_REDACT_SECRETS"] = "true"
     proceso = subprocess.run(
         [sys.executable, "-c", SONDA, str(datos), TOKEN],
         cwd=cwd,
@@ -236,6 +248,13 @@ def test_el_cors_del_workspace_solo_acepta_origenes_loopback(sonda):
     assert sonda["cors_api_evil"] is None
 
 
+def test_los_websockets_no_aceptan_la_clave_por_la_url(sonda):
+    assert sonda["ws_query"] == "rechazado-4001"
+    assert sonda["ws_query_sesion"] == "rechazado-4001"
+    assert sonda["ws_query_bash"] == "rechazado-4001"
+    assert sonda["real_ws_query"] == "rechazado-403"
+
+
 def test_los_websockets_siguen_autenticando_por_primer_mensaje_y_cabecera(sonda):
     # Son las vías que usan la UI y el cliente del SDK: no pueden romperse.
     # `cerrado-4004`: entró (auth buena) y el vendor cerró porque la conversación no existe.
@@ -245,3 +264,14 @@ def test_los_websockets_siguen_autenticando_por_primer_mensaje_y_cabecera(sonda)
     assert sonda["real_ws_primer_mensaje"] == "cerrado-4004"
     assert sonda["real_http_ok"] == 200
     assert sonda["real_http_mala"] == 401
+
+
+def test_la_clave_no_llega_al_log_de_uvicorn(sonda):
+    salida = sonda["salida"]
+    assert TOKEN not in salida
+    # El intento por la URL sí se registra (con la clave tapada): si no, la
+    # prueba anterior no demostraría nada.
+    assert "session_api_key=<redactado>" in salida
+    # El access log de HTTP también se tapa, y sin romper su formato.
+    assert sonda["real_http_clave_en_la_url"] == 200
+    assert "Logging error" not in salida

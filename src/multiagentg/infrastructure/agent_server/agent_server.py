@@ -9,9 +9,10 @@ Tres decisiones propias del montaje:
   commiteado. Las rutas propias (/v1/*, /api/brains, /api/prefs...) piden Bearer
   y loopback (cliente, Host y Origin). Las /api/* y /sockets/* del servidor
   vendido piden ese mismo token en X-Session-API-Key (o en el primer mensaje del
-  WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`; el
-  init diferido del vendor queda apagado y el CORS de las rutas del workspace es
-  el del resto (solo loopback). Sin modelo de cookies de sesión propio.
+  WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`: la
+  clave no entra por la URL de un WebSocket, el init diferido del vendor queda
+  apagado y el CORS de las rutas del workspace es el del resto (solo loopback).
+  Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -44,7 +45,11 @@ import time
 from pathlib import Path
 from typing import Protocol
 
-from multiagentg.infrastructure.agent_server.guardia import ClavesDeSesion
+from multiagentg.infrastructure.agent_server.guardia import (
+    ClavesDeSesion,
+    SinClaveEnLaUrl,
+    instalar_filtro_de_logs,
+)
 from multiagentg.infrastructure.api.security import check_request_security
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -779,6 +784,8 @@ def create_app(
         allow_origins=vendor_config.allow_cors_origins,
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
+    app.add_middleware(SinClaveEnLaUrl)
+    instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
 
     app.state.__dict__["auth_token"] = token
