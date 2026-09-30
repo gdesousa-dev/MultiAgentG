@@ -115,6 +115,8 @@ def test_sed_solo_escribe_con_dash_i_y_el_guion_no_es_un_fichero(guion, esperado
         ("Out-File -Encoding utf8 a", ["a"]),
         ("New-Item -ItemType File -Path a", ["a"]),
         ("New-Item -ItemType:File a", ["a"]),
+        ("Set-Content -Path:a -Value:x", ["a"]),
+        ("Out-File -FilePath:C:\\datos\\a.txt", ["C:datosa.txt"]),
         ("Remove-Item -Recurse -Force a", ["a"]),
         ("Clear-Content a", ["a"]),
         ("Tee-Object -FilePath a", ["a"]),

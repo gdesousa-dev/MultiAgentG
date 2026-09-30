@@ -142,6 +142,9 @@ def _partir(
                 elif i < len(palabras):
                     valores.setdefault(clave, []).append(palabras[i])
                     i += 1
+            elif ":" in texto:
+                # `-Path:ruta`: el valor va pegado y puede ser una ruta.
+                operandos.append(_recortar(palabra, len(nombre) + 1))
             continue
         if texto.startswith("--"):
             nombre, igual, _ = texto.partition("=")
