@@ -384,6 +384,76 @@ def _check_bearer_or_401(request, token) -> None:
         raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
 
+_METODOS_CON_CUERPO = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+class _AuthAntesDelCuerpo:
+    """Middleware ASGI: Bearer + loopback en las rutas propias con cuerpo.
+
+    FastAPI valida el cuerpo JSON antes de entrar al handler, donde está
+    `_check_bearer_or_401`: sin token, un cuerpo incompleto devolvía un 422 con
+    el esquema de la ruta a quien no podía verla (medido: 8 de las 20 rutas
+    propias con cuerpo). Aquí la misma comprobación va antes; la de dentro del
+    handler sigue como segunda capa. Solo mira las rutas que se le pasan (las
+    propias), nunca las del vendor, que autentican con su clave de sesión.
+    """
+
+    def __init__(self, app, rutas: list, token: str) -> None:
+        self.app = app
+        # La misma lista que rellena `_registrar_rutas_propias` tras registrar:
+        # el middleware se añade antes que las rutas para quedar por dentro del
+        # tope de cuerpo (Starlette pone fuera el último que se añade).
+        self.rutas = rutas
+        self.token = token
+
+    def _es_propia(self, scope) -> bool:
+        from starlette.routing import Match
+
+        return any(ruta.matches(scope)[0] is Match.FULL for ruta in self.rutas)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") in _METODOS_CON_CUERPO
+            and self._es_propia(scope)
+        ):
+            from fastapi.responses import JSONResponse
+            from starlette.datastructures import Headers
+
+            cabeceras = Headers(scope=scope)
+            cliente = scope.get("client")
+            try:
+                check_request_security(
+                    cliente[0] if cliente else None,
+                    cabeceras.get("host"),
+                    cabeceras.get("origin"),
+                    cabeceras.get("authorization"),
+                    self.token,
+                )
+            except SecurityError as e:
+                respuesta = JSONResponse(
+                    {"detail": e.detail}, status_code=e.status_code
+                )
+                await respuesta(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
+    """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
+    from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+
+    propias: list = []
+    # Primero el middleware y luego las rutas: `register_mag_api` añade el tope
+    # de cuerpo, que así queda por fuera y responde 413 antes que la auth.
+    app.add_middleware(_AuthAntesDelCuerpo, rutas=propias, token=token)
+    antes = len(app.router.routes)
+    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
+    _register_brains_routes(app, token)
+    register_mag_api(app, token)
+    propias.extend(app.router.routes[antes:])
+
+
 def _db_junto_a(conversations_path) -> Path | None:
     """mag.db vive junto a conversations/; None si no se sabe dónde."""
     if conversations_path is None:
@@ -879,11 +949,7 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
-        _register_brains_routes(app, token)
-        from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
-
-        register_mag_api(app, token)
+        _registrar_rutas_propias(app, token, conversations_path)
         _register_server_info(app, vendor_disponible=False)
 
         ui_built = _mount_own_static(app, static_files_path)
@@ -953,11 +1019,7 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
-    _register_brains_routes(app, token)
-    from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
-
-    register_mag_api(app, token)
+    _registrar_rutas_propias(app, token, conversations_path)
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
