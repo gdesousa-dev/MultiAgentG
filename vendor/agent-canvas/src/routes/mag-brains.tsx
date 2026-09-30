@@ -25,7 +25,9 @@ interface MagProvider {
 import {
   magLlamada as llamada,
   borrador,
+  intentar,
   magToken,
+  mensajeDeFallo,
   saveMagToken,
   tipoDeCerebro,
 } from "./mag-api";
@@ -51,6 +53,9 @@ export default function MagBrains() {
   const [baseUrl, setBaseUrl] = React.useState(() => borrador("connect-url"));
   const [clave, setClave] = React.useState("");
   const [error, setError] = React.useState("");
+  // Aparte de `error`: el diálogo de conexión tapa la página, y el motivo de
+  // que no se pueda conectar tiene que verse dentro de él.
+  const [errorConexion, setErrorConexion] = React.useState("");
   const [aviso, setAviso] = React.useState("");
 
   const recargar = React.useCallback(async () => {
@@ -71,7 +76,7 @@ export default function MagBrains() {
         return siguiente;
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "fallo al cargar");
+      setError(mensajeDeFallo(e, "fallo al cargar"));
     }
   }, [token]);
 
@@ -84,62 +89,70 @@ export default function MagBrains() {
     setToken(valor);
   };
 
-  const conmutar = async (
-    proveedor: string,
-    modelo: string,
-    enabled: boolean,
-  ) => {
-    await llamada(`/api/brains/${proveedor}/${modelo}`, {
-      method: "PATCH",
-      body: JSON.stringify({ enabled }),
-    });
-    setProviders((prev) =>
-      prev.map((p) =>
-        p.name !== proveedor
-          ? p
-          : {
-              ...p,
-              models: p.models.map((m) =>
-                m.id === modelo ? { ...m, enabled } : m,
-              ),
-            },
-      ),
+  const conmutar = (proveedor: string, modelo: string, enabled: boolean) =>
+    intentar(
+      async () => {
+        await llamada(`/api/brains/${proveedor}/${modelo}`, {
+          method: "PATCH",
+          body: JSON.stringify({ enabled }),
+        });
+        setProviders((prev) =>
+          prev.map((p) =>
+            p.name !== proveedor
+              ? p
+              : {
+                  ...p,
+                  models: p.models.map((m) =>
+                    m.id === modelo ? { ...m, enabled } : m,
+                  ),
+                },
+          ),
+        );
+      },
+      setError,
+      "fallo al cambiar el modelo",
+    );
+
+  const conectar = () => {
+    setError("");
+    setAviso("");
+    return intentar(
+      async () => {
+        const conexion = (await llamada("/api/brains/connect", {
+          method: "POST",
+          body: JSON.stringify({
+            name: nombre,
+            base_url: baseUrl,
+            key: clave,
+            kind: tipoDeCerebro(nombre, baseUrl, clave),
+          }),
+        })) as MagConexion;
+        setAviso(conexion.aviso ?? "");
+        setNombre("");
+        setBaseUrl("");
+        setClave("");
+        borrador("connect-nombre", "");
+        borrador("connect-url", "");
+        setModalAbierto(false);
+        await recargar();
+      },
+      setErrorConexion,
+      "fallo al conectar",
     );
   };
 
-  const conectar = async () => {
-    setError("");
-    setAviso("");
-    try {
-      const conexion = (await llamada("/api/brains/connect", {
-        method: "POST",
-        body: JSON.stringify({
-          name: nombre,
-          base_url: baseUrl,
-          key: clave,
-          kind: tipoDeCerebro(nombre, baseUrl, clave),
-        }),
-      })) as MagConexion;
-      setAviso(conexion.aviso ?? "");
-      setNombre("");
-      setBaseUrl("");
-      setClave("");
-      borrador("connect-nombre", "");
-      borrador("connect-url", "");
-      setModalAbierto(false);
-      await recargar();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "fallo al conectar");
-    }
-  };
-
-  const usar = async (proveedor: string, modelo: string) => {
-    await llamada("/api/brains/use", {
-      method: "POST",
-      body: JSON.stringify({ perfil: proveedor, modelo }),
-    });
-    await recargar();
-  };
+  const usar = (proveedor: string, modelo: string) =>
+    intentar(
+      async () => {
+        await llamada("/api/brains/use", {
+          method: "POST",
+          body: JSON.stringify({ perfil: proveedor, modelo }),
+        });
+        await recargar();
+      },
+      setError,
+      "fallo al elegir el modelo",
+    );
 
   if (!token) {
     return (
@@ -179,11 +192,25 @@ export default function MagBrains() {
             Customize which models appear in the model selector.
           </p>
         </div>
-        <Button color="primary" onPress={() => setModalAbierto(true)}>
+        <Button
+          color="primary"
+          onPress={() => {
+            setErrorConexion("");
+            setModalAbierto(true);
+          }}
+        >
           + Connect provider
         </Button>
       </div>
-      {error !== "" && <p className="text-sm text-danger">{error}</p>}
+      {error !== "" && (
+        <p
+          role="alert"
+          data-testid="mag-brains-error"
+          className="text-sm text-danger"
+        >
+          {error}
+        </p>
+      )}
       {aviso !== "" && (
         <p
           role="status"
@@ -279,6 +306,15 @@ export default function MagBrains() {
             value={clave}
             onChange={(e) => setClave(e.target.value)}
           />
+          {errorConexion !== "" && (
+            <p
+              role="alert"
+              data-testid="mag-brains-error-conexion"
+              className="text-sm text-danger"
+            >
+              {errorConexion}
+            </p>
+          )}
         </div>
       </ApiKeyModalBase>
     </div>
