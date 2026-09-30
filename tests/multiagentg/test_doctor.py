@@ -1,7 +1,7 @@
 """Tests for the environment self-check."""
 
-import os
 import socket
+import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator
@@ -90,21 +90,36 @@ def test_check_lock_is_available_on_a_clean_directory(tmp_path) -> None:
     assert result.status is doctor.Status.OK
 
 
-@pytest.mark.skipif(os.name == "nt", reason="msvcrt locking is not fd-scoped")
-def test_check_lock_warns_when_another_instance_holds_it(tmp_path) -> None:
-    # A second descriptor on the same file is how a real second process looks
-    # from here, so this exercises the contention branch.
-    path = tmp_path / "mag.lock"
-    # POSIX only; the test is skipped on Windows.
+# La otra instancia es un proceso de verdad: con un segundo descriptor del
+# mismo proceso, msvcrt no ve contención (sus candados no van por descriptor)
+# y la prueba solo servía en POSIX. Así corre igual en Windows y en Linux.
+_OTRA_INSTANCIA = """
+import os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+if os.name == "nt":
+    import msvcrt
+    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+else:
     import fcntl
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("listo", flush=True)
+sys.stdin.read()
+"""
 
-    holder = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+
+def test_check_lock_warns_when_another_instance_holds_it(tmp_path) -> None:
+    otra = subprocess.Popen(
+        [sys.executable, "-c", _OTRA_INSTANCIA, str(tmp_path / "mag.lock")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
     try:
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert otra.stdout is not None
+        assert otra.stdout.readline().strip() == "listo"
         result = doctor.check_lock(tmp_path)
     finally:
-        fcntl.flock(holder, fcntl.LOCK_UN)
-        os.close(holder)
+        otra.communicate(timeout=30)
     assert result.status is doctor.Status.WARN
     assert "mag stop" in result.hint
 
