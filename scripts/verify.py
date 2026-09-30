@@ -395,19 +395,38 @@ def _mcp_llamada_real(ctx):
     return FALLO, cuerpo[:200]
 
 
+def _ejecutar_confirmando(servidor, comando: str, timeout: int):
+    """Ejecuta por la ruta bash confirmando antes: (estado, cuerpo, motivo_de_fallo).
+
+    Con el modo por defecto (`preguntar`) la primera petición tiene que volver
+    409 sin haber ejecutado nada; si ejecuta, la puerta no está cableada (P-021).
+    """
+    peticion = {"command": comando, "cwd": str(servidor.tmp), "timeout": timeout}
+    ruta = "/api/bash/execute_bash_command"
+    estado, cuerpo = servidor.pedir("POST", ruta, peticion, auth="sesion")
+    if estado == 200:
+        return estado, cuerpo, "ejecutó sin pedir confirmación con el modo preguntar"
+    try:
+        confirmacion = json.loads(cuerpo)["detail"]["confirmacion"]
+    except ValueError, KeyError, TypeError:
+        return estado, cuerpo, f"sin confirmación ni ejecución: {estado} {cuerpo[:120]}"
+    aprobada, _ = servidor.pedir("POST", f"/api/confirmaciones/{confirmacion}")
+    if aprobada != 200:
+        return aprobada, "", f"no se pudo confirmar: {aprobada}"
+    estado, cuerpo = servidor.pedir("POST", ruta, peticion, auth="sesion")
+    return estado, cuerpo, ""
+
+
 @comprobacion("shell_ejecuta_un_comando")
 def _shell_ejecuta(ctx):
     servidor = ctx.con_servidor()
     if servidor is None:
         return _sin_servidor(ctx)
-    estado, cuerpo = servidor.pedir(
-        "POST",
-        "/api/bash/execute_bash_command",
-        {"command": "echo verify-ok", "cwd": str(servidor.tmp), "timeout": 30},
-        auth="sesion",
-    )
+    estado, cuerpo, fallo = _ejecutar_confirmando(servidor, "echo verify-ok", 30)
+    if fallo:
+        return FALLO, fallo
     if estado == 200 and "verify-ok" in cuerpo:
-        return OK, ""
+        return OK, "no ejecutó hasta confirmar"
     return FALLO, f"respondió {estado}: {cuerpo[:160]}"
 
 
@@ -418,18 +437,13 @@ def _powershell_ejecuta(ctx):
     servidor = ctx.con_servidor()
     if servidor is None:
         return _sin_servidor(ctx)
-    estado, cuerpo = servidor.pedir(
-        "POST",
-        "/api/bash/execute_bash_command",
-        {
-            "command": 'powershell -NoProfile -Command "Write-Output pwsh-ok"',
-            "cwd": str(servidor.tmp),
-            "timeout": 60,
-        },
-        auth="sesion",
+    estado, cuerpo, fallo = _ejecutar_confirmando(
+        servidor, 'powershell -NoProfile -Command "Write-Output pwsh-ok"', 60
     )
+    if fallo:
+        return FALLO, fallo
     if estado == 200 and "pwsh-ok" in cuerpo:
-        return OK, ""
+        return OK, "no ejecutó hasta confirmar"
     return FALLO, f"respondió {estado}: {cuerpo[:160]}"
 
 

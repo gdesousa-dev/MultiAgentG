@@ -5,7 +5,7 @@ Aquí el comando se parsea con la gramática de bash (tree-sitter, sin
 ejecutar nada), se mira como una estructura — verbos, palabras, tuberías,
 envoltorios — y se decide su riesgo con la escala del dominio.
 
-Tres piezas:
+Cuatro piezas:
 
 - `shell.py`: el punto de entrada de parseo (`parse` + `ParseResult`).
 - `views.py`: la vista estructural (programas, comandos, tuberías y
@@ -14,6 +14,11 @@ Tres piezas:
   defecto del dominio (`ConfirmRisky`), LOW pasa de largo y todo lo demás
   pregunta: HIGH porque el daño se ve, UNKNOWN porque no se puede jurar
   que no lo hay.
+- `sondas.py`: las cadenas fijas de solo lectura que la interfaz lanza sola
+  (listado de ficheros, estado de git) y que la puerta de ejecución no debe
+  pedir confirmar; se reconocen por texto exacto. No se reexporta aquí: se
+  importa de `multiagentg.domain.commands.sondas`, y la superficie de este
+  paquete no crece.
 """
 
 from multiagentg.domain.commands.classify import classify_command

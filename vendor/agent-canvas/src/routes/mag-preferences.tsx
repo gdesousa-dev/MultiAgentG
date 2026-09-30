@@ -71,6 +71,15 @@ interface HookFila {
   mode: string;
 }
 
+// Qué hace cada hook de verdad. Solo `pre_tool` se aplica (ruta bash y acciones
+// del agente); los otros tres se guardan pero nada los consulta todavía.
+const DESCRIPCION_HOOK: Record<string, string> = {
+  pre_tool:
+    "Antes de ejecutar un comando o una acción del agente. allow: pasa · deny: lo bloquea · ask: pide confirmación",
+};
+const DESCRIPCION_HOOK_SIN_EFECTO =
+  "Se guarda, pero todavía no se aplica: no cambia nada al ejecutar";
+
 interface Proyecto {
   name: string;
   path: string;
@@ -434,7 +443,9 @@ export default function MagPreferences() {
               <Fila
                 key={h.name}
                 titulo={h.name}
-                descripcion="allow: pasa · deny: bloquea el turno · ask: pasa y se marca"
+                descripcion={
+                  DESCRIPCION_HOOK[h.name] ?? DESCRIPCION_HOOK_SIN_EFECTO
+                }
                 control={
                   <select
                     value={h.mode}
@@ -860,7 +871,7 @@ export default function MagPreferences() {
               descripcion={
                 modos.puede_ejecutar
                   ? "build: ejecuta"
-                  : "plan: propone, no ejecuta"
+                  : "plan: propone, no ejecuta (solo lectura; se aplica a los comandos y a las acciones del agente)"
               }
               control={
                 <select
@@ -880,7 +891,7 @@ export default function MagPreferences() {
             />
             <Fila
               titulo="Permisos"
-              descripcion={`política vendor: ${modos.politica_vendor ?? ""}`}
+              descripcion={`preguntar: todo pide · automático: pide lo riesgoso · bypass: nada pide. Se aplica a los comandos (ruta bash) y a las acciones del agente, también en conversaciones ya abiertas. Política vendor equivalente: ${modos.politica_vendor ?? ""}`}
               control={
                 <select
                   value={modos.permission}
@@ -904,7 +915,13 @@ export default function MagPreferences() {
           <>
             <h1 className="text-xl font-semibold">Permisos</h1>
             <p className="text-sm opacity-70">
-              Gana la última coincidente; sin coincidencia, ask.
+              Gana la última coincidente; sin coincidencia, ask. deny: se
+              niega siempre, también con bypass · allow: no pide confirmación
+              (solo un comando simple y nunca uno de riesgo alto) · ask: lo
+              que decida el modo. Se aplican a bash (la ruta bash y el
+              terminal del agente) y, con read y edit, al editor de ficheros
+              del agente; las reglas de otras herramientas no se aplican
+              todavía.
             </p>
             {reglas.map((r, i) => (
               <div key={i} className="flex items-center gap-2 border-b py-1">
