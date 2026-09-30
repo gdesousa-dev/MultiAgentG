@@ -602,7 +602,7 @@ def _busqueda_web(ctx):
     if not os.environ.get("TAVILY_API_KEY"):
         return (
             NO_VERIFICADO,
-            "sin TAVILY_API_KEY (y el navegador del agente no está: P-028)",
+            "sin TAVILY_API_KEY (el agente no trae navegador: se retiró el 2026-09-30)",
         )
     return (
         NO_VERIFICADO,
