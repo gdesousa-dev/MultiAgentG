@@ -68,6 +68,7 @@ from multiagentg.application.command_gate import (
     decidir_entrada,
     decidir_recursos,
 )
+from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
     AgentMode,
@@ -124,10 +125,13 @@ def leer_contexto() -> ContextoDePuerta:
 
 
 def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """El `.env` del estado, que lleva el token, y las variables con que se nombra.
+    """El `.env` del estado y `/proc/*/environ`…, y las variables con que se nombran.
 
-    Lo protegido no depende de `permisos.toml`: quitar la regla `read *.env` para
-    poder leer el `.env` de un proyecto no deja al agente leer el del estado.
+    El `.env` del estado lleva el token de sesión y el entorno, la línea de órdenes
+    y la memoria del servidor (`/proc`, ver `RUTAS_DE_PROCESO`) lo llevan también
+    (P-075). Lo protegido no depende de `permisos.toml`: quitar la regla `read
+    *.env` para poder leer el `.env` de un proyecto no deja al agente leer el del
+    estado.
     """
     estado = doctor.default_state_dir()
     variables = [("MULTIAGENTG_HOME", str(estado))]
@@ -137,7 +141,7 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         hogar = ""
     if hogar:
         variables += [("HOME", hogar), ("USERPROFILE", hogar)]
-    return (str(estado / ".env"),), tuple(variables)
+    return (str(estado / ".env"), *RUTAS_DE_PROCESO), tuple(variables)
 
 
 @dataclass(slots=True)

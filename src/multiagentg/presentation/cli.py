@@ -12,7 +12,7 @@ from pathlib import Path
 
 from multiagentg import __version__
 from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
-from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure import doctor, proceso_privado
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -437,11 +437,33 @@ def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     return False
 
 
+def _token_de_arranque(
+    args: argparse.Namespace, entorno: MutableMapping[str, str]
+) -> str | None:
+    """El token pedido (flag > entorno), quitando `MAG_AUTH_TOKEN` del entorno (P-075).
+
+    Se lee una vez y nadie más lo necesita en el proceso (el vendor, el sidecar y la
+    puerta reciben el token ya leído): lo que el servidor lance después, servidores
+    MCP, hooks o la terminal del agente, heredaría el entorno entero y con él el
+    token. No borra el bloque inicial del entorno que muestra `/proc/<pid>/environ`:
+    de eso se encarga `proceso_privado.no_volcable`. Vacío cuenta como ausente.
+    """
+    del_entorno = entorno.pop("MAG_AUTH_TOKEN", None)
+    return args.auth_token or del_entorno or None
+
+
 def _run_server(args: argparse.Namespace, stream) -> int:
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
     # con SqliteStore epoch/cursor (única BD SQL).
+    # El agente corre como este mismo usuario: ningún otro proceso suyo debe poder
+    # leer el entorno del servidor (el token) por /proc (P-075).
+    if not proceso_privado.no_volcable() and sys.platform.startswith("linux"):
+        stream.write(
+            "Aviso: no se pudo impedir que otros procesos de este usuario lean "
+            "la memoria y el entorno del servidor (prctl).\n"
+        )
     # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
     # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
     # de ese import (medido en vivo 2026-09-24). Solo el arranque real toca
@@ -465,7 +487,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     # Flag > entorno > generado (el generado no se muestra: sin flag ni env,
     # /v1 queda inusable — P-016). Vacío cuenta como ausente, nunca como token.
-    auth_token = args.auth_token or os.environ.get("MAG_AUTH_TOKEN") or None
+    auth_token = _token_de_arranque(args, os.environ)
     try:
         legacy_cfg = LegacyConfig(
             host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token

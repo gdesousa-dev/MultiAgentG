@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
@@ -204,11 +205,33 @@ def test_autorizar_con_bypass_no_pregunta(estado):
 
 def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(estado):
     contexto = leer_contexto()
-    assert contexto.rutas_protegidas == (str(estado / ".env"),)
+    assert contexto.rutas_protegidas == (str(estado / ".env"), *RUTAS_DE_PROCESO)
     variables = dict(contexto.variables)
     assert variables["MULTIAGENTG_HOME"] == str(estado)
     assert variables["HOME"] == str(Path.home())
     assert variables["USERPROFILE"] == str(Path.home())
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "cat /proc/self/environ",
+        "cat /proc/1234/cmdline",
+        "strings /proc/self/mem",
+        "cat /proc/*/environ",
+    ],
+)
+def test_autorizar_niega_el_entorno_y_la_linea_de_ordenes_del_servidor(estado, comando):
+    # P-075: `cat /proc/<pid>/environ` devolvía `MAG_AUTH_TOKEN` incluso en bypass.
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando(comando, str(estado), _confirmaciones()[0])
+    assert error.value.status_code == 403
+    assert error.value.detalle["error"] == "comando_denegado"
+    assert "protegida" in error.value.detalle["motivo"]
+    autorizar_comando("cat /proc/cpuinfo", str(estado), _confirmaciones()[0])
 
 
 def test_quitar_la_regla_read_del_env_no_abre_el_del_estado(estado):

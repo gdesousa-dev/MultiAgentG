@@ -377,3 +377,57 @@ def test_el_env_del_estado_no_lo_escribe_ningun_comando_en_ningun_modo(
 def test_lo_que_se_parece_al_env_del_estado_se_puede_escribir(comando):
     contexto = _ctx(reglas=(), protegidas=[TOKEN], variables=VARIABLES)
     assert decidir_comando(comando, contexto).accion is Accion.PERMITIR
+
+
+# Un `cd` antes del comando: las rutas relativas se leen desde donde se ha ido
+
+
+@pytest.mark.parametrize("cwd", CONTEXTOS_DE_CWD)
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "cd prod && echo x > config.toml",
+        "cd prod; tee config.toml",
+        "cd prod && cp x config.toml",
+        "cd prod && sed -i s/a/b/ config.toml",
+        "cd prod && rm config.toml",
+        "(cd prod && touch config.toml)",
+        "pushd prod >/dev/null; echo x > config.toml",
+        "sh -c 'cd prod && echo x > config.toml'",
+    ],
+)
+def test_un_cd_previo_no_saca_la_escritura_de_las_reglas_edit(comando, permiso, cwd):
+    decision = decidir_comando(comando, _ctx(permiso), cwd)
+    assert decision.accion is Accion.DENEGAR, decision.motivo
+    assert "edit prod/*" in decision.motivo
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+def test_un_cd_a_una_ruta_absoluta_de_prod_tambien_con_el_cwd(permiso):
+    for comando in (
+        "cd /trabajo/prod && echo x > config.toml",
+        "cd /trabajo && cd prod && echo x > config.toml",
+    ):
+        decision = decidir_comando(comando, _ctx(permiso), "/trabajo")
+        assert decision.accion is Accion.DENEGAR, comando
+
+
+def test_un_cd_que_no_entra_en_prod_no_hace_que_se_niegue_otra_cosa():
+    for comando in (
+        "cd otro && echo x > config.toml",
+        "cd /tmp && echo x > prod.txt",
+        "cd .. && echo x > fuera.txt",
+    ):
+        assert decidir_comando(comando, _ctx(), "/trabajo").accion is Accion.PERMITIR
+
+
+def test_un_cd_previo_tampoco_saca_la_lectura_de_las_reglas_read():
+    reglas = (Regla("read", "*", "allow"), Regla("read", "privado/*", "deny"))
+    contexto = _ctx(reglas=reglas)
+    assert decidir_comando("cd privado && cat datos", contexto, "/trabajo").accion is (
+        Accion.DENEGAR
+    )
+    assert decidir_comando("cd otro && cat datos", contexto, "/trabajo").accion is (
+        Accion.PERMITIR
+    )

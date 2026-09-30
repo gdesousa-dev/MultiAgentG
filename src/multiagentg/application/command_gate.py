@@ -22,10 +22,14 @@ Quién manda sobre quién, de mayor a menor:
    que un comando escribe, crea, mueve o borra: los destinos de `>`, `>>`, `2>`,
    `&>`… y los operandos de `cp`, `mv`, `tee`, `sed -i`, `dd of=`, `rm`,
    `Set-Content`… (`domain.commands.escrituras`, P-078). Y las rutas
-   protegidas del contexto (el `.env` del estado, que lleva el token) las
-   deniega cualquier comando o herramienta que las nombre, diga lo que diga
-   `permisos.toml`. Bash no se puede cerrar del todo: `python -c`, `awk` o una
-   variable que solo se expande al ejecutar leen o escriben lo que esto no ve.
+   protegidas del contexto (el `.env` del estado, que lleva el token, y
+   `/proc/*/environ`, `cmdline` y `mem`, que lo llevan también, P-075) las
+   deniega cualquier comando o herramienta que las nombre, o un comodín del
+   shell que pueda expandirse a ellas (`~/.multiagentg/.e*`), diga lo que diga
+   `permisos.toml`. Lo relativo se prueba también desde los directorios a los
+   que el guion hace `cd` (`cd ~/.multiagentg && cat .env`). Bash no se puede
+   cerrar del todo: `python -c`, `awk` o una variable que solo se expande al
+   ejecutar (`cd $D`) leen o escriben lo que esto no ve.
 2. Las sondas de solo lectura de la propia interfaz pasan (ver
    `domain.commands.sondas`), salvo lo anterior.
 3. El hook `pre_tool` en `ask` (o con un valor que no es allow/deny/ask) pide
@@ -53,6 +57,7 @@ Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
@@ -273,48 +278,101 @@ def _todas_las_palabras(guion: Analisis) -> Iterator[Palabra]:
     yield from _palabras_de_escritura(guion)
 
 
+#: Los comandos que cambian el directorio desde el que se leen las rutas relativas.
+_CAMBIAN_DE_DIRECTORIO = frozenset({"cd", "chdir", "pushd", "set-location", "sl"})
+#: `/d` de `cd /d C:\ruta` en cmd: una opción, no el destino.
+_OPCION_DE_CMD = re.compile(r"/[A-Za-z]")
+
+
+def _directorios(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str | None, ...]:
+    """El `cwd` y los directorios a los que el guion hace `cd`, en ese orden.
+
+    `cd ~/.multiagentg && cat .env` lee el token aunque `.env` no sea una ruta
+    protegida desde el `cwd`: lo relativo se prueba desde cada uno. No se sigue el
+    flujo (una rama, un subshell o un `cd` que no se ejecuta cuentan igual: se
+    prefiere un falso positivo) ni un destino que solo se sabe al expandir (`cd $D`).
+    """
+    directorios: list[str | None] = [cwd]
+    actual = cwd
+    for invocacion in guion.invocaciones:
+        if (invocacion.programa or "").lower() not in _CAMBIAN_DE_DIRECTORIO:
+            continue
+        destinos = [
+            palabra
+            for palabra in invocacion.palabras
+            if (not palabra.texto.startswith("-") or palabra.texto == "-")
+            and not _OPCION_DE_CMD.fullmatch(palabra.texto)
+        ]
+        destino = destinos[0] if destinos else Palabra("~", True)
+        if destino.texto == "-":
+            continue
+        previo = actual
+        for forma in destino.formas:
+            resuelto = forma_canonica(forma, contexto.variables, previo)
+            if resuelto and not es_incierta(resuelto):
+                directorios.append(resuelto)
+                actual = resuelto
+    return tuple(dict.fromkeys(directorios))
+
+
 def _ruta_protegida(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
 ) -> tuple[str, str] | None:
     """`(palabra, ruta protegida)` si algún comando del guion nombra una ruta protegida."""
     if not contexto.rutas_protegidas:
         return None
-    for palabra in _todas_las_palabras(guion):
-        for forma in palabra.formas:
-            protegida = ruta_protegida_tocada(
-                forma, contexto.rutas_protegidas, contexto.variables, cwd
-            )
-            if protegida is not None:
-                return forma, protegida
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in _todas_las_palabras(guion):
+            for forma in palabra.formas:
+                protegida = ruta_protegida_tocada(
+                    forma,
+                    contexto.rutas_protegidas,
+                    contexto.variables,
+                    directorio,
+                    comodin=not palabra.literal,
+                )
+                if protegida is not None:
+                    return forma, protegida
     return None
 
 
 def _regla_que_deniega_a(
     herramienta: str,
+    guion: Analisis,
     palabras: tuple[Palabra, ...],
     contexto: ContextoDePuerta,
     cwd: str | None,
 ) -> tuple[str, Regla] | None:
-    for palabra in palabras:
-        for forma in palabra.formas:
-            hallada = regla_que_deniega(
-                herramienta, forma, contexto.reglas, contexto.variables, cwd
-            )
-            if hallada is not None:
-                return hallada
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in palabras:
+            for forma in palabra.formas:
+                hallada = regla_que_deniega(
+                    herramienta,
+                    forma,
+                    contexto.reglas,
+                    contexto.variables,
+                    directorio,
+                    (cwd,) if cwd and directorio != cwd else (),
+                )
+                if hallada is not None:
+                    return hallada
     return None
 
 
 def _lectura_denegada(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
 ) -> tuple[str, Regla] | None:
-    return _regla_que_deniega_a("read", _palabras_de_lectura(guion), contexto, cwd)
+    palabras = _palabras_de_lectura(guion)
+    return _regla_que_deniega_a("read", guion, palabras, contexto, cwd)
 
 
 def _escritura_denegada(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
 ) -> tuple[str, Regla] | None:
-    return _regla_que_deniega_a("edit", _palabras_de_escritura(guion), contexto, cwd)
+    palabras = _palabras_de_escritura(guion)
+    return _regla_que_deniega_a("edit", guion, palabras, contexto, cwd)
 
 
 def _ruta_incierta(
