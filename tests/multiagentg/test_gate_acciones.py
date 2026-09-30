@@ -15,6 +15,7 @@ from multiagentg.application.command_gate import (
 )
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    agente_sin_efectos,
     decidir_accion,
     pasar_por_la_puerta,
 )
@@ -90,6 +91,30 @@ def test_en_plan_el_editor_solo_puede_ver():
     crear = _Accion("file_editor", command="create", path="/p/src/a.py")
     assert decidir_accion(HERRAMIENTAS, ver, plan).accion is Accion.PERMITIR
     assert decidir_accion(HERRAMIENTAS, crear, plan).accion is Accion.DENEGAR
+
+
+@pytest.mark.parametrize("herramienta", ["planning_file_editor", "task_tracker"])
+def test_en_plan_el_agente_puede_escribir_el_plan_y_las_tareas(herramienta):
+    # El planificador de la interfaz escribe PLAN.md con `planning_file_editor`:
+    # si el modo plan lo negara, dejaría de funcionar justo en el modo plan.
+    plan = _contexto("bypass", agente="plan")
+    accion = _Accion(herramienta)
+    herramientas = {herramienta: _Herramienta(False)}
+    assert decidir_accion(herramientas, accion, plan).accion is Accion.PERMITIR
+    assert (
+        decidir_accion(herramientas, accion, _contexto("bypass", agente="plan")).accion
+        is Accion.PERMITIR
+    )
+
+
+def test_fuera_del_modo_plan_el_planificador_sigue_la_regla_del_modo():
+    accion = _Accion("planning_file_editor")
+    herramientas = {"planning_file_editor": _Herramienta(False)}
+    assert decidir_accion(herramientas, accion, _contexto()).accion is Accion.CONFIRMAR
+    assert (
+        decidir_accion(herramientas, accion, _contexto("bypass")).accion
+        is Accion.PERMITIR
+    )
 
 
 def test_las_herramientas_de_solo_lectura_pasan_con_automatico_y_las_demas_piden():
@@ -174,3 +199,59 @@ def test_finish_acompanado_si_pasa_por_la_puerta(estado):
 
 def test_sin_acciones_no_hay_nada_que_decidir(estado):
     assert pasar_por_la_puerta({}, _Estado(), [], "ESPERA") is False
+
+
+# Un agente que no puede cambiar nada (el planificador de la interfaz: busca y
+# escribe PLAN.md) no tiene nada que confirmar; si no, con `preguntar` (el modo
+# por defecto) se quedaría esperando unos botones que su pantalla no tiene.
+
+PLANIFICADOR = {
+    "glob": _Herramienta(True),
+    "grep": _Herramienta(True),
+    "planning_file_editor": _Herramienta(False),
+    "finish": _Herramienta(True),
+    "think": _Herramienta(True),
+}
+
+
+def test_los_nombres_de_un_agente_sin_efectos():
+    assert agente_sin_efectos(["glob", "grep", "planning_file_editor"])
+    assert agente_sin_efectos([])
+    assert not agente_sin_efectos(["glob", "terminal"])
+    assert not agente_sin_efectos(["file_editor"])
+    assert not agente_sin_efectos(["un_tool_de_mcp"])
+
+
+@pytest.mark.parametrize("permiso", ["preguntar", "automatico", "bypass"])
+def test_un_agente_sin_efectos_no_pide_confirmacion_en_ningun_modo(estado, permiso):
+    _modo(estado, permiso)
+    state = _Estado()
+    acciones = [_Accion("grep", id="a"), _Accion("planning_file_editor", id="b")]
+    assert pasar_por_la_puerta(PLANIFICADOR, state, acciones, "ESPERA") is False
+    assert state.execution_status == "idle"
+    assert state.bloqueadas == {}
+
+
+def test_un_agente_sin_efectos_sigue_bajo_el_hook_pre_tool_en_deny(estado):
+    _modo(estado, "preguntar")
+    (estado / "hooks.toml").write_text('pre_tool = "deny"\n', encoding="utf-8")
+    state = _Estado()
+    acciones = [_Accion("grep", id="a"), _Accion("planning_file_editor", id="b")]
+    assert pasar_por_la_puerta(PLANIFICADOR, state, acciones, "ESPERA") is False
+    assert sorted(state.bloqueadas) == ["a", "b"]
+
+
+def test_un_agente_sin_efectos_en_plan_puede_escribir_el_plan(estado):
+    _modo(estado, "preguntar", agente="plan")
+    state = _Estado()
+    acciones = [_Accion("planning_file_editor", id="b")]
+    assert pasar_por_la_puerta(PLANIFICADOR, state, acciones, "ESPERA") is False
+    assert state.bloqueadas == {}
+
+
+def test_basta_una_herramienta_con_efectos_para_que_se_pida(estado):
+    _modo(estado, "preguntar")
+    state = _Estado()
+    herramientas = {**PLANIFICADOR, "terminal": _Herramienta(False)}
+    acciones = [_Accion("grep", id="a")]
+    assert pasar_por_la_puerta(herramientas, state, acciones, "ESPERA") is True

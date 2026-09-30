@@ -278,8 +278,24 @@ def _registrar_rutas(app, token: str) -> None:
 
 #: Lo único que el vendor nunca pide confirmar cuando va solo en el turno.
 _SIN_CONFIRMAR = frozenset({"finish", "think"})
+#: Herramientas cuyo único efecto es escribir el plan (`PLAN.md`) o la lista de
+#: tareas: lo que un agente en modo `plan` debe poder hacer. Sin esto, el modo
+#: `plan` dejaría sin funcionar al planificador de la interfaz.
+_HERRAMIENTAS_DE_PLAN = frozenset({"planning_file_editor", "task_tracker"})
+#: Un agente cuyas herramientas son todas de esta lista no puede cambiar nada
+#: fuera del plan: busca, piensa, termina y escribe `PLAN.md`. No tiene nada que
+#: confirmar, y pedirlo dejaría colgado al planificador de la interfaz (que crea
+#: su conversación con `NeverConfirm` y no pinta botones de confirmar) con el
+#: modo por defecto. Una herramienta desconocida —una de MCP, por ejemplo— saca
+#: al agente de esta lista.
+_SIN_EFECTOS = frozenset({"finish", "think", "glob", "grep"}) | _HERRAMIENTAS_DE_PLAN
 _TERMINAL = "terminal"
 _EDITOR = "file_editor"
+
+
+def agente_sin_efectos(nombres) -> bool:
+    """True si todas las herramientas de un agente son de las que no cambian nada."""
+    return set(nombres) <= _SIN_EFECTOS
 
 
 def _comando_de_terminal(accion) -> str | None:
@@ -323,8 +339,10 @@ def decidir_accion(herramientas, accion, contexto: ContextoDePuerta) -> Decision
         return decidir_comando(comando, contexto)
     recurso = _recurso_del_editor(accion)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
-    solo_lectura = bool(getattr(anotaciones, "readOnlyHint", False)) or (
-        recurso is not None and recurso[0] == "read"
+    solo_lectura = (
+        bool(getattr(anotaciones, "readOnlyHint", False))
+        or (recurso is not None and recurso[0] == "read")
+        or accion.tool_name in _HERRAMIENTAS_DE_PLAN
     )
     return decidir_herramienta(
         solo_lectura=solo_lectura,
@@ -341,19 +359,21 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     vendor las convierte en un rechazo que el agente lee (con el motivo) en vez
     de ejecutarlas, y eso vale también si luego se acepta el resto. Si alguna
     necesita confirmación, deja el estado en `espera` (el que pinta los botones
-    de la interfaz) y devuelve True.
+    de la interfaz) y devuelve True. Un agente sin efectos (ver `_SIN_EFECTOS`)
+    nunca pide: solo puede ser denegado.
     """
     if not acciones:
         return False
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
     contexto = leer_contexto()
+    puede_pedir = not agente_sin_efectos(herramientas)
     hay_que_pedir = False
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
-        elif decision.accion is Accion.CONFIRMAR:
+        elif decision.accion is Accion.CONFIRMAR and puede_pedir:
             hay_que_pedir = True
     if hay_que_pedir:
         state.execution_status = espera
@@ -386,19 +406,38 @@ def _envolver_agente(agente) -> None:
     agente._requires_user_confirmation = _requires_user_confirmation
 
 
-def politica_para_conversacion_nueva(politica, contexto: ContextoDePuerta):
+def politica_para_conversacion_nueva(
+    politica, contexto: ContextoDePuerta, herramientas=None
+):
     """La política con la que nace una conversación: la pedida, sin rebajar el modo.
 
     Es lo que se ve en `confirmation_policy` al consultar la conversación. La
     decisión de cada acción la toma `pasar_por_la_puerta`; esto evita que la
-    conversación diga `NeverConfirm` mientras el modo es `preguntar`.
+    conversación diga `NeverConfirm` mientras el modo es `preguntar`. Si se
+    conocen las herramientas del agente y ninguna cambia nada (el planificador),
+    se respeta la política pedida: con `AlwaysConfirm` el vendor le pediría
+    confirmar hasta cada búsqueda.
     """
     from openhands.sdk.security.confirmation_policy import AlwaysConfirm
 
+    if herramientas is not None and agente_sin_efectos(herramientas):
+        return politica
     minima = politica_minima_conversacion(contexto.permiso)
     if minima == "AlwaysConfirm" and not isinstance(politica, AlwaysConfirm):
         return AlwaysConfirm()
     return politica
+
+
+def _herramientas_del_agente(request) -> list[str] | None:
+    """Los nombres de las herramientas que pide la petición, o None si no se saben.
+
+    No se saben cuando el agente se resuelve en el servidor (perfil) o trae
+    servidores MCP, que añaden herramientas al arrancar.
+    """
+    agente = getattr(request, "agent", None)
+    if agente is None or getattr(agente, "mcp_config", None):
+        return None
+    return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
 def _envolver_conversaciones(servicio) -> None:
@@ -412,7 +451,9 @@ def _envolver_conversaciones(servicio) -> None:
             @functools.wraps(original)
             async def arrancar(self, request):
                 politica = politica_para_conversacion_nueva(
-                    request.confirmation_policy, leer_contexto()
+                    request.confirmation_policy,
+                    leer_contexto(),
+                    _herramientas_del_agente(request),
                 )
                 if politica is not request.confirmation_policy:
                     request = request.model_copy(

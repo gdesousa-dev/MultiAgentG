@@ -67,6 +67,9 @@ class Falso(BaseHTTPRequestHandler):
         elif not con_resultado and "VER: " in texto:
             ruta = texto.split("VER: ", 1)[1].strip()
             llamada = ("file_editor", {"command": "view", "path": ruta})
+        elif not con_resultado and "BUSCAR: " in texto:
+            patron = texto.split("BUSCAR: ", 1)[1].strip()
+            llamada = ("grep", {"pattern": patron})
         if llamada is None:
             mensaje = {"role": "assistant", "content": "hecho"}
             fin = "stop"
@@ -151,7 +154,8 @@ def rechazos(cliente, cid):
 FINALES = ("finished", "waiting_for_confirmation", "error", "stuck", "idle")
 
 
-def crear(cliente, comando, politica=None, prefijo="EJECUTA: "):
+def crear(cliente, comando, politica=None, prefijo="EJECUTA: ", herramientas=None):
+    nombres = herramientas or ["terminal", "file_editor"]
     cuerpo = {
         "agent": {
             "llm": {
@@ -160,7 +164,7 @@ def crear(cliente, comando, politica=None, prefijo="EJECUTA: "):
                 "api_key": "x",
                 "usage_id": "agent",
             },
-            "tools": [{"name": "terminal"}, {"name": "file_editor"}],
+            "tools": [{"name": nombre} for nombre in nombres],
         },
         "workspace": {"working_dir": str(trabajo)},
         "initial_message": mensaje(comando, prefijo=prefijo),
@@ -202,6 +206,18 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     time.sleep(1)
     salida["rechazo_fichero"] = existe("dos.txt")
     salida["rechazo_motivos"] = rechazos(c, cid)
+
+    # 2b. Un agente que no puede cambiar nada (el planificador de la interfaz,
+    # que crea su conversación con NeverConfirm) no se queda esperando botones.
+    cid, politica = crear(
+        c,
+        "hola",
+        {"kind": "NeverConfirm"},
+        prefijo="BUSCAR: ",
+        herramientas=["glob", "grep"],
+    )
+    salida["planificador_politica"] = politica
+    salida["planificador_estado"] = esperar(c, cid, FINALES)
 
     # 3. La política que pide el cliente no rebaja el modo.
     cid, politica = crear(c, f"touch {trabajo}/tres.txt", {"kind": "NeverConfirm"})
@@ -320,6 +336,11 @@ def test_al_rechazar_no_se_ejecuta_y_el_agente_ve_el_rechazo(resultado):
     assert resultado["rechazo_estado"] == "waiting_for_confirmation"
     assert resultado["rechazo_fichero"] is False
     assert any("no lo quiero" in m for m in resultado["rechazo_motivos"])
+
+
+def test_un_agente_que_no_puede_cambiar_nada_no_se_queda_esperando(resultado):
+    assert resultado["planificador_politica"] == "NeverConfirm"
+    assert resultado["planificador_estado"] == "finished"
 
 
 def test_la_politica_que_pide_el_cliente_no_rebaja_el_modo(resultado):
