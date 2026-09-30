@@ -51,7 +51,10 @@ from multiagentg.infrastructure.agent_server.guardia import (
     SinClaveEnLaUrl,
     instalar_filtro_de_logs,
 )
-from multiagentg.infrastructure.api.security import check_request_security
+from multiagentg.infrastructure.api.security import (
+    SecurityError,
+    check_request_security,
+)
 
 LOOPBACK_HOST = "127.0.0.1"
 WILDCARD_HOSTS = ("0.0.0.0", "::", "[::]")
@@ -335,11 +338,10 @@ def _check_bearer_or_401(request, token) -> None:
             auth,
             token,
         )
-    except Exception as e:
-        raise HTTPException(
-            status_code=getattr(e, "status_code", 401),
-            detail=getattr(e, "detail", str(e)),
-        ) from e
+    except SecurityError as e:
+        # Solo el rechazo de la comprobación es un 401/403. Cualquier otra
+        # excepción es un fallo nuestro y no se vuelca como texto al cliente.
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
 
 def _db_junto_a(conversations_path) -> Path | None:
