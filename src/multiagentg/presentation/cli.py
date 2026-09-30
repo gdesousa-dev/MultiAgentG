@@ -100,7 +100,9 @@ def build_parser() -> argparse.ArgumentParser:
             "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
-            "texto y el código del modelo no se ejecuta."
+            "texto y el código del modelo no se ejecuta. El resultado solo se "
+            "imprime y se guarda en el informe: no cambia brains.toml ni la "
+            "escalera."
         ),
     )
     bench_parser.add_argument(

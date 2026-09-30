@@ -10,7 +10,9 @@ esa tarea fallada (con su motivo) y no detiene la medición. Si ninguna tarea
 llegó a obtener respuesta, no se midió nada: el resultado es `unmeasured`, sin
 puntuación, en vez de un C que no se ha ganado.
 
-Escribe `model_rankings` con source='bench' solo cuando hubo medición.
+El informe lleva source='bench' solo cuando hubo medición. Hoy `mag bench` lo
+guarda en un JSON y nada lo vuelca a la escalera: el router sigue usando la
+banda que declara brains.toml.
 """
 
 import asyncio
