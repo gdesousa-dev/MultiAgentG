@@ -163,6 +163,19 @@ def test_server_info_del_vendor_lleva_titulo_y_version_propios(tmp_path):
         assert campo in vendido, f"/server_info perdió el campo {campo!r} del vendor"
 
 
+def test_server_info_del_vendor_no_dice_unknown_en_las_versiones(tmp_path):
+    """P-073: `sdk_version`, `tools_version` y `workspace_version` salían como
+    «unknown» (el vendor solo trae metadatos de su servidor). Decisión del dueño
+    (2026-10-01): llevan la versión del producto, como `version`."""
+    declarada = _version_pyproject()
+    salida = _sondear_con_vendor(tmp_path)
+    # `/api/server_info` es la ruta propia de mag y no lleva esos campos.
+    for ruta in ("/server_info", "/"):
+        cuerpo = salida[ruta][1]
+        for campo in ("sdk_version", "tools_version", "workspace_version"):
+            assert cuerpo.get(campo) == declarada, (ruta, campo, cuerpo.get(campo))
+
+
 def test_la_version_del_servidor_la_acepta_el_canvas():
     """El canvas compara la `version` de `/server_info` con un suelo: exige tres
     números separados por puntos y que no sea menor que el suelo de su config."""

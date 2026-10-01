@@ -28,12 +28,17 @@ que una regla `rm *` deny lo niega igual que a `rm`.
 
 Lo que no ve, porque el guion está en otro lenguaje, la ruta se arma al ejecutar
 o el fichero no se nombra en el comando: `python -c`, `node -e` y cualquier
-intérprete con un guion propio; `patch -p1 < cambios.diff` y `git apply` (los
-ficheros están dentro del diff; `patch` se ve con un operando o con `-d`); `git
+intérprete con un guion propio; `git
 checkout rama` y `git stash pop`, que reescriben el árbol sin nombrar rutas;
 `tar --to-command` o `7z x`; una variable (`cp x $D`, que se marca no literal y
 la puerta no dispensa) o un `cd` antes del comando. Bash no se puede cerrar del
 todo.
+
+`patch -p1 < cambios.diff` y `git apply` (los ficheros están dentro del diff, que
+no se lee; `patch` se ve con un operando, `-o` o `-d`) no devuelven rutas, pero
+`escribe_sin_destino` los marca (P-095): la puerta pide confirmar si hay alguna
+regla `edit` deny. `git apply --check|--stat|--numstat|--summary` no escriben.
+`git am` queda fuera.
 
 Sin efectos: solo lee las palabras que le pasan.
 """
@@ -50,7 +55,7 @@ from multiagentg.domain.commands.analisis import (
     raices_de_find,
 )
 
-__all__ = ["destinos_de_escritura"]
+__all__ = ["destinos_de_escritura", "escribe_sin_destino"]
 
 _OPCIONES_DE_DESTINO = ("-t", "--target-directory", "-destination")
 
@@ -459,15 +464,10 @@ def _es_ensayo(partida: _Partida) -> bool:
     return "n" in partida.cortas or "--dry-run" in partida.largas
 
 
-def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
-    """Las rutas de `git checkout -- rutas`, `git restore`, `git rm` y `git mv` (y `-C dir`).
-
-    `git checkout rama` y `git apply` no nombran rutas: límite del módulo.
-    `git restore --staged` y `git rm --cached` solo tocan el índice; `-n` y
-    `--dry-run` no tocan nada. `git mv` cuenta como `mv`: origen, destino y lo
-    que caería dentro si el destino ya es un directorio (no se sabe desde aquí).
-    `--pathspec-from-file` lee las rutas de un fichero: límite, como en `restore`.
-    """
+def _subcomando_de_git(
+    palabras: tuple[Palabra, ...],
+) -> tuple[list[Palabra], str, tuple[Palabra, ...]] | None:
+    """`(bases de -C, subcomando, palabras que le siguen)`; None si no hay subcomando."""
     bases: list[Palabra] = []
     i = 0
     while i < len(palabras):
@@ -482,8 +482,24 @@ def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
         else:
             break
     if i >= len(palabras):
+        return None
+    return bases, palabras[i].texto, palabras[i + 1 :]
+
+
+def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
+    """Las rutas de `git checkout -- rutas`, `git restore`, `git rm` y `git mv` (y `-C dir`).
+
+    `git checkout rama` no nombra rutas: límite del módulo (y `git apply`, ver
+    `escribe_sin_destino`).
+    `git restore --staged` y `git rm --cached` solo tocan el índice; `-n` y
+    `--dry-run` no tocan nada. `git mv` cuenta como `mv`: origen, destino y lo
+    que caería dentro si el destino ya es un directorio (no se sabe desde aquí).
+    `--pathspec-from-file` lee las rutas de un fichero: límite, como en `restore`.
+    """
+    llamada = _subcomando_de_git(palabras)
+    if llamada is None:
         return ()
-    subcomando, resto = palabras[i].texto, palabras[i + 1 :]
+    bases, subcomando, resto = llamada
     if subcomando == "checkout":
         rutas = next(
             (resto[j + 1 :] for j, p in enumerate(resto) if p.texto == "--"), ()
@@ -509,6 +525,46 @@ def _git(palabras: tuple[Palabra, ...]) -> tuple[Palabra, ...]:
     for base in reversed(bases):
         rutas = tuple(_bajo(base, ruta) for ruta in rutas)
     return rutas
+
+
+_SOLO_INFORMAN = ("--check", "--stat", "--numstat", "--summary")
+_APPLY_CON_VALOR = frozenset({"-p", "--directory", "--exclude", "--include"})
+_APPLY_CON_VALOR |= {"--whitespace"}
+
+
+def _patch_sin_destino(palabras: tuple[Palabra, ...]) -> bool:
+    """`patch` que escribe sin operando, `-o` ni `-d`: los ficheros van en el diff."""
+    partida = _partir(palabras, _CON_VALOR["patch"])
+    if _es_largo(partida, "--dry-run"):
+        return False
+    return not (
+        partida.operandos or partida.valor("-o", "--output", "-d", "--directory")
+    )
+
+
+def _apply_escribe(palabras: tuple[Palabra, ...]) -> bool:
+    """`git apply` que toca ficheros: no solo `--check`, `--stat`, `--numstat` o `--summary`."""
+    llamada = _subcomando_de_git(palabras)
+    if llamada is None or llamada[1] != "apply":
+        return False
+    partida = _partir(llamada[2], _APPLY_CON_VALOR)
+    if _es_largo(partida, "--apply"):
+        return True
+    return not _es_largo(partida, *_SOLO_INFORMAN)
+
+
+def escribe_sin_destino(invocacion: Invocacion) -> bool:
+    """True si el comando escribe ficheros que solo nombra un diff que no se lee (P-095).
+
+    `patch -p1 < cambios.diff`, `patch -i cambios.diff` y `git apply …` (con o sin
+    `-C dir`): los ficheros están dentro del diff. `patch` con operando, `-o` o
+    `-d`, `--dry-run`, y `git apply --check|--stat|--numstat|--summary` sin
+    `--apply` no entran: se ven o no escriben.
+    """
+    programa = (invocacion.programa or "").lower()
+    if programa == "patch":
+        return _patch_sin_destino(invocacion.palabras)
+    return programa == "git" and _apply_escribe(invocacion.palabras)
 
 
 def destinos_de_escritura(invocacion: Invocacion) -> tuple[Palabra, ...]:

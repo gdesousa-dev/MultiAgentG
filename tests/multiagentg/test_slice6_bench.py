@@ -200,7 +200,7 @@ def test_run_bench_guarda_el_informe_con_lo_medido(tmp_path: Path) -> None:
     assert [r.model_ref for r in resultados] == ["a/m", "b/m"]
     datos = json.loads(salida.read_text(encoding="utf-8"))
     assert [d["model_ref"] for d in datos] == ["a/m", "b/m"]
-    assert datos[0]["source"] == "bench" and datos[0]["score"] == 1.0
+    assert datos[0]["source"] == "bench" and datos[0]["score"] == 100.0
     assert datos[0]["band"] == "S" and len(datos[0]["tasks"]) == 30
     assert "raw_output" not in datos[0]["tasks"][0]
 
@@ -309,3 +309,31 @@ def test_por_http_real_un_servidor_caido_da_error_en_cada_tarea() -> None:
         )
     )
     assert resultado.errors == 3 and resultado.band == "unmeasured"
+
+
+def test_el_ranking_del_bench_va_en_la_escala_de_las_semillas() -> None:
+    """P-068: el bench guardaba 0-1 y las semillas van de 0 a 100; mezclados, un
+    modelo medido perfecto (1.0) quedaba detrás de cualquier semilla (95.0).
+    Decisión del dueño: 0-100 en todo; el bench multiplica por 100 al guardar."""
+    from multiagentg.application.bench.bench import BenchResult, TaskResult
+    from multiagentg.application.ladder import (
+        SEED_RANKINGS,
+        Band,
+        ModelRanking,
+        sort_by_intelligence,
+    )
+
+    tareas = [
+        TaskResult("t1", TaskCategory.REASONING, True, 1.0, 1),
+        TaskResult("t2", TaskCategory.TOOL_CALLING, True, 1.0, 1),
+    ]
+    fila = BenchResult("medido/perfecto", 1.0, "S", tareas).to_ranking()
+    assert fila["score"] == 100.0
+    assert fila["by_category"] == {"reasoning": 100.0, "tool_calling": 100.0}
+    puntuacion = fila["score"]
+    assert isinstance(puntuacion, float)
+    medido = ModelRanking(
+        "medido/perfecto", Band(str(fila["band"])), puntuacion, source="bench"
+    )
+    ordenados = sort_by_intelligence([*SEED_RANKINGS, medido])
+    assert ordenados[0].model_ref == "medido/perfecto"

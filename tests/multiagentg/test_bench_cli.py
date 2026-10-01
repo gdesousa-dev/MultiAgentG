@@ -84,10 +84,10 @@ def test_la_puntuacion_y_la_banda_salen_de_lo_que_acierta(tmp_path, capsys) -> N
         codigo = _bench(tmp_path, salida, "--timeout", "20")
     out = capsys.readouterr().out
     assert codigo == 0
-    assert "score=0.87" in out and "band=A" in out
-    assert "tool_calling=1.00" in out and "reasoning=0.00" in out
+    assert "score=86.67" in out and "band=A" in out
+    assert "tool_calling=100.00" in out and "reasoning=0.00" in out
     fila = json.loads(salida.read_text(encoding="utf-8"))[0]
-    assert fila["score"] == 26 / 30
+    assert fila["score"] == pytest.approx(100 * 26 / 30)
     assert fila["passed"] == 26 and fila["total"] == 30 and fila["errors"] == 0
     assert fila["by_category"]["reasoning"] == 0.0
     assert len(fila["tasks"]) == 30
@@ -99,7 +99,7 @@ def test_un_modelo_que_acierta_todo_es_banda_s(tmp_path, capsys) -> None:
         codigo = _bench(tmp_path, tmp_path / "bench.json", "--timeout", "20")
     out = capsys.readouterr().out
     assert codigo == 0
-    assert "score=1.00" in out and "band=S" in out
+    assert "score=100.00" in out and "band=S" in out
 
 
 def test_models_acepta_perfil_barra_modelo(tmp_path, capsys) -> None:

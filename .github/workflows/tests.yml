@@ -1,8 +1,9 @@
-# Puertas de calidad. Corren en el runner propio (ver docs/RUNNER.md).
+# Seis puertas de calidad. Corren en el runner propio (ver docs/RUNNER.md).
 #
 # Protección de la rama: exigir cada check que informa este workflow:
 #   Ban suppressions and legacy annotations
 #   ruff-format, ruff-check, ty, pytest
+#   canvas
 # GitHub puede anteponer el nombre del workflow (p. ej. "CI / ruff-format");
 # usar los nombres que ofrece la UI de protección tras un run.
 
@@ -110,3 +111,45 @@ jobs:
       - name: Publish pytest failures
         if: failure() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
+
+  canvas:
+    name: canvas
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, windows, x64, mag-ci]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # Sin telemetria a terceros (decision cerrada): ni el canvas ni npm.
+      NEXT_TELEMETRY_DISABLED: "1"
+      DO_NOT_TRACK: "1"
+      VITE_DO_NOT_TRACK: "1"
+      npm_config_fund: "false"
+      npm_config_audit: "false"
+      npm_config_update_notifier: "false"
+    defaults:
+      run:
+        working-directory: vendor/agent-canvas
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Node fijado a la version exacta que instala scripts/install-mag.ps1
+      # ($MinNodeVersion); engines.node del canvas pide >=24. Accion fijada por
+      # el SHA del commit de la etiqueta v4.4.0.
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.14.1"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Vitest
+        run: npx vitest run

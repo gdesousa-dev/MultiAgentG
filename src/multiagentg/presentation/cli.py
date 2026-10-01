@@ -702,6 +702,7 @@ def _run_uninstall(args: argparse.Namespace, stream) -> int:
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
     from multiagentg.application.bench import (
+        ESCALA_RANKING,
         UnknownTargetError,
         get_suite,
         max_tokens_suite,
@@ -779,10 +780,12 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
             stream.write(f"{r.model_ref}: no medido ({r.note})\n")
             continue
         stream.write(
-            f"{r.model_ref}: score={r.total_score:.2f} band={r.band} "
+            f"{r.model_ref}: score={r.total_score * ESCALA_RANKING:.2f} band={r.band} "
             f"tasks={len(r.task_results)} ok={r.passed} errores={r.errors}\n"
         )
-        categorias = " ".join(f"{c}={s:.2f}" for c, s in r.by_category().items())
+        categorias = " ".join(
+            f"{c}={s * ESCALA_RANKING:.2f}" for c, s in r.by_category().items()
+        )
         stream.write(f"  por categoría: {categorias}\n")
     try:
         save_results(resultados, args.output)
