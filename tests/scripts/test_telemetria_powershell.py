@@ -55,23 +55,39 @@ def test_cada_workflow_fija_la_variable_a_nivel_de_workflow(ruta):
             assert paso.get("env", {}).get(VARIABLE, "1") == "1", nombre
 
 
-def test_sin_la_variable_pwsh_deja_su_uuid_y_con_ella_no(tmp_path):
-    """El supuesto en el que se apoya todo lo demás, comprobado con el `pwsh` real."""
-    orden = [_pwsh(), "-NoProfile", "-NonInteractive", "-Command", "1"]
+# La decisión que toma `pwsh` al arrancar, leída de su propio tipo interno. Es la
+# señal que existe en todas las plataformas: el `telemetry.uuid` va a la carpeta
+# de datos del usuario, que en Linux sale de HOME/XDG (y se aísla con el entorno)
+# pero en Windows sale de la carpeta conocida del sistema, que no hace caso de
+# LOCALAPPDATA; el de la Store además virtualiza AppData (P-099).
+_PUEDE_ENVIAR = (
+    "[psobject].Assembly.GetType("
+    "'Microsoft.PowerShell.Telemetry.ApplicationInsightsTelemetry')"
+    ".GetProperty('CanSendTelemetry', [Reflection.BindingFlags]'Public,NonPublic,Static')"
+    ".GetValue($null)"
+)
+
+
+def _puede_enviar(entorno: dict[str, str]) -> str:
+    salida = subprocess.run(
+        [_pwsh(), "-NoProfile", "-NonInteractive", "-Command", _PUEDE_ENVIAR],
+        env=entorno,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return salida.stdout.strip()
+
+
+def test_sin_la_variable_pwsh_enviaria_telemetria_y_con_ella_no(tmp_path):
+    """El supuesto en el que se apoya todo lo demás, comprobado con el `pwsh` real:
+    sin la variable decide enviar y con ella no, y entonces no deja uuid."""
     sin, con = tmp_path / "sin", tmp_path / "con"
     sin.mkdir()
     con.mkdir()
-    subprocess.run(
-        orden, env=_entorno_aislado(sin), check=True, capture_output=True, timeout=60
-    )
-    assert "telemetry.uuid" in _telemetria_en(sin)
-    subprocess.run(
-        orden,
-        env=_entorno_aislado(con) | {VARIABLE: "1"},
-        check=True,
-        capture_output=True,
-        timeout=60,
-    )
+    assert _puede_enviar(_entorno_aislado(sin)) == "True"
+    assert _puede_enviar(_entorno_aislado(con) | {VARIABLE: "1"}) == "False"
     assert _telemetria_en(con) == []
 
 
