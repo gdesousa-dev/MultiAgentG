@@ -9,9 +9,9 @@ Las pruebas y las puertas se ejecutan en dos sitios que no ven lo mismo:
 | SO | Windows x64 | Windows x64 |
 | Python | 3.14, instalado por `uv` con `.python-version` | 3.14 con `uv` |
 | Dependencias | `uv run --locked` (lock completo) | `uv sync` |
-| Puertas | supresiones, `ruff format --check`, `ruff check`, `ty check --python-platform linux`, `pytest` | las mismas |
+| Puertas | supresiones, `ruff format --check`, `ruff check`, `ty check --python-platform linux`, `pytest`, `canvas` (Node 24.14.1) | las mismas |
 
-## Las cinco puertas
+## Las seis puertas
 
 ```bash
 git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'   # sin salida
@@ -21,6 +21,7 @@ ty check --python-platform linux
 RUFF=<venv>/Scripts/ruff.exe PYTHONPATH=src python -m pytest tests/multiagentg tests/scripts \
     -o addopts="" -q --noconftest -p no:cacheprovider
 mag capas --check      # R1..R6, no es una puerta de CI pero se comprueba siempre
+cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # puerta `canvas`, Node 24.14.1
 ```
 
 - **Supresiones.** Están prohibidos `# type: ignore`, `# ty: ignore` y

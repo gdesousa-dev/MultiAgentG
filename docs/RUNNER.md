@@ -9,8 +9,15 @@ minutos ni del estado de facturación de los runners de GitHub (P-012).
 
 | Workflow | Runner | Nota |
 |---|---|---|
-| `CI` (`tests.yml`) | propio | supresiones, `ruff format`, `ruff check`, `ty`, `pytest` |
+| `CI` (`tests.yml`) | propio | las seis puertas: supresiones, `ruff format`, `ruff check`, `ty`, `pytest` y `canvas` |
 | `loop-post-pr` | propio | solo manual (`workflow_dispatch`) |
+
+El job `canvas` ejecuta `npm ci`, `npm run typecheck` y `npx vitest run` en
+`vendor/agent-canvas` con Node 24.14.1 fijado (`actions/setup-node` por SHA, la
+misma versión que instala `scripts/install-mag.ps1`): el runner no necesita Node
+preinstalado, pero sí salida a la red para bajarlo. Sin telemetría a terceros
+(`NEXT_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `npm_config_fund`, `npm_config_audit`,
+`npm_config_update_notifier`).
 
 Los jobs de `CI` no se ejecutan en PRs que vengan de un fork
 (`head.repo.full_name == github.repository`): el código de un PR corre con los
