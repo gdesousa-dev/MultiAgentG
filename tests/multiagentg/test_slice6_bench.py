@@ -330,8 +330,10 @@ def test_el_ranking_del_bench_va_en_la_escala_de_las_semillas() -> None:
     fila = BenchResult("medido/perfecto", 1.0, "S", tareas).to_ranking()
     assert fila["score"] == 100.0
     assert fila["by_category"] == {"reasoning": 100.0, "tool_calling": 100.0}
+    puntuacion = fila["score"]
+    assert isinstance(puntuacion, float)
     medido = ModelRanking(
-        "medido/perfecto", Band(str(fila["band"])), float(fila["score"]), source="bench"
+        "medido/perfecto", Band(str(fila["band"])), puntuacion, source="bench"
     )
     ordenados = sort_by_intelligence([*SEED_RANKINGS, medido])
     assert ordenados[0].model_ref == "medido/perfecto"
