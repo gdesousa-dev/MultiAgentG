@@ -20,6 +20,7 @@ from pathlib import Path
 
 from multiagentg.application.bench.ejecutor import EjecutorPython
 from multiagentg.infrastructure.ejecutor_python import (
+    TOPE_MEMORIA_BYTES,
     TOPE_SALIDA_BYTES,
     EjecutorPythonLocal,
 )
@@ -270,3 +271,39 @@ def test_el_codigo_puede_usar_la_biblioteca_estandar_normal() -> None:
     )
     assert resultado.correcto, resultado.errores
     assert resultado.salida.split() == ["6", "2", "[1,", "2,", "3]"]
+
+
+def test_una_bomba_de_memoria_se_corta_por_el_tope_de_memoria() -> None:
+    """P-079: sin tope, un `bytearray` enorme podía llenar la máquina dentro del plazo.
+    Con el tope del subproceso (POSIX: RLIMIT_AS; Windows: job object), Python no
+    consigue la memoria y el programa acaba con MemoryError."""
+    gigas = TOPE_MEMORIA_BYTES // 1024**3 + 1
+    resultado = _ejecutar(f"b = bytearray({gigas} * 1024**3)\nprint('reservado')", 30)
+    assert not resultado.agotado
+    assert resultado.codigo not in (0, None)
+    assert "MemoryError" in resultado.errores
+    assert "reservado" not in resultado.salida
+
+
+def test_por_debajo_del_tope_de_memoria_el_programa_trabaja_normal() -> None:
+    resultado = _ejecutar("b = bytearray(64 * 1024**2)\nprint(len(b))", 30)
+    assert resultado.codigo == 0, resultado.errores
+    assert resultado.salida.strip() == str(64 * 1024**2)
+
+
+def test_el_programa_no_puede_subirse_el_tope_de_memoria() -> None:
+    """El límite duro también baja: un proceso sin privilegios no puede volver a
+    subirlo, y en Windows `ctypes` está cerrado por el gancho de auditoría."""
+    programa = (
+        "import sys\n"
+        "if sys.platform == 'win32':\n"
+        "    import ctypes\n"
+        "    ctypes.windll.kernel32.GetCurrentProcess()\n"
+        "else:\n"
+        "    import resource\n"
+        "    resource.setrlimit(resource.RLIMIT_AS, (-1, -1))\n"
+        "print('subido')\n"
+    )
+    resultado = _ejecutar(programa, 30)
+    assert "subido" not in resultado.salida
+    assert resultado.codigo not in (0, None)
