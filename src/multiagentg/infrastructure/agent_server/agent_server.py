@@ -934,8 +934,17 @@ def _register_vendor_server_info(
 
     async def server_info(request: Request) -> ServerInfo:
         info = build_server_info(request.app.state.config.conversation_runtime)
+        version = _get_version()
+        # Las versiones de los paquetes del vendor salían «unknown» (solo trae
+        # metadatos de su servidor): llevan la del producto (P-073).
         return info.model_copy(
-            update={"title": SERVER_TITLE, "version": _get_version()}
+            update={
+                "title": SERVER_TITLE,
+                "version": version,
+                "sdk_version": version,
+                "tools_version": version,
+                "workspace_version": version,
+            }
         )
 
     app.get("/server_info", tags=["Server Details"])(server_info)
