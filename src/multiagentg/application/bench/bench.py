@@ -57,6 +57,17 @@ JsonObject: TypeAlias = dict[str, object]
 #: esta suite y no una verdad (HANDOFF §7).
 BAND_THRESHOLDS: tuple[tuple[str, float], ...] = (("S", 0.9), ("A", 0.75), ("B", 0.5))
 
+#: Escala de los rankings (P-068, decisión del dueño): 0-100, la de las semillas
+#: de `ladder`. El bench calcula de 0 a 1 (los umbrales de banda van en esa
+#: escala) y multiplica por esto al guardar y al enseñar.
+ESCALA_RANKING = 100.0
+
+
+def a_escala(puntuacion: float | None) -> float | None:
+    """Una puntuación 0-1 del bench en la escala 0-100 de los rankings."""
+    return None if puntuacion is None else puntuacion * ESCALA_RANKING
+
+
 #: Segundos por tarea si quien llama no dice otra cosa.
 DEFAULT_TIMEOUT_S = 60.0
 
@@ -130,16 +141,19 @@ class BenchResult:
         return {cat: sum(v) / len(v) for cat, v in agrupado.items()}
 
     def to_ranking(self) -> dict[str, object]:
+        """La fila del ranking, en la escala 0-100 de las semillas (P-068)."""
         return {
             "model_ref": self.model_ref,
             "band": self.band,
-            "score": self.total_score,
+            "score": a_escala(self.total_score),
             "measured_at": self.measured_at,
             "source": self.source,
             "passed": self.passed,
             "total": len(self.task_results),
             "errors": self.errors,
-            "by_category": self.by_category(),
+            "by_category": {
+                c: s * ESCALA_RANKING for c, s in self.by_category().items()
+            },
             "note": self.note,
         }
 

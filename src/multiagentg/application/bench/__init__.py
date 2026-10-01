@@ -1,6 +1,7 @@
 """Bench package — measure intelligence, don't opinionate."""
 
 from multiagentg.application.bench.bench import (
+    ESCALA_RANKING,
     BenchResult,
     BenchSuite,
     BenchTarget,
@@ -16,6 +17,7 @@ from multiagentg.application.bench.bench import (
 from multiagentg.application.bench.ejecutor import EjecutorPython, ResultadoEjecucion
 
 __all__ = [
+    "ESCALA_RANKING",
     "BenchResult",
     "BenchSuite",
     "BenchTarget",
