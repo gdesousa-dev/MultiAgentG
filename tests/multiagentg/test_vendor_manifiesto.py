@@ -58,6 +58,10 @@ CANVAS_MODIFICADOS = frozenset(
     {
         # Marca «MultiAgentG», rutas y pantallas propias.
         "package.json",
+        # Dependencias npm con avisos conocidos (P-101): por decisión del dueño
+        # del 2026-10-01 el lock se actualiza solo en lo vulnerable y sin saltos
+        # mayores (`npm audit fix` y versiones fijadas en `package.json`).
+        "package-lock.json",
         "src/components/features/command-menu/command-menu-items.tsx",
         "src/components/features/command-menu/command-menu.tsx",
         "src/components/features/onboarding/steps/choose-agent-step.tsx",
