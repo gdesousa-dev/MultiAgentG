@@ -44,7 +44,6 @@ dependencies = [
     # delta son los bordes; el coste real es de instalación (~158 MB).
     "numpy>=2.3.5",
     "scipy>=1.17.0",
-    "diskcache>=5.6.3",
     "pygments>=2.21.0",
     # Servidor de agentes vendido detrás de mag: lo que el árbol vendido
     # importa de verdad (medido el 2026-09-21: cierre de imports de `api.py`,
@@ -77,7 +76,7 @@ dependencies = [
     "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
-    "cryptography>=44",
+    "cryptography>=50.0.0",
 ]
 
 [project.scripts]
@@ -123,6 +122,7 @@ dev = [
     "ruff>=0.16.7",
     "pytest-xdist>=3.8.0",
     "pytest-playwright>=0.9.0",
+    "httpx2>=2.0.0",
 ]
 
 [tool.ruff]

@@ -11,7 +11,7 @@ Las pruebas y las puertas se ejecutan en dos sitios que no ven lo mismo:
 | Dependencias | `uv run --locked` (lock completo) | `uv sync` |
 | Puertas | supresiones, `ruff format --check`, `ruff check`, `ty check --python-platform linux`, `pytest`, `canvas` (Node 24.14.1) | las mismas |
 
-## Las seis puertas
+## Las siete puertas
 
 ```bash
 git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'   # sin salida
@@ -22,6 +22,7 @@ RUFF=<venv>/Scripts/ruff.exe PYTHONPATH=src python -m pytest tests/multiagentg t
     -o addopts="" -q --noconftest -p no:cacheprovider
 mag capas --check      # R1..R6, no es una puerta de CI pero se comprueba siempre
 cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # puerta `canvas`, Node 24.14.1
+uv run --locked python scripts/auditar_dependencias.py   # puerta `dependencias` (pip-audit y npm audit)
 ```
 
 - **Supresiones.** Están prohibidos `# type: ignore`, `# ty: ignore` y

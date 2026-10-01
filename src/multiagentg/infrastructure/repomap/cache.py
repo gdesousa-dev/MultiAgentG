@@ -1,36 +1,64 @@
-"""La caché de símbolos en disco: `diskcache` detrás del puerto `TagCache`.
+"""La caché de símbolos en disco: sqlite con JSON detrás del puerto `TagCache`.
 
-El núcleo pide una caché y no sabe qué hay detrás; aquí hay sqlite en un
-directorio del repo que se mapea, con la política de fallos traducida a
+El núcleo pide una caché y no sabe qué hay detrás; aquí hay un fichero sqlite
+en un directorio del repo que se mapea, con la política de fallos traducida a
 `TagCacheError` para que quien la usa no tenga que conocer sqlite (R4).
+
+Los valores se guardan como JSON, no con pickle (P-100): la caché vive dentro
+del repo, donde el agente o un repo clonado pueden escribir, y leer un pickle
+plantado ejecuta código (PYSEC-2026-2447, la de `diskcache`, que es lo que
+había antes). Leer JSON no ejecuta nada. Las `Tag` del núcleo se codifican
+como `{"__tag__": [...]}` y vuelven como `Tag`.
 """
 
+import json
 import logging
 import shutil
 import sqlite3
+import threading
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
-from diskcache import Cache
-
+from multiagentg.application.repomap.repomap import Tag
 from multiagentg.application.repomap.sources import TagCacheError
 
 LOGGER = logging.getLogger(__name__)
 
 #: Versión del formato de la caché: cambia cuando cambia lo que se guarda, para
-#: que una caché vieja no se lea como nueva.
-CACHE_VERSION = 1
+#: que una caché vieja no se lea como nueva. La 2 es JSON en sqlite; la 1 era
+#: `diskcache` con pickle y no se vuelve a abrir.
+CACHE_VERSION = 2
 
 #: El directorio de la caché, dentro del repo que se mapea.
 CACHE_DIR = f".multiagentg.repomap.v{CACHE_VERSION}"
 
-#: Los fallos de `diskcache`, que es sqlite por debajo.
+#: El fichero sqlite dentro del directorio.
+CACHE_FILE = "tags.sqlite3"
+
+#: Los fallos de sqlite y de disco, y los de un valor que no es JSON válido.
 CACHE_ERRORS = (sqlite3.OperationalError, sqlite3.DatabaseError, OSError)
+_ERRORES_DE_VALOR = (ValueError, TypeError, UnicodeDecodeError)
+
+
+def _codificar(valor: Any) -> Any:
+    if isinstance(valor, Tag):
+        return {"__tag__": [_codificar(campo) for campo in valor]}
+    if isinstance(valor, dict):
+        return {str(k): _codificar(v) for k, v in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_codificar(v) for v in valor]
+    return valor
+
+
+def _decodificar(objeto: dict) -> Any:
+    if set(objeto) == {"__tag__"}:
+        return Tag(*objeto["__tag__"])
+    return objeto
 
 
 class DiskTagCache:
-    """`TagCache` sobre `diskcache`: la clave es el fichero, el valor sus etiquetas.
+    """`TagCache` sobre sqlite: la clave es el fichero, el valor sus etiquetas.
 
     Por defecto la caché vive dentro del repo que se mapea. Eso tiene un efecto
     que conviene conocer: si la lista de ficheros sale de recorrer el disco en
@@ -40,22 +68,34 @@ class DiskTagCache:
 
     Quien crea el adaptador es dueño de su conexión: debe usarlo con `with`
     o llamar a `close()` en un `finally`. RepoMap solo recibe una caché prestada.
-    El cierre afecta al hilo actual, como en diskcache; cada hilo debe cerrar
-    las conexiones que abra.
+    Una sola conexión, compartida entre hilos bajo un cerrojo.
     """
 
     def __init__(self, root: str | Path, cache_dir: str | Path | None = None) -> None:
         self.root = Path(root)
         self.path = Path(cache_dir) if cache_dir is not None else self.root / CACHE_DIR
+        self._cerrojo = threading.Lock()
+        self._conexion = self._abrir()
+
+    def _abrir(self) -> sqlite3.Connection:
         try:
-            self._cache: Cache = Cache(self.path)
+            self.path.mkdir(parents=True, exist_ok=True)
+            conexion = sqlite3.connect(
+                self.path / CACHE_FILE, check_same_thread=False, timeout=30
+            )
+            conexion.execute(
+                "CREATE TABLE IF NOT EXISTS tags (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            conexion.commit()
+            return conexion
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
 
     def close(self) -> None:
-        """Cierra la conexión del hilo actual sin borrar los datos persistidos."""
+        """Cierra la conexión sin borrar los datos persistidos."""
         try:
-            self._cache.close()
+            with self._cerrojo:
+                self._conexion.close()
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
 
@@ -73,25 +113,41 @@ class DiskTagCache:
     def get(self, key: str) -> Any:
         """El valor de `key`, o None si no está."""
         try:
-            return self._cache.get(key)
-        except CACHE_ERRORS as err:
+            with self._cerrojo:
+                fila = self._conexion.execute(
+                    "SELECT value FROM tags WHERE key = ?", (key,)
+                ).fetchone()
+            if fila is None:
+                return None
+            crudo = fila[0]
+            if not isinstance(crudo, str):
+                raise ValueError("valor de la caché que no es texto JSON")
+            return json.loads(crudo, object_hook=_decodificar)
+        except CACHE_ERRORS + _ERRORES_DE_VALOR as err:
             raise TagCacheError(str(err)) from err
 
     def __getitem__(self, key: str) -> Any:
-        try:
-            return self._cache[key]
-        except CACHE_ERRORS as err:
-            raise TagCacheError(str(err)) from err
+        valor = self.get(key)
+        if valor is None:
+            raise KeyError(key)
+        return valor
 
     def __setitem__(self, key: str, value: Any) -> None:
         try:
-            self._cache[key] = value
-        except CACHE_ERRORS as err:
+            texto = json.dumps(_codificar(value))
+            with self._cerrojo:
+                self._conexion.execute(
+                    "INSERT OR REPLACE INTO tags (key, value) VALUES (?, ?)",
+                    (key, texto),
+                )
+                self._conexion.commit()
+        except CACHE_ERRORS + _ERRORES_DE_VALOR as err:
             raise TagCacheError(str(err)) from err
 
     def __len__(self) -> int:
         try:
-            return len(self._cache)
+            with self._cerrojo:
+                return self._conexion.execute("SELECT COUNT(*) FROM tags").fetchone()[0]
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
 
@@ -102,10 +158,11 @@ class DiskTagCache:
         posee esta instancia: al recuperarse del error volvería a fugar sqlite.
         """
         try:
-            self._cache.close()
+            with self._cerrojo:
+                self._conexion.close()
             if self.path.exists():
                 shutil.rmtree(self.path)
-            self._cache = Cache(self.path)
-            return self
         except CACHE_ERRORS as err:
             raise TagCacheError(str(err)) from err
+        self._conexion = self._abrir()
+        return self

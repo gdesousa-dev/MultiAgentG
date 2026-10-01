@@ -1,0 +1,12 @@
+# Avisos de vulnerabilidad aceptados por la auditoría de dependencias (job
+# `dependencias` de la CI, scripts/auditar_dependencias.py).
+#
+# Un aviso solo se acepta con motivo escrito: qué es y por qué no afecta a
+# MultiAgentG tal como lo usa. Sin motivo, la auditoría falla. Lo normal es
+# arreglarlo (subir la versión); esto es para lo que no tiene arreglo o no
+# aplica. Formato:
+#
+# [[excepcion]]
+# id = "GHSA-xxxx-xxxx-xxxx"      # o PYSEC-..., CVE-... (vale cualquier alias)
+# paquete = "nombre"
+# motivo = "por qué no aplica"

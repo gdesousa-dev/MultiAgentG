@@ -1,6 +1,6 @@
 """Los adaptadores del mapa del repo: el mundo que el núcleo no toca.
 
-`DiskTagCache` pone la caché de símbolos en disco (`diskcache`) y `DiskRepoIO`
+`DiskTagCache` pone la caché de símbolos en disco (sqlite con JSON) y `DiskRepoIO`
 lee los ficheros y registra lo que pasa. Los dos existen para que
 `application/repomap` no importe nada que salga del proceso (R4).
 """
