@@ -7,9 +7,12 @@
   lo registra con la etiqueta mag-ci y lo deja arrancando al iniciar sesion.
 
   El token de registro NO es un parametro (quedaria en el historial de la
-  consola): se lee de la variable de entorno MAG_RUNNER_TOKEN. Se genera en
-  Settings > Actions > Runners > New self-hosted runner, caduca a la hora y solo
-  sirve una vez.
+  consola): se lee de la variable de entorno MAG_RUNNER_TOKEN y llega a
+  config.cmd por ACTIONS_RUNNER_INPUT_TOKEN, nunca como argumento (quedaria en la
+  linea de ordenes del proceso, legible por otros procesos del usuario). Se
+  genera en Settings > Actions > Runners > New self-hosted runner, o con
+  `gh api -X POST repos/<o>/<r>/actions/runners/registration-token --jq .token`;
+  caduca a la hora y solo sirve una vez.
 
   Ejecutalo con un usuario local DEDICADO y sin permisos de administrador, nunca
   con el perfil donde vive el arbol de trabajo (ver docs/RUNNER.md).
@@ -17,6 +20,10 @@
 .EXAMPLE
   $env:MAG_RUNNER_TOKEN = "<token de registro>"
   .\scripts\instalar-runner.ps1
+
+.EXAMPLE
+  # Con un ZIP ya descargado (se comprueba el mismo sha256) y otra carpeta:
+  .\scripts\instalar-runner.ps1 -Directorio D:\ci\runners\mag -Zip D:\ci\descargas\actions-runner-win-x64-2.337.0.zip
 #>
 [CmdletBinding()]
 param(
@@ -28,7 +35,11 @@ param(
     # Servicio de Windows en lugar de tarea al iniciar sesion. Exige administrador.
     [switch] $Servicio,
     # Da de baja el runner (usa un token de BAJA en MAG_RUNNER_TOKEN).
-    [switch] $Quitar
+    [switch] $Quitar,
+    # ZIP del runner ya descargado; se verifica con el mismo sha256 fijado.
+    [string] $Zip,
+    # Carpeta con `sh`, que la tarea antepone al PATH (los tests lo necesitan).
+    [string] $GitBin = "C:\Program Files\Git\bin"
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,6 +72,27 @@ function Set-EntornoDelRunner {
     [IO.File]::WriteAllLines($ruta, [string[]] $lineas, (New-Object Text.UTF8Encoding $false))
 }
 
+# El ZIP del runner, verificado: el indicado con -Zip o el descargado de la
+# release fijada. Si el sha256 no coincide no se instala nada.
+function Get-ZipDelRunner {
+    param([string] $Zip)
+    $propio = -not [string]::IsNullOrWhiteSpace($Zip)
+    if ($propio) {
+        $ruta = (Resolve-Path -LiteralPath $Zip).Path
+    }
+    else {
+        $ruta = Join-Path ([IO.Path]::GetTempPath()) "actions-runner-$RunnerVersion.zip"
+        Write-Host "Descargando el runner $RunnerVersion..."
+        Invoke-WebRequest -Uri $RunnerUrl -OutFile $ruta -UseBasicParsing
+    }
+    $hash = (Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $RunnerSha256) {
+        if (-not $propio) { Remove-Item -LiteralPath $ruta -Force }
+        throw "sha256 distinto del esperado: $hash (esperado $RunnerSha256). No se instala."
+    }
+    return $ruta
+}
+
 function Get-TokenDeRegistro {
     $token = $env:MAG_RUNNER_TOKEN
     if ([string]::IsNullOrWhiteSpace($token)) {
@@ -77,14 +109,15 @@ if ((Test-Administrador) -and -not $Servicio) {
 }
 
 if ($Quitar) {
-    $token = Get-TokenDeRegistro
+    $env:ACTIONS_RUNNER_INPUT_TOKEN = Get-TokenDeRegistro
     Push-Location -LiteralPath $Directorio
     try {
-        & .\config.cmd remove --token $token
+        & .\config.cmd remove
         if ($LASTEXITCODE -ne 0) { throw "config.cmd remove fallo con codigo $LASTEXITCODE" }
     }
     finally {
         Pop-Location
+        Remove-Item Env:\ACTIONS_RUNNER_INPUT_TOKEN -ErrorAction SilentlyContinue
         Remove-Item Env:\MAG_RUNNER_TOKEN -ErrorAction SilentlyContinue
     }
     Unregister-ScheduledTask -TaskName "mag-runner" -Confirm:$false -ErrorAction SilentlyContinue
@@ -95,24 +128,20 @@ if ($Quitar) {
 $token = Get-TokenDeRegistro
 
 # Prerrequisitos que usan los workflows: avisa, no falla (uv y Python los instala el workflow).
-foreach ($herramienta in @("git", "pwsh", "sh")) {
+if (-not (Test-Path -LiteralPath (Join-Path $GitBin "sh.exe"))) {
+    Write-Warning "No hay sh.exe en '$GitBin' (-GitBin): sin sh parte de las pruebas fallara."
+}
+foreach ($herramienta in @("git", "pwsh")) {
     if (-not (Get-Command $herramienta -ErrorAction SilentlyContinue)) {
         Write-Warning "No hay '$herramienta' en PATH: parte de las pruebas se saltara o fallara."
     }
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $Directorio "config.cmd"))) {
+    $zipVerificado = Get-ZipDelRunner -Zip $Zip
     New-Item -ItemType Directory -Force -Path $Directorio | Out-Null
-    $zip = Join-Path ([IO.Path]::GetTempPath()) "actions-runner-$RunnerVersion.zip"
-    Write-Host "Descargando el runner $RunnerVersion..."
-    Invoke-WebRequest -Uri $RunnerUrl -OutFile $zip -UseBasicParsing
-    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $RunnerSha256) {
-        Remove-Item -LiteralPath $zip -Force
-        throw "sha256 distinto del esperado: $hash (esperado $RunnerSha256). No se instala."
-    }
-    Expand-Archive -LiteralPath $zip -DestinationPath $Directorio -Force
-    Remove-Item -LiteralPath $zip -Force
+    Expand-Archive -LiteralPath $zipVerificado -DestinationPath $Directorio -Force
+    if ([string]::IsNullOrWhiteSpace($Zip)) { Remove-Item -LiteralPath $zipVerificado -Force }
 }
 
 Set-EntornoDelRunner -Directorio $Directorio
@@ -121,7 +150,6 @@ Write-Host "Telemetria de PowerShell desactivada en $(Join-Path $Directorio '.en
 $argumentos = @(
     "--unattended", "--replace",
     "--url", $RepoUrl,
-    "--token", $token,
     "--name", $Nombre,
     "--labels", "mag-ci",
     "--work", "_work"
@@ -129,6 +157,7 @@ $argumentos = @(
 if ($Efimero) { $argumentos += "--ephemeral" }
 if ($Servicio) { $argumentos += "--runasservice" }
 
+$env:ACTIONS_RUNNER_INPUT_TOKEN = $token
 Push-Location -LiteralPath $Directorio
 try {
     & .\config.cmd @argumentos
@@ -136,16 +165,24 @@ try {
 }
 finally {
     Pop-Location
+    Remove-Item Env:\ACTIONS_RUNNER_INPUT_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:\MAG_RUNNER_TOKEN -ErrorAction SilentlyContinue
 }
 
 if (-not $Servicio) {
-    $accion = New-ScheduledTaskAction -Execute (Join-Path $Directorio "run.cmd") -WorkingDirectory $Directorio
+    # Git\bin se antepone en la propia tarea: en Windows el runner no lee `.path`
+    # y aplica `.env` literal (una linea PATH= sustituiria el PATH entero). La
+    # ventana va minimizada y no oculta: hay antivirus que deniegan las tareas
+    # de inicio de sesion con -WindowStyle Hidden. Cerrarla mata el runner.
+    $orden = "`$env:Path = '$GitBin;' + `$env:Path; & .\run.cmd"
+    $accion = New-ScheduledTaskAction -Execute "powershell.exe" `
+        -Argument "-NoProfile -WindowStyle Minimized -Command `"$orden`"" -WorkingDirectory $Directorio
     $disparador = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $ajustes = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+    $ajustes = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero)
-    Register-ScheduledTask -TaskName "mag-runner" -Action $accion -Trigger $disparador -Settings $ajustes `
-        -Description "Runner propio de GitHub Actions (mag-ci)" -Force | Out-Null
+    Register-ScheduledTask -TaskName "mag-runner" -Action $accion -Trigger $disparador -Principal $principal `
+        -Settings $ajustes -Description "Runner propio de GitHub Actions (mag-ci)" -Force | Out-Null
     Write-Host "Tarea 'mag-runner' registrada: arranca al iniciar sesion. Para arrancarlo ahora: Start-ScheduledTask mag-runner"
 }
 

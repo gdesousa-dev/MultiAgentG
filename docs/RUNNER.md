@@ -93,7 +93,13 @@ dedicado del paso 1. El usuario dedicado queda como alternativa más estricta.
   `ACTIONS_RUNNER_INPUT_TOKEN` a `config.cmd remove` y borrar la carpeta
   (la baja por esa variable no se ha probado todavía; si falla, `gh api -X
   DELETE repos/gdesousa-dev/MultiAgentG/actions/runners/<id>`).
-- `scripts/instalar-runner.ps1` todavía no reproduce este montaje (P-098).
+- `scripts/instalar-runner.ps1` reproduce este montaje desde el 2026-10-01
+  (P-098): el token llega a `config.cmd` por `ACTIONS_RUNNER_INPUT_TOKEN` en
+  el alta y en la baja, `-Zip` usa un ZIP ya descargado (mismo sha256), y la
+  tarea es la de arriba (`powershell.exe` minimizado, `-GitBin` antepuesto al
+  `PATH`, `RunLevel Limited`, 999 reintentos). Para este puesto:
+  `.\scripts\instalar-runner.ps1 -Directorio D:\ci\runners\mag -Zip D:\ci\descargas\actions-runner-win-x64-2.337.0.zip`.
+  Falta probarlo de verdad (dar de baja y volver a registrar).
 
 ## Comprobar que funciona
 
