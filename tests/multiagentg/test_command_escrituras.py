@@ -8,7 +8,10 @@ NO devuelve (lo que solo se lee).
 import pytest
 
 from multiagentg.domain.commands.analisis import Palabra, analizar_guion
-from multiagentg.domain.commands.escrituras import destinos_de_escritura
+from multiagentg.domain.commands.escrituras import (
+    destinos_de_escritura,
+    escribe_sin_destino,
+)
 
 
 def _destinos(guion: str) -> list[str]:
@@ -348,3 +351,27 @@ def test_chmod_chown_y_chgrp_devuelven_lo_que_sigue_al_modo_o_al_dueno(guion, es
 )
 def test_git_checkout_y_restore_devuelven_las_rutas_que_reescriben(guion, esperado):
     assert _destinos(guion) == esperado
+
+
+@pytest.mark.parametrize(
+    ("guion", "esperado"),
+    [
+        ("patch -p1", True),
+        ("patch -i d.diff", True),
+        ("patch f", False),
+        ("patch -o salida", False),
+        ("patch -d dir -p1", False),
+        ("patch --dry-run -p1", False),
+        ("git apply d.diff", True),
+        ("git -C dir apply d.diff", True),
+        ("git apply --apply --stat d.diff", True),
+        ("git apply --check d.diff", False),
+        ("git apply --numstat d.diff", False),
+        ("git status", False),
+        ("git", False),
+        ("cp a b", False),
+    ],
+)
+def test_escribe_sin_destino_marca_el_diff_que_no_se_lee(guion, esperado):
+    [invocacion] = analizar_guion(guion).invocaciones
+    assert escribe_sin_destino(invocacion) is esperado

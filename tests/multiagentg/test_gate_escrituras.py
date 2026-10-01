@@ -629,3 +629,126 @@ def test_lo_que_solo_se_sabe_al_expandir_no_lo_dispensa_un_allow_tampoco_aqui(
     reglas = (Regla("bash", "*", "allow"),)
     contexto = _ctx(PermissionMode.PREGUNTAR, reglas)
     assert decidir_comando(comando, contexto).accion is Accion.CONFIRMAR
+
+
+# `patch` sin fichero y `git apply`: los ficheros van en el diff (P-095)
+
+DIFF_OPACO = [
+    "patch -p1 < d.diff",
+    "patch < d.diff",
+    "patch -i d.diff",
+    "patch -p1 -i d.diff",
+    "patch --input=d.diff",
+    "patch -R -p1 < d.diff",
+    "cat d.diff | patch -p1",
+    "git apply d.diff",
+    "git apply -p0 d.diff",
+    "git apply --apply d.diff",
+    "git apply --check --apply d.diff",
+    "git apply --index d.diff",
+    "git apply --reverse d.diff",
+    "git apply < d.diff",
+    "git -C otro apply d.diff",
+    "git -C otro apply -",
+    "cd otro && git apply ../d.diff",
+    "sudo git apply d.diff",
+    "sh -c 'patch -p1 < d.diff'",
+    'pwsh -Command "git apply d.diff"',
+    'pwsh -Command "Get-Content d.diff | patch -p1"',
+    'cmd /c "git apply d.diff"',
+]
+
+DIFF_CON_DESTINO_O_SIN_ESCRIBIR = [
+    "git apply --check d.diff",
+    "git apply --stat d.diff",
+    "git apply --numstat d.diff",
+    "git apply --summary d.diff",
+    "git apply --stat --summary d.diff",
+    "git -C otro apply --check d.diff",
+    "patch --dry-run -p1 < d.diff",
+    "git diff",
+    "git status",
+    "echo patch",
+]
+
+
+@pytest.mark.parametrize("cwd", CONTEXTOS_DE_CWD)
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize("comando", DIFF_OPACO)
+def test_un_diff_que_no_se_lee_pide_confirmar_si_hay_reglas_edit_deny(
+    comando, permiso, cwd
+):
+    decision = decidir_comando(comando, _ctx(permiso), cwd)
+    assert decision.accion is Accion.CONFIRMAR, decision.motivo
+    assert "diff" in decision.motivo
+    assert "edit deny" in decision.motivo
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize("comando", DIFF_OPACO)
+def test_un_allow_no_dispensa_la_confirmacion_del_diff(comando, permiso):
+    reglas = (Regla("bash", "*", "allow"), *PROD)
+    decision = decidir_comando(comando, _ctx(permiso, reglas))
+    assert decision.accion is Accion.CONFIRMAR, decision.motivo
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize("comando", DIFF_OPACO)
+def test_sin_reglas_edit_deny_el_diff_se_aplica_como_antes(comando, permiso):
+    reglas = (Regla("edit", "*", "ask"),)
+    antes = decidir_comando(comando, _ctx(permiso, REGLAS_DEFECTO))
+    decision = decidir_comando(comando, _ctx(permiso, reglas))
+    assert "edit deny" not in decision.motivo
+    assert decision.accion is antes.accion
+
+
+def test_sin_reglas_edit_deny_bypass_sigue_permitiendo_el_diff():
+    reglas = (Regla("edit", "*", "ask"),)
+    for comando in DIFF_OPACO:
+        assert decidir_comando(comando, _ctx(reglas=reglas)).accion is Accion.PERMITIR
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize("comando", DIFF_CON_DESTINO_O_SIN_ESCRIBIR)
+def test_lo_que_no_escribe_o_se_ve_no_pide_confirmar_por_el_diff(comando, permiso):
+    decision = decidir_comando(comando, _ctx(permiso))
+    assert "edit deny" not in decision.motivo, decision.motivo
+
+
+@pytest.mark.parametrize("comando", ["git apply --check d.diff", "git apply --stat d"])
+def test_git_apply_que_no_escribe_sigue_permitido_en_bypass(comando):
+    assert decidir_comando(comando, _ctx()).accion is Accion.PERMITIR
+
+
+@pytest.mark.parametrize("cwd", CONTEXTOS_DE_CWD)
+@pytest.mark.parametrize("permiso", MODOS)
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "patch prod/x < d.diff",
+        "patch -p1 prod/x < d.diff",
+        "patch -o prod/x < d.diff",
+        "patch -d prod < d.diff",
+        "patch -d prod -p1 -i d.diff",
+    ],
+)
+def test_patch_con_destino_conocido_se_rige_por_las_reglas_de_esa_ruta(
+    comando, permiso, cwd
+):
+    decision = decidir_comando(comando, _ctx(permiso), cwd)
+    assert decision.accion is Accion.DENEGAR, decision.motivo
+    assert "edit prod/*" in decision.motivo
+
+
+@pytest.mark.parametrize("comando", ["patch otro/x < d.diff", "patch -d otro < d.diff"])
+def test_patch_con_destino_conocido_fuera_de_prod_no_pide_confirmar_por_el_diff(
+    comando,
+):
+    assert decidir_comando(comando, _ctx()).accion is Accion.PERMITIR
+
+
+def test_la_regla_deny_de_otra_herramienta_no_activa_la_confirmacion_del_diff():
+    reglas = (Regla("read", "prod/*", "deny"),)
+    assert decidir_comando("git apply d.diff", _ctx(reglas=reglas)).accion is (
+        Accion.PERMITIR
+    )
