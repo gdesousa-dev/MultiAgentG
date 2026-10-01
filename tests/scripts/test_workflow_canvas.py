@@ -73,16 +73,16 @@ def _doc(nombre: str) -> str:
     return (RAIZ / nombre).read_text(encoding="utf-8")
 
 
-def test_agents_habla_de_seis_puertas_y_nombra_la_del_canvas():
+def test_agents_habla_de_siete_puertas_y_nombra_la_del_canvas():
     texto = _doc("AGENTS.md")
-    assert "cinco puertas" not in texto
-    assert texto.count("seis puertas") >= 4
+    assert "cinco puertas" not in texto and "seis puertas" not in texto
+    assert texto.count("siete puertas") >= 4
     assert "`canvas`" in texto
     assert "Node 24.14.1" in texto
 
 
 def test_las_docs_de_entorno_y_runner_cuentan_la_puerta_del_canvas():
-    assert "## Las seis puertas" in _doc("docs/ENTORNO-Y-PRUEBAS.md")
+    assert "## Las siete puertas" in _doc("docs/ENTORNO-Y-PRUEBAS.md")
     assert "cinco puertas" not in _doc("docs/ENTORNO-Y-PRUEBAS.md")
     runner = _doc("docs/RUNNER.md")
     assert "`canvas`" in runner

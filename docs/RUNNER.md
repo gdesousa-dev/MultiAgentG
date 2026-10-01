@@ -9,8 +9,14 @@ minutos ni del estado de facturación de los runners de GitHub (P-012).
 
 | Workflow | Runner | Nota |
 |---|---|---|
-| `CI` (`tests.yml`) | propio | las seis puertas: supresiones, `ruff format`, `ruff check`, `ty`, `pytest` y `canvas` |
+| `CI` (`tests.yml`) | propio | las siete puertas: supresiones, `ruff format`, `ruff check`, `ty`, `pytest`, `canvas` y `dependencias` |
 | `loop-post-pr` | propio | solo manual (`workflow_dispatch`) |
+
+El job `dependencias` ejecuta `scripts/auditar_dependencias.py`: `pip-audit`
+(versión fijada) sobre el lock de Python y `npm audit --omit=dev` sobre el del
+canvas; falla si queda un aviso sin aceptar con motivo en
+`scripts/auditoria_excepciones.toml`. Consulta PyPI y el registro de npm, los
+mismos de donde ya se descargan los paquetes. Sustituye a Dependabot.
 
 El job `canvas` ejecuta `npm ci`, `npm run typecheck` y `npx vitest run` en
 `vendor/agent-canvas` con Node 24.14.1 fijado (`actions/setup-node` por SHA, la
