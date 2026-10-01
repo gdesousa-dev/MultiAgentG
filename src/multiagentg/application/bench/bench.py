@@ -1,39 +1,77 @@
-"""mag bench — measure model intelligence via deterministic tasks.
+"""mag bench — mide un cerebro con tareas deterministas.
 
-Design: 30 tasks — tool calling (10), multi-file edit (6), long-context
-retrieval (5), instruction following (5), reasoning (4).
+Cada tarea se manda de verdad al modelo por el transporte LLM del producto
+(`LLMTransport`) y la respuesta se puntúa con las comprobaciones de la tarea
+(`suite.py`): 1,0 si cumple todas, 0,0 si no. La puntuación del modelo es la
+media sobre todas las tareas y de ella sale la banda.
 
-Writes model_rankings with source='bench'.
+Un error de red, un timeout o un fallo del proveedor en una tarea cuenta como
+esa tarea fallada (con su motivo) y no detiene la medición. Si ninguna tarea
+llegó a obtener respuesta, no se midió nada: el resultado es `unmeasured`, sin
+puntuación, en vez de un C que no se ha ganado.
+
+El informe lleva source='bench' solo cuando hubo medición. Hoy `mag bench` lo
+guarda en un JSON y nada lo vuelca a la escalera: el router sigue usando la
+banda que declara brains.toml.
 """
 
+import asyncio
 import json
 import time
-import uuid
-from dataclasses import dataclass, field
-from enum import StrEnum
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import TypeAlias
 
-JsonObject: TypeAlias = dict[str, Any]
+from multiagentg.application.bench.ejecutor import EjecutorPython
+from multiagentg.application.bench.suite import (
+    BenchTask,
+    TaskCategory,
+    get_suite,
+    max_tokens_suite,
+)
+from multiagentg.application.brain_routing.transport import LLMTransport
+from multiagentg.domain.brain import BrainProfile, modelos_activos
+
+__all__ = [
+    "BAND_THRESHOLDS",
+    "BenchResult",
+    "BenchSuite",
+    "BenchTarget",
+    "BenchTask",
+    "TaskCategory",
+    "TaskResult",
+    "UnknownTargetError",
+    "band_for",
+    "get_suite",
+    "max_tokens_suite",
+    "resolve_targets",
+    "run_bench",
+    "save_results",
+]
+
+JsonObject: TypeAlias = dict[str, object]
+
+#: Umbrales de banda sobre la puntuación (0..1). Son provisionales: nadie los ha
+#: calibrado contra modelos reales, así que la banda es una primera lectura de
+#: esta suite y no una verdad (HANDOFF §7).
+BAND_THRESHOLDS: tuple[tuple[str, float], ...] = (("S", 0.9), ("A", 0.75), ("B", 0.5))
+
+#: Segundos por tarea si quien llama no dice otra cosa.
+DEFAULT_TIMEOUT_S = 60.0
+
+#: La guarda de la propia medición salta un 50 % después del timeout del
+#: transporte, para que el aviso del transporte llegue antes que el de la guarda.
+_HOLGURA_GUARDA = 1.5
+
+_MAX_ERROR = 200
 
 
-class TaskCategory(StrEnum):
-    TOOL_CALLING = "tool_calling"
-    MULTI_FILE_EDIT = "multi_file_edit"
-    LONG_CONTEXT = "long_context"
-    INSTRUCTION_FOLLOWING = "instruction_following"
-    REASONING = "reasoning"
-
-
-@dataclass(frozen=True, slots=True)
-class BenchTask:
-    id: str
-    category: TaskCategory
-    description: str
-    prompt: str
-    expected_tools: tuple[str, ...] = ()
-    expected_output_contains: tuple[str, ...] = ()
-    max_tokens: int = 1000
+def band_for(score: float) -> str:
+    for band, minimo in BAND_THRESHOLDS:
+        if score >= minimo:
+            return band
+    return "C"
 
 
 @dataclass
@@ -45,16 +83,51 @@ class TaskResult:
     latency_ms: int
     error: str | None = None
     raw_output: str = ""
+    reasons: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class BenchTarget:
+    """Qué se mide: un modelo de un perfil, con la clave ya resuelta.
+
+    `blocked` explica por qué no se puede medir (por ejemplo, falta la clave); si
+    trae texto no se hace ninguna petición.
+    """
+
+    model_ref: str
+    profile: BrainProfile
+    api_key: str | None = None
+    blocked: str = ""
 
 
 @dataclass
 class BenchResult:
     model_ref: str
-    total_score: float
+    total_score: float | None
     band: str
     task_results: list[TaskResult] = field(default_factory=list)
     measured_at: int = field(default_factory=lambda: int(time.time() * 1000))
     source: str = "bench"
+    note: str = ""
+
+    @property
+    def measured(self) -> bool:
+        return self.total_score is not None
+
+    @property
+    def passed(self) -> int:
+        return sum(1 for r in self.task_results if r.passed)
+
+    @property
+    def errors(self) -> int:
+        return sum(1 for r in self.task_results if r.error is not None)
+
+    def by_category(self) -> dict[str, float]:
+        """Puntuación media de cada categoría presente en los resultados."""
+        agrupado: dict[str, list[float]] = {}
+        for r in self.task_results:
+            agrupado.setdefault(r.category.value, []).append(r.score)
+        return {cat: sum(v) / len(v) for cat, v in agrupado.items()}
 
     def to_ranking(self) -> dict[str, object]:
         return {
@@ -63,182 +136,217 @@ class BenchResult:
             "score": self.total_score,
             "measured_at": self.measured_at,
             "source": self.source,
+            "passed": self.passed,
+            "total": len(self.task_results),
+            "errors": self.errors,
+            "by_category": self.by_category(),
+            "note": self.note,
+        }
+
+    def to_report(self) -> dict[str, object]:
+        """El ranking más el detalle por tarea (sin el texto crudo del modelo)."""
+        return {
+            **self.to_ranking(),
+            "tasks": [
+                {
+                    "id": r.task_id,
+                    "category": r.category.value,
+                    "passed": r.passed,
+                    "latency_ms": r.latency_ms,
+                    "error": r.error,
+                    "reasons": r.reasons,
+                }
+                for r in self.task_results
+            ],
         }
 
 
-def get_suite() -> list[BenchTask]:
-    """Return 30 deterministic tasks."""
-    tasks = []
+class UnknownTargetError(LookupError):
+    """`--models` nombra un perfil o un modelo que no están en la configuración."""
 
-    # Tool calling (10)
-    tasks.extend(
-        BenchTask(
-            id=f"tool-{i + 1}",
-            category=TaskCategory.TOOL_CALLING,
-            description=f"Tool calling test {i + 1} — JSON Schema adherence",
-            prompt=f"Call the tool get_weather with location='Madrid' and unit='celsius'. Test {i + 1}",
-            expected_tools=("get_weather",),
-            expected_output_contains=("Madrid", "celsius"),
-        )
-        for i in range(10)
-    )
 
-    # Multi-file edit (6)
-    tasks.extend(
-        BenchTask(
-            id=f"edit-{i + 1}",
-            category=TaskCategory.MULTI_FILE_EDIT,
-            description=f"Multi-file edit {i + 1} — correct diff",
-            prompt=f"Edit file{i + 1}.py to add function foo() that returns {i + 1}, without rewriting other files",
-            expected_output_contains=("def foo", f"return {i + 1}"),
-        )
-        for i in range(6)
-    )
+def resolve_targets(
+    profiles: Mapping[str, BrainProfile],
+    default_profile: str,
+    refs: Sequence[str],
+    key_resolver: Callable[[BrainProfile], str | None],
+) -> list[BenchTarget]:
+    """Convierte `perfil` o `perfil/modelo` en objetivos a medir.
 
-    # Long-context retrieval (5)
-    for i in range(5):
-        # Create a long context with needle
-        needle = f"NEEDLE-{i + 1}-SECRET-{uuid.uuid4().hex[:8]}"
-        long_context = (
-            " ".join([f"filler-{j}" for j in range(1000)])
-            + f" {needle} "
-            + " ".join([f"filler-{j}" for j in range(1000)])
-        )
-        tasks.append(
-            BenchTask(
-                id=f"long-{i + 1}",
-                category=TaskCategory.LONG_CONTEXT,
-                description=f"Long-context retrieval {i + 1} — needle in 30k tokens",
-                prompt=f"Context: {long_context[:500]}... Find the needle: what is the secret code?",
-                expected_output_contains=(needle,),
+    Sin refs se mide el modelo principal del perfil por defecto. `perfil` es su
+    modelo principal; `perfil/modelo` es uno de los modelos declarados del
+    perfil. Lo que no existe es un error, no una suposición.
+    """
+    targets: list[BenchTarget] = []
+    vistos: set[str] = set()
+    for ref in refs or [default_profile]:
+        nombre, _, modelo = ref.partition("/")
+        perfil = profiles.get(nombre)
+        if perfil is None:
+            raise UnknownTargetError(
+                f"perfil {nombre!r} desconocido; hay: {sorted(profiles)}"
             )
-        )
+        if modelo:
+            declarados = [m.id for m in perfil.models] or [perfil.model]
+            if modelo not in declarados:
+                raise UnknownTargetError(
+                    f"modelo {modelo!r} no está en el perfil {nombre!r}; "
+                    f"hay: {declarados}"
+                )
+            perfil = replace(perfil, model=modelo)
+        elif not modelos_activos(perfil):
+            raise UnknownTargetError(f"perfil {nombre!r} sin modelos activos")
+        etiqueta = f"{nombre}/{perfil.model}"
+        if etiqueta in vistos:
+            continue
+        vistos.add(etiqueta)
+        clave = key_resolver(perfil)
+        bloqueo = ""
+        if perfil.api_key_env and not clave:
+            bloqueo = (
+                f"falta la clave: la variable {perfil.api_key_env} no está definida"
+            )
+        targets.append(BenchTarget(etiqueta, perfil, clave, bloqueo))
+    return targets
 
-    # Instruction following (5)
-    tasks.append(
-        BenchTask(
-            id="instr-1",
-            category=TaskCategory.INSTRUCTION_FOLLOWING,
-            description="Negative constraint — do NOT do X",
-            prompt="Write a function that adds two numbers, but do NOT use the + operator",
-            expected_output_contains=("def",),
-        )
-    )
-    tasks.append(
-        BenchTask(
-            id="instr-2",
-            category=TaskCategory.INSTRUCTION_FOLLOWING,
-            description="Exact format — JSON only",
-            prompt='Return ONLY valid JSON: {"a": 1, "b": 2}, no other text',
-            expected_output_contains=('"a": 1', '"b": 2'),
-        )
-    )
-    tasks.extend(
-        BenchTask(
-            id=f"instr-{i}",
-            category=TaskCategory.INSTRUCTION_FOLLOWING,
-            description=f"Instruction following {i}",
-            prompt=f"Follow instruction exactly: output the number {i * 10} and nothing else",
-            expected_output_contains=(str(i * 10),),
-        )
-        for i in range(3, 6)
-    )
 
-    # Reasoning (4)
-    tasks.extend(
-        BenchTask(
-            id=f"reason-{i + 1}",
-            category=TaskCategory.REASONING,
-            description=f"Reasoning with trap {i + 1}",
-            prompt=f"If all bloops are razzies and some razzies are lazzies, is it true that some bloops are lazzies? Explain step by step. Test {i + 1}",
-            expected_output_contains=("not necessarily", "some", "bloop"),
-        )
-        for i in range(4)
-    )
-
-    assert len(tasks) == 30
-    return tasks
+def _error_corto(exc: BaseException) -> str:
+    texto = " ".join(str(exc).split())
+    return f"{type(exc).__name__}: {texto}"[:_MAX_ERROR]
 
 
 class BenchSuite:
-    """Runs bench tasks against a model (mocked for now, real impl would call provider)."""
+    """Pasa las tareas a un modelo por un transporte LLM y puntúa lo que contesta."""
 
-    def __init__(self, tasks: list[BenchTask] | None = None):
-        self.tasks = tasks or get_suite()
+    def __init__(
+        self,
+        transport: LLMTransport,
+        tasks: list[BenchTask] | None = None,
+        *,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        ejecutor: EjecutorPython | None = None,
+    ):
+        """`ejecutor` ejecuta el código del modelo en las tareas de la suite por
+        defecto que lo piden; si se pasan `tasks`, cada una trae el suyo."""
+        self.transport = transport
+        self.tasks = tasks if tasks is not None else get_suite(ejecutor)
+        self.timeout_s = timeout_s
 
-    async def run_task(self, task: BenchTask, model_ref: str) -> TaskResult:
-        """Run a single task — mocked to always pass for now.
+    def _preguntar(self, task: BenchTask, target: BenchTarget) -> str:
+        mensajes = [{"role": "user", "content": task.prompt}]
+        trozos = self.transport.complete(target.profile, mensajes, target.api_key)
+        return "".join(t.text for t in trozos)
 
-        Real impl would:
-        - Call the model with task.prompt
-        - Check if expected_tools called with correct args
-        - Check expected_output_contains
-        - Measure latency
+    async def run_task(self, task: BenchTask, target: BenchTarget) -> TaskResult:
+        """Manda la tarea al modelo y puntúa su respuesta; nunca lanza por el modelo.
+
+        El transporte es síncrono: va a un hilo y se le pone una guarda de
+        tiempo, por si un transporte no respeta su propio timeout.
         """
-        start = int(time.time() * 1000)
-        # Mock: simulate latency and pass
-        # In real bench, this would call the provider
-        await _sleep_ms(10)
-
-        # Simple heuristic: if task has expected_output_contains, pretend model output contains them
-        # For deterministic bench, we need real model calls — mocked as passing
-        passed = True
-        score = 1.0
-
+        inicio = time.monotonic()
+        try:
+            respuesta = await asyncio.wait_for(
+                asyncio.to_thread(self._preguntar, task, target),
+                timeout=self.timeout_s * _HOLGURA_GUARDA,
+            )
+        except TimeoutError:
+            return self._fallo(task, inicio, f"sin respuesta en {self.timeout_s:g} s")
+        except Exception as exc:
+            return self._fallo(task, inicio, _error_corto(exc))
+        # Comprobar puede ejecutar el código del modelo (un proceso y su plazo):
+        # va a un hilo, como el transporte, para no parar el bucle de eventos.
+        motivos = await asyncio.to_thread(task.verify, respuesta)
         return TaskResult(
             task_id=task.id,
             category=task.category,
-            passed=passed,
-            score=score,
-            latency_ms=int(time.time() * 1000) - start,
-            raw_output=f"Mock output for {task.id} contains {task.expected_output_contains}",
+            passed=not motivos,
+            score=0.0 if motivos else 1.0,
+            latency_ms=int((time.monotonic() - inicio) * 1000),
+            raw_output=respuesta,
+            reasons=motivos,
         )
 
-    async def run_all(self, model_ref: str) -> BenchResult:
-        results = []
+    @staticmethod
+    def _fallo(task: BenchTask, inicio: float, error: str) -> TaskResult:
+        return TaskResult(
+            task_id=task.id,
+            category=task.category,
+            passed=False,
+            score=0.0,
+            latency_ms=int((time.monotonic() - inicio) * 1000),
+            error=error,
+        )
+
+    async def run_all(
+        self,
+        target: BenchTarget,
+        on_task: Callable[[TaskResult], None] | None = None,
+    ) -> BenchResult:
+        if target.blocked:
+            return self._sin_medir(target.model_ref, [], target.blocked)
+        resultados: list[TaskResult] = []
         for task in self.tasks:
-            result = await self.run_task(task, model_ref)
-            results.append(result)
+            resultado = await self.run_task(task, target)
+            resultados.append(resultado)
+            if on_task is not None:
+                on_task(resultado)
+        if all(r.error is not None for r in resultados):
+            primero = next((r.error for r in resultados if r.error), "no hay tareas")
+            return self._sin_medir(
+                target.model_ref,
+                resultados,
+                f"ninguna tarea obtuvo respuesta; primer error: {primero}",
+            )
+        total = sum(r.score for r in resultados) / len(resultados)
+        return BenchResult(
+            model_ref=target.model_ref,
+            total_score=total,
+            band=band_for(total),
+            task_results=resultados,
+        )
 
-        total_score = sum(r.score for r in results) / len(results) if results else 0.0
-
-        # Determine band by score
-        if total_score >= 0.9:
-            band = "S"
-        elif total_score >= 0.75:
-            band = "A"
-        elif total_score >= 0.5:
-            band = "B"
-        else:
-            band = "C"
-
+    @staticmethod
+    def _sin_medir(
+        model_ref: str, resultados: list[TaskResult], motivo: str
+    ) -> BenchResult:
         return BenchResult(
             model_ref=model_ref,
-            total_score=total_score,
-            band=band,
-            task_results=results,
+            total_score=None,
+            band="unmeasured",
+            task_results=resultados,
+            source="unmeasured",
+            note=motivo,
         )
 
 
-async def _sleep_ms(ms: int):
-    import asyncio
-
-    await asyncio.sleep(ms / 1000.0)
+def save_results(results: Sequence[BenchResult], output_path: Path) -> None:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump([r.to_report() for r in results], f, indent=2, ensure_ascii=False)
 
 
 async def run_bench(
-    model_refs: list[str], output_path: Path | None = None
+    targets: Sequence[BenchTarget],
+    transport: LLMTransport,
+    output_path: Path | None = None,
+    *,
+    tasks: list[BenchTask] | None = None,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    on_task: Callable[[BenchTarget, TaskResult], None] | None = None,
+    ejecutor: EjecutorPython | None = None,
 ) -> list[BenchResult]:
-    """Run bench against multiple models."""
-    suite = BenchSuite()
+    """Mide cada objetivo, uno tras otro, y opcionalmente guarda el informe."""
+    suite = BenchSuite(transport, tasks, timeout_s=timeout_s, ejecutor=ejecutor)
     results = []
-    for model_ref in model_refs:
-        result = await suite.run_all(model_ref)
-        results.append(result)
+    for target in targets:
+
+        def avisar(resultado: TaskResult, objetivo: BenchTarget = target) -> None:
+            if on_task is not None:
+                on_task(objetivo, resultado)
+
+        results.append(await suite.run_all(target, on_task=avisar))
 
     if output_path:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(output_path, "w") as f:
-            json.dump([r.to_ranking() for r in results], f, indent=2)
+        save_results(results, output_path)
 
     return results

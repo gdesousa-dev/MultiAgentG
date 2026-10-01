@@ -1,5 +1,10 @@
 """CLI mag brain: listar, conectar, toggles y modelo por defecto."""
 
+import contextlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import pytest
 
 from multiagentg.presentation import cli
@@ -105,6 +110,88 @@ def test_connect_sin_toml_previo_hace_bootstrap(capsys, tmp_path, monkeypatch):
     tienda = load_brain_profiles(tmp_path)
     assert tienda.default_profile == "openai"
     assert tienda.profiles["openai"].models != ()
+
+
+@contextlib.contextmanager
+def _ollama_falso(prefijo="/v1"):
+    """Servidor local que solo contesta bajo `prefijo` (como Ollama bajo /v1)."""
+
+    class Manejador(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != prefijo + "/models":
+                self.send_response(404)
+                self.end_headers()
+                return
+            cuerpo = json.dumps({"data": [{"id": "qwen3:8b"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, format, *args):
+            pass
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+    servidor.daemon_threads = True
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{servidor.server_port}"
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def _conectar(nombre, base_url, tmp_path, monkeypatch, *extra):
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+
+    monkeypatch.setattr(doctor, "default_state_dir", lambda: tmp_path)
+    rc = cli.main(
+        ["brain", "connect", nombre, "--base-url", base_url, "--kind", "local", *extra]
+    )
+    return rc, load_brain_profiles(tmp_path).profiles[nombre]
+
+
+def test_connect_ollama_sin_v1_descubre_en_vivo(capsys, tmp_path, monkeypatch):
+    """P-032: sin /v1 decía «0 en vivo» y dejaba por defecto un modelo del
+    catálogo que no está instalado; además el perfil guardaba una URL a la
+    que Ollama no contesta."""
+    with _ollama_falso() as base:
+        rc, perfil = _conectar("ollama", base, tmp_path, monkeypatch)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1 modelos (1 en vivo)" in out
+    assert perfil.base_url == base + "/v1"
+    assert perfil.model == "qwen3:8b"
+    assert [m.id for m in perfil.models] == ["qwen3:8b"]
+    assert "aviso" not in out
+
+
+@pytest.mark.parametrize("sufijo", ["/v1", "/v1/"])
+def test_connect_ollama_con_v1_no_lo_duplica(capsys, tmp_path, monkeypatch, sufijo):
+    with _ollama_falso() as base:
+        rc, perfil = _conectar("ollama", base + sufijo, tmp_path, monkeypatch)
+    assert rc == 0
+    assert perfil.base_url == base + "/v1"
+    assert perfil.model == "qwen3:8b"
+
+
+def test_connect_otro_proveedor_no_toca_la_url(capsys, tmp_path, monkeypatch):
+    with _ollama_falso(prefijo="") as base:
+        rc, perfil = _conectar("nvidia", base, tmp_path, monkeypatch)
+    assert rc == 0
+    assert perfil.base_url == base
+    assert perfil.model == "qwen3:8b"
+
+
+def test_connect_avisa_cuando_ningun_modelo_esta_en_vivo(capsys, tmp_path, monkeypatch):
+    rc, perfil = _conectar("ollama", "http://127.0.0.1:1", tmp_path, monkeypatch)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "0 en vivo" in out
+    assert "aviso" in out and "catálogo" in out
+    assert perfil.base_url == "http://127.0.0.1:1/v1"
 
 
 def test_providers_muestra_catalogo_y_filtro(capsys, tmp_path, monkeypatch):

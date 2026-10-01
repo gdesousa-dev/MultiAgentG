@@ -4,7 +4,12 @@ La app es create_app() en taller: sin vendor, stub con auth propia.
 Cada test aísla el store con MULTIAGENTG_HOME=tmp_path.
 """
 
-import pytest
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from multiagentg.application.brain_routing.transport import TransportFailure
@@ -13,6 +18,7 @@ from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     LiteLLMTransport,
 )
+from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
@@ -114,13 +120,14 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     """Feliz honesto: solo se evita la red (frontera litellm.completion).
 
     Router real + LiteLLMTransport real (su parseo dual-shape) + endpoint
-    real. Sin model en la petición: enruta por defecto.
+    real. Sin model en la petición: enruta por defecto. `stream: true`
+    explícito: es lo que pide el cliente que quiere SSE.
     """
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _write_toml(tmp_path, _two_profiles_toml())
     import litellm
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert model == "openai/qwen3:8b"
         assert api_base == "http://127.0.0.1:11434/v1"
         assert messages == [{"role": "user", "content": "hi"}]
@@ -132,7 +139,7 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     response = client.post(
         "/v1/chat/completions",
         headers=HEADERS,
-        json={"messages": [{"role": "user", "content": "hi"}]},
+        json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
     )
     assert response.status_code == 200
     assert "text/event-stream" in response.headers["content-type"]
@@ -141,6 +148,72 @@ def test_v1_chat_happy_path_streams_single_chunk_plus_done(tmp_path, monkeypatch
     assert "hola" in body
     assert "qwen3:8b" in body
     assert body.strip().endswith("data: [DONE]")
+
+
+def _chat_sin_red(tmp_path, monkeypatch, cuerpo):
+    """POST /v1/chat/completions con el transporte real y solo la red cortada."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+    import litellm
+
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    client = _client(create_app(auth_token="t"))
+    mensajes = {"messages": [{"role": "user", "content": "hi"}]}
+    return client.post(
+        "/v1/chat/completions", headers=HEADERS, json={**mensajes, **cuerpo}
+    )
+
+
+def _comprobar_chat_completion_json(response):
+    assert response.status_code == 200
+    assert "application/json" in response.headers["content-type"]
+    assert response.headers["x-routed-via"] == "local/qwen3:8b"
+    body = response.json()
+    assert body["object"] == "chat.completion"
+    assert body["id"].startswith("chatcmpl-")
+    assert isinstance(body["created"], int)
+    assert body["model"] == "qwen3:8b"
+    assert body["choices"] == [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "hola"},
+            "finish_reason": "stop",
+        }
+    ]
+
+
+def test_v1_chat_stream_false_responde_json_no_sse(tmp_path, monkeypatch):
+    """P-032: `stream: false` explícito da un chat.completion JSON, no SSE."""
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": False})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_sin_stream_es_json_como_en_openai(tmp_path, monkeypatch):
+    """Sin `stream` vale false (API OpenAI y puerta vendida); el instalador F7
+    lee `choices[0].message.content` de esta respuesta sin pedir stream."""
+    response = _chat_sin_red(tmp_path, monkeypatch, {})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_stream_null_es_json(tmp_path, monkeypatch):
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": None})
+    _comprobar_chat_completion_json(response)
+
+
+def test_v1_chat_stream_true_sigue_siendo_sse(tmp_path, monkeypatch):
+    response = _chat_sin_red(tmp_path, monkeypatch, {"stream": True})
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    lineas = [
+        linea for linea in response.text.splitlines() if linea.startswith("data: ")
+    ]
+    assert lineas[-1] == "data: [DONE]"
+    trozo = json.loads(lineas[0].removeprefix("data: "))
+    assert trozo["object"] == "chat.completion.chunk"
+    assert trozo["choices"][0]["delta"] == {"role": "assistant", "content": "hola"}
 
 
 def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
@@ -186,7 +259,7 @@ def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         seen.update(model=model, messages=messages, api_base=api_base, api_key=api_key)
         return {"choices": [{"message": {"content": "hola"}}]}
 
@@ -248,18 +321,56 @@ def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
     )
 
 
-def test_our_v1_routes_win_over_vendor():
-    """Con vendor, las nuestras se registran antes que las vendidas.
+_SONDA_V1_CON_VENDOR = """
+import json
+from fastapi.testclient import TestClient
+from multiagentg.infrastructure.agent_server import agent_server as a
 
-    En taller (3.11) no hay vendor: skip motivado solo por esa ausencia.
-    En CI 3.14 el vendor existe y el test corre de verdad.
+app = a.create_app(auth_token="t")
+cliente = TestClient(app, client=("127.0.0.1", 50000))
+cabeceras = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+modelos = cliente.get("/v1/models", headers=cabeceras)
+chat = cliente.post(
+    "/v1/chat/completions",
+    headers=cabeceras,
+    json={"model": "no-existe", "messages": [{"role": "user", "content": "hola"}]},
+)
+print(json.dumps({
+    "vendor": a.VENDOR_AVAILABLE,
+    "modelos": [m["id"] for m in modelos.json()["data"]],
+    "chat": [chat.status_code, chat.json()["detail"]],
+}))
+"""
+
+
+def test_our_v1_routes_win_over_vendor(tmp_path):
+    """Con el vendor montado, /v1 la contestan las rutas propias, no las suyas.
+
+    La suite corre sin `vendor/` en la ruta, así que se comprueba en un
+    proceso aparte con él (como `mag server`). Por comportamiento y no por el
+    orden de `app.routes`: FastAPI envuelve los routers incluidos en objetos
+    sin `path`.
     """
-    pytest.importorskip("openhands.agent_server")
-    app = create_app(auth_token="t")
-    v1 = [r.path for r in app.routes if r.path.startswith("/v1")]
-    assert v1.index("/v1/models") < v1.index("/v1/chat/completions")
-    # ninguna otra /v1 antes que las nuestras
-    assert all(p in ("/v1/models", "/v1/chat/completions") for p in v1[:2])
+    _write_toml(tmp_path, _two_profiles_toml())
+    raiz = Path(__file__).resolve().parents[2]
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(raiz / "src"), str(raiz / "vendor")])
+    entorno["MULTIAGENTG_HOME"] = str(tmp_path)
+    resultado = subprocess.run(
+        [sys.executable, "-c", _SONDA_V1_CON_VENDOR],
+        cwd=tmp_path,
+        env=entorno,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    salida = resultado.stdout.strip().splitlines()
+    assert salida, resultado.stderr
+    datos = json.loads(salida[-1])
+    assert datos["vendor"] is True
+    assert datos["modelos"] == ["local", "remoto"]
+    assert datos["chat"][0] == 404
+    assert "no-existe" in datos["chat"][1]
 
 
 def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
@@ -276,7 +387,7 @@ def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
         },
     ]
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert messages == [{"role": "user", "content": bloques}]
         return {"choices": [{"message": {"content": "veo un gato"}}]}
 
@@ -290,3 +401,79 @@ def test_v1_chat_acepta_bloques_de_imagen(tmp_path, monkeypatch):
     )
     assert response.status_code == 200
     assert "veo un gato" in response.text
+
+
+def _chat_con_hooks(tmp_path, monkeypatch, hooks):
+    """POST /v1/chat/completions contra un servidor por socket, con hooks.toml.
+
+    Devuelve la respuesta y cuántos chats llegaron al servidor del cerebro:
+    `hooks` None es sin hooks.toml. Nada se falsea salvo quien contesta.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    if hooks is not None:
+        (tmp_path / "hooks.toml").write_text(hooks, encoding="utf-8")
+    with ServidorFalso() as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        client = _client(create_app(auth_token="t"))
+        response = client.post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        return response, len(servidor.chats())
+
+
+def test_v1_chat_con_pre_message_en_deny_se_rechaza_sin_llamar_al_cerebro(
+    tmp_path, monkeypatch
+):
+    """P-043: el hook `pre_message: deny` de hooks.toml gobierna /v1 de verdad.
+
+    Antes nadie instanciaba la puerta de hooks: el deny se guardaba y se
+    mostraba en la interfaz, pero el mensaje llegaba al cerebro igual.
+    """
+    response, chats = _chat_con_hooks(tmp_path, monkeypatch, 'pre_message = "deny"\n')
+    assert response.status_code == 403
+    assert "pre_message" in response.json()["detail"]
+    assert chats == 0
+
+
+def test_v1_chat_con_pre_message_en_allow_o_sin_hooks_responde(tmp_path, monkeypatch):
+    for hooks in ('pre_message = "allow"\n', None):
+        respuesta, chats = _chat_con_hooks(tmp_path, monkeypatch, hooks)
+        assert respuesta.status_code == 200
+        assert respuesta.json()["choices"][0]["message"]["content"] == "hola"
+        assert chats == 1
+
+
+def test_v1_chat_con_hooks_toml_roto_se_rechaza_y_dice_por_que(tmp_path, monkeypatch):
+    """Una puerta que no se puede leer no deja pasar el mensaje."""
+    response, chats = _chat_con_hooks(tmp_path, monkeypatch, "pre_message = [\n")
+    assert response.status_code == 500
+    assert "hooks.toml" in response.json()["detail"]
+    assert chats == 0
+
+
+def test_v1_chat_403_del_proveedor_no_se_confunde_con_el_hook(tmp_path, monkeypatch):
+    """Un 403 del cerebro sigue siendo un fallo del perfil (502), no un deny."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(responder=lambda prompt: Respuesta(estado=403)) as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+    assert response.status_code == 502
+    assert "pre_message" not in response.text

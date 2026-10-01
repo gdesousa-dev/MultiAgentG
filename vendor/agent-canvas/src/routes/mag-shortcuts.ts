@@ -1,4 +1,4 @@
-// MultiAgentG addition (not donor code): custom keybinds from /api/prefs.
+// MultiAgentG: custom keybinds from /api/prefs.
 // Additive: the vendor Ctrl+K listener stays; these are extra bindings.
 import React from "react";
 import { useCommandMenuStore } from "#/stores/command-menu-store";

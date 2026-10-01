@@ -92,6 +92,12 @@ def _entorno_base() -> dict[str, str]:
     return entorno
 
 
+def _entorno_powershell() -> dict[str, str]:
+    """Entorno de un `pwsh` hijo: PowerShell 7 manda telemetría salvo que
+    POWERSHELL_TELEMETRY_OPTOUT valga 1 (P-074)."""
+    return {**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"}
+
+
 def _ejecutar(comando: list[str], timeout: int = 300, **kwargs):
     return subprocess.run(
         comando,
@@ -372,8 +378,8 @@ def _mcp_llamada_real(ctx):
         "    mcp.run()\n",
         encoding="utf-8",
     )
-    estado, cuerpo = servidor.pedir(
-        "POST",
+    estado, cuerpo, fallo = _pedir_confirmando(
+        servidor,
         "/api/mcp/test",
         {
             "name": "verify",
@@ -385,8 +391,9 @@ def _mcp_llamada_real(ctx):
             },
             "tool_call": {"name": "sumar", "arguments": {"a": 2, "b": 40}},
         },
-        auth="sesion",
     )
+    if fallo:
+        return FALLO, fallo
     if estado != 200:
         return FALLO, f"/api/mcp/test respondió {estado}"
     datos = json.loads(cuerpo)
@@ -395,19 +402,43 @@ def _mcp_llamada_real(ctx):
     return FALLO, cuerpo[:200]
 
 
+def _ejecutar_confirmando(servidor, comando: str, timeout: int):
+    """Ejecuta por la ruta bash confirmando antes: (estado, cuerpo, motivo_de_fallo)."""
+    peticion = {"command": comando, "cwd": str(servidor.tmp), "timeout": timeout}
+    return _pedir_confirmando(servidor, "/api/bash/execute_bash_command", peticion)
+
+
+def _pedir_confirmando(servidor, ruta: str, peticion: dict):
+    """POST que lanza un proceso, confirmando antes: (estado, cuerpo, motivo_de_fallo).
+
+    Con el modo por defecto (`preguntar`) la primera petición tiene que volver
+    409 sin haber ejecutado nada; si ejecuta, la puerta no está cableada (P-021 en
+    la ruta bash, P-040 en los servidores MCP stdio).
+    """
+    estado, cuerpo = servidor.pedir("POST", ruta, peticion, auth="sesion")
+    if estado == 200:
+        return estado, cuerpo, "ejecutó sin pedir confirmación con el modo preguntar"
+    try:
+        confirmacion = json.loads(cuerpo)["detail"]["confirmacion"]
+    except ValueError, KeyError, TypeError:
+        return estado, cuerpo, f"sin confirmación ni ejecución: {estado} {cuerpo[:120]}"
+    aprobada, _ = servidor.pedir("POST", f"/api/confirmaciones/{confirmacion}")
+    if aprobada != 200:
+        return aprobada, "", f"no se pudo confirmar: {aprobada}"
+    estado, cuerpo = servidor.pedir("POST", ruta, peticion, auth="sesion")
+    return estado, cuerpo, ""
+
+
 @comprobacion("shell_ejecuta_un_comando")
 def _shell_ejecuta(ctx):
     servidor = ctx.con_servidor()
     if servidor is None:
         return _sin_servidor(ctx)
-    estado, cuerpo = servidor.pedir(
-        "POST",
-        "/api/bash/execute_bash_command",
-        {"command": "echo verify-ok", "cwd": str(servidor.tmp), "timeout": 30},
-        auth="sesion",
-    )
+    estado, cuerpo, fallo = _ejecutar_confirmando(servidor, "echo verify-ok", 30)
+    if fallo:
+        return FALLO, fallo
     if estado == 200 and "verify-ok" in cuerpo:
-        return OK, ""
+        return OK, "no ejecutó hasta confirmar"
     return FALLO, f"respondió {estado}: {cuerpo[:160]}"
 
 
@@ -418,18 +449,13 @@ def _powershell_ejecuta(ctx):
     servidor = ctx.con_servidor()
     if servidor is None:
         return _sin_servidor(ctx)
-    estado, cuerpo = servidor.pedir(
-        "POST",
-        "/api/bash/execute_bash_command",
-        {
-            "command": 'powershell -NoProfile -Command "Write-Output pwsh-ok"',
-            "cwd": str(servidor.tmp),
-            "timeout": 60,
-        },
-        auth="sesion",
+    estado, cuerpo, fallo = _ejecutar_confirmando(
+        servidor, 'powershell -NoProfile -Command "Write-Output pwsh-ok"', 60
     )
+    if fallo:
+        return FALLO, fallo
     if estado == 200 and "pwsh-ok" in cuerpo:
-        return OK, ""
+        return OK, "no ejecutó hasta confirmar"
     return FALLO, f"respondió {estado}: {cuerpo[:160]}"
 
 
@@ -551,7 +577,9 @@ def _instalador_sintaxis(ctx):
             f"[void][System.Management.Automation.Language.Parser]::ParseFile('{ruta}',[ref]$t,[ref]$e);"
             "$e.Count"
         )
-        salido = _ejecutar([pwsh, "-NoProfile", "-Command", orden])
+        salido = _ejecutar(
+            [pwsh, "-NoProfile", "-Command", orden], env=_entorno_powershell()
+        )
         if salido.stdout.strip() != "0":
             problemas.append(nombre)
     return (
@@ -588,7 +616,7 @@ def _busqueda_web(ctx):
     if not os.environ.get("TAVILY_API_KEY"):
         return (
             NO_VERIFICADO,
-            "sin TAVILY_API_KEY (y el navegador del agente no está: P-028)",
+            "sin TAVILY_API_KEY (el agente no trae navegador: se retiró el 2026-09-30)",
         )
     return (
         NO_VERIFICADO,

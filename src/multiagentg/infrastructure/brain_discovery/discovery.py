@@ -1,9 +1,20 @@
-"""De dónde salen los modelos: catálogo offline y lista viva del servidor."""
+"""De dónde salen los modelos: catálogo offline y lista viva del servidor.
 
-import json
-import urllib.request
+La consulta de la lista viva no tiene camino propio: es la sonda de `mag health`
+(`brain_health.SondaHttp`), y con ella las dos protecciones de destino que vivían
+aquí (P-055) y hoy viven en `brain_health.destinos` para que valgan también para
+`mag health` (P-083). Se reexportan desde este módulo porque las rutas de conexión
+(`/api/brains/connect`, `mag brain connect`) preguntan por ellas antes de consultar.
+"""
 
 from multiagentg.domain.brain import BrainModel
+from multiagentg.infrastructure.brain_health import SondaHttp
+from multiagentg.infrastructure.brain_health.destinos import (
+    aviso_clave_en_claro as aviso_clave_en_claro,
+)
+from multiagentg.infrastructure.brain_health.destinos import (
+    motivo_de_bloqueo as motivo_de_bloqueo,
+)
 
 try:
     import litellm
@@ -64,26 +75,46 @@ def catalogo(proveedor: str) -> list[str]:
     return sorted(set(ids))
 
 
-def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
-    """Ids que sirve el servidor en /v1/models ([] si no responde)."""
-    url = base_url.rstrip("/") + "/models"
-    pedido = urllib.request.Request(url)
-    if api_key:
-        pedido.add_header("Authorization", "Bearer " + api_key)
-    try:
-        with urllib.request.urlopen(pedido, timeout=timeout_seg) as respuesta:
-            datos = json.loads(respuesta.read().decode("utf-8"))
-    except Exception:
-        return []
-    if not isinstance(datos, dict) or not isinstance(datos.get("data"), list):
-        return []
-    return sorted(
-        {
-            item["id"]
-            for item in datos["data"]
-            if isinstance(item, dict) and isinstance(item.get("id"), str)
-        }
+def normalizar_base_url(proveedor: str, base_url: str) -> str:
+    """La base_url como la espera el cliente OpenAI-compatible del proveedor.
+
+    Ollama contesta a la API compatible solo bajo /v1 (con la URL pelada, que
+    es lo que se copia del propio servidor, /models da 404 y el perfil quedaba
+    apuntando a una ruta que no existe). Se añade cuando falta y no se duplica;
+    el resto de proveedores se devuelve tal cual (P-032).
+    """
+    if proveedor != "ollama" or not base_url:
+        return base_url
+    base = base_url.rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def aviso_sin_vivos(base_url: str) -> str:
+    """Texto para cuando el servidor no listó ningún modelo."""
+    return (
+        "0 modelos en vivo: el servidor no respondió en "
+        + base_url.rstrip("/")
+        + "/models. Los modelos listados son del catálogo y pueden no estar "
+        "instalados: revisa la base_url o si el servidor está en marcha."
     )
+
+
+def vivo(base_url: str, api_key: str = "", timeout_seg: int = 10) -> list[str]:
+    """Ids que sirve el servidor en /v1/models ([] si no responde).
+
+    No tiene camino HTTP propio: es la sonda de `mag health` (`SondaHttp`) con la
+    salida reducida a la lista de ids (P-071), así que hereda todo lo que ella
+    hace: solo http y https, ningún redirect se sigue (la cabecera Authorization
+    iría al destino, sea de quien sea), la respuesta tiene tope de bytes y la
+    consulta entera tiene plazo de pared (P-081), no se sale a direcciones de
+    enlace local (metadatos de la nube: `motivo_de_bloqueo`) y la clave no se
+    envía por http sin cifrar a un host público (`aviso_clave_en_claro`: lo que
+    las rutas de conexión cuentan al usuario). El loopback y la red local siguen
+    permitidos: Ollama en esta máquina, o en otra del LAN por http, es el caso
+    normal. Cualquier fallo da []; quien necesite saber cuál usa
+    `SondaHttp().probar`.
+    """
+    return list(SondaHttp().probar(base_url, api_key or None, timeout_seg).modelos)
 
 
 def fusionar(conocidos: list[str], vivos: list[str]) -> list[BrainModel]:

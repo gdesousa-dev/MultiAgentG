@@ -1,0 +1,332 @@
+"""Adaptador HTTP del puerto SondaCerebro (infrastructure).
+
+Pide `GET {base_url}/models` y mide lo que tarda. Es el ÚNICO camino que hay para
+preguntarle a un cerebro qué modelos sirve: `mag health` usa el resultado entero
+y `brain_discovery.vivo` lo reduce a la lista de ids (P-071). Distingue un
+servidor caído de uno que responde sin modelos y conserva el código HTTP.
+
+La URL la escribe el usuario (o la interfaz), así que la petición se acota:
+
+- solo http y https (con file:// se leería un fichero local como lista);
+- no sigue redirecciones: urllib reenviaría la cabecera Authorization al
+  destino, sea de quien sea, y quien redirige da una URL mal escrita, no un
+  destino nuevo;
+- no sale a direcciones de enlace local (los metadatos de la nube) y no manda la
+  clave por http sin cifrar a un host que no es de la red propia: lo dice el
+  resultado (`destino_bloqueado`, `clave_retenida`). Son las dos protecciones de
+  P-055 y viven en `destinos`: valen para `mag health` igual que para el
+  descubrimiento (P-083);
+- lee como mucho `MAX_BYTES` y tarda como mucho `timeout_s` segundos EN TOTAL,
+  contando la resolución del nombre, la conexión, las cabeceras y el cuerpo
+  (P-081): el timeout del socket es por lectura y un servidor que gotea un byte
+  cada pocos segundos nunca lo dispara.
+
+El loopback y la red local siguen permitidos: Ollama en la misma máquina es el
+caso normal.
+"""
+
+import contextlib
+import http.client
+import json
+import socket
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import replace
+
+from multiagentg.application.brain_routing.sonda import ResultadoSonda
+from multiagentg.infrastructure.brain_health import destinos
+
+ESQUEMAS_PERMITIDOS = ("http", "https")
+# Una lista de modelos real pesa de decenas a cientos de KB y la de un agregador
+# puede pasar de 1 MiB: 4 MiB de margen sin dejar que un servidor llene la memoria.
+MAX_BYTES = 4 * 1024 * 1024
+# Lo mínimo que se le da al timeout de un socket: con 0 o menos, Python lo toma por
+# «sin timeout» o lo rechaza.
+_TIMEOUT_MINIMO_S = 0.001
+
+
+class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _Plazo:
+    """El plazo de pared de una sonda: lo que lo pasa se corta, no se espera.
+
+    `SondaHttp.probar` corre la petición en un hilo aparte y espera como mucho
+    `segundos`. Al vencer, `cortar` apaga los sockets que el hilo tenga abiertos
+    para que no siga leyendo a un servidor que gotea: sin eso el hilo abandonado
+    seguiría colgado de él. El socket se anota antes de conectar y antes del
+    apretón TLS, y cada dirección del nombre se intenta con el tiempo que QUEDA y
+    no con el plazo entero (P-088): con N direcciones mudas, el hilo acababa N
+    plazos después.
+    """
+
+    def __init__(self, segundos: float) -> None:
+        self._limite = time.monotonic() + segundos
+        self._cerrojo = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._vencido = False
+
+    def restante(self) -> float:
+        return self._limite - time.monotonic()
+
+    def comprobar(self) -> None:
+        """TimeoutError si ya venció: para no seguir con lo que nadie va a leer."""
+        if self._vencido or self.restante() <= 0:
+            raise TimeoutError("tiempo agotado")
+
+    def registrar(self, sock: socket.socket | None) -> None:
+        """Anota un socket abierto para poder cortarlo si se vence el plazo."""
+        if sock is None:
+            return
+        with self._cerrojo:
+            if not self._vencido:
+                self._sockets.append(sock)
+                return
+        _apagar(sock)
+        raise TimeoutError("tiempo agotado")
+
+    def cortar(self) -> None:
+        with self._cerrojo:
+            self._vencido = True
+            sockets = list(self._sockets)
+        for sock in sockets:
+            _apagar(sock)
+
+
+def _apagar(sock: socket.socket) -> None:
+    """Corta el socket en ambos sentidos: la lectura bloqueada en otro hilo acaba.
+
+    Se llama al `shutdown` de la clase base y no al del socket: en un socket TLS
+    el suyo deja de entender lo que hay por debajo mientras otro hilo lo lee.
+    """
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
+    """La conexión TCP, dirección a dirección, con el tiempo que queda en cada una.
+
+    `socket.create_connection` con el nombre daría a cada dirección el timeout
+    entero: con N direcciones mudas, N plazos. Aquí se resuelve con
+    `destinos._resolver` (la misma resolución que ya pasó el bloqueo de destinos)
+    y cada intento recibe solo lo que queda. El socket se anota en cuanto conecta,
+    antes del apretón TLS, para que `cortar` también lo corte ahí.
+    """
+    host, puerto = direccion
+    ultimo: OSError = OSError(f"{host} no dio ninguna dirección")
+    for ip in destinos._resolver(host, puerto):
+        plazo.comprobar()
+        try:
+            sock = socket.create_connection(
+                (ip, puerto), timeout=max(plazo.restante(), _TIMEOUT_MINIMO_S)
+            )
+        except OSError as exc:
+            ultimo = exc
+            continue
+        plazo.registrar(sock)
+        return sock
+    raise ultimo
+
+
+def _abridor(plazo: _Plazo) -> urllib.request.OpenerDirector:
+    """Un abridor de urllib cuyas conexiones anotan su socket en el plazo.
+
+    Es el de siempre (proxies del entorno, errores HTTP como excepciones) más dos
+    cosas: no sigue redirecciones y cada conexión registra su socket al
+    establecerse. urllib suelta la referencia a él al recibir las cabeceras, y por
+    eso el registro no puede ser la conexión sino el socket mismo.
+    """
+
+    def crear(direccion, timeout=None, source_address=None, *args):
+        return _conectar(plazo, direccion)
+
+    class Http(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self._create_connection = crear
+            super().connect()
+
+    class Https(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            self._create_connection = crear
+            super().connect()
+
+    contexto = ssl.create_default_context()
+
+    class ManejadorHttp(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Http, req)
+
+    class ManejadorHttps(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(Https, req, context=contexto)
+
+    return urllib.request.build_opener(
+        _SinRedirecciones, ManejadorHttp, ManejadorHttps(context=contexto)
+    )
+
+
+def _describir(exc: BaseException) -> str:
+    """Una frase sobre qué falló, sin la URL ni nada que lleve la clave."""
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        exc = exc.reason
+    if isinstance(exc, TimeoutError):
+        return "tiempo agotado"
+    if isinstance(exc, ConnectionRefusedError):
+        return "conexión rechazada"
+    if isinstance(exc, OSError) and exc.strerror:
+        return exc.strerror
+    if isinstance(exc, urllib.error.URLError):
+        return str(exc.reason)
+    return type(exc).__name__
+
+
+def _modelos_de(cuerpo: bytes) -> tuple[str, ...] | None:
+    """Los ids de una lista de modelos OpenAI; None si no tiene esa forma."""
+    try:
+        datos = json.loads(cuerpo.decode("utf-8"))
+    except ValueError:
+        return None
+    if not isinstance(datos, dict) or not isinstance(datos.get("data"), list):
+        return None
+    return tuple(
+        sorted(
+            {
+                item["id"]
+                for item in datos["data"]
+                if isinstance(item, dict) and isinstance(item.get("id"), str)
+            }
+        )
+    )
+
+
+def _leer_acotado(respuesta, maximo: int, plazo: _Plazo) -> bytes:
+    """Lee hasta `maximo` + 1 bytes (uno de más delata que se pasó) y hasta el plazo.
+
+    Lanza TimeoutError si el cuerpo no termina a tiempo.
+    """
+    partes: list[bytes] = []
+    total = 0
+    while total <= maximo:
+        trozo = respuesta.read1(min(65536, maximo + 1 - total))
+        if not trozo:
+            break
+        total += len(trozo)
+        partes.append(trozo)
+        plazo.comprobar()
+    return b"".join(partes)
+
+
+def _tope_legible(maximo: int) -> str:
+    mib = 1024 * 1024
+    return (
+        f"{maximo // mib} MiB"
+        if maximo >= mib and maximo % mib == 0
+        else (f"{maximo} bytes")
+    )
+
+
+def _pedir(
+    base_url: str, api_key: str | None, plazo: _Plazo, inicio: float
+) -> ResultadoSonda:
+    """El `GET {base_url}/models` y lo que contestó, dentro del plazo."""
+    try:
+        pedido = urllib.request.Request(
+            base_url.rstrip("/") + "/models",
+            headers={"Accept": "application/json"},
+        )
+        if api_key:
+            pedido.add_header("Authorization", "Bearer " + api_key)
+        plazo.comprobar()
+        abrir = _abridor(plazo).open
+        with abrir(pedido, timeout=max(plazo.restante(), _TIMEOUT_MINIMO_S)) as resp:
+            estado = resp.status
+            cuerpo = _leer_acotado(resp, MAX_BYTES, plazo)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return ResultadoSonda(
+            alcanzable=True,
+            latencia_ms=_ms(inicio),
+            http_status=exc.code,
+        )
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return ResultadoSonda(alcanzable=False, error=_describir(exc))
+    latencia = _ms(inicio)
+    if len(cuerpo) > MAX_BYTES:
+        return ResultadoSonda(
+            alcanzable=True,
+            latencia_ms=latencia,
+            http_status=estado,
+            error=f"la respuesta pasa de {_tope_legible(MAX_BYTES)}",
+        )
+    modelos = _modelos_de(cuerpo)
+    return ResultadoSonda(
+        alcanzable=True,
+        latencia_ms=latencia,
+        http_status=estado,
+        modelos=modelos or (),
+        lista_valida=modelos is not None,
+    )
+
+
+def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSonda:
+    """Comprueba el destino y pide la lista; corre en el hilo de `probar`.
+
+    Las dos protecciones de destino (`destinos`) van antes de abrir nada: a una
+    dirección de enlace local no se sale, y a un host público por http se pregunta
+    SIN la clave y el resultado lo dice (`clave_retenida`).
+    """
+    inicio = time.perf_counter()
+    destinatarios = destinos.direcciones(base_url)
+    motivo = destinos.bloqueo_de(destinatarios)
+    if motivo:
+        return ResultadoSonda(alcanzable=False, error=motivo, destino_bloqueado=True)
+    retenida = bool(api_key) and destinos.clave_iria_en_claro(base_url, destinatarios)
+    resultado = _pedir(base_url, None if retenida else api_key, plazo, inicio)
+    return replace(resultado, clave_retenida=retenida and resultado.alcanzable)
+
+
+class SondaHttp:
+    def probar(
+        self, base_url: str, api_key: str | None, timeout_s: float
+    ) -> ResultadoSonda:
+        try:
+            esquema = urllib.parse.urlsplit(base_url).scheme
+        except ValueError:
+            esquema = ""
+        if esquema not in ESQUEMAS_PERMITIDOS:
+            return ResultadoSonda(
+                alcanzable=False, error="esquema no soportado (solo http o https)"
+            )
+        plazo = _Plazo(timeout_s)
+        salida: list[ResultadoSonda | Exception] = []
+
+        def trabajar() -> None:
+            try:
+                salida.append(_sondear(base_url, api_key, plazo))
+            except Exception as exc:
+                salida.append(exc)
+
+        hilo = threading.Thread(target=trabajar, name="sonda-cerebro", daemon=True)
+        hilo.start()
+        hilo.join(timeout_s)
+        if hilo.is_alive():
+            plazo.cortar()
+            return ResultadoSonda(alcanzable=False, error="tiempo agotado")
+        if not salida:
+            return ResultadoSonda(
+                alcanzable=False, error="la sonda terminó sin dar nada"
+            )
+        resultado = salida[0]
+        if isinstance(resultado, Exception):
+            raise resultado
+        return resultado
+
+
+def _ms(inicio: float) -> int:
+    return int((time.perf_counter() - inicio) * 1000)

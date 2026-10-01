@@ -61,7 +61,21 @@ def rastreados(raiz: Path) -> list[str]:
     return [p.decode("utf-8") for p in salida.split(b"\0") if p]
 
 
+# Código propio que vive bajo `vendor/` (las pantallas de MultiAgentG en el
+# canvas y el soporte de sus tests): no es de terceros y no está exento.
+PREFIJOS_PROPIOS_EN_VENDOR = ("vendor/agent-canvas/src/routes/mag-",)
+FICHEROS_PROPIOS_EN_VENDOR = {
+    "vendor/agent-canvas/vitest.setup.ts",
+    "vendor/agent-canvas/__mocks__/zustand.ts",
+    "vendor/agent-canvas/test-utils.tsx",
+}
+
+
 def exento(ruta: str) -> bool:
+    if ruta in FICHEROS_PROPIOS_EN_VENDOR or ruta.startswith(
+        PREFIJOS_PROPIOS_EN_VENDOR
+    ):
+        return False
     return ruta in FICHEROS_EXENTOS or ruta.startswith(CARPETAS_EXENTAS)
 
 

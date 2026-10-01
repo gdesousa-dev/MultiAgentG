@@ -5,8 +5,14 @@ Tres decisiones propias del montaje:
 - bind siempre 127.0.0.1. Con el arranque por defecto del servidor vendido, si
   nadie pasa --host y hay auth, se escucha en 0.0.0.0 y se permite un comodín
   explícito. Aquí no.
-- auth siempre activa, la nuestra: token único, loopback, tiempo constante,
-  .env nunca commiteado. Sin modelo de cookies de sesión.
+- auth siempre activa, la nuestra: token único, tiempo constante, .env nunca
+  commiteado. Las rutas propias (/v1/*, /api/brains, /api/prefs...) piden Bearer
+  y loopback (cliente, Host y Origin). Las /api/* y /sockets/* del servidor
+  vendido piden ese mismo token en X-Session-API-Key (o en el primer mensaje del
+  WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`: la
+  clave no entra por la URL de un WebSocket, el init diferido del vendor queda
+  apagado y el CORS de las rutas del workspace es el del resto (solo loopback).
+  Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -21,7 +27,7 @@ Montaje completo:
   (Ollama, LM Studio, vLLM, llama.cpp, OpenRouter). base_url + modelo, nunca
   proveedor hardcodeado; informe dice qué modelo respondió.
 - Telemetría ninguna a terceros. Vendido arranca sin consent (sink apagado) y
-  wiring jamás lo entrega.
+  wiring jamás lo entrega; y el `pwsh` del agente hereda el opt-out de PowerShell 7.
 - Importar vendor en el orden sdk.agent → sdk.llm → sdk.tool → sdk.event antes
   de tocar agent_server.* para evitar ciclo tool→security→event→llm→tool,
   medido 2026-09-21.
@@ -32,14 +38,26 @@ Montaje completo:
   módulo importable sin vendor, política verificable.
 """
 
+import asyncio
+import functools
 import json
 import os
 import secrets
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
-from multiagentg.infrastructure.api.security import check_request_security
+from multiagentg.infrastructure.agent_server.guardia import (
+    ClavesDeSesion,
+    SinClaveEnLaUrl,
+    instalar_filtro_de_logs,
+)
+from multiagentg.infrastructure.api.security import (
+    SecurityError,
+    check_request_security,
+)
 
 LOOPBACK_HOST = "127.0.0.1"
 WILDCARD_HOSTS = ("0.0.0.0", "::", "[::]")
@@ -127,26 +145,6 @@ class AgentServerMount:
         """La base elegida: la nuestra, no la del servidor vendido."""
         return "epoch/cursor"
 
-    def authorize(
-        self,
-        client_host: str | None,
-        host_header: str | None,
-        origin_header: str | None,
-        authorization: str | None,
-        *,
-        session_api_key: str | None = None,
-        workspace_cookie: str | None = None,
-    ) -> None:
-        """Bearer + loopback. La sesión del servidor vendido no cuenta, aunque coincida."""
-        del session_api_key, workspace_cookie
-        check_request_security(
-            client_host,
-            host_header,
-            origin_header,
-            authorization,
-            self.auth_token,
-        )
-
 
 def mount_for_mag(
     store: EpochStore,
@@ -190,7 +188,9 @@ try:
     )
     from openhands.agent_server.config import Config as VendorConfig
     from openhands.agent_server.config import load_config as vendor_load_config
-    from openhands.agent_server.middleware import CORSDispatcher as VendorCORS
+    from openhands.agent_server.middleware import (
+        LocalhostCORSMiddleware as VendorCORS,
+    )
 
     VENDOR_AVAILABLE = True
 except Exception as exc:
@@ -198,13 +198,24 @@ except Exception as exc:
     VENDOR_AVAILABLE = False
 
 
-def _get_version() -> str:
-    try:
-        from importlib.metadata import version as _v
+def _sin_telemetria_de_powershell() -> None:
+    """Apaga la telemetría de PowerShell 7 para el shell del agente (P-074).
 
-        return _v("multiagentg")
-    except Exception:
-        return "6.2.41"
+    En Windows la terminal del agente prefiere `pwsh` a `powershell`, y PowerShell 7
+    manda telemetría salvo que `POWERSHELL_TELEMETRY_OPTOUT` valga 1, true o yes
+    (con «0» o vacía sigue encendida, por eso se fuerza en vez de respetar lo que
+    haya). El vendor construye el entorno de su terminal y el de las órdenes de
+    bash copiando el del proceso (`sanitized_env`), así que basta con fijarlo aquí:
+    sin parchear más el vendor. Windows PowerShell 5.1 no tiene esa telemetría.
+    """
+    os.environ["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
+
+
+def _get_version() -> str:
+    """La versión del producto: la misma que `mag version` (P-037)."""
+    from multiagentg import __version__
+
+    return __version__
 
 
 def _state_dir_env_path() -> Path:
@@ -272,12 +283,106 @@ def _build_vendor_config(
         data["conversations_path"] = conversations_path
     if workspace_path is not None:
         data["workspace_path"] = workspace_path
+    if conversations_path is not None:
+        data["bash_events_dir"] = conversations_path.parent / "bash_events"
+        # Los worktrees de las conversaciones con `worktree: true`: por defecto
+        # el vendor usa /tmp/conversation-worktrees, fija, compartida y fuera
+        # de --data-dir.
+        data["conversation_worktree_root"] = conversations_path.parent / "worktrees"
     # static_files_path NO se pasa al vendido: su montaje no tiene fallback
     # SPA (html=True) y su / redirigiría. Lo montamos nosotros después.
     try:
         return base.model_copy(update=data)
     except Exception:
         return VendorConfig(session_api_keys=[auth_token])
+
+
+def _blindar_config(vendor_config: "VendorConfig", token: str) -> "VendorConfig":
+    """Copia de la config del vendor con la auth que `mag` garantiza (P-020).
+
+    - `session_api_keys` pasa a `ClavesDeSesion([token])`: el `in` con que el
+      vendor autentica (HTTP y WebSocket) compara en tiempo constante, y la lista
+      no puede quedar vacía (vacía, el vendor deja pasar a todos).
+    - `deferred_init` se apaga: con `OH_DEFERRED_INIT=true` el vendor monta
+      `POST /api/init`, que sin `secret_key` (mag no la fija) acepta a cualquiera
+      y puede cambiar rutas, variables de entorno y webhooks. `mag` no tiene
+      orquestador que entregue esa config.
+    """
+    return vendor_config.model_copy(
+        update={"session_api_keys": ClavesDeSesion([token]), "deferred_init": False}
+    )
+
+
+def _sin_precarga_de_herramientas(vendor_config: "VendorConfig") -> "VendorConfig":
+    """Apaga la precarga de herramientas del vendor (P-028).
+
+    Esa precarga arranca el navegador del agente (paquete `browser_use` y su
+    Chromium), que el producto no trae. Lo demás que hace, construir los tipos de
+    acción de cada herramienta, son 35 clases en 0,035 s y se repite solo al
+    crear la primera conversación. Se fuerza aquí para que ni el entorno
+    (`OH_PRELOAD_TOOLS`) ni el fichero de configuración del vendor la reactiven.
+    """
+    return vendor_config.model_copy(update={"preload_tools": False})
+
+
+def _sin_servidor_vscode(vendor_config: "VendorConfig") -> "VendorConfig":
+    """Apaga el servidor VS Code del vendor (P-052).
+
+    `Config.enable_vscode` vale True por defecto. Sin su binario, cada arranque
+    registraba dos advertencias de fallo; con él, el vendor lo lanza con
+    `--host 0.0.0.0` y `create_subprocess_shell`, contra la decisión de escuchar
+    solo en 127.0.0.1, y usa la clave de sesión como token de conexión, que
+    `GET /api/vscode/url` devolvía en la URL. `mag` no ofrece editor: se fuerza
+    aquí, sobre la config final, para que ni el entorno (`OH_ENABLE_VSCODE`), ni
+    el fichero de configuración del vendor, ni una config que llegue ya hecha lo
+    reactiven. El canvas lo trata bien: `/api/vscode/status` responde
+    `enabled: false` y la interfaz oculta el botón.
+    """
+    return vendor_config.model_copy(update={"enable_vscode": False})
+
+
+def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
+    """Hace de `vendor_config` la config global del vendor (P-027).
+
+    El vendor construye sus servicios con `get_default_config()` y no con
+    `app.state.config`, y `sockets.py` los crea ya al importarse con rutas
+    relativas al cwd. Se fija la global y se vacían los singletons para que el
+    lifespan los reconstruya con la config de `mag`; es lo mismo que hace el
+    propio vendor al recibir `POST /api/init`.
+    """
+    import openhands.agent_server.bash_service as bash_vendor
+    import openhands.agent_server.config as config_vendor
+    import openhands.agent_server.conversation_service as conversaciones_vendor
+    from openhands.agent_server.persistence import reset_stores
+
+    config_vendor._default_config = vendor_config
+    conversaciones_vendor._conversation_service = None
+    bash_vendor._bash_event_service = None
+    reset_stores()
+
+
+# Hilos para las llamadas al LLM, aparte del pool por defecto de asyncio. Ese
+# pool es de `min(32, cpu + 4)` hilos y lo comparten la bóveda, git o el
+# diagnóstico; una llamada al LLM dura hasta `timeout_s` (300 s por defecto).
+# Medido el 2026-09-30 con 4 CPU (8 hilos): 8 chats simultáneos de 2 s
+# tardaron 2,05 s y 9, 4,03 s; con ellos colgados, el resto de rutas
+# bloqueantes esperaba detrás (P-057). Aquí esperan solo otros chats.
+HILOS_LLM = 16
+_ejecutor_llm: ThreadPoolExecutor | None = None
+_ejecutor_llm_cerrojo = threading.Lock()
+
+
+def _en_hilo_llm(funcion, *args, **kwargs):
+    """Ejecuta `funcion` en el pool propio del LLM y devuelve su futuro."""
+    global _ejecutor_llm
+    with _ejecutor_llm_cerrojo:
+        if _ejecutor_llm is None:
+            _ejecutor_llm = ThreadPoolExecutor(
+                max_workers=HILOS_LLM, thread_name_prefix="mag-llm"
+            )
+        ejecutor = _ejecutor_llm
+    bucle = asyncio.get_running_loop()
+    return bucle.run_in_executor(ejecutor, functools.partial(funcion, *args, **kwargs))
 
 
 def _check_bearer_or_401(request, token) -> None:
@@ -293,11 +398,80 @@ def _check_bearer_or_401(request, token) -> None:
             auth,
             token,
         )
-    except Exception as e:
-        raise HTTPException(
-            status_code=getattr(e, "status_code", 401),
-            detail=getattr(e, "detail", str(e)),
-        ) from e
+    except SecurityError as e:
+        # Solo el rechazo de la comprobación es un 401/403. Cualquier otra
+        # excepción es un fallo nuestro y no se vuelca como texto al cliente.
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+
+
+_METODOS_CON_CUERPO = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+class _AuthAntesDelCuerpo:
+    """Middleware ASGI: Bearer + loopback en las rutas propias con cuerpo.
+
+    FastAPI valida el cuerpo JSON antes de entrar al handler, donde está
+    `_check_bearer_or_401`: sin token, un cuerpo incompleto devolvía un 422 con
+    el esquema de la ruta a quien no podía verla (medido: 8 de las 20 rutas
+    propias con cuerpo). Aquí la misma comprobación va antes; la de dentro del
+    handler sigue como segunda capa. Solo mira las rutas que se le pasan (las
+    propias), nunca las del vendor, que autentican con su clave de sesión.
+    """
+
+    def __init__(self, app, rutas: list, token: str) -> None:
+        self.app = app
+        # La misma lista que rellena `_registrar_rutas_propias` tras registrar:
+        # el middleware se añade antes que las rutas para quedar por dentro del
+        # tope de cuerpo (Starlette pone fuera el último que se añade).
+        self.rutas = rutas
+        self.token = token
+
+    def _es_propia(self, scope) -> bool:
+        from starlette.routing import Match
+
+        return any(ruta.matches(scope)[0] is Match.FULL for ruta in self.rutas)
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope.get("method") in _METODOS_CON_CUERPO
+            and self._es_propia(scope)
+        ):
+            from fastapi.responses import JSONResponse
+            from starlette.datastructures import Headers
+
+            cabeceras = Headers(scope=scope)
+            cliente = scope.get("client")
+            try:
+                check_request_security(
+                    cliente[0] if cliente else None,
+                    cabeceras.get("host"),
+                    cabeceras.get("origin"),
+                    cabeceras.get("authorization"),
+                    self.token,
+                )
+            except SecurityError as e:
+                respuesta = JSONResponse(
+                    {"detail": e.detail}, status_code=e.status_code
+                )
+                await respuesta(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
+    """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
+    from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+
+    propias: list = []
+    # Primero el middleware y luego las rutas: `register_mag_api` añade el tope
+    # de cuerpo, que así queda por fuera y responde 413 antes que la auth.
+    app.add_middleware(_AuthAntesDelCuerpo, rutas=propias, token=token)
+    antes = len(app.router.routes)
+    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
+    _register_brains_routes(app, token)
+    register_mag_api(app, token)
+    propias.extend(app.router.routes[antes:])
 
 
 def _db_junto_a(conversations_path) -> Path | None:
@@ -316,14 +490,16 @@ def _register_brain_v1_routes(app, token, db_path=None):
     db_path activa el ledger persistido (Fase B); sin él, solo memoria.
     """
     from fastapi import HTTPException, Request
-    from fastapi.responses import Response
+    from fastapi.responses import JSONResponse, Response
     from pydantic import BaseModel
 
     from multiagentg.application.brain_routing.router import (
         BrainRouter,
+        HookDenegado,
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -337,6 +513,8 @@ def _register_brain_v1_routes(app, token, db_path=None):
         # content admite texto o bloques OpenAI (texto, image_url...):
         # se reenvían tal cual al transporte (LiteLLM los entiende).
         messages: list[dict[str, object]]
+        # Como en la API OpenAI: solo `true` pide SSE; falta o null es false.
+        stream: bool | None = None
 
     def _require_bearer(request: Request) -> None:
         _check_bearer_or_401(request, token)
@@ -362,6 +540,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
         from multiagentg.infrastructure.agent_server.mag_api import (
+            MagApiError,
             resolver_clave_con_boveda,
         )
 
@@ -377,7 +556,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
 
             salud = SaludSqlite(db_path)
         router = BrainRouter(
-            store, LiteLLMTransport(), key_resolver=_clave, salud=salud
+            store,
+            LiteLLMTransport(),
+            key_resolver=_clave,
+            hook_gate=TomlHookGate(),
+            salud=salud,
         )
         try:
             profile = router.resolve(body.model)
@@ -395,9 +578,22 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 ),
             )
         try:
-            result = router.chat(body.messages, model=body.model)
+            # La llamada al LLM es síncrona y puede durar minutos: fuera del
+            # bucle, o el servidor entero se queda parado mientras tanto, y en
+            # su propio pool, o deja sin hilos a las demás rutas (P-057).
+            result = await _en_hilo_llm(router.chat, body.messages, model=body.model)
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
+        except HookDenegado as e:
+            # Lo frena un hook del usuario (hooks.toml): ningún cerebro recibió
+            # el mensaje, así que no es un fallo de perfil (502) sino un 403.
+            raise HTTPException(
+                status_code=403,
+                detail=f"{e}: el mensaje no se envió a ningún cerebro",
+            ) from e
+        except MagApiError as e:
+            # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
+            raise HTTPException(status_code=500, detail=str(e)) from e
         except TransportFailure as e:
             # Sin texto del upstream: puede traer secretos (claves,
             # tokens) y el cliente no los necesita; basta perfil y causa.
@@ -408,11 +604,30 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 status_code=502,
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
-        chunk = {
+        routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
+        completion = {
             "id": "chatcmpl-" + secrets.token_hex(8),
-            "object": "chat.completion.chunk",
             "created": int(time.time()),
             "model": result.responded_model,
+        }
+        if not body.stream:
+            return JSONResponse(
+                {
+                    **completion,
+                    "object": "chat.completion",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": result.text},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+                headers=routed_via,
+            )
+        chunk = {
+            **completion,
+            "object": "chat.completion.chunk",
             "choices": [
                 {
                     "index": 0,
@@ -422,11 +637,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
             ],
         }
         sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
-        return Response(
-            content=sse,
-            media_type="text/event-stream",
-            headers={"X-Routed-Via": f"{profile.name}/{result.responded_model}"},
-        )
+        return Response(content=sse, media_type="text/event-stream", headers=routed_via)
 
 
 def _register_brains_routes(app, token):
@@ -439,6 +650,11 @@ def _register_brains_routes(app, token):
     from pydantic import BaseModel
 
     from multiagentg.domain.brain import modelos_activos
+    from multiagentg.infrastructure.agent_server.limite_frecuencia import (
+        CONNECT_POR_MINUTO,
+        LimiteFrecuencia,
+        exigir_cupo,
+    )
     from multiagentg.infrastructure.brain_discovery import discovery
     from multiagentg.infrastructure.brain_profiles.profiles import (
         BrainProfilesError,
@@ -448,6 +664,9 @@ def _register_brains_routes(app, token):
         load_brain_profiles,
         resolve_api_key,
     )
+
+    # Un límite por aplicación, como el de la bóveda.
+    app.state.limite_connect = LimiteFrecuencia(CONNECT_POR_MINUTO)
 
     class ConnectBody(BaseModel):
         name: str
@@ -464,21 +683,30 @@ def _register_brains_routes(app, token):
         perfil: str
         modelo: str
 
-    def _tienda():
-        try:
-            return load_brain_profiles()
-        except BrainProfilesError as e:
-            raise HTTPException(status_code=500, detail=str(e)) from e
-
     def _clave(perfil) -> str:
         if not perfil.api_key_env:
             return "none"
         return "ok" if resolve_api_key(perfil) is not None else "missing"
 
+    def _tienda_si_hay():
+        """La tienda de perfiles, o None si aún no hay brains.toml.
+
+        Sin brains.toml (primer arranque) la UI recibe «ninguno», no un 500:
+        connect crea el fichero. Uno roto sí sigue siendo 500.
+        """
+        try:
+            return load_brain_profiles()
+        except BrainProfilesError as e:
+            if isinstance(e.__cause__, FileNotFoundError):
+                return None
+            raise HTTPException(status_code=500, detail=str(e)) from e
+
     @app.get("/api/brains")
     async def brains_list(request: Request):
         _check_bearer_or_401(request, token)
-        tienda = _tienda()
+        tienda = _tienda_si_hay()
+        if tienda is None:
+            return {"default": "", "providers": []}
         lineas: list[dict[str, object]] = []
         for nombre, perfil in tienda.profiles.items():
             activos = set(modelos_activos(perfil))
@@ -516,13 +744,14 @@ def _register_brains_routes(app, token):
     @app.get("/api/brains/providers")
     async def brains_providers(request: Request):
         _check_bearer_or_401(request, token)
-        tienda = _tienda()
+        tienda = _tienda_si_hay()
+        conectados = tienda.profiles if tienda is not None else {}
         texto = (request.query_params.get("q") or "").strip().lower()
         return {
             "providers": [
                 {
                     "name": nombre,
-                    "connected": nombre in tienda.profiles,
+                    "connected": nombre in conectados,
                     "known": len(discovery.catalogo(nombre)),
                 }
                 for nombre in discovery.proveedores_conocidos()
@@ -533,14 +762,28 @@ def _register_brains_routes(app, token):
     @app.post("/api/brains/connect")
     async def brains_connect(request: Request, body: ConnectBody):
         _check_bearer_or_401(request, token)
+        # Abre una conexión a la URL que le dan: el ritmo se limita (P-055).
+        exigir_cupo(request.app.state.limite_connect)
         fuente = body.catalogo or body.name
-        modelos = discovery.fusionar(
-            discovery.catalogo(fuente), discovery.vivo(body.base_url, body.key)
-        )
-        if not modelos:
-            raise HTTPException(
-                status_code=400, detail="sin modelos: revisa base_url/clave"
+        base_url = discovery.normalizar_base_url(fuente, body.base_url)
+
+        def _evaluar_destino() -> tuple[str, str]:
+            return (
+                discovery.motivo_de_bloqueo(base_url),
+                discovery.aviso_clave_en_claro(base_url, body.key),
             )
+
+        # La resolución del nombre bloquea: fuera del bucle, como la consulta.
+        bloqueo, aviso_clave = await asyncio.to_thread(_evaluar_destino)
+        if bloqueo:
+            raise HTTPException(status_code=400, detail=bloqueo)
+        vivos = await asyncio.to_thread(discovery.vivo, base_url, body.key)
+        modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
+        if not modelos:
+            detalle = "sin modelos: revisa base_url/clave"
+            if aviso_clave:
+                detalle += ". " + aviso_clave
+            raise HTTPException(status_code=400, detail=detalle)
         env_nombre = (
             ""
             if body.kind == "local"
@@ -553,7 +796,7 @@ def _register_brains_routes(app, token):
                 None,
                 name=body.name,
                 kind=body.kind,
-                base_url=body.base_url,
+                base_url=base_url,
                 band=body.band,
                 api_key_env=env_nombre,
                 modelos=modelos,
@@ -561,7 +804,18 @@ def _register_brains_routes(app, token):
             )
         except BrainProfilesError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {"name": body.name, "models": [m.id for m in modelos]}
+        respuesta: dict[str, object] = {
+            "name": body.name,
+            "models": [m.id for m in modelos],
+            "base_url": base_url,
+            "vivos": len(vivos),
+        }
+        avisos = [aviso_clave] if aviso_clave else []
+        if not vivos:
+            avisos.append(discovery.aviso_sin_vivos(base_url))
+        if avisos:
+            respuesta["aviso"] = " ".join(avisos)
+        return respuesta
 
     @app.patch("/api/brains/{perfil}/{modelo}")
     async def brains_toggle(
@@ -584,6 +838,20 @@ def _register_brains_routes(app, token):
         return {"default": body.perfil, "model": body.modelo}
 
 
+def _ui_construida(static_files_path: Path | None) -> bool:
+    """True si hay un build de Canvas que servir (un `index.html` en la carpeta)."""
+    return (
+        static_files_path is not None and (static_files_path / "index.html").is_file()
+    )
+
+
+async def _raiz_hacia_la_ui():
+    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`."""
+    from fastapi.responses import RedirectResponse
+
+    return RedirectResponse(url="/static/index.html", status_code=302)
+
+
 def _mount_own_static(app, static_files_path: Path | None) -> bool:
     """Sirve el build de Canvas con fallback SPA.
 
@@ -593,9 +861,7 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     Registrado DESPUÉS de las rutas (propias y vendidas): solo responde a
     lo que nadie reclamó.
     """
-    if static_files_path is None:
-        return False
-    if not (static_files_path / "index.html").is_file():
+    if static_files_path is None or not _ui_construida(static_files_path):
         return False
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException
@@ -617,9 +883,12 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     return True
 
 
+SERVER_TITLE = "MultiAgentG Agent Server"
+
+
 def _server_info_payload(vendor_disponible: bool) -> dict:
     return {
-        "title": "MultiAgentG Agent Server",
+        "title": SERVER_TITLE,
         "version": _get_version(),
         "vendor_available": vendor_disponible,
         # Solo presencia, nunca el texto: el error crudo puede traer
@@ -640,6 +909,45 @@ def _register_server_info(app, vendor_disponible: bool):
         return _server_info_payload(vendor_disponible)
 
 
+def _register_vendor_server_info(
+    app, vendor_config, static_files_path: Path | None = None
+) -> None:
+    """`/server_info` y `/` con título y versión de mag.
+
+    El servidor vendido los contesta con su propio título y la versión de su
+    distribución: una cifra más del producto (P-037). Se registran antes que
+    los suyos (gana el primero, igual que /v1) y reutilizan su constructor, así
+    que el resto de campos que lee el canvas sigue siendo el suyo. Sin auth,
+    como los del vendor.
+
+    `/` lleva a la interfaz cuando está construida (P-072), igual que en la
+    rama sin vendor. El vendor no recibe `static_files_path` (ver
+    `_build_vendor_config`), así que su propio redirect de `/` nunca se
+    registra: la interfaz la monta `_mount_own_static`. Sin interfaz construida
+    (ni vendida), `/` es el JSON de `/server_info`.
+    """
+    from fastapi import Request
+    from openhands.agent_server.server_details_router import (
+        ServerInfo,
+        build_server_info,
+    )
+
+    async def server_info(request: Request) -> ServerInfo:
+        info = build_server_info(request.app.state.config.conversation_runtime)
+        return info.model_copy(
+            update={"title": SERVER_TITLE, "version": _get_version()}
+        )
+
+    app.get("/server_info", tags=["Server Details"])(server_info)
+    estaticos = vendor_config.static_files_path
+    if estaticos and estaticos.exists() and estaticos.is_dir():
+        return
+    if _ui_construida(static_files_path):
+        app.get("/", tags=["Server Details"])(_raiz_hacia_la_ui)
+    else:
+        app.get("/", tags=["Server Details"])(server_info)
+
+
 def create_app(
     *,
     auth_token: str | None = None,
@@ -649,6 +957,7 @@ def create_app(
     static_files_path: Path | None = None,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag."""
+    _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
 
     if not VENDOR_AVAILABLE:
@@ -660,20 +969,12 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
-        _register_brains_routes(app, token)
-        from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
-
-        register_mag_api(app, token)
+        _registrar_rutas_propias(app, token, conversations_path)
         _register_server_info(app, vendor_disponible=False)
 
         ui_built = _mount_own_static(app, static_files_path)
         if ui_built:
-            from fastapi.responses import RedirectResponse
-
-            @app.get("/")
-            async def root_redirect():
-                return RedirectResponse(url="/static/index.html", status_code=302)
+            app.get("/")(_raiz_hacia_la_ui)
         else:
 
             @app.get("/")
@@ -712,6 +1013,20 @@ def create_app(
                 workspace_path=workspace_path,
             )
 
+    vendor_config = _blindar_config(vendor_config, token)
+    vendor_config = _sin_precarga_de_herramientas(vendor_config)
+    vendor_config = _sin_servidor_vscode(vendor_config)
+    _fijar_config_vendor(vendor_config)
+    from multiagentg.infrastructure.agent_server.herramientas import (
+        instalar_tolerancia_de_herramientas,
+    )
+    from multiagentg.infrastructure.git_seguro import (
+        instalar_git_sin_config_ejecutable,
+    )
+
+    instalar_tolerancia_de_herramientas()
+    instalar_git_sin_config_ejecutable()
+
     app = FastAPI(
         title="MultiAgentG Agent Server",
         version=_get_version(),
@@ -729,12 +1044,14 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
-    _register_brains_routes(app, token)
-    from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
-
-    register_mag_api(app, token)
+    _registrar_rutas_propias(app, token, conversations_path)
     _register_server_info(app, vendor_disponible=True)
+    _register_vendor_server_info(app, vendor_config, static_files_path)
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+        instalar_gate_ejecucion,
+    )
+
+    instalar_gate_ejecucion(app, token)
     _vendor_add_api_routes(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,
@@ -742,11 +1059,16 @@ def create_app(
 
     _vendor_setup_static_files(app, vendor_config)
     _mount_own_static(app, static_files_path)
+    # CORS: la política de localhost del vendor para TODAS las rutas. No su
+    # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
+    # origen con credenciales: una web ajena podría leer los ficheros (P-022).
     app.add_middleware(
         VendorCORS,
         allow_origins=vendor_config.allow_cors_origins,
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
+    app.add_middleware(SinClaveEnLaUrl)
+    instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
 
     app.state.__dict__["auth_token"] = token

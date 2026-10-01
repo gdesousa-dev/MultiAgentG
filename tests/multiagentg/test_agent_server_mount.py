@@ -13,13 +13,16 @@ Criterios:
 """
 
 import ast
+import os
 import socket
+import sys
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
+from multiagentg.infrastructure import proceso_privado
 from multiagentg.infrastructure.agent_server import (
     LOOPBACK_HOST,
     AgentServerMount,
@@ -28,7 +31,6 @@ from multiagentg.infrastructure.agent_server import (
     mount_for_mag,
     resolve_bind_host,
 )
-from multiagentg.infrastructure.api.security import SecurityError
 from multiagentg.infrastructure.store.sqlite import SqliteStore
 from multiagentg.presentation.cli import main
 
@@ -67,54 +69,32 @@ def test_auth_always_active():
     store = SqliteStore(":memory:")
     mount = AgentServerMount(store, host=None, auth_enabled=False)
     assert mount.auth_enabled is True
-    with pytest.raises(SecurityError) as caught:
-        mount.authorize("127.0.0.1", "127.0.0.1", None, None)
-    assert caught.value.status_code == 401
 
 
-def test_server_session_header_and_cookie_do_not_authorize():
-    store = SqliteStore(":memory:")
-    mount = AgentServerMount(store, auth_token="secreto")
-    # Sin bearer, aunque coincida con token, no autoriza (el modelo de sesión del servidor no se usa)
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1",
-            "127.0.0.1",
-            None,
-            None,
-            session_api_key="secreto",
-        )
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1",
-            "127.0.0.1",
-            None,
-            None,
-            workspace_cookie="secreto",
-        )
-    # Con bearer correcto sí
-    mount.authorize(
-        "127.0.0.1",
-        "127.0.0.1",
-        None,
-        "Bearer secreto",
-        session_api_key="otra",
-        workspace_cookie="otra",
+def test_las_rutas_propias_exigen_bearer_y_loopback(tmp_path: Path, monkeypatch):
+    # Contra la ruta real: la auth de /v1 es Bearer + loopback (cliente, Host y
+    # Origin); la clave de sesión del servidor vendido no la sustituye.
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="secreto")
+    propio = TestClient(app, client=("127.0.0.1", 50000))
+    bueno = {"Authorization": "Bearer secreto", "host": "127.0.0.1"}
+    # Sin brains.toml la ruta contesta 500 después de autenticar: la auth pasó.
+    assert propio.get("/v1/models", headers=bueno).status_code == 500
+    assert propio.get("/v1/models", headers={"host": "127.0.0.1"}).status_code == 401
+    sesion = {"X-Session-API-Key": "secreto", "host": "127.0.0.1"}
+    assert propio.get("/v1/models", headers=sesion).status_code == 401
+    otro = {**bueno, "Authorization": "Bearer otro"}
+    assert propio.get("/v1/models", headers=otro).status_code == 401
+    lejano = TestClient(app, client=("10.0.0.8", 50000))
+    assert lejano.get("/v1/models", headers=bueno).status_code == 403
+    assert (
+        propio.get("/v1/models", headers={**bueno, "host": "10.0.0.8"}).status_code
+        == 403
     )
-
-
-def test_bearer_without_loopback_forbidden():
-    store = SqliteStore(":memory:")
-    mount = AgentServerMount(store, auth_token="secreto")
-    with pytest.raises(SecurityError) as c:
-        mount.authorize("10.0.0.8", "127.0.0.1", None, "Bearer secreto")
-    assert c.value.status_code == 403
-    with pytest.raises(SecurityError):
-        mount.authorize("127.0.0.1", "10.0.0.8", None, "Bearer secreto")
-    with pytest.raises(SecurityError):
-        mount.authorize(
-            "127.0.0.1", "127.0.0.1", "http://example.test", "Bearer secreto"
-        )
+    ajeno = {**bueno, "origin": "http://example.test"}
+    assert propio.get("/v1/models", headers=ajeno).status_code == 403
 
 
 def test_mount_does_not_open_second_sql_db(tmp_path: Path):
@@ -273,7 +253,13 @@ def test_no_hardcoded_provider_in_execution_path():
     assert "base_url" in text.lower() or "litellm" in text.lower()
 
 
-def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> FastAPI:
+#: Lo que devolvió cada llamada a `no_volcable` durante el arranque de la prueba.
+_NO_VOLCABLE: list[bool] = []
+
+
+def _run_server_capture_app(
+    argv: list[str], tmp_path: Path, monkeypatch, *, no_volcable: bool = True
+) -> FastAPI:
     import asyncio
 
     import uvicorn
@@ -292,6 +278,14 @@ def _run_server_capture_app(argv: list[str], tmp_path: Path, monkeypatch) -> Fas
         opened.append(self)
         return await real_start(self)
 
+    def registrar() -> bool:
+        # Marcar de verdad al proceso de pruebas como no volcable le quitaría
+        # `/proc/self/*` para el resto de la suite.
+        _NO_VOLCABLE.append(no_volcable)
+        return no_volcable
+
+    _NO_VOLCABLE.clear()
+    monkeypatch.setattr(proceso_privado, "no_volcable", registrar)
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
     try:
@@ -321,6 +315,61 @@ def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
         ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
     )
     assert app.state.auth_token == "secreto-flag"
+
+
+def test_el_servidor_se_marca_no_volcable_al_arrancar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # P-075: otro proceso del mismo usuario (el bash del agente) no debe poder leer
+    # /proc/<pid>/environ del servidor, que lleva el token.
+    _run_server_capture_app(["server", "--auth-token", "t"], tmp_path, monkeypatch)
+    assert _NO_VOLCABLE == [True]
+
+
+def test_si_no_se_puede_marcar_no_volcable_avisa_en_linux_y_arranca(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "t"], tmp_path, monkeypatch, no_volcable=False
+    )
+    assert app.state.auth_token == "t"
+    salida = capsys.readouterr().out
+    assert ("prctl" in salida) is sys.platform.startswith("linux")
+
+
+def test_el_servidor_saca_el_token_del_entorno_tras_leerlo(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Lo que el servidor lance después (MCP, hooks, terminal) heredaría el entorno.
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-env"
+    assert "MAG_AUTH_TOKEN" not in os.environ
+
+
+def test_el_token_del_entorno_tambien_se_quita_si_gana_el_flag(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(
+        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
+    )
+    assert app.state.auth_token == "secreto-flag"
+    assert "MAG_AUTH_TOKEN" not in os.environ
+
+
+def test_un_hijo_del_servidor_no_hereda_el_token(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    salida = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.environ.get('MAG_AUTH_TOKEN'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert salida.stdout.strip() == "None"
 
 
 def test_stub_serves_built_ui(tmp_path: Path) -> None:

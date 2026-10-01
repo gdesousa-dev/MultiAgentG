@@ -19,11 +19,10 @@ export interface ClientToolSpec {
   };
 }
 
-const CANVAS_UI_DESCRIPTION = `The user is interacting with you inside Agent Canvas — a web UI with a chat panel on the left and a tabbed right-side panel (files, terminal, browser, vscode, planner, tasklist). This tool lets you drive that right-side panel so the user sees what you just produced.
+const CANVAS_UI_DESCRIPTION = `The user is interacting with you inside Agent Canvas — a web UI with a chat panel on the left and a tabbed right-side panel (files, terminal, planner, tasklist). This tool lets you drive that right-side panel so the user sees what you just produced.
 
-They will NOT see the files you wrote, the terminal output, or the browser
-unless you call this tool to switch the right-side panel to the relevant
-tab. Call this every time you finish work that produces something the user
+They will NOT see the files you wrote or the terminal output unless you call
+this tool to switch the right-side panel to the relevant tab. Call this every time you finish work that produces something the user
 should look at — don't rely on them noticing on their own.
 
 When to call (pick the most specific option that matches your last action):
@@ -44,13 +43,6 @@ When to call (pick the most specific option that matches your last action):
 * You ran a long-running terminal command, or one whose output the user
   should inspect →
     command="open_tab", tab="terminal"
-
-* You browsed to a URL the user should see →
-    First call browser_get_state(include_screenshot=true) after your final
-    browser interaction so Agent Canvas has a screenshot to display, then call
-    command="open_tab", tab="browser"
-    (browser_navigate alone only updates the URL; without browser_get_state,
-    the Browser tab will open without a screenshot.)
 
 Call this BEFORE writing your chat-message summary of the change, so the
 artifact is visible while the user reads what you did. One canvas_ui_control
@@ -76,7 +68,7 @@ export const CANVAS_UI_CLIENT_TOOL: ClientToolSpec = {
       },
       tab: {
         type: "string",
-        enum: ["files", "browser", "vscode", "terminal", "planner", "tasklist"],
+        enum: ["files", "terminal", "planner", "tasklist"],
         description: "Tab to open. Required for open_tab; ignored otherwise.",
       },
     },

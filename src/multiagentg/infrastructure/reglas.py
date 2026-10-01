@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from multiagentg.infrastructure.git_seguro import endurecer
+
 MAX_NIVELES = 10
 
 
@@ -10,7 +12,7 @@ def _techo_git(base: Path):
 
     try:
         salido = subprocess.run(
-            ["git", "-C", str(base), "rev-parse", "--show-toplevel"],
+            endurecer(["git", "-C", str(base), "rev-parse", "--show-toplevel"]),
             capture_output=True,
             text=True,
             check=False,

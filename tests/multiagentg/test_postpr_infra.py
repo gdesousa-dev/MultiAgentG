@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from multiagentg.application.postpr.puertos import DiffError
 from multiagentg.infrastructure.postpr import checks, git_diff, tareas
 
 
@@ -27,8 +28,81 @@ def test_git_diff_lista_ficheros_nuevos_sin_commitear(tmp_path):
     _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
     (tmp_path / "b.py").write_text("y = 2\n", encoding="utf-8")
     adapter = git_diff.GitDiff(str(tmp_path))
-    cambiados = adapter.diferencias("HEAD", "")
+    cambiados = adapter.diferencias("", "")
     assert "b.py" in cambiados
+
+
+def _git(repo, *args):
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _commit(repo, ficheros, mensaje):
+    for nombre, contenido in ficheros.items():
+        destino = repo / nombre
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_text(contenido, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", mensaje)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_entre_refs_refleja_lo_que_cambio(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    _commit(tmp_path, {"a.py": "x = 2\n", "pyproject.toml": "[project]\n"}, "dos")
+    adapter = git_diff.GitDiff(str(tmp_path))
+    assert sorted(adapter.diferencias("HEAD~1", "HEAD")) == ["a.py", "pyproject.toml"]
+    assert adapter.diferencias("HEAD", "HEAD") == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_compara_contra_el_punto_de_bifurcacion(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    _git(tmp_path, "branch", "-M", "principal")
+    _git(tmp_path, "switch", "-c", "rama")
+    _commit(tmp_path, {"solo_rama.py": "r = 1\n"}, "rama")
+    _git(tmp_path, "switch", "principal")
+    _commit(tmp_path, {"solo_principal.py": "p = 1\n"}, "principal")
+    adapter = git_diff.GitDiff(str(tmp_path))
+    assert adapter.diferencias("principal", "rama") == ["solo_rama.py"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_no_trunca_nombres_raros(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    _commit(tmp_path, {"con espacio.py": "1\n", "ñandú.py": "2\n"}, "raros")
+    cambiados = git_diff.GitDiff(str(tmp_path)).diferencias("HEAD~1", "HEAD")
+    assert sorted(cambiados) == ["con espacio.py", "ñandú.py"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_ref_inexistente_es_error_claro(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    with pytest.raises(DiffError, match="no-existe"):
+        git_diff.GitDiff(str(tmp_path)).diferencias("no-existe", "HEAD")
+    with pytest.raises(DiffError, match="tampoco"):
+        git_diff.GitDiff(str(tmp_path)).diferencias("HEAD", "tampoco")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_head_sin_base_es_error(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    with pytest.raises(DiffError, match="base"):
+        git_diff.GitDiff(str(tmp_path)).diferencias("", "HEAD")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_no_trata_una_ref_como_opcion(tmp_path):
+    _repo_con_commit(tmp_path, {"a.py": "x = 1\n"})
+    destino = tmp_path / "volcado.txt"
+    with pytest.raises(DiffError):
+        git_diff.GitDiff(str(tmp_path)).diferencias("--output=" + str(destino), "HEAD")
+    assert not destino.exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="sin git no hay diff")
+def test_git_diff_fuera_de_un_repo_es_error(tmp_path):
+    with pytest.raises(DiffError, match="repositorio"):
+        git_diff.GitDiff(str(tmp_path)).diferencias("", "")
 
 
 def test_checks_redacta_tokens():

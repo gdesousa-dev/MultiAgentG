@@ -1,0 +1,634 @@
+"""La puerta de ejecución: permitir, confirmar o denegar ANTES de correr.
+
+Hasta aquí el clasificador de comandos, los modos de permisos, las reglas de
+`permisos.toml` y el hook `pre_tool` de `hooks.toml` se guardaban y se mostraban,
+pero nada los consultaba antes de ejecutar (P-021). Esta es la decisión que los
+cruza, en una sola función pura que usan los dos sitios donde algo se ejecuta:
+la ruta bash del servidor vendido y las acciones del agente.
+
+Quién manda sobre quién, de mayor a menor:
+
+1. `deny` no se negocia y vale en todos los modos, `bypass` incluido: el hook
+   `pre_tool` en `deny`, el modo de agente `plan` (propone, no ejecuta; solo se
+   salva la lectura probada) y una regla de permisos `deny`. Las reglas miran
+   lo que el guion lanza y no solo cómo está escrito (`domain.commands.analisis`):
+   el texto de cada comando simple, su forma sin comillas, sin la ruta del
+   programa y sin asignaciones, y los de dentro de `sh -c '…'`, `pwsh -Command`,
+   `cmd /c`, `eval` y de los envoltorios (`sudo`, `env`, `xargs`…). Lo que ni
+   así se ve (`$c x`) no se puede negar: por eso no se dispensa (punto 5).
+   Las reglas `read` valen también para los ficheros que abre un comando de
+   lectura (`cat`, `grep`, `cp`…, ver `_VERBOS_DE_LECTURA`) o una redirección
+   `< fichero`, como ya valían para el editor de ficheros, y las `edit` para lo
+   que un comando escribe, crea, mueve o borra: los destinos de `>`, `>>`, `2>`,
+   `&>`… y los operandos de `cp`, `mv`, `tee`, `sed -i`, `dd of=`, `rm`,
+   `Set-Content`… y los de `find -delete`, `tar -x`, `unzip`, `perl -i`, `awk -i
+   inplace`, `chmod` y `checkout -- ruta` (`domain.commands.escrituras`, P-078,
+   P-091). Y las rutas
+   protegidas del contexto (el `.env` del estado, que lleva el token, y
+   `/proc/*/environ`, `cmdline` y `mem`, que lo llevan también, P-075) las
+   deniega cualquier comando o herramienta que las nombre, o un comodín del
+   shell que pueda expandirse a ellas (`~/.multiagentg/.e*`), diga lo que diga
+   `permisos.toml`. Lo relativo se prueba también desde los directorios a los
+   que el guion hace `cd` (`cd ~/.multiagentg && cat .env`). Bash no se puede
+   cerrar del todo: `python -c`, `node -e`, `patch -p1 < diff` o una variable que solo se expande al
+   ejecutar (`cd $D`) leen o escriben lo que esto no ve.
+2. Las sondas de solo lectura de la propia interfaz pasan (ver
+   `domain.commands.sondas`), salvo lo anterior.
+3. El hook `pre_tool` en `ask` (o con un valor que no es allow/deny/ask) pide
+   confirmar.
+4. El modo de permisos decide con su política y el riesgo del clasificador:
+   `preguntar` lo pide siempre, `automatico` lo de riesgo HIGH o UNKNOWN y
+   `bypass` nada.
+5. Una regla `allow` dispensa la confirmación que el modo pediría, pero solo de
+   un comando simple entero (sin lista, tubería, sustitución, redirección ni
+   asignaciones), de un programa que se ve, sin operandos que solo se sepan al
+   expandir y nunca de uno HIGH: el patrón
+   `git *` coincide con `git log; touch x` como texto, y no por eso ese guion
+   es «git»; y `*` coincide con `$c x` sin saber qué es `$c`. Una regla `ask`
+   no añade nada: es lo que el modo decida (con la base por defecto
+   `bash * ask`, `automatico` pediría todo y dejaría de ser un modo). Hay formas
+   de `git` que ninguna regla `allow` dispensa, tampoco una `git *` heredada:
+   las que ejecutan un programa (`-c`, `config`, `rebase --exec`, `submodule
+   foreach`…) o destruyen (`reset --hard`, `clean`, `push --force`…), ver
+   `domain.commands.git_riesgo`. `bypass` no pregunta nada, eso también: es lo
+   que dice el modo. Lo que la puerta no ve es lo que ya está en el repositorio:
+   un `git status` en un `.git/config` con `core.fsmonitor` ejecuta ese programa
+   (P-077).
+
+Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
+ejecución es de infraestructura.
+"""
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import StrEnum
+
+from multiagentg.application.gate_rutas import (
+    Variables,
+    es_incierta,
+    forma_canonica,
+    regla_que_deniega,
+    ruta_protegida_tocada,
+)
+from multiagentg.domain.commands import (
+    classify_command,
+    iter_commands,
+    node_text,
+    parse_shell_program,
+)
+from multiagentg.domain.commands.analisis import (
+    Analisis,
+    Invocacion,
+    Palabra,
+    analizar_guion,
+)
+from multiagentg.domain.commands.escrituras import destinos_de_escritura
+from multiagentg.domain.commands.git_riesgo import riesgo_de_git
+from multiagentg.domain.commands.sondas import es_sonda_de_ui
+from multiagentg.domain.risk import SecurityRisk
+from multiagentg.domain.risk.modes import (
+    AgentMode,
+    PermissionMode,
+    politica_de_permiso,
+)
+from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla, regla_ganadora
+
+__all__ = [
+    "Accion",
+    "ContextoDePuerta",
+    "Decision",
+    "decidir_comando",
+    "decidir_entrada",
+    "decidir_herramienta",
+    "decidir_recursos",
+]
+
+_HERRAMIENTA_SHELL = "bash"
+
+
+class Accion(StrEnum):
+    PERMITIR = "permitir"
+    CONFIRMAR = "confirmar"
+    DENEGAR = "denegar"
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """Qué hacer con lo que se quiere ejecutar, el riesgo que se le dio y por qué."""
+
+    accion: Accion
+    riesgo: SecurityRisk
+    motivo: str
+
+
+@dataclass(frozen=True, slots=True)
+class ContextoDePuerta:
+    """La configuración que gobierna la decisión, ya leída.
+
+    Los valores por defecto son los del producto: `build`, `preguntar`, las
+    reglas por defecto y el hook `pre_tool` en `allow`, sin rutas protegidas.
+    """
+
+    agente: AgentMode = AgentMode.BUILD
+    permiso: PermissionMode = PermissionMode.PREGUNTAR
+    reglas: tuple[Regla, ...] = REGLAS_DEFECTO
+    pre_tool: str = "allow"
+    #: Ficheros o directorios que ningún comando ni herramienta puede nombrar, en
+    #: ningún modo y diga lo que diga `permisos.toml`: el `.env` del estado, que
+    #: lleva el token de la sesión.
+    rutas_protegidas: tuple[str, ...] = ()
+    #: `(NOMBRE, valor)` con que se expanden las rutas: `HOME`, `MULTIAGENTG_HOME`…
+    variables: Variables = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Analisis:
+    candidatos: tuple[str, ...]
+    simple: str | None
+    #: Algo del guion solo se sabe al ejecutar: ninguna regla `allow` lo dispensa.
+    incierto: bool
+    guion: Analisis
+
+
+def _comando_simple(comando: str) -> str | None:
+    """El texto del comando cuando el guion ENTERO es uno solo y sin nada alrededor."""
+    try:
+        programa = parse_shell_program(comando)
+    except UnicodeEncodeError:
+        return None
+    comandos = tuple(iter_commands(programa))
+    raiz = programa.parse_result.tree.root_node.named_children
+    if (
+        not programa.parse_result.has_error
+        and len(comandos) == 1
+        and len(raiz) == 1
+        and raiz[0].type == "command"
+        and not comandos[0].assignments
+        and not comandos[0].has_error
+    ):
+        return node_text(programa, comandos[0].node)
+    return None
+
+
+def _analizar(comando: str) -> _Analisis:
+    """Los textos contra los que se prueban las reglas y el comando simple entero.
+
+    `candidatos` lleva la cadena completa y, por cada comando simple que lanza
+    el guion —también los de dentro de `$( )`, de las tuberías, de los guiones
+    de `sh -c` y de los envoltorios—, su texto y su forma sin comillas, sin ruta
+    de programa, sin asignaciones y sin redirecciones. `simple` es el texto del
+    comando cuando el guion ENTERO es uno solo y sin nada alrededor: el único
+    caso en que una regla `allow` vale.
+    """
+    guion = analizar_guion(comando)
+    candidatos: list[str] = [comando]
+    for invocacion in guion.invocaciones:
+        candidatos.append(invocacion.original)
+        if invocacion.canonico is not None:
+            candidatos.append(invocacion.canonico)
+    return _Analisis(
+        tuple(dict.fromkeys(candidatos)),
+        _comando_simple(comando),
+        guion.dinamico,
+        guion,
+    )
+
+
+def _regla_que_deniega(reglas: tuple[Regla, ...], analisis: _Analisis):
+    for candidato in analisis.candidatos:
+        ganadora = regla_ganadora(reglas, _HERRAMIENTA_SHELL, candidato)
+        if ganadora is not None and ganadora.veredicto == "deny":
+            return candidato, ganadora
+    return None
+
+
+#: Verbos que abren sus operandos para leerlos, copiarlos o cargarlos: a sus
+#: ficheros les valen las reglas `read` de `permisos.toml`, como al editor.
+_VERBOS_DE_LECTURA = frozenset(
+    {"cat", "tac", "nl", "head", "tail", "wc", "less", "more", "most", "bat", "batcat"}
+    | {"view", "vi", "vim", "nvim", "nano", "emacs", "od", "xxd", "hexdump", "strings"}
+    | {"base64", "sort", "uniq", "cut", "paste", "diff", "cmp", "comm", "fold"}
+    | {"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk"}
+    | {"jq", "yq", "cp", "mv", "scp", "rsync", "source", ".", "type", "get-content"}
+    | {"gc", "select-string", "sls", "findstr", "copy-item", "copy", "move-item"}
+)
+#: De estos la primera palabra que no es una opción es el patrón, el filtro o el
+#: guion, no un fichero (`grep '.env' src` busca el texto `.env`), salvo que el
+#: patrón venga por una opción (`-e`, `-f`).
+_VERBOS_CON_PATRON = frozenset(
+    {"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "mawk"}
+    | {"jq", "yq", "select-string", "sls", "findstr"}
+)
+_OPCIONES_DE_PATRON = ("-e", "-f", "--regexp", "--file")
+
+
+def _operandos_de_lectura(invocacion: Invocacion) -> tuple[Palabra, ...]:
+    programa = (invocacion.programa or "").lower()
+    if programa not in _VERBOS_DE_LECTURA:
+        return ()
+    palabras = invocacion.palabras
+    if programa in _VERBOS_CON_PATRON and not any(
+        palabra.texto.startswith(_OPCIONES_DE_PATRON) for palabra in palabras
+    ):
+        for indice, palabra in enumerate(palabras):
+            if not palabra.texto.startswith("-"):
+                return palabras[:indice] + palabras[indice + 1 :]
+    return palabras
+
+
+def _palabras_de_lectura(guion: Analisis) -> tuple[Palabra, ...]:
+    """Los ficheros que el guion lee: operandos de lectura y destinos de `< fichero`."""
+    operandos = (
+        palabra
+        for invocacion in guion.invocaciones
+        for palabra in _operandos_de_lectura(invocacion)
+    )
+    return (*operandos, *guion.lecturas)
+
+
+#: Salidas que no son ficheros del usuario: `2>/dev/null` no cae bajo una regla `edit`.
+_DISPOSITIVOS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
+_DISPOSITIVOS |= frozenset({"nul", "$null"})
+
+
+def _palabras_de_escritura(guion: Analisis) -> tuple[Palabra, ...]:
+    """Los ficheros que el guion escribe, crea, mueve o borra.
+
+    Los operandos de escritura de `cp`, `tee`, `sed -i`, `dd of=`… (ver
+    `domain.commands.escrituras`) y los destinos de las redirecciones de salida,
+    salvo los dispositivos (`/dev/null`).
+    """
+    operandos = (
+        palabra
+        for invocacion in guion.invocaciones
+        for palabra in destinos_de_escritura(invocacion)
+    )
+    redirigidas = (
+        palabra
+        for palabra in guion.escrituras
+        if palabra.texto.casefold() not in _DISPOSITIVOS
+    )
+    return (*operandos, *redirigidas)
+
+
+def _todas_las_palabras(guion: Analisis) -> Iterator[Palabra]:
+    for invocacion in guion.invocaciones:
+        yield from invocacion.palabras
+    yield from guion.lecturas
+    yield from guion.escrituras
+    yield from _palabras_de_escritura(guion)
+
+
+#: Los comandos que cambian el directorio desde el que se leen las rutas relativas.
+_CAMBIAN_DE_DIRECTORIO = frozenset({"cd", "chdir", "pushd", "set-location", "sl"})
+#: `/d` de `cd /d C:\ruta` en cmd: una opción, no el destino.
+_OPCION_DE_CMD = re.compile(r"/[A-Za-z]")
+
+
+def _directorios(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str | None, ...]:
+    """El `cwd` y los directorios a los que el guion hace `cd`, en ese orden.
+
+    `cd ~/.multiagentg && cat .env` lee el token aunque `.env` no sea una ruta
+    protegida desde el `cwd`: lo relativo se prueba desde cada uno. No se sigue el
+    flujo (una rama, un subshell o un `cd` que no se ejecuta cuentan igual: se
+    prefiere un falso positivo) ni un destino que solo se sabe al expandir (`cd $D`).
+    """
+    directorios: list[str | None] = [cwd]
+    actual = cwd
+    for invocacion in guion.invocaciones:
+        if (invocacion.programa or "").lower() not in _CAMBIAN_DE_DIRECTORIO:
+            continue
+        destinos = [
+            palabra
+            for palabra in invocacion.palabras
+            if (not palabra.texto.startswith("-") or palabra.texto == "-")
+            and not _OPCION_DE_CMD.fullmatch(palabra.texto)
+        ]
+        destino = destinos[0] if destinos else Palabra("~", True)
+        if destino.texto == "-":
+            continue
+        previo = actual
+        for forma in destino.formas:
+            resuelto = forma_canonica(forma, contexto.variables, previo)
+            if resuelto and not es_incierta(resuelto):
+                directorios.append(resuelto)
+                actual = resuelto
+    return tuple(dict.fromkeys(directorios))
+
+
+def _ruta_protegida(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str, str] | None:
+    """`(palabra, ruta protegida)` si algún comando del guion nombra una ruta protegida."""
+    if not contexto.rutas_protegidas:
+        return None
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in _todas_las_palabras(guion):
+            for forma in palabra.formas:
+                protegida = ruta_protegida_tocada(
+                    forma,
+                    contexto.rutas_protegidas,
+                    contexto.variables,
+                    directorio,
+                    comodin=not palabra.literal,
+                )
+                if protegida is not None:
+                    return forma, protegida
+    return None
+
+
+def _regla_que_deniega_a(
+    herramienta: str,
+    guion: Analisis,
+    palabras: tuple[Palabra, ...],
+    contexto: ContextoDePuerta,
+    cwd: str | None,
+) -> tuple[str, Regla] | None:
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in palabras:
+            for forma in palabra.formas:
+                hallada = regla_que_deniega(
+                    herramienta,
+                    forma,
+                    contexto.reglas,
+                    contexto.variables,
+                    directorio,
+                    (cwd,) if cwd and directorio != cwd else (),
+                )
+                if hallada is not None:
+                    return hallada
+    return None
+
+
+def _lectura_denegada(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str, Regla] | None:
+    palabras = _palabras_de_lectura(guion)
+    return _regla_que_deniega_a("read", guion, palabras, contexto, cwd)
+
+
+def _escritura_denegada(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str, Regla] | None:
+    palabras = _palabras_de_escritura(guion)
+    return _regla_que_deniega_a("edit", guion, palabras, contexto, cwd)
+
+
+def _ruta_incierta(
+    palabras: tuple[Palabra, ...], contexto: ContextoDePuerta, cwd: str | None
+) -> bool:
+    return any(
+        not palabra.literal
+        and any(
+            es_incierta(forma_canonica(forma, contexto.variables, cwd))
+            for forma in palabra.formas
+        )
+        for palabra in palabras
+    )
+
+
+def _lectura_incierta(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> bool:
+    """True si un comando de lectura abre algo que solo se sabe al expandir."""
+    return _ruta_incierta(_palabras_de_lectura(guion), contexto, cwd)
+
+
+def _escritura_incierta(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> bool:
+    """True si un comando escribe algo cuya ruta solo se sabe al expandir."""
+    return _ruta_incierta(_palabras_de_escritura(guion), contexto, cwd)
+
+
+def _riesgo_de_git(guion: Analisis) -> str | None:
+    """Por qué un `git` del guion ejecuta un programa o destruye, si se ve."""
+    for invocacion in guion.invocaciones:
+        if (invocacion.programa or "").lower() == "git":
+            motivo = riesgo_de_git(invocacion.palabras)
+            if motivo is not None:
+                return motivo
+    return None
+
+
+def decidir_comando(
+    comando: str, contexto: ContextoDePuerta, cwd: str | None = None
+) -> Decision:
+    """Qué hacer con un comando de shell antes de ejecutarlo.
+
+    `cwd` es el directorio donde correrá, si se sabe: con él, las rutas relativas
+    de los operandos se comparan con las reglas y las rutas protegidas como
+    absolutas.
+    """
+    sonda = es_sonda_de_ui(comando)
+    riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
+
+    if contexto.pre_tool == "deny":
+        return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
+    if contexto.agente == AgentMode.PLAN and riesgo != SecurityRisk.LOW:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
+        )
+    analisis = _analizar(comando)
+    negada = _regla_que_deniega(contexto.reglas, analisis)
+    if negada is not None:
+        candidato, regla = negada
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"una regla de permisos deniega «{candidato}» (bash {regla.patron})",
+        )
+    guion = analisis.guion
+    protegida = _ruta_protegida(guion, contexto, cwd)
+    if protegida is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"«{protegida[0]}» es una ruta protegida ({protegida[1]}): "
+            "ningún comando la toca",
+        )
+    lectura = _lectura_denegada(guion, contexto, cwd)
+    if lectura is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"una regla de permisos deniega leer «{lectura[0]}» (read {lectura[1].patron})",
+        )
+    escritura = _escritura_denegada(guion, contexto, cwd)
+    if escritura is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"una regla de permisos deniega escribir «{escritura[0]}» "
+            f"(edit {escritura[1].patron})",
+        )
+
+    if sonda:
+        return Decision(
+            Accion.PERMITIR, riesgo, "sonda de solo lectura de la propia interfaz"
+        )
+    if contexto.pre_tool != "allow":
+        return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
+
+    if not politica_de_permiso(contexto.permiso).should_confirm(riesgo):
+        return Decision(
+            Accion.PERMITIR, riesgo, f"modo {contexto.permiso}: riesgo {riesgo}"
+        )
+    peligro = _riesgo_de_git(guion)
+    if (
+        riesgo != SecurityRisk.HIGH
+        and analisis.simple is not None
+        and not analisis.incierto
+        and not _lectura_incierta(guion, contexto, cwd)
+        and not _escritura_incierta(guion, contexto, cwd)
+    ):
+        permitida = regla_ganadora(contexto.reglas, _HERRAMIENTA_SHELL, analisis.simple)
+        if permitida is not None and permitida.veredicto == "allow":
+            if peligro is None:
+                return Decision(
+                    Accion.PERMITIR,
+                    riesgo,
+                    f"la regla de permisos «bash {permitida.patron}» lo permite",
+                )
+            return Decision(
+                Accion.CONFIRMAR,
+                riesgo,
+                f"la regla «bash {permitida.patron}» no dispensa esto: {peligro}",
+            )
+    motivo = f"modo {contexto.permiso}: riesgo {riesgo}"
+    if peligro is not None:
+        motivo += f"; {peligro}"
+    return Decision(Accion.CONFIRMAR, riesgo, motivo)
+
+
+def decidir_herramienta(
+    *,
+    solo_lectura: bool,
+    riesgo: SecurityRisk,
+    contexto: ContextoDePuerta,
+    recurso: tuple[str, str] | None = None,
+    cwd: str | None = None,
+) -> Decision:
+    """Qué hacer con una acción del agente que no es un comando de shell.
+
+    Args:
+        solo_lectura: La herramienta declara que no modifica nada.
+        riesgo: El riesgo que declaró la acción (UNKNOWN si nadie lo evaluó).
+        contexto: La configuración vigente.
+        recurso: `(herramienta, entrada)` con el nombre que usan las reglas de
+            permisos (`read` o `edit`) y la ruta sobre la que actúa la acción,
+            para las herramientas que tienen una (el editor de ficheros). Una
+            regla `deny` la niega en todos los modos; una `allow` dispensa la
+            confirmación salvo que el riesgo sea HIGH, como con los comandos. Una
+            ruta protegida del contexto se niega siempre, sea cual sea la regla.
+        cwd: El directorio de trabajo, para las rutas relativas.
+    """
+    if contexto.pre_tool == "deny":
+        return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
+    if contexto.agente == AgentMode.PLAN and not solo_lectura:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
+        )
+    protegida = (
+        ruta_protegida_tocada(
+            recurso[1], contexto.rutas_protegidas, contexto.variables, cwd
+        )
+        if recurso
+        else None
+    )
+    if recurso and protegida is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"«{recurso[1]}» es una ruta protegida ({protegida}): "
+            "ninguna herramienta la toca",
+        )
+    regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
+    if regla is not None and regla.veredicto == "deny" and recurso:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"una regla de permisos deniega «{recurso[1]}» ({recurso[0]} {regla.patron})",
+        )
+    if contexto.pre_tool != "allow":
+        return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
+
+    efectivo = SecurityRisk.LOW if solo_lectura else riesgo
+    if not politica_de_permiso(contexto.permiso).should_confirm(efectivo):
+        return Decision(
+            Accion.PERMITIR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
+        )
+    if (
+        regla is not None
+        and regla.veredicto == "allow"
+        and recurso
+        and efectivo != SecurityRisk.HIGH
+    ):
+        return Decision(
+            Accion.PERMITIR,
+            efectivo,
+            f"la regla de permisos «{recurso[0]} {regla.patron}» lo permite",
+        )
+    return Decision(
+        Accion.CONFIRMAR, efectivo, f"modo {contexto.permiso}: riesgo {efectivo}"
+    )
+
+
+def decidir_entrada(contexto: ContextoDePuerta) -> Decision:
+    """Qué hacer con una tecla enviada a un proceso que ya corre (`C-c`, `ENTER`…).
+
+    No es un comando: no lanza nada nuevo, el proceso ya pasó por la puerta al
+    arrancar. Solo el hook `pre_tool` la alcanza, como a cualquier herramienta.
+    """
+    if contexto.pre_tool == "deny":
+        return Decision(
+            Accion.DENEGAR, SecurityRisk.LOW, "el hook pre_tool está en deny"
+        )
+    if contexto.pre_tool != "allow":
+        return Decision(
+            Accion.CONFIRMAR, SecurityRisk.LOW, "el hook pre_tool está en ask"
+        )
+    return Decision(
+        Accion.PERMITIR,
+        SecurityRisk.LOW,
+        "tecla a un proceso que ya corre: no es un comando",
+    )
+
+
+_ORDEN = {Accion.PERMITIR: 0, Accion.CONFIRMAR: 1, Accion.DENEGAR: 2}
+
+
+def decidir_recursos(
+    *,
+    solo_lectura: bool,
+    riesgo: SecurityRisk,
+    contexto: ContextoDePuerta,
+    recursos: tuple[tuple[str, str], ...] = (),
+    cwd: str | None = None,
+) -> Decision:
+    """La decisión más estricta sobre todas las rutas de una acción.
+
+    Un parche o una búsqueda nombran varias rutas (`(herramienta, ruta)`, como en
+    `decidir_herramienta`): basta que una sea denegada para denegar la acción, y
+    solo se dispensa si se dispensan todas. Sin rutas, es `decidir_herramienta`.
+    """
+    decisiones = [
+        decidir_herramienta(
+            solo_lectura=solo_lectura,
+            riesgo=riesgo,
+            contexto=contexto,
+            recurso=recurso,
+            cwd=cwd,
+        )
+        for recurso in recursos
+    ] or [
+        decidir_herramienta(solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto)
+    ]
+    return max(decisiones, key=lambda decision: _ORDEN[decision.accion])

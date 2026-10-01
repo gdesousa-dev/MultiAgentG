@@ -1,5 +1,5 @@
-// MultiAgentG addition (not donor code): unified Preferences shell.
-// Sidebar like OpenCode's; entries reuse existing canvas pages by link and
+// MultiAgentG: unified Preferences shell.
+// A sidebar of sections; entries reuse existing canvas pages by link and
 // embed OUR pages (brains, hooks, projects, appearance) inline.
 import React from "react";
 import { Link } from "react-router";
@@ -12,7 +12,15 @@ import {
   readPersistedColorTheme,
   type ColorThemeKey,
 } from "#/themes/color-themes";
-import { magLlamada, borrador, magToken, saveMagToken } from "./mag-api";
+import {
+  magDescarga,
+  magLlamada,
+  mensajeDeFallo,
+  intentar,
+  borrador,
+  magToken,
+  saveMagToken,
+} from "./mag-api";
 
 type Seccion =
   | "general"
@@ -64,6 +72,15 @@ interface HookFila {
   name: string;
   mode: string;
 }
+
+// Qué hace cada hook de verdad. Solo `pre_tool` se aplica (ruta bash y acciones
+// del agente); los otros tres se guardan pero nada los consulta todavía.
+const DESCRIPCION_HOOK: Record<string, string> = {
+  pre_tool:
+    "Antes de ejecutar un comando o una acción del agente. allow: pasa · deny: lo bloquea · ask: pide confirmación",
+};
+const DESCRIPCION_HOOK_SIN_EFECTO =
+  "Se guarda, pero todavía no se aplica: no cambia nada al ejecutar";
 
 interface Proyecto {
   name: string;
@@ -145,6 +162,9 @@ export default function MagPreferences() {
   const [colaLogs, setColaLogs] = React.useState("");
   const [boveda, setBoveda] = React.useState({ existe: false, desbloqueada: false });
   const [maestra, setMaestra] = React.useState("");
+  // Aparte de `errores`: la bóveda enseña el suyo dentro de Login, junto a su
+  // estado, y el desbloqueo fallido recarga la pantalla.
+  const [errorBoveda, setErrorBoveda] = React.useState("");
   const [ghStatus, setGhStatus] = React.useState("");
   const [ghCid, setGhCid] = React.useState("");
   const [ghPaso, setGhPaso] = React.useState<Record<string, string>>({});
@@ -154,12 +174,21 @@ export default function MagPreferences() {
   const [instants, setInstants] = React.useState<{ ref: string; mensaje: string }[]>(
     [],
   );
-  const [error, setError] = React.useState("");
+  // El fallo de cargar la pantalla no es de ninguna sección: sin esos datos no
+  // hay nada que enseñar, así que se ve en todas hasta que una carga salga bien.
+  const [errorCarga, setErrorCarga] = React.useState("");
+  // El fallo de una acción es de la sección donde se hizo y solo se ve en ella.
+  const [errores, setErrores] = React.useState<
+    Partial<Record<Seccion, string>>
+  >({});
+  // Lo tecleado en un atajo y aún sin resolver; sin entrada, el campo enseña el
+  // atajo que tiene el servidor.
+  const [atajos, setAtajos] = React.useState<Record<string, string>>({});
 
   const recargar = React.useCallback(async () => {
     if (!magToken()) return;
     try {
-      setError("");
+      setErrorCarga("");
       const p = (await magLlamada("/api/prefs")) as Prefs;
       setPrefs(p);
       aplicarTema(p.appearance.theme);
@@ -207,13 +236,18 @@ export default function MagPreferences() {
         setActualizacion("Sin conexión para comprobar.");
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "fallo al cargar");
+      setErrorCarga(mensajeDeFallo(e, "fallo al cargar"));
     }
   }, [token]);
 
   React.useEffect(() => {
     void recargar();
   }, [recargar]);
+
+  // Cada manejador se crea con la sección que se ve al pulsar: un fallo que
+  // llega cuando la persona ya cambió de sección se queda en la suya.
+  const mostrarError = (texto: string) =>
+    setErrores((previos) => ({ ...previos, [seccion]: texto }));
 
   const aplicarTema = (tema: string) => {
     if (tema === "auto") {
@@ -227,14 +261,31 @@ export default function MagPreferences() {
     }
   };
 
-  const guardarPrefs = async (parche: object) => {
-    const p = (await magLlamada("/api/prefs", {
-      method: "PUT",
-      body: JSON.stringify(parche),
-    })) as Prefs;
-    setPrefs(p);
-    aplicarTema(p.appearance.theme);
-  };
+  const guardarPrefs = (parche: object) =>
+    intentar(
+      async () => {
+        const p = (await magLlamada("/api/prefs", {
+          method: "PUT",
+          body: JSON.stringify(parche),
+        })) as Prefs;
+        setPrefs(p);
+        aplicarTema(p.appearance.theme);
+      },
+      mostrarError,
+      "fallo al guardar las preferencias",
+    );
+
+  // Lo tecleado deja de mandar en el campo cuando el servidor ya contestó, sea
+  // que guardó el atajo (el campo pasa a enseñar el suyo), lo rechazó (el campo
+  // vuelve al que tenía) o no había nada que guardar. Si entretanto se siguió
+  // tecleando, eso sí se conserva.
+  const soltarAtajo = (accion: string, tecleado: string) =>
+    setAtajos((previos) => {
+      if (previos[accion] !== tecleado) return previos;
+      const resto = { ...previos };
+      delete resto[accion];
+      return resto;
+    });
 
   const aplicarTemaJson = (tema: Tema) => {
     let etiqueta = document.getElementById("mag-tema-json");
@@ -249,12 +300,17 @@ export default function MagPreferences() {
     etiqueta.textContent = `:root {\n${reglas}\n}`;
   };
 
-  const verWorktrees = async (proyecto: string) => {
-    const w = (await magLlamada(
-      `/api/worktrees?project=${encodeURIComponent(proyecto)}`,
-    )) as { worktrees: Worktree[] };
-    setWorktrees(w.worktrees);
-  };
+  const verWorktrees = (proyecto: string) =>
+    intentar(
+      async () => {
+        const w = (await magLlamada(
+          `/api/worktrees?project=${encodeURIComponent(proyecto)}`,
+        )) as { worktrees: Worktree[] };
+        setWorktrees(w.worktrees);
+      },
+      mostrarError,
+      "fallo al listar los worktrees",
+    );
 
   if (!token) {
     return (
@@ -275,6 +331,7 @@ export default function MagPreferences() {
     );
   }
 
+  const errorSeccion = errores[seccion] ?? "";
   const texto = busqueda.toLowerCase();
   const entradas = ENTRADAS.filter((e) =>
     e.titulo.toLowerCase().includes(texto),
@@ -308,7 +365,24 @@ export default function MagPreferences() {
         </div>
       </div>
       <div className="max-w-2xl flex-1">
-        {error !== "" && <p className="text-sm text-danger">{error}</p>}
+        {errorCarga !== "" && (
+          <p
+            role="alert"
+            data-testid="mag-error-carga"
+            className="text-sm text-danger"
+          >
+            {errorCarga}
+          </p>
+        )}
+        {errorSeccion !== "" && (
+          <p
+            role="alert"
+            data-testid="mag-error"
+            className="text-sm text-danger"
+          >
+            {errorSeccion}
+          </p>
+        )}
         {seccion === "general" && prefs && (
           <>
             <h1 className="text-xl font-semibold">Preferences</h1>
@@ -428,16 +502,25 @@ export default function MagPreferences() {
               <Fila
                 key={h.name}
                 titulo={h.name}
-                descripcion="allow: pasa · deny: bloquea el turno · ask: pasa y se marca"
+                descripcion={
+                  DESCRIPCION_HOOK[h.name] ?? DESCRIPCION_HOOK_SIN_EFECTO
+                }
                 control={
                   <select
                     value={h.mode}
-                    onChange={async (e) => {
-                      await magLlamada(`/api/hooks/${h.name}`, {
-                        method: "PATCH",
-                        body: JSON.stringify({ mode: e.target.value }),
-                      });
-                      await recargar();
+                    onChange={(e) => {
+                      const modo = e.target.value;
+                      void intentar(
+                        async () => {
+                          await magLlamada(`/api/hooks/${h.name}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({ mode: modo }),
+                          });
+                          await recargar();
+                        },
+                        mostrarError,
+                        "fallo al cambiar el modo del hook",
+                      );
                     }}
                   >
                     <option value="allow">allow</option>
@@ -487,14 +570,18 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    await magLlamada("/api/projects", {
-                      method: "POST",
-                      body: JSON.stringify(nuevoProyecto),
-                    });
-                    setNuevoProyecto({ name: "", path: "" });
-                    await recargar();
-                  })()
+                  void intentar(
+                    async () => {
+                      await magLlamada("/api/projects", {
+                        method: "POST",
+                        body: JSON.stringify(nuevoProyecto),
+                      });
+                      setNuevoProyecto({ name: "", path: "" });
+                      await recargar();
+                    },
+                    mostrarError,
+                    "fallo al añadir el proyecto",
+                  )
                 }
               >
                 Add
@@ -517,14 +604,18 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    await magLlamada("/api/worktrees", {
-                      method: "POST",
-                      body: JSON.stringify(nuevoWt),
-                    });
-                    setNuevoWt({ project: "", branch: "" });
-                    await recargar();
-                  })()
+                  void intentar(
+                    async () => {
+                      await magLlamada("/api/worktrees", {
+                        method: "POST",
+                        body: JSON.stringify(nuevoWt),
+                      });
+                      setNuevoWt({ project: "", branch: "" });
+                      await recargar();
+                    },
+                    mostrarError,
+                    "fallo al crear el worktree",
+                  )
                 }
               >
                 Create
@@ -548,17 +639,17 @@ export default function MagPreferences() {
               onClick={() =>
                 void (async () => {
                   if (!magToken()) {
-                    setError("pega el token mag primero (sección Login).");
+                    mostrarError("pega el token mag primero (sección Login).");
                     return;
                   }
-                  const r = await fetch("/api/diagnostico", {
-                    headers: { Authorization: `Bearer ${magToken()}` },
-                  });
-                  if (!r.ok) {
-                    setError(`diagnóstico: ${r.status}`);
+                  let zip: Blob;
+                  try {
+                    zip = await magDescarga("/api/diagnostico");
+                  } catch (e) {
+                    mostrarError(`diagnóstico: ${mensajeDeFallo(e, "fallo")}`);
                     return;
                   }
-                  const url = URL.createObjectURL(await r.blob());
+                  const url = URL.createObjectURL(zip);
                   const a = document.createElement("a");
                   a.href = url;
                   a.download = "mag-diagnostico.zip";
@@ -590,19 +681,25 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    await magLlamada("/api/deshacer/foto", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        project: proyectoUndo,
-                        mensaje: mensajeUndo || "turno",
-                      }),
-                    });
-                    const l = (await magLlamada(
-                      `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
-                    )) as { instantaneas: { ref: string; mensaje: string }[] };
-                    setInstants(l.instantaneas);
-                  })()
+                  void intentar(
+                    async () => {
+                      await magLlamada("/api/deshacer/foto", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          project: proyectoUndo,
+                          mensaje: mensajeUndo || "turno",
+                        }),
+                      });
+                      const l = (await magLlamada(
+                        `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                      )) as {
+                        instantaneas: { ref: string; mensaje: string }[];
+                      };
+                      setInstants(l.instantaneas);
+                    },
+                    mostrarError,
+                    "fallo al hacer la foto",
+                  )
                 }
               >
                 Foto
@@ -610,12 +707,18 @@ export default function MagPreferences() {
               <Button
                 variant="flat"
                 onPress={() =>
-                  void (async () => {
-                    const l = (await magLlamada(
-                      `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
-                    )) as { instantaneas: { ref: string; mensaje: string }[] };
-                    setInstants(l.instantaneas);
-                  })()
+                  void intentar(
+                    async () => {
+                      const l = (await magLlamada(
+                        `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                      )) as {
+                        instantaneas: { ref: string; mensaje: string }[];
+                      };
+                      setInstants(l.instantaneas);
+                    },
+                    mostrarError,
+                    "fallo al listar las instantáneas",
+                  )
                 }
               >
                 Listar
@@ -630,19 +733,25 @@ export default function MagPreferences() {
                   type="button"
                   className="text-xs underline"
                   onClick={() =>
-                    void (async () => {
-                      await magLlamada("/api/deshacer/volver", {
-                        method: "POST",
-                        body: JSON.stringify({
-                          project: proyectoUndo,
-                          ref: ins.ref,
-                        }),
-                      });
-                      const l = (await magLlamada(
-                        `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
-                      )) as { instantaneas: { ref: string; mensaje: string }[] };
-                      setInstants(l.instantaneas);
-                    })()
+                    void intentar(
+                      async () => {
+                        await magLlamada("/api/deshacer/volver", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            project: proyectoUndo,
+                            ref: ins.ref,
+                          }),
+                        });
+                        const l = (await magLlamada(
+                          `/api/deshacer?project=${encodeURIComponent(proyectoUndo)}`,
+                        )) as {
+                          instantaneas: { ref: string; mensaje: string }[];
+                        };
+                        setInstants(l.instantaneas);
+                      },
+                      mostrarError,
+                      "fallo al restaurar la instantánea",
+                    )
                   }
                 >
                   Restaurar
@@ -661,6 +770,15 @@ export default function MagPreferences() {
                   : "Bóveda creada: pega tu maestra."
                 : "Sin bóveda: crea tu maestra (mínimo 8 caracteres)."}
             </p>
+            {errorBoveda !== "" && (
+              <p
+                role="alert"
+                data-testid="mag-boveda-error"
+                className="mt-2 text-sm text-danger"
+              >
+                {errorBoveda}
+              </p>
+            )}
             <div className="mt-2 flex gap-2">
               <Input
                 type="password"
@@ -671,14 +789,18 @@ export default function MagPreferences() {
               {!boveda.existe && (
                 <Button
                   onPress={() =>
-                    void (async () => {
-                      await magLlamada("/api/boveda/crear", {
-                        method: "POST",
-                        body: JSON.stringify({ clave: maestra }),
-                      });
-                      setMaestra("");
-                      await recargar();
-                    })()
+                    void intentar(
+                      async () => {
+                        await magLlamada("/api/boveda/crear", {
+                          method: "POST",
+                          body: JSON.stringify({ clave: maestra }),
+                        });
+                        setMaestra("");
+                        await recargar();
+                      },
+                      setErrorBoveda,
+                      "fallo al crear la bóveda",
+                    )
                   }
                 >
                   Crear
@@ -688,17 +810,17 @@ export default function MagPreferences() {
                 <Button
                   onPress={() =>
                     void (async () => {
-                      try {
-                        await magLlamada("/api/boveda/desbloquear", {
-                          method: "POST",
-                          body: JSON.stringify({ clave: maestra }),
-                        });
-                        setMaestra("");
-                      } catch (e) {
-                        setError(
-                          e instanceof Error ? e.message : "maestra incorrecta",
-                        );
-                      }
+                      await intentar(
+                        async () => {
+                          await magLlamada("/api/boveda/desbloquear", {
+                            method: "POST",
+                            body: JSON.stringify({ clave: maestra }),
+                          });
+                          setMaestra("");
+                        },
+                        setErrorBoveda,
+                        "maestra incorrecta",
+                      );
                       await recargar();
                     })()
                   }
@@ -709,10 +831,16 @@ export default function MagPreferences() {
               {boveda.desbloqueada && (
                 <Button
                   onPress={() =>
-                    void (async () => {
-                      await magLlamada("/api/boveda/bloquear", { method: "POST" });
-                      await recargar();
-                    })()
+                    void intentar(
+                      async () => {
+                        await magLlamada("/api/boveda/bloquear", {
+                          method: "POST",
+                        });
+                        await recargar();
+                      },
+                      setErrorBoveda,
+                      "fallo al bloquear la bóveda",
+                    )
                   }
                 >
                   Bloquear
@@ -735,34 +863,44 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    const p = (await magLlamada("/api/github/iniciar", {
-                      method: "POST",
-                      body: JSON.stringify({ client_id: ghCid }),
-                    })) as Record<string, string>;
-                    setGhPaso(p);
-                    setGhStatus(`Abre ${p.verification_uri} y mete ${p.user_code}`);
-                  })()
+                  void intentar(
+                    async () => {
+                      const p = (await magLlamada("/api/github/iniciar", {
+                        method: "POST",
+                        body: JSON.stringify({ client_id: ghCid }),
+                      })) as Record<string, string>;
+                      setGhPaso(p);
+                      setGhStatus(
+                        `Abre ${p.verification_uri} y mete ${p.user_code}`,
+                      );
+                    },
+                    mostrarError,
+                    "fallo al iniciar la autorización de GitHub",
+                  )
                 }
               >
                 Empezar
               </Button>
               <Button
                 onPress={() =>
-                  void (async () => {
-                    const r = (await magLlamada("/api/github/sondear", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        client_id: ghCid,
-                        device_code: ghPaso.device_code ?? "",
-                      }),
-                    })) as Record<string, unknown>;
-                    setGhStatus(
-                      r.pendiente
-                        ? "Pendiente: autoriza y reintenta."
-                        : `Conectado como ${String(r.login ?? "")}.`,
-                    );
-                  })()
+                  void intentar(
+                    async () => {
+                      const r = (await magLlamada("/api/github/sondear", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          client_id: ghCid,
+                          device_code: ghPaso.device_code ?? "",
+                        }),
+                      })) as Record<string, unknown>;
+                      setGhStatus(
+                        r.pendiente
+                          ? "Pendiente: autoriza y reintenta."
+                          : `Conectado como ${String(r.login ?? "")}.`,
+                      );
+                    },
+                    mostrarError,
+                    "fallo al comprobar la autorización de GitHub",
+                  )
                 }
               >
                 Ya autoricé
@@ -782,12 +920,16 @@ export default function MagPreferences() {
               size="sm"
               variant="flat"
               onPress={() =>
-                void (async () => {
-                  const r = (await magLlamada("/api/comandos")) as {
-                    comandos: string[];
-                  };
-                  setListaComandos(r.comandos);
-                })()
+                void intentar(
+                  async () => {
+                    const r = (await magLlamada("/api/comandos")) as {
+                      comandos: string[];
+                    };
+                    setListaComandos(r.comandos);
+                  },
+                  mostrarError,
+                  "fallo al recargar los comandos",
+                )
               }
             >
               Recargar
@@ -816,20 +958,17 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    setError("");
-                    try {
+                  void intentar(
+                    async () => {
                       const r = (await magLlamada("/api/investigar", {
                         method: "POST",
                         body: JSON.stringify({ consulta }),
                       })) as { resultados: Hallazgo[] };
                       setHallazgos(r.resultados);
-                    } catch (e) {
-                      setError(
-                        e instanceof Error ? e.message : "fallo al investigar",
-                      );
-                    }
-                  })()
+                    },
+                    mostrarError,
+                    "fallo al investigar",
+                  )
                 }
               >
                 Buscar
@@ -852,17 +991,24 @@ export default function MagPreferences() {
               descripcion={
                 modos.puede_ejecutar
                   ? "build: ejecuta"
-                  : "plan: propone, no ejecuta"
+                  : "plan: propone, no ejecuta (solo lectura; se aplica a los comandos y a las acciones del agente)"
               }
               control={
                 <select
                   value={modos.agent}
-                  onChange={async (e) => {
-                    await magLlamada("/api/modos", {
-                      method: "PUT",
-                      body: JSON.stringify({ agent: e.target.value }),
-                    });
-                    await recargar();
+                  onChange={(e) => {
+                    const agente = e.target.value;
+                    void intentar(
+                      async () => {
+                        await magLlamada("/api/modos", {
+                          method: "PUT",
+                          body: JSON.stringify({ agent: agente }),
+                        });
+                        await recargar();
+                      },
+                      mostrarError,
+                      "fallo al cambiar el modo del agente",
+                    );
                   }}
                 >
                   <option value="plan">plan</option>
@@ -872,16 +1018,23 @@ export default function MagPreferences() {
             />
             <Fila
               titulo="Permisos"
-              descripcion={`política vendor: ${modos.politica_vendor ?? ""}`}
+              descripcion={`preguntar: todo pide · automático: pide lo riesgoso · bypass: nada pide. Se aplica a los comandos (ruta bash) y a las acciones del agente, también en conversaciones ya abiertas. Política vendor equivalente: ${modos.politica_vendor ?? ""}`}
               control={
                 <select
                   value={modos.permission}
-                  onChange={async (e) => {
-                    await magLlamada("/api/modos", {
-                      method: "PUT",
-                      body: JSON.stringify({ permission: e.target.value }),
-                    });
-                    await recargar();
+                  onChange={(e) => {
+                    const permiso = e.target.value;
+                    void intentar(
+                      async () => {
+                        await magLlamada("/api/modos", {
+                          method: "PUT",
+                          body: JSON.stringify({ permission: permiso }),
+                        });
+                        await recargar();
+                      },
+                      mostrarError,
+                      "fallo al cambiar el modo de permisos",
+                    );
                   }}
                 >
                   <option value="preguntar">preguntar</option>
@@ -896,7 +1049,13 @@ export default function MagPreferences() {
           <>
             <h1 className="text-xl font-semibold">Permisos</h1>
             <p className="text-sm opacity-70">
-              Gana la última coincidente; sin coincidencia, ask.
+              Gana la última coincidente; sin coincidencia, ask. deny: se
+              niega siempre, también con bypass · allow: no pide confirmación
+              (solo un comando simple y nunca uno de riesgo alto) · ask: lo
+              que decida el modo. bash gobierna los comandos (la ruta bash y el
+              terminal del agente); read y edit, lo que el agente lee y
+              escribe, tanto con el editor de ficheros como con el terminal;
+              las reglas de otras herramientas no se aplican todavía.
             </p>
             {reglas.map((r, i) => (
               <div key={i} className="flex items-center gap-2 border-b py-1">
@@ -904,15 +1063,22 @@ export default function MagPreferences() {
                 <span className="flex-1 font-mono text-xs">{r.patron}</span>
                 <select
                   value={r.veredicto}
-                  onChange={async (e) => {
+                  onChange={(e) => {
+                    const veredicto = e.target.value;
                     const copia = reglas.map((x, j) =>
-                      j === i ? { ...x, veredicto: e.target.value } : x,
+                      j === i ? { ...x, veredicto } : x,
                     );
-                    const g = (await magLlamada("/api/permisos", {
-                      method: "PUT",
-                      body: JSON.stringify(copia),
-                    })) as { reglas: ReglaPermiso[] };
-                    setReglas(g.reglas);
+                    void intentar(
+                      async () => {
+                        const g = (await magLlamada("/api/permisos", {
+                          method: "PUT",
+                          body: JSON.stringify(copia),
+                        })) as { reglas: ReglaPermiso[] };
+                        setReglas(g.reglas);
+                      },
+                      mostrarError,
+                      "fallo al cambiar el veredicto de la regla",
+                    );
                   }}
                 >
                   <option value="allow">allow</option>
@@ -923,13 +1089,19 @@ export default function MagPreferences() {
                   type="button"
                   className="text-xs underline"
                   onClick={() =>
-                    void (async () => {
-                      const g = (await magLlamada("/api/permisos", {
-                        method: "PUT",
-                        body: JSON.stringify(reglas.filter((_, j) => j !== i)),
-                      })) as { reglas: ReglaPermiso[] };
-                      setReglas(g.reglas);
-                    })()
+                    void intentar(
+                      async () => {
+                        const g = (await magLlamada("/api/permisos", {
+                          method: "PUT",
+                          body: JSON.stringify(
+                            reglas.filter((_, j) => j !== i),
+                          ),
+                        })) as { reglas: ReglaPermiso[] };
+                        setReglas(g.reglas);
+                      },
+                      mostrarError,
+                      "fallo al quitar la regla",
+                    )
                   }
                 >
                   Quitar
@@ -953,14 +1125,22 @@ export default function MagPreferences() {
               />
               <Button
                 onPress={() =>
-                  void (async () => {
-                    const g = (await magLlamada("/api/permisos", {
-                      method: "PUT",
-                      body: JSON.stringify([...reglas, nuevaRegla]),
-                    })) as { reglas: ReglaPermiso[] };
-                    setReglas(g.reglas);
-                    setNuevaRegla({ herramienta: "bash", patron: "", veredicto: "ask" });
-                  })()
+                  void intentar(
+                    async () => {
+                      const g = (await magLlamada("/api/permisos", {
+                        method: "PUT",
+                        body: JSON.stringify([...reglas, nuevaRegla]),
+                      })) as { reglas: ReglaPermiso[] };
+                      setReglas(g.reglas);
+                      setNuevaRegla({
+                        herramienta: "bash",
+                        patron: "",
+                        veredicto: "ask",
+                      });
+                    },
+                    mostrarError,
+                    "fallo al añadir la regla",
+                  )
                 }
               >
                 Añadir
@@ -981,15 +1161,25 @@ export default function MagPreferences() {
               >
                 <span className="text-sm">{accion}</span>
                 <input
-                  defaultValue={combo}
+                  value={atajos[accion] ?? combo}
                   data-shortcut={accion}
                   id={`atajo-${accion}`}
                   className="rounded border px-2 py-1 text-sm"
+                  onChange={(e) =>
+                    setAtajos((previos) => ({
+                      ...previos,
+                      [accion]: e.target.value,
+                    }))
+                  }
                   onBlur={(e) => {
-                    const valor = e.target.value.trim();
-                    if (valor && valor !== combo) {
-                      void guardarPrefs({ shortcuts: { [accion]: valor } });
-                    }
+                    const tecleado = e.target.value;
+                    const valor = tecleado.trim();
+                    void (async () => {
+                      if (valor && valor !== combo) {
+                        await guardarPrefs({ shortcuts: { [accion]: valor } });
+                      }
+                      soltarAtajo(accion, tecleado);
+                    })();
                   }}
                 />
               </div>

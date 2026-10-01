@@ -23,6 +23,14 @@ logger = get_logger(__name__)
 # Consistent with other lock timeouts in the SDK (io/local.py, event_store.py)
 DEFAULT_LOCK_TIMEOUT = 30
 
+# MAG (P-039): the host product never downloads skills, plugins or
+# marketplaces; only the user's and the project's local ones are loaded. Every
+# remote path (public skills repository, registered marketplaces, plugins and
+# skills installed from a git source) ends up in try_cached_clone_or_update,
+# which refuses while this is False. Callers already treat None as a failed
+# fetch. Covered by tests/multiagentg/test_vendor_skills_locales.py.
+REMOTE_FETCH_ENABLED = False
+
 # Matches a full 40-character git commit SHA (lowercase hex)
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -232,6 +240,13 @@ def try_cached_clone_or_update(
         Path to the local repository if successful, None on failure.
         Returns None (not raises) on git errors to allow graceful degradation.
     """
+    if not REMOTE_FETCH_ENABLED:
+        logger.warning(
+            "Remote fetch is disabled by the host product, not cloning %s",
+            redact_url_credentials(url),
+        )
+        return None
+
     git = git_helper if git_helper is not None else GitHelper()
 
     # Ensure parent directory exists for both the repo and lock file

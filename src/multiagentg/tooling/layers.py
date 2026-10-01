@@ -137,6 +137,22 @@ PORTS: dict[str, str] = {
     "multiagentg.application.repomap.sources:TagCache": (
         "multiagentg.infrastructure.repomap.cache:DiskTagCache"
     ),
+    # Instalar un agente decide y verifica, pero ni busca en el PATH ni lanza
+    # procesos (R4): pide un entorno y el adaptador pone `shutil` y `subprocess`.
+    "multiagentg.application.agent_install:EntornoAgentes": (
+        "multiagentg.infrastructure.installer.entorno:EntornoLocal"
+    ),
+    # `mag health` decide el veredicto (application) y pide la sonda por este
+    # puerto; el adaptador hace el GET de verdad.
+    "multiagentg.application.brain_routing.sonda:SondaCerebro": (
+        "multiagentg.infrastructure.brain_health.sonda:SondaHttp"
+    ),
+    # El bench comprueba por comportamiento el código que escribe el modelo (P-070),
+    # pero `application` no abre procesos (R4): pide un ejecutor y el adaptador
+    # lo corre en un subproceso aislado.
+    "multiagentg.application.bench.ejecutor:EjecutorPython": (
+        "multiagentg.infrastructure.ejecutor_python:EjecutorPythonLocal"
+    ),
 }
 
 

@@ -1,6 +1,7 @@
 """Adaptador LiteLLM del puerto LLMTransport (infrastructure)."""
 
 import litellm
+import openai
 
 from multiagentg.application.brain_routing.transport import (
     LLMTransport,
@@ -12,6 +13,30 @@ from multiagentg.domain.failures import FailureKind
 NO_KEY_SENTINEL = (
     "ollama"  # convención inerte: Ollama y los compatibles sin clave la ignoran
 )
+
+# Excepción de litellm -> fallo con el que decide el router, que solo hace
+# failover ante TransportFailure (P-067). Gana la primera fila que casa con
+# isinstance, así que las específicas van antes que su padre: el desbordamiento
+# de contexto y la política de contenido cuelgan de BadRequest, y Timeout cuelga
+# de APIConnectionError. Las jerarquías de litellm no cuelgan de su propio
+# APIError sino de openai.APIError (medido con litellm real: solo APIError
+# hereda de los dos), por eso se captura esa base y lo que no casa con ninguna
+# fila (InternalServerError, BadGateway, APIConnectionError, validación de
+# respuesta) es UPSTREAM, que es lo que el ledger enfría tras tres fallos
+# seguidos. NotFound es INVALID_REQUEST como lo clasifica la propia API (modelo
+# o ruta que no existen en ese perfil): el router salta al siguiente.
+_FALLOS = (
+    (litellm.AuthenticationError, FailureKind.AUTHENTICATION),
+    (litellm.PermissionDeniedError, FailureKind.PERMISSION),
+    (litellm.RateLimitError, FailureKind.RATE_LIMIT),
+    (litellm.ContextWindowExceededError, FailureKind.CONTEXT_WINDOW_EXCEEDED),
+    (litellm.BadRequestError, FailureKind.INVALID_REQUEST),
+    (litellm.UnprocessableEntityError, FailureKind.INVALID_REQUEST),
+    (litellm.NotFoundError, FailureKind.INVALID_REQUEST),
+    (litellm.Timeout, FailureKind.TIMEOUT),
+    (litellm.ServiceUnavailableError, FailureKind.OVERLOADED),
+)
+_CON_RETRY_AFTER = (FailureKind.RATE_LIMIT, FailureKind.OVERLOADED)
 
 
 class LiteLLMTransport(LLMTransport):
@@ -27,26 +52,24 @@ class LiteLLMTransport(LLMTransport):
                 "model": model_ref,
                 "messages": messages,
                 "api_key": api_key or NO_KEY_SENTINEL,
+                "timeout": profile.timeout_s,
+                "max_tokens": profile.max_tokens,
             }
             if profile.base_url:
                 kwargs["api_base"] = profile.base_url
             response = self.complete_fn(**kwargs)
-        except litellm.AuthenticationError as e:
-            raise TransportFailure(FailureKind.AUTHENTICATION, str(e)) from e
-        except litellm.RateLimitError as e:
-            raise TransportFailure(
-                FailureKind.RATE_LIMIT, str(e), _retry_after_ms(e)
-            ) from e
-        except litellm.ContextWindowExceededError as e:
-            raise TransportFailure(FailureKind.CONTEXT_WINDOW_EXCEEDED, str(e)) from e
-        except litellm.InternalServerError as e:
-            # Jerarquía propia (no cuelga de litellm.APIError): es lo que
-            # litellm levanta cuando el endpoint no responde (medido 2026-09-24
-            # contra 127.0.0.1:9). Sin esto, Ollama apagado = 500 pelado.
-            raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
-        except litellm.APIError as e:
-            raise TransportFailure(FailureKind.UPSTREAM, str(e)) from e
+        except openai.APIError as e:
+            raise _fallo_de(e) from e
         return (TextChunk(_text_of(choice)) for choice in _choices_of(response))
+
+
+def _fallo_de(exc: openai.APIError) -> TransportFailure:
+    """El TransportFailure que corresponde a una excepción de litellm."""
+    for clase, kind in _FALLOS:
+        if isinstance(exc, clase):
+            retry = _retry_after_ms(exc) if kind in _CON_RETRY_AFTER else None
+            return TransportFailure(kind, str(exc), retry)
+    return TransportFailure(FailureKind.UPSTREAM, str(exc))
 
 
 def _retry_after_ms(exc: Exception) -> int | None:

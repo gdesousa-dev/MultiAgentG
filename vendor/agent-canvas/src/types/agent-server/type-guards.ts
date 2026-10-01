@@ -13,8 +13,6 @@ import {
   ExecuteBashObservation,
   PlanningFileEditorObservation,
   TerminalObservation,
-  BrowserObservation,
-  BrowserNavigateAction,
   SwitchLLMObservation,
   CanvasUIAction,
   LaunchChildConversationAction,
@@ -150,14 +148,6 @@ export const isPlanningFileEditorObservationEvent = (
   event.observation.kind === "PlanningFileEditorObservation";
 
 /**
- * Type guard function to check if an observation event is a BrowserObservation
- */
-export const isBrowserObservationEvent = (
-  event: OpenHandsEvent,
-): event is ObservationEvent<BrowserObservation> =>
-  isObservationEvent(event) && event.observation.kind === "BrowserObservation";
-
-/**
  * Type guard function to check if an observation event is a SwitchLLMObservation
  */
 export const isSwitchLLMObservationEvent = (
@@ -165,14 +155,6 @@ export const isSwitchLLMObservationEvent = (
 ): event is ObservationEvent<SwitchLLMObservation> =>
   isObservationEvent(event) &&
   event.observation.kind === "SwitchLLMObservation";
-
-/**
- * Type guard function to check if an action event is a BrowserNavigateAction
- */
-export const isBrowserNavigateActionEvent = (
-  event: OpenHandsEvent,
-): event is ActionEvent<BrowserNavigateAction> =>
-  isActionEvent(event) && event.action.kind === "BrowserNavigateAction";
 
 /**
  * Type guard for Canvas UI tool ActionEvents.

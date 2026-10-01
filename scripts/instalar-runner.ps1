@@ -46,6 +46,21 @@ function Test-Administrador {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# Variables de entorno del runner. `Runner.Listener` lee `.env` (lineas CLAVE=VALOR)
+# de la carpeta del runner al arrancar y cada job las hereda. PowerShell 7 manda
+# telemetria salvo que POWERSHELL_TELEMETRY_OPTOUT valga 1 (P-074): el repo no
+# lleva telemetria a terceros. Las demas lineas (proxy, etc.) se conservan y la
+# clave no se duplica; sin BOM, porque el lector del runner no lo quita.
+function Set-EntornoDelRunner {
+    param([Parameter(Mandatory)] [string] $Directorio)
+    $ruta = Join-Path $Directorio ".env"
+    $clave = "POWERSHELL_TELEMETRY_OPTOUT"
+    $lineas = @()
+    if (Test-Path -LiteralPath $ruta) { $lineas = @(Get-Content -LiteralPath $ruta) }
+    $lineas = @($lineas | Where-Object { $_ -notmatch "^\s*$clave=" }) + "$clave=1"
+    [IO.File]::WriteAllLines($ruta, [string[]] $lineas, (New-Object Text.UTF8Encoding $false))
+}
+
 function Get-TokenDeRegistro {
     $token = $env:MAG_RUNNER_TOKEN
     if ([string]::IsNullOrWhiteSpace($token)) {
@@ -99,6 +114,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $Directorio "config.cmd"))) {
     Expand-Archive -LiteralPath $zip -DestinationPath $Directorio -Force
     Remove-Item -LiteralPath $zip -Force
 }
+
+Set-EntornoDelRunner -Directorio $Directorio
+Write-Host "Telemetria de PowerShell desactivada en $(Join-Path $Directorio '.env') (el runner la lee al arrancar: reinicialo si ya estaba en marcha)."
 
 $argumentos = @(
     "--unattended", "--replace",

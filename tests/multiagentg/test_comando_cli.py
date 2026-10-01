@@ -3,6 +3,7 @@
 import pytest
 
 from multiagentg.presentation import cli
+from tests.multiagentg.servidor_falso import ServidorFalso
 
 
 def test_list_e_init(capsys, tmp_path):
@@ -35,7 +36,7 @@ def test_run_ejecuta_con_transporte_real_parcheado(capsys, tmp_path, monkeypatch
         encoding="utf-8",
     )
 
-    def fake_completion(*, model, messages, api_base, api_key):
+    def fake_completion(*, model, messages, api_base, api_key, **_limites):
         assert messages == [{"role": "user", "content": "Repite: hola"}]
         return {"choices": [{"message": {"content": "hola"}}]}
 
@@ -54,6 +55,40 @@ def test_run_ejecuta_con_transporte_real_parcheado(capsys, tmp_path, monkeypatch
     )
     assert rc == 0
     assert "hola" in capsys.readouterr().out
+
+
+def test_run_con_pre_message_en_deny_no_llama_al_cerebro(capsys, tmp_path):
+    """P-043: `mag comando run` también pasa por el hook `pre_message`.
+
+    Lee el hooks.toml del --state-dir (no el del directorio por defecto) y el
+    servidor del cerebro, por socket de verdad, no recibe ningún chat.
+    """
+    (tmp_path / "comandos").mkdir()
+    (tmp_path / "comandos" / "eco.md").write_text("Repite: $1", encoding="utf-8")
+    (tmp_path / "hooks.toml").write_text('pre_message = "deny"\n', encoding="utf-8")
+    with ServidorFalso() as servidor:
+        (tmp_path / "brains.toml").write_text(
+            'default_profile = "l"\n[[profiles]]\nname = "l"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+            encoding="utf-8",
+        )
+        rc = cli.main(
+            [
+                "comando",
+                "--state-dir",
+                str(tmp_path),
+                "run",
+                "eco",
+                "hola",
+                "--repo",
+                str(tmp_path),
+            ]
+        )
+        chats = len(servidor.chats())
+    assert rc == 1
+    assert "pre_message" in capsys.readouterr().out
+    assert chats == 0
 
 
 def test_help_menciona_comando(capsys):

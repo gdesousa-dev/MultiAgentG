@@ -13,6 +13,8 @@ env:
   UV_MALWARE_CHECK: "1"
   UV_PREVIEW_FEATURES: "malware-check"
   UV_PYTHON_PREFERENCE: only-managed
+  # PowerShell 7 manda telemetria salvo que esto valga 1 (P-074): sin telemetria.
+  POWERSHELL_TELEMETRY_OPTOUT: "1"
 
 on:
   pull_request:

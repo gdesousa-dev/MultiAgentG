@@ -1,0 +1,123 @@
+"""Catálogo de agentes: una sola fuente de verdad que leen doctor e instalador."""
+
+import os
+import re
+import stat
+from pathlib import Path
+
+from multiagentg.domain import agents
+from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure.installer import detect_agents
+
+SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+def _ejecutable_falso(carpeta: Path, nombre: str) -> None:
+    ruta = carpeta / (nombre + (".cmd" if os.name == "nt" else ""))
+    ruta.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ruta.chmod(ruta.stat().st_mode | stat.S_IXUSR)
+
+
+def test_el_catalogo_no_repite_agentes():
+    nombres = [a.nombre for a in agents.AGENTS]
+    assert len(nombres) == len(set(nombres))
+    assert tuple(nombres) == agents.KNOWN_AGENTS
+
+
+def test_cada_agente_dice_como_se_instala_y_se_detecta():
+    for agente in agents.AGENTS:
+        assert agente.gestor in agents.GESTORES
+        assert agente.paquete and agente.paquete == agente.paquete.strip()
+        assert agente.ejecutable
+        assert "/" not in agente.ejecutable and "\\" not in agente.ejecutable
+        assert agente.verificar
+
+
+def test_known_agents_solo_se_define_una_vez_en_el_codigo():
+    definiciones = []
+    for fuente in SRC.rglob("*.py"):
+        for numero, linea in enumerate(fuente.read_text("utf-8").splitlines(), 1):
+            if re.match(r"\s*KNOWN_AGENTS\s*(:[^=]+)?=", linea):
+                definiciones.append(f"{fuente.relative_to(SRC).as_posix()}:{numero}")
+    assert len(definiciones) == 1, definiciones
+    assert definiciones[0].startswith("multiagentg/domain/agents.py:")
+
+
+def test_doctor_lee_el_mismo_catalogo(tmp_path, monkeypatch):
+    # `copilot` no estaba en la lista del doctor: si el doctor siguiera con la
+    # suya, no lo vería.
+    _ejecutable_falso(tmp_path, "copilot")
+    _ejecutable_falso(tmp_path, "cline")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    resultado = doctor.check_agents()
+    assert resultado.status is doctor.Status.OK
+    assert resultado.detail == "cline, copilot"
+
+
+def test_doctor_y_instalador_ven_lo_mismo(tmp_path, monkeypatch):
+    for agente in agents.AGENTS[::2]:
+        _ejecutable_falso(tmp_path, agente.ejecutable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    vistos_por_instalador = {n for n, ruta in detect_agents().items() if ruta}
+    vistos_por_doctor = set(doctor.check_agents().detail.split(", "))
+    assert vistos_por_instalador == vistos_por_doctor
+    assert vistos_por_instalador == {a.nombre for a in agents.AGENTS[::2]}
+
+
+def test_detect_agents_devuelve_la_ruta_y_todos_los_agentes(tmp_path, monkeypatch):
+    _ejecutable_falso(tmp_path, "opencode")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    encontrados = detect_agents()
+    assert list(encontrados) == list(agents.KNOWN_AGENTS)
+    assert encontrados["opencode"] is not None
+    assert Path(str(encontrados["opencode"])).parent == tmp_path
+    assert encontrados["claude"] is None
+
+
+def test_buscar_distingue_mayusculas_y_desconocidos():
+    assert agents.buscar("claude") is not None
+    assert agents.buscar("CLAUDE") is None
+    assert agents.buscar("dsh") is None
+
+
+def test_comandos_de_npm_son_listas_de_argumentos_exactas():
+    claude = agents.buscar("claude")
+    assert claude is not None
+    assert agents.comando_instalar(claude, "/usr/bin/npm") == (
+        "/usr/bin/npm",
+        "install",
+        "--global",
+        "@anthropic-ai/claude-code",
+    )
+    assert agents.comando_desinstalar(claude, "npm") == (
+        "npm",
+        "uninstall",
+        "--global",
+        "@anthropic-ai/claude-code",
+    )
+
+
+def test_comandos_de_uv_fijan_el_python_que_admite_el_paquete():
+    aider = agents.buscar("aider")
+    assert aider is not None
+    assert agents.comando_instalar(aider, "uv") == (
+        "uv",
+        "tool",
+        "install",
+        "--python",
+        "3.12",
+        "aider-chat",
+    )
+    assert agents.comando_desinstalar(aider, "uv") == (
+        "uv",
+        "tool",
+        "uninstall",
+        "aider-chat",
+    )
+
+
+def test_todo_agente_del_catalogo_tiene_receta():
+    for agente in agents.AGENTS:
+        assert agents.comando_instalar(agente, "g")[0] == "g"
+        assert agents.comando_desinstalar(agente, "g")[0] == "g"
+        assert agente.paquete in agents.comando_instalar(agente, "g")

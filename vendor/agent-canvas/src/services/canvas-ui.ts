@@ -9,7 +9,6 @@ import { toFilesTabPath } from "#/utils/path-utils";
 
 const VALID_TABS: ReadonlySet<ConversationTab> = new Set<ConversationTab>([
   "files",
-  "browser",
   "terminal",
   "planner",
   "tasklist",

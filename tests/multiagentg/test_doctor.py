@@ -1,6 +1,5 @@
 """Tests for the environment self-check."""
 
-import os
 import socket
 import sys
 import tomllib
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure import doctor
+from tests.multiagentg.otra_instancia import retiene_el_candado
 
 
 @pytest.fixture
@@ -90,21 +90,9 @@ def test_check_lock_is_available_on_a_clean_directory(tmp_path) -> None:
     assert result.status is doctor.Status.OK
 
 
-@pytest.mark.skipif(os.name == "nt", reason="msvcrt locking is not fd-scoped")
 def test_check_lock_warns_when_another_instance_holds_it(tmp_path) -> None:
-    # A second descriptor on the same file is how a real second process looks
-    # from here, so this exercises the contention branch.
-    path = tmp_path / "mag.lock"
-    # POSIX only; the test is skipped on Windows.
-    import fcntl
-
-    holder = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with retiene_el_candado(tmp_path / "mag.lock"):
         result = doctor.check_lock(tmp_path)
-    finally:
-        fcntl.flock(holder, fcntl.LOCK_UN)
-        os.close(holder)
     assert result.status is doctor.Status.WARN
     assert "mag stop" in result.hint
 

@@ -134,6 +134,8 @@ export interface DirectConversationInfo {
 }
 
 const DEFAULT_TOOL_NAMES = ["terminal", "file_editor", "task_tracker"];
+// The agent's browser was retired with the server's browser tool: the canvas
+// never asks for it, not even when saved settings still list it.
 const BROWSER_TOOL_SET_NAME = "browser_tool_set";
 const TASK_TOOL_SET_NAME = "task_tool_set";
 // Falls back to the same default the code agent uses when the user has not
@@ -142,10 +144,6 @@ const DEFAULT_MAX_ITERATIONS = 500;
 
 function resolveMaxIterations(value: unknown): number {
   return typeof value === "number" ? value : DEFAULT_MAX_ITERATIONS;
-}
-
-function browserToolsEnabled() {
-  return import.meta.env.VITE_ENABLE_BROWSER_TOOLS !== "false";
 }
 
 /**
@@ -705,7 +703,7 @@ function isToolRecord(
 
 function shouldIncludeTool(name: string, agentSettings: SettingsRecord) {
   if (name === BROWSER_TOOL_SET_NAME) {
-    return browserToolsEnabled() && isAgentServerToolAvailable(name);
+    return false;
   }
 
   if (name === TASK_TOOL_SET_NAME) {
@@ -727,10 +725,8 @@ function getAgentTools(agentSettings: SettingsRecord): AgentToolSpec[] {
     }
   }
 
-  for (const name of [BROWSER_TOOL_SET_NAME, TASK_TOOL_SET_NAME]) {
-    if (shouldIncludeTool(name, agentSettings)) {
-      tools.set(name, { name, params: {} });
-    }
+  if (shouldIncludeTool(TASK_TOOL_SET_NAME, agentSettings)) {
+    tools.set(TASK_TOOL_SET_NAME, { name: TASK_TOOL_SET_NAME, params: {} });
   }
 
   const configuredTools = agentSettings.tools;

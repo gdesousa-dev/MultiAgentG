@@ -7,11 +7,13 @@ import asyncio
 import os
 import platform
 import sys
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from multiagentg import __version__
-from multiagentg.infrastructure import doctor
+from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
+from multiagentg.infrastructure import doctor, proceso_privado
+from multiagentg.infrastructure.git_seguro import endurecer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -75,28 +77,103 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ia_parser = subparsers.add_parser(
-        "install-agent", help="Instalar un agente de código bajo demanda."
+        "install-agent",
+        help="Instalar un agente de código (enseña el comando y pide confirmación).",
     )
     ia_parser.add_argument(
-        "name", help="Nombre del agente (claude, codex, aider, opencode, etc.)"
+        "name", help=f"Agente a instalar: {', '.join(KNOWN_AGENTS)}."
     )
-    ia_parser.add_argument("--dry-run", action="store_true")
+    ia_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar el comando sin ejecutarlo."
+    )
+    ia_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano el comando que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     un_parser = subparsers.add_parser(
-        "uninstall", help="Desinstalar MultiAgentG y limpiar estado."
+        "uninstall",
+        help="Quitar un agente de código, o limpiar el estado local de MultiAgentG.",
     )
     un_parser.add_argument(
-        "--purge", action="store_true", help="Borrar también sesiones y datos."
+        "agent",
+        nargs="?",
+        default="",
+        help=f"Agente a quitar ({', '.join(KNOWN_AGENTS)}). Sin nombre, limpia "
+        "el estado local: lock y logs, o todo con --purge.",
     )
-    un_parser.add_argument("--dry-run", action="store_true")
+    un_parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="Sin agente: borrar todo el estado (sesiones, ajustes y secretos).",
+    )
+    un_parser.add_argument(
+        "--dry-run", action="store_true", help="Enseñar qué haría sin hacerlo."
+    )
+    un_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="No preguntar: confirma de antemano lo que se muestra "
+        "(para uso sin terminal interactivo).",
+    )
 
     bench_parser = subparsers.add_parser(
-        "bench", help="Medir inteligencia de modelos (30 tareas)."
+        "bench",
+        help="Medir un cerebro con 30 tareas de verdad (hace 30 peticiones reales).",
+        description=(
+            "Manda 30 tareas deterministas al cerebro por HTTP, puntúa lo que "
+            "contesta (1 si cumple sus comprobaciones, 0 si no) y saca la banda "
+            "de la media. Cada tarea consume cuota o saldo del proveedor. Un "
+            "error de red o un timeout puntúa 0 en esa tarea y no detiene la "
+            "medición; si ninguna tarea obtiene respuesta, el modelo queda "
+            "'no medido'. Las llamadas a herramienta se piden como JSON en el "
+            "texto. La tarea que pide una función solo mira su forma, salvo con "
+            "--ejecutar-codigo. El resultado solo se "
+            "imprime y se guarda en el informe: no cambia brains.toml ni la "
+            "escalera."
+        ),
     )
     bench_parser.add_argument(
-        "--models", nargs="+", default=["mock-model"], help="Modelos a medir"
+        "--models",
+        nargs="+",
+        default=None,
+        metavar="PERFIL[/MODELO]",
+        help=(
+            "Perfiles de brains.toml a medir: su modelo principal, o uno de sus "
+            "modelos con PERFIL/MODELO (por defecto, el perfil por defecto)."
+        ),
     )
-    bench_parser.add_argument("--output", type=Path, default=Path("bench_results.json"))
+    bench_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml (por defecto el del doctor).",
+    )
+    bench_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=60.0,
+        help="Segundos máximos por tarea (por defecto 60).",
+    )
+    bench_parser.add_argument(
+        "--ejecutar-codigo",
+        action="store_true",
+        help=(
+            "Ejecutar la función que escribe el modelo para puntuar lo que hace, "
+            "en un subproceso aislado (intérprete aparte, entorno vacío, "
+            "directorio temporal, sin red ni procesos hijos, plazo de 10 s). "
+            "Reduce riesgos pero no es un sandbox: por eso no se hace sin pedirlo."
+        ),
+    )
+    bench_parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("bench_results.json"),
+        help="Informe JSON con lo medido (por defecto bench_results.json).",
+    )
 
     ladder_parser = subparsers.add_parser(
         "ladder", help="Mostrar escalera de modelos por bandas."
@@ -106,10 +183,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     health_parser = subparsers.add_parser(
-        "health", help="Mostrar estado de salud de proveedores."
+        "health",
+        help="Sondear los cerebros configurados: alcanzable, latencia y modelos en vivo.",
+        description=(
+            "Pide GET {base_url}/models a cada perfil de brains.toml y dice si "
+            "responde, cuánto tarda, si acepta la clave y qué modelos sirve en "
+            "vivo. No gasta tokens. Después muestra el registro de fallos que "
+            "deja el router en mag.db. Sale con 1 si falta la configuración o "
+            "algún cerebro falla, como `mag doctor`; los avisos no fallan."
+        ),
     )
     health_parser.add_argument(
-        "--purge-expired", action="store_true", help="Purgar entradas expiradas"
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y mag.db (por defecto el del doctor).",
+    )
+    health_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="Segundos máximos por cerebro (por defecto 5).",
+    )
+    health_parser.add_argument(
+        "--purge-expired",
+        action="store_true",
+        help="Devolver a ok las entradas vencidas del registro de fallos (mag.db).",
     )
 
     layers_parser = subparsers.add_parser(
@@ -137,8 +235,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo", default=".", help="Repo sobre el que corre la ronda."
     )
     loop_parser.add_argument("--pr", default="", help="ID del PR que dispara.")
-    loop_parser.add_argument("--base", default="", help="Base del diff (ej. main).")
-    loop_parser.add_argument("--head", default="", help="Head del diff.")
+    loop_parser.add_argument(
+        "--base",
+        default="",
+        help="Base del diff (ej. main): se mira lo que cambió base...head, con head "
+        "= HEAD si no se da. Sin --base ni --head, solo los cambios sin commitear.",
+    )
+    loop_parser.add_argument(
+        "--head",
+        default="",
+        help="Punta del diff (rama, etiqueta o commit). Requiere --base.",
+    )
     loop_parser.add_argument("--extra", default="", help="Extra del humano.")
     loop_parser.add_argument(
         "--intentos", type=int, default=3, help="Reintentos por fase y lote."
@@ -300,6 +407,21 @@ def _vendor_dir(anchor: Path | None = None) -> Path | None:
     return None
 
 
+def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> Path:
+    """Fija dónde guarda el vendor perfiles, ajustes y caché de skills (P-027).
+
+    Sin `OH_PERSISTENCE_DIR` el vendor usa `~/.openhands`, fuera del estado de
+    `mag`. Lo lee al importarse, así que se fija antes. Si el usuario ya lo
+    eligió, se respeta.
+    """
+    elegida = entorno.get("OH_PERSISTENCE_DIR")
+    if elegida:
+        return Path(elegida)
+    ruta = (data_dir / "agente").resolve()
+    entorno["OH_PERSISTENCE_DIR"] = str(ruta)
+    return ruta
+
+
 def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     """Espera al servidor (sondeo) sin colgar: True si respondió 200."""
     import time
@@ -316,11 +438,33 @@ def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     return False
 
 
+def _token_de_arranque(
+    args: argparse.Namespace, entorno: MutableMapping[str, str]
+) -> str | None:
+    """El token pedido (flag > entorno), quitando `MAG_AUTH_TOKEN` del entorno (P-075).
+
+    Se lee una vez y nadie más lo necesita en el proceso (el vendor, el sidecar y la
+    puerta reciben el token ya leído): lo que el servidor lance después, servidores
+    MCP, hooks o la terminal del agente, heredaría el entorno entero y con él el
+    token. No borra el bloque inicial del entorno que muestra `/proc/<pid>/environ`:
+    de eso se encarga `proceso_privado.no_volcable`. Vacío cuenta como ausente.
+    """
+    del_entorno = entorno.pop("MAG_AUTH_TOKEN", None)
+    return args.auth_token or del_entorno or None
+
+
 def _run_server(args: argparse.Namespace, stream) -> int:
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
     # con SqliteStore epoch/cursor (única BD SQL).
+    # El agente corre como este mismo usuario: ningún otro proceso suyo debe poder
+    # leer el entorno del servidor (el token) por /proc (P-075).
+    if not proceso_privado.no_volcable() and sys.platform.startswith("linux"):
+        stream.write(
+            "Aviso: no se pudo impedir que otros procesos de este usuario lean "
+            "la memoria y el entorno del servidor (prctl).\n"
+        )
     # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
     # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
     # de ese import (medido en vivo 2026-09-24). Solo el arranque real toca
@@ -328,6 +472,10 @@ def _run_server(args: argparse.Namespace, stream) -> int:
     vendor = _vendor_dir()
     if vendor is not None and str(vendor) not in sys.path:
         sys.path.insert(0, str(vendor))
+    _persistencia_vendor(
+        Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
+        os.environ,
+    )
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
@@ -340,7 +488,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     # Flag > entorno > generado (el generado no se muestra: sin flag ni env,
     # /v1 queda inusable — P-016). Vacío cuenta como ausente, nunca como token.
-    auth_token = args.auth_token or os.environ.get("MAG_AUTH_TOKEN") or None
+    auth_token = _token_de_arranque(args, os.environ)
     try:
         legacy_cfg = LegacyConfig(
             host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
@@ -459,39 +607,190 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+_AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
+
+
+def _preguntar(stream, pregunta: str, *, yes: bool) -> bool:
+    """Un sí explícito, o `--yes`. Sin nadie que conteste (EOF) es un no.
+
+    Así un CI sin terminal nunca instala ni borra por descuido.
+    """
+    if yes:
+        return True
+    try:
+        respuesta = input(pregunta)
+    except EOFError:
+        stream.write("\n")
+        return False
+    return respuesta.strip().lower() in _AFIRMATIVAS
+
+
+def _confirmador(stream, *, yes: bool):
+    """Quién pregunta antes de tocar el sistema: enseña el comando y espera un sí."""
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Comando: {mostrar_comando(plan.comando)}\n")
+        acepta = _preguntar(
+            stream,
+            f"¿{plan.accion.capitalize()} {plan.agente.nombre} "
+            "ejecutando ese comando? [s/N] ",
+            yes=yes,
+        )
+        if acepta:
+            stream.write("Ejecutando (puede tardar unos minutos)...\n")
+        return acepta
+
+    return confirmar
+
+
+def _confirmador_borrado(stream, *, yes: bool):
+    """Lo mismo para borrar estado: enseña la lista entera antes de preguntar."""
+
+    def confirmar(plan) -> bool:
+        stream.write(f"Se borrará de {plan.directorio}:\n")
+        for ruta in plan.entradas:
+            marca = "/" if ruta.is_dir() and not ruta.is_symlink() else ""
+            stream.write(f"  {ruta.name}{marca}\n")
+        return _preguntar(
+            stream, f"¿Borrar {len(plan.entradas)} entradas? [s/N] ", yes=yes
+        )
+
+    return confirmar
+
+
+def _escribir_resultado(result, stream) -> int:
+    stream.write(f"{result.message}\n")
+    if result.hint:
+        stream.write(f"-> {result.hint}\n")
+    return 0 if result.success else 1
+
+
 def _run_install_agent(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.installer import install_agent
 
-    result = install_agent(args.name, dry_run=args.dry_run)
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    result = install_agent(
+        args.name,
+        dry_run=args.dry_run,
+        confirmar=_confirmador(stream, yes=args.yes),
+    )
+    return _escribir_resultado(result, stream)
 
 
 def _run_uninstall(args: argparse.Namespace, stream) -> int:
-    from multiagentg.infrastructure.installer import uninstall
+    from multiagentg.infrastructure.installer import uninstall, uninstall_agent
 
-    result = uninstall(purge=args.purge, dry_run=args.dry_run)
-    stream.write(f"{result.message}\n")
-    if result.hint:
-        stream.write(f"-> {result.hint}\n")
-    return 0 if result.success else 1
+    if args.agent:
+        if args.purge:
+            stream.write(
+                "Error: --purge es de la limpieza del estado; quita el nombre del "
+                "agente o el flag.\n"
+            )
+            return 2
+        result = uninstall_agent(
+            args.agent,
+            dry_run=args.dry_run,
+            confirmar=_confirmador(stream, yes=args.yes),
+        )
+    else:
+        result = uninstall(
+            purge=args.purge,
+            dry_run=args.dry_run,
+            confirmar=_confirmador_borrado(stream, yes=args.yes),
+        )
+    return _escribir_resultado(result, stream)
 
 
 def _run_bench(args: argparse.Namespace, stream) -> int:
-    from multiagentg.application.bench import run_bench
+    from multiagentg.application.bench import (
+        UnknownTargetError,
+        get_suite,
+        max_tokens_suite,
+        resolve_targets,
+        run_bench,
+        save_results,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+    from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
+        transporte_acotado,
+    )
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 
-    async def _bench():
-        results = await run_bench(args.models, output_path=args.output)
-        for r in results:
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        stream.write(
+            "Conecta un cerebro con: mag brain connect <nombre> --base-url <url>\n"
+        )
+        return 1
+    try:
+        objetivos = resolve_targets(
+            tienda.profiles, tienda.default_profile, args.models or [], resolve_api_key
+        )
+    except UnknownTargetError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
+
+    tareas = get_suite(EjecutorPythonLocal() if args.ejecutar_codigo else None)
+    transporte = transporte_acotado(
+        timeout_s=args.timeout, max_tokens=max_tokens_suite(tareas)
+    )
+    for objetivo in objetivos:
+        if not objetivo.blocked:
             stream.write(
-                f"{r.model_ref}: score={r.total_score:.2f} band={r.band} tasks={len(r.task_results)}\n"
+                f"Midiendo {objetivo.model_ref}: {len(tareas)} tareas reales, "
+                f"hasta {args.timeout:g} s cada una.\n"
             )
-        stream.write(f"Resultados guardados en {args.output}\n")
 
-    asyncio.run(_bench())
-    return 0
+    def por_tarea(objetivo, resultado) -> None:
+        if resultado.error:
+            estado = f"sin respuesta: {resultado.error}"
+        elif resultado.passed:
+            estado = "ok"
+        else:
+            estado = "falla: " + "; ".join(resultado.reasons)
+        stream.write(
+            f"  {objetivo.model_ref} {resultado.task_id:<9}"
+            f"{resultado.latency_ms:>6} ms  {estado}\n"
+        )
+        stream.flush()
+
+    resultados = asyncio.run(
+        run_bench(
+            objetivos,
+            transporte,
+            tasks=tareas,
+            timeout_s=args.timeout,
+            on_task=por_tarea,
+        )
+    )
+    sin_medir = 0
+    for r in resultados:
+        if r.total_score is None:
+            sin_medir += 1
+            stream.write(f"{r.model_ref}: no medido ({r.note})\n")
+            continue
+        stream.write(
+            f"{r.model_ref}: score={r.total_score:.2f} band={r.band} "
+            f"tasks={len(r.task_results)} ok={r.passed} errores={r.errors}\n"
+        )
+        categorias = " ".join(f"{c}={s:.2f}" for c, s in r.by_category().items())
+        stream.write(f"  por categoría: {categorias}\n")
+    try:
+        save_results(resultados, args.output)
+    except OSError as exc:
+        stream.write(f"Error: no se pudo guardar {args.output}: {exc}\n")
+        return 1
+    stream.write(f"Resultados guardados en {args.output}\n")
+    return 1 if sin_medir else 0
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
@@ -513,34 +812,111 @@ def _run_ladder(args: argparse.Namespace, stream) -> int:
 def _run_health(args: argparse.Namespace, stream) -> int:
     import time
 
-    from multiagentg.application.ladder import (
-        HealthState,
-        ProviderHealth,
-        purge_expired,
+    from multiagentg.application.brain_routing.sonda import Nivel, comprobar_cerebros
+    from multiagentg.infrastructure.brain_health import SondaHttp
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BRAINS_FILENAME,
+        BrainProfilesError,
+        load_brain_profiles,
+        resolve_api_key,
+    )
+    from multiagentg.infrastructure.store.salud_sqlite import (
+        SaludNoDisponible,
+        SaludSqlite,
     )
 
-    now = int(time.time() * 1000)
-    health_list = [
-        ProviderHealth("groq", "llama-3.3-70b", HealthState.OK, last_seen_at=now),
-        ProviderHealth(
-            "deepseek",
-            "deepseek-chat",
-            HealthState.COOLING,
-            reset_at=now + 60_000,
-            fails=1,
-        ),
-    ]
-
-    if args.purge_expired:
-        health_list = purge_expired(health_list, now_ms_val=now)
-        stream.write("Purgados expirados\n")
-
-    for h in health_list:
-        status = "available" if h.is_available(now) else "unavailable"
-        stream.write(
-            f"{h.provider_id}/{h.model_id}: {h.state} ({status}) fails={h.fails}\n"
+    if args.timeout <= 0:
+        stream.write("Error: --timeout debe ser mayor que 0.\n")
+        return 2
+    state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        falta = not (base / BRAINS_FILENAME).exists()
+        checks = (
+            doctor.Check(
+                "cerebros",
+                doctor.Status.FAIL,
+                f"no hay {BRAINS_FILENAME} en {base}" if falta else str(exc),
+                "Conecta uno con `mag brain connect <nombre> --base-url <url>`.",
+            ),
         )
-    return 0
+        stream.write(checks[0].render() + "\n")
+        stream.write(f"\n{len(checks)} comprobaciones, 1 con error.\n")
+        return doctor.exit_code(checks)
+
+    estados = comprobar_cerebros(
+        tienda.profiles,
+        tienda.default_profile,
+        SondaHttp(),
+        resolve_api_key,
+        timeout_s=args.timeout,
+    )
+    nivel_a_estado = {
+        Nivel.OK: doctor.Status.OK,
+        Nivel.AVISO: doctor.Status.WARN,
+        Nivel.FALLO: doctor.Status.FAIL,
+    }
+    checks = tuple(
+        doctor.Check(
+            e.perfil,
+            nivel_a_estado[e.nivel],
+            f"{e.modelo}: {e.detalle}" + (" [por defecto]" if e.es_defecto else ""),
+            e.pista,
+        )
+        for e in estados
+    )
+    for check in checks:
+        stream.write(check.render() + "\n")
+    errores = sum(1 for c in checks if c.status is doctor.Status.FAIL)
+    stream.write(f"\n{len(checks)} comprobaciones, {errores} con error.\n")
+
+    db = base / "mag.db"
+    if args.purge_expired:
+        if db.exists():
+            try:
+                purga = SaludSqlite(db).purgar_expirados()
+            except SaludNoDisponible as exc:
+                stream.write(
+                    f"Aviso: no se pudo leer el registro de fallos de mag.db ({exc}); "
+                    "no se purgó nada.\n"
+                )
+            else:
+                stream.write(
+                    f"Purgadas {purga.persistidas} entradas expiradas del registro.\n"
+                )
+                if purga.sin_persistir:
+                    stream.write(
+                        f"Aviso: {purga.sin_persistir} entrada(s) expirada(s) no se "
+                        f"pudieron guardar en mag.db ({purga.motivo}) y siguen en "
+                        "el registro.\n"
+                    )
+        else:
+            stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
+    if db.exists():
+        ahora = int(time.time() * 1000)
+        try:
+            caidos = SaludSqlite(db).fallos_activos(ahora)
+        except SaludNoDisponible as exc:
+            stream.write(f"Registro de fallos (mag.db): no se pudo leer ({exc}).\n")
+            return doctor.exit_code(checks)
+        if not caidos:
+            stream.write("Registro de fallos (mag.db): ningún fallo activo.\n")
+        else:
+            stream.write("Registro de fallos (mag.db):\n")
+            for h in caidos.values():
+                espera = (
+                    f", reintento en {max(0, h.reset_at - ahora) // 1000} s"
+                    if h.reset_at is not None
+                    else ""
+                )
+                causa = f", último error: {h.last_error[:80]}" if h.last_error else ""
+                stream.write(
+                    f"- {h.provider_id}/{h.model_id}: {h.state} "
+                    f"(fallos={h.fails}{espera}{causa})\n"
+                )
+    return doctor.exit_code(checks)
 
 
 def _run_layers(args: argparse.Namespace, stream) -> int:
@@ -558,10 +934,15 @@ def _run_layers(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+#: Cuántos ficheros del alcance enseña la ronda antes de resumir el resto.
+_MAX_FICHEROS_ALCANCE = 20
+
+
 def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     import subprocess
 
     from multiagentg.application.postpr.orquestador import ejecutar_ronda
+    from multiagentg.application.postpr.puertos import DiffError
     from multiagentg.domain.postpr import Severidad
     from multiagentg.infrastructure.postpr import (
         EscanerTareas,
@@ -575,7 +956,7 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
     repo = str(Path(args.repo).resolve())
     if not args.permitir_sucio:
         sucio = subprocess.run(
-            ["git", "-C", repo, "status", "--porcelain"],
+            endurecer(["git", "-C", repo, "status", "--porcelain"]),
             capture_output=True,
             text=True,
             check=False,
@@ -604,19 +985,35 @@ def _run_loop_postpr(args: argparse.Namespace, stream) -> int:
         import shlex
 
         comando_foto = shlex.split(args.comando_foto, posix=False)
-    informe = ejecutar_ronda(
-        GitDiff(repo),
-        checks,
-        EscanerTareas(repo),
-        pr=args.pr or etiqueta,
-        rama=rama,
-        extra=args.extra,
-        intentos=args.intentos,
-        full=args.full,
-        solo=solo,
-        comando_foto=comando_foto,
-    )
+    base = args.base
+    head = args.head or ("HEAD" if base else "")
+    try:
+        informe = ejecutar_ronda(
+            GitDiff(repo),
+            checks,
+            EscanerTareas(repo),
+            pr=args.pr or etiqueta,
+            rama=rama,
+            base=base,
+            head=head,
+            extra=args.extra,
+            intentos=args.intentos,
+            full=args.full,
+            solo=solo,
+            comando_foto=comando_foto,
+        )
+    except DiffError as exc:
+        stream.write(f"Error: {exc}\n")
+        return 2
     stream.write(f"ronda {informe.rama} sobre PR {informe.pr}\n")
+    n = len(informe.ficheros)
+    origen = f"{base}...{head}" if base else "cambios sin commitear"
+    stream.write(f"  alcance: {n} fichero{'' if n == 1 else 's'} ({origen})\n")
+    for ruta in informe.ficheros[:_MAX_FICHEROS_ALCANCE]:
+        stream.write(f"    {ruta}\n")
+    if n > _MAX_FICHEROS_ALCANCE:
+        stream.write(f"    ... y {n - _MAX_FICHEROS_ALCANCE} más\n")
+    stream.write(f"  esquinas: {informe.foto_base.get('esquinas', '')}\n")
     for fase, estado in informe.por_fase.items():
         stream.write(f"  {fase}: {estado}\n")
     bloqueantes = [
@@ -672,10 +1069,18 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
             else:
                 clave = getpass.getpass("clave (no se muestra, no se guarda): ")
             fuente = args.catalogo or args.nombre
-            vivos = discovery.vivo(args.base_url, clave)
+            base_url = discovery.normalizar_base_url(fuente, args.base_url)
+            bloqueo = discovery.motivo_de_bloqueo(base_url)
+            if bloqueo:
+                stream.write(bloqueo + "\n")
+                return 1
+            aviso_clave = discovery.aviso_clave_en_claro(base_url, clave)
+            vivos = discovery.vivo(base_url, clave)
             modelos = discovery.fusionar(discovery.catalogo(fuente), vivos)
             if not modelos:
                 stream.write("sin modelos: revisa base_url/clave.\n")
+                if aviso_clave:
+                    stream.write("aviso: " + aviso_clave + "\n")
                 return 1
             env_nombre = (
                 ""
@@ -688,7 +1093,7 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
                 state,
                 name=args.nombre,
                 kind=args.kind,
-                base_url=args.base_url,
+                base_url=base_url,
                 band=args.band,
                 api_key_env=env_nombre,
                 modelos=modelos,
@@ -696,8 +1101,14 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
             )
             stream.write(
                 f"conectado {args.nombre}: {len(modelos)} modelos "
-                f"({sum(1 for m in modelos if m.origen == 'vivo')} en vivo).\n"
+                f"({len(vivos)} en vivo).\n"
             )
+            if base_url != args.base_url:
+                stream.write(f"base_url guardada: {base_url}\n")
+            if aviso_clave:
+                stream.write("aviso: " + aviso_clave + "\n")
+            if not vivos:
+                stream.write("aviso: " + discovery.aviso_sin_vivos(base_url) + "\n")
             if env_nombre:
                 stream.write(
                     f"persiste la clave: setx {env_nombre} *** (nueva terminal).\n"
@@ -791,6 +1202,7 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
     from multiagentg.application.brain_routing.router import BrainRouter
+    from multiagentg.infrastructure.brain_hooks import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -798,7 +1210,10 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
 
     try:
         resultado = BrainRouter(
-            tienda_store, LiteLLMTransport(), key_resolver=resolve_api_key
+            tienda_store,
+            LiteLLMTransport(),
+            key_resolver=resolve_api_key,
+            hook_gate=TomlHookGate(base_estado),
         ).chat([{"role": "user", "content": prompt}])
     except Exception as e:
         stream.write(f"Error ejecutando: {e}\n")
@@ -867,9 +1282,7 @@ def _run_env(args: argparse.Namespace, stream) -> int:
         if not pares:
             stream.write("sin claves que exportar.\n")
             return 1
-        _Ruta(args.fichero).write_text(
-            "".join(f"{k}={v}\n" for k, v in pares), encoding="utf-8"
-        )
+        env_pool.escribir_privado(args.fichero, "".join(f"{k}={v}\n" for k, v in pares))
         stream.write(f"exportadas {len(pares)} a {args.fichero}.\n")
         return 0
     pares = env_pool.leer_env(args.fichero)

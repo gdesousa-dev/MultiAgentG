@@ -8,6 +8,8 @@ revierten: se dice, no se finge.
 
 import subprocess
 
+from multiagentg.infrastructure.git_seguro import endurecer
+
 
 class OpsError(ValueError):
     """El repo no deja fotografiar o restaurar."""
@@ -15,7 +17,7 @@ class OpsError(ValueError):
 
 def _git(repo, *args):
     salido = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        endurecer(["git", "-C", str(repo), *args]),
         capture_output=True,
         text=True,
         check=False,

@@ -17,13 +17,58 @@ class Regla:
 
 VEREDICTOS = ("allow", "ask", "deny")
 
+#: Subcomandos de git que solo leen: lo único de git que se dispensa por defecto.
+#: Un `git *` dispensaba `git config core.fsmonitor RUTA`, `git reset --hard` o
+#: `git push --force` (P-076). Lo que ni así es de solo lectura (`git diff
+#: --output=f`, `git -c …`, `git branch -D`) lo frena la puerta aunque una regla
+#: lo dispense: `domain.commands.git_riesgo`. Un patrón con `*` al final cubre las
+#: variantes de ese subcomando (`git diff*` incluye `git diff-tree`).
+_GIT_DE_LECTURA = (
+    "status",
+    "log",
+    "diff",
+    "show",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+    "ls-tree",
+    "cat-file",
+    "blame",
+    "describe",
+    "shortlog",
+    "for-each-ref",
+    "grep",
+    "name-rev",
+    "merge-base",
+    "check-ignore",
+    "count-objects",
+    "version",
+)
+#: Los que solo leen en ciertas formas, una regla por cada forma.
+_GIT_DE_LECTURA_EN_FORMA = (
+    "--version",
+    "branch",
+    "branch -*",
+    "tag",
+    "tag -l*",
+    "tag --list*",
+    "remote",
+    "remote -v",
+    "remote --verbose",
+    "remote get-url *",
+    "stash list*",
+    "reflog",
+    "reflog show*",
+)
+
 REGLAS_DEFECTO: tuple[Regla, ...] = (
     Regla("read", "*", "allow"),
     Regla("read", "*.env", "deny"),
     Regla("read", "*.env.*", "deny"),
     Regla("edit", "*", "ask"),
     Regla("bash", "*", "ask"),
-    Regla("bash", "git *", "allow"),
+    *(Regla("bash", f"git {sub}*", "allow") for sub in _GIT_DE_LECTURA),
+    *(Regla("bash", f"git {forma}", "allow") for forma in _GIT_DE_LECTURA_EN_FORMA),
     Regla("bash", "npm test*", "allow"),
     Regla("bash", "pytest*", "allow"),
     Regla("bash", "rm *", "deny"),
@@ -34,18 +79,26 @@ REGLAS_DEFECTO: tuple[Regla, ...] = (
 )
 
 
-def veredicto(reglas: tuple[Regla, ...], herramienta: str, entrada: str) -> str:
-    """allow/ask/deny: la última regla coincidente gana; si ninguna, ask."""
+def regla_ganadora(
+    reglas: tuple[Regla, ...], herramienta: str, entrada: str
+) -> Regla | None:
+    """La última regla válida que coincide, o None si ninguna."""
     from fnmatch import fnmatchcase
 
     buscado = (herramienta or "").lower()
     texto = (entrada or "").lower()
-    fallo = "ask"
+    ganadora = None
     for regla in reglas:
         if regla.herramienta.lower() != buscado:
             continue
         if regla.veredicto not in VEREDICTOS:
             continue
         if fnmatchcase(texto, regla.patron.lower()):
-            fallo = regla.veredicto
-    return fallo
+            ganadora = regla
+    return ganadora
+
+
+def veredicto(reglas: tuple[Regla, ...], herramienta: str, entrada: str) -> str:
+    """allow/ask/deny: la última regla coincidente gana; si ninguna, ask."""
+    ganadora = regla_ganadora(reglas, herramienta, entrada)
+    return ganadora.veredicto if ganadora is not None else "ask"

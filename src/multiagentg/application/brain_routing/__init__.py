@@ -2,6 +2,7 @@
 
 from multiagentg.application.brain_routing.router import (
     BrainRouter,
+    HookDenegado,
     RouterResult,
     UnknownProfileError,
 )
@@ -13,6 +14,7 @@ from multiagentg.application.brain_routing.transport import (
 
 __all__ = [
     "BrainRouter",
+    "HookDenegado",
     "LLMTransport",
     "RouterResult",
     "TextChunk",
