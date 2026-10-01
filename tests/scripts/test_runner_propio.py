@@ -1,6 +1,9 @@
 """El CI corre en el runner propio y no deja abierta una puerta al código ajeno."""
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,6 +86,73 @@ def test_script_del_runner_no_recibe_el_token_por_parametro():
     assert "Token" not in parametros, "el token quedaria en el historial de la consola"
     assert "$env:MAG_RUNNER_TOKEN" in texto
     assert "Remove-Item Env:\\MAG_RUNNER_TOKEN" in texto, "el token no debe sobrevivir"
+
+
+def test_el_token_llega_a_config_por_el_entorno_y_no_por_la_linea_de_ordenes():
+    """P-098: `--token` dejaba el token en la línea de órdenes de `config.cmd`,
+    legible por otros procesos del mismo usuario. `config.cmd` lee
+    ACTIONS_RUNNER_INPUT_TOKEN, en el alta y en la baja."""
+    texto = SCRIPT.read_text(encoding="utf-8")
+    assert "--token" not in texto
+    assert texto.count("$env:ACTIONS_RUNNER_INPUT_TOKEN = ") == 2
+    assert texto.count("Remove-Item Env:\\ACTIONS_RUNNER_INPUT_TOKEN") == 2
+
+
+def test_la_tarea_pone_sh_en_el_path_y_corre_sin_elevar():
+    """P-098: la tarea lanzaba `run.cmd` sin `Git\\bin` en el PATH (sin `sh` se
+    saltan tests), con 3 reintentos y sin principal explícito."""
+    texto = SCRIPT.read_text(encoding="utf-8")
+    assert "Git\\bin" in texto
+    assert "-WindowStyle Minimized" in texto
+    assert "-RunLevel Limited" in texto
+    assert "-RestartCount 999" in texto
+    assert "New-ScheduledTaskPrincipal" in texto
+
+
+def _funcion(nombre: str) -> str:
+    coincide = re.search(
+        rf"^function {nombre} \{{.*?^\}}",
+        SCRIPT.read_text(encoding="utf-8"),
+        re.S | re.M,
+    )
+    assert coincide, f"falta la funcion {nombre} en instalar-runner.ps1"
+    return coincide.group(0)
+
+
+def _zip_del_runner(tmp_path: Path, contenido: bytes) -> subprocess.CompletedProcess:
+    """Ejecuta `Get-ZipDelRunner` de verdad con un ZIP local y el hash fijado."""
+    zip_local = tmp_path / "runner.zip"
+    zip_local.write_bytes(contenido)
+    texto = SCRIPT.read_text(encoding="utf-8")
+    fijado = re.search(r'\$RunnerSha256 = "([0-9a-f]{64})"', texto)
+    assert fijado, "falta el sha256 fijado en instalar-runner.ps1"
+    sha = fijado.group(1)
+    script = tmp_path / "prueba.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        + f'$RunnerSha256 = "{sha}"\n'
+        + _funcion("Get-ZipDelRunner")
+        + "\nGet-ZipDelRunner -Zip $env:PRUEBA_ZIP\n",
+        encoding="utf-8",
+    )
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "el entorno debe traer PowerShell 7 (pwsh)"
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)],
+        env=os.environ
+        | {"PRUEBA_ZIP": str(zip_local), "POWERSHELL_TELEMETRY_OPTOUT": "1"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_un_zip_local_con_otro_hash_no_se_instala(tmp_path):
+    """P-098: `-Zip` acepta un ZIP ya descargado, pero pasa por el mismo sha256."""
+    resultado = _zip_del_runner(tmp_path, b"no es el runner")
+    assert resultado.returncode != 0
+    assert "No se instala" in resultado.stdout + resultado.stderr
 
 
 def test_script_del_runner_ofrece_efimero_y_avisa_si_hay_elevacion():
