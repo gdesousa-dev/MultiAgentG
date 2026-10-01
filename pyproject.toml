@@ -77,7 +77,7 @@ dependencies = [
     "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
-    "cryptography>=44",
+    "cryptography>=50.0.0",
 ]
 
 [project.scripts]
