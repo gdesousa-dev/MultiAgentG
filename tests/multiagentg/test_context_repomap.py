@@ -6,7 +6,7 @@ garantías estructurales (R1, R4/R6 y la repetibilidad).
 
 Buena parte de las pruebas miden de verdad: generan un repo en un temporal y
 piden el mapa. Es lento a propósito (unos segundos la más grande) porque la
-alternativa sería mockear `tree_sitter`, `networkx` y `diskcache` a la vez, que
+alternativa sería mockear `tree_sitter`, `networkx` y sqlite a la vez, que
 es justo una «prueba que se pasa sola».
 
 El mapa puede pasarse del presupuesto hasta un 15 %: es su tolerancia
@@ -16,7 +16,9 @@ ese margen escrito en vez de esconderlo.
 """
 
 import ast
+import contextlib
 import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -181,7 +183,7 @@ def _cache(root: Path) -> Path:
 
     El adaptador la pone dentro del repo por defecto. Aquí se
     saca porque `find_src_files` recorre el disco y devolvería también
-    `cache.db`, que acabaría dentro del propio mapa.
+    `tags.sqlite3`, que acabaría dentro del propio mapa.
     """
     return root.parent / f"{root.name}-cache"
 
@@ -289,7 +291,7 @@ def test_la_cache_vive_donde_se_le_diga(repo_pequeno: Path) -> None:
     fuera = repo_pequeno.parent / "otro-sitio"
     with DiskTagCache(repo_pequeno, fuera) as otra:
         otra["y"] = 2
-        assert (fuera / "cache.db").is_file()
+        assert (fuera / "tags.sqlite3").is_file()
         assert otra["y"] == 2
 
 
@@ -299,7 +301,7 @@ def test_la_cache_cierra_sqlite_al_salir_del_contexto(
 ) -> None:
     """El cierre es real incluso al abortar el mapa, también medible en 3.11."""
     cache = DiskTagCache(tmp_path)
-    conexion = cache._cache._con
+    conexion = cache._conexion
     try:
         with cache:
             cache["dato"] = 42
@@ -320,7 +322,7 @@ def test_la_cache_cierra_sqlite_al_salir_del_contexto(
 
 def test_close_es_idempotente(tmp_path: Path) -> None:
     cache = DiskTagCache(tmp_path)
-    conexion = cache._cache._con
+    conexion = cache._conexion
     cache.close()
     cache.close()
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
@@ -331,13 +333,13 @@ def test_recrear_no_pierde_el_dueno_de_la_conexion(tmp_path: Path) -> None:
     """Recuperarse de una caché rota no deja una nueva conexión sin dueño."""
     with DiskTagCache(tmp_path) as cache:
         cache["viejo"] = 1
-        anterior = cache._cache._con
+        anterior = cache._conexion
         recuperada = cache.recreate()
         assert recuperada is cache
         assert recuperada.get("viejo") is None
         assert len(recuperada) == 0
         recuperada["nuevo"] = 2
-        actual = recuperada._cache._con
+        actual = recuperada._conexion
         with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
             anterior.execute("SELECT 1")
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
@@ -584,7 +586,6 @@ def test_las_dependencias_nuevas_estan_declaradas() -> None:
         "networkx",
         "numpy",
         "scipy",
-        "diskcache",
         "pygments",
     ):
         assert any(
@@ -592,3 +593,58 @@ def test_las_dependencias_nuevas_estan_declaradas() -> None:
         ), f"falta {dependencia} en pyproject.toml"
     # El proveedor de gramáticas va pinado: desde 1.x descarga en runtime.
     assert "tree-sitter-language-pack==0.13.0" in declaradas
+
+
+def test_la_cache_guarda_json_y_no_pickle(tmp_path: Path) -> None:
+    """P-100: `diskcache` guardaba con pickle (PYSEC-2026-2447): quien escriba en
+    la carpeta de la caché, que vive en el repo mapeado, ejecutaba código al
+    leerla. Ahora los valores son JSON y las `Tag` vuelven como `Tag`."""
+    from multiagentg.application.repomap.repomap import Tag
+
+    etiqueta = Tag("a.py", "/r/a.py", 3, "foo", "def")
+    with DiskTagCache(tmp_path, tmp_path / "c") as cache:
+        cache["a.py"] = {"mtime": 1.5, "data": [etiqueta]}
+        leido = cache.get("a.py")
+        assert leido == {"mtime": 1.5, "data": [etiqueta]}
+        assert isinstance(leido["data"][0], Tag)
+        assert len(cache) == 1
+    bases = list((tmp_path / "c").glob("*.sqlite3"))
+    assert len(bases) == 1
+    with contextlib.closing(sqlite3.connect(bases[0])) as conexion:
+        crudos = [fila[0] for fila in conexion.execute("SELECT value FROM tags")]
+    assert all(isinstance(c, str) for c in crudos)
+    assert json.loads(crudos[0])["mtime"] == 1.5
+
+
+def test_un_valor_plantado_en_la_cache_no_se_ejecuta(tmp_path: Path) -> None:
+    import pickle
+
+    from multiagentg.application.repomap import TagCacheError
+
+    marca = tmp_path / "ejecutado"
+
+    class Bomba:
+        def __reduce__(self):
+            return (Path.touch, (marca,))
+
+    with DiskTagCache(tmp_path, tmp_path / "c") as cache:
+        cache["x"] = {"mtime": 1.0, "data": []}
+    base = next((tmp_path / "c").glob("*.sqlite3"))
+    with contextlib.closing(sqlite3.connect(base)) as conexion:
+        conexion.execute(
+            "UPDATE tags SET value = ? WHERE key = 'x'", (pickle.dumps(Bomba()),)
+        )
+        conexion.commit()
+    with (
+        DiskTagCache(tmp_path, tmp_path / "c") as cache,
+        pytest.raises(TagCacheError),
+    ):
+        cache.get("x")
+    assert not marca.exists()
+
+
+def test_diskcache_ya_no_es_dependencia() -> None:
+    pyproject = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+    assert "diskcache" not in pyproject

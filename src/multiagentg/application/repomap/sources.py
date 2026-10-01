@@ -12,8 +12,8 @@ from typing import Any, Protocol
 class TagCacheError(Exception):
     """La caché de símbolos ha fallado.
 
-    Los fallos de acceso a la caché son los de `diskcache`, que lleva sqlite
-    dentro (`sqlite3.OperationalError`, `sqlite3.DatabaseError`, `OSError`).
+    Los fallos de acceso a la caché son los de sqlite, que el adaptador usa
+    por dentro (`sqlite3.OperationalError`, `sqlite3.DatabaseError`, `OSError`).
     Nombrarlos aquí obligaría al núcleo a importar `sqlite3`, que es justo lo
     que R4 prohíbe; el adaptador traduce los suyos a este y la política de
     recuperación se queda arriba, que es donde se decide.

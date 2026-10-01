@@ -44,7 +44,6 @@ dependencies = [
     # delta son los bordes; el coste real es de instalación (~158 MB).
     "numpy>=2.3.5",
     "scipy>=1.17.0",
-    "diskcache>=5.6.3",
     "pygments>=2.21.0",
     # Servidor de agentes vendido detrás de mag: lo que el árbol vendido
     # importa de verdad (medido el 2026-09-21: cierre de imports de `api.py`,
