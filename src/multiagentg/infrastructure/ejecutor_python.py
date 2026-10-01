@@ -10,6 +10,7 @@ que corre así:
   el propio Python necesita para arrancar en Windows (`SYSTEMROOT`) y los
   directorios temporales apuntando al suyo;
 - con un directorio temporal como cwd, que desaparece al terminar;
+- con tope de memoria (ver abajo);
 - con plazo: pasado el tiempo se mata el proceso (y su grupo) y se devuelve
   `agotado`; y con tope de salida: lo que escribe por stdout/stderr se lee con
   un máximo y, si lo pasa, se corta (un `while True: print(...)` no llena la
@@ -24,9 +25,12 @@ NO es un sandbox. El gancho frena el código que un modelo escribe sin mala
 intención (abrir un socket, `rm -rf`, lanzar un proceso), no a uno que busque
 escaparse: quedan fuera el acceso de lectura a cualquier fichero que el usuario
 pueda leer, las operaciones con descriptores de directorio ya abiertos y todo
-lo que se haga por código nativo. Tampoco hay tope de memoria ni de CPU fuera
-del plazo. Un aislamiento fuerte (contenedor, job object, namespaces) es otra
-decisión, y está apuntada en `PROBLEMAS.md`.
+lo que se haga por código nativo. La memoria tiene tope (`TOPE_MEMORIA_BYTES`,
+P-079): el propio subproceso se lo pone antes de correr el modelo, con
+`RLIMIT_AS` en POSIX (blando y duro) y un job object con límite de memoria por
+proceso en Windows; pasado el tope, Python da MemoryError. El tiempo de CPU lo
+acota el plazo de pared, que mata el proceso. Un aislamiento fuerte
+(contenedor, namespaces) es otra decisión, y está apuntada en `PROBLEMAS.md`.
 """
 
 import contextlib
@@ -43,6 +47,11 @@ from multiagentg.application.bench.ejecutor import ResultadoEjecucion
 
 #: Lo máximo que se lee de cada salida (stdout y stderr); pasado esto se corta.
 TOPE_SALIDA_BYTES = 256 * 1024
+
+#: La memoria que puede reservar el subproceso (P-079). Las tareas del bench
+#: usan unos pocos MB; 1 GiB deja margen sin dejar que un programa llene la
+#: máquina dentro del plazo.
+TOPE_MEMORIA_BYTES = 1024**3
 
 #: Arranque (`arranque.py`) que corre en el subproceso: instala el gancho de
 #: auditoría y luego ejecuta `programa.py` con `runpy`, de modo que un
@@ -70,7 +79,7 @@ def _aislar():
             "subprocess.Popen", "os.system", "os.exec", "os.spawn",
             "os.posix_spawn", "os.fork", "os.forkpty", "os.startfile",
             "_winapi.CreateProcess", "ctypes.dlopen", "ctypes.dlsym",
-            "ctypes.call_function",
+            "ctypes.call_function", "resource.setrlimit", "resource.prlimit",
         )
     )
     # evento -> posiciones de sus argumentos que son rutas que se modifican
@@ -115,11 +124,81 @@ def _aislar():
     sys.addaudithook(gancho)
 
 
+def _limitar_memoria(tope):
+    # Antes de que corra el modelo y antes del gancho (que luego cierra ctypes y
+    # setrlimit): el proceso se pone su propio tope y no hay carrera con el padre.
+    import sys
+
+    if sys.platform != "win32":
+        import resource
+
+        # Blando y duro: sin privilegios, el duro ya no se puede volver a subir.
+        resource.setrlimit(resource.RLIMIT_AS, (tope, tope))
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Basica(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class Contadores(ctypes.Structure):
+        _fields_ = [
+            (nombre, ctypes.c_uint64)
+            for nombre in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+            )
+        ]
+
+    class Extendida(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", Basica),
+            ("IoInfo", Contadores),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+    ]
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    trabajo = k32.CreateJobObjectW(None, None)
+    if not trabajo:
+        raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+    limites = Extendida()
+    limites.BasicLimitInformation.LimitFlags = 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    limites.ProcessMemoryLimit = tope
+    # 9 = JobObjectExtendedLimitInformation
+    if not k32.SetInformationJobObject(
+        trabajo, 9, ctypes.byref(limites), ctypes.sizeof(limites)
+    ):
+        raise OSError(ctypes.get_last_error(), "SetInformationJobObject")
+    if not k32.AssignProcessToJobObject(trabajo, k32.GetCurrentProcess()):
+        raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject")
+
+
 def _correr():
     import runpy
     import sys
 
     sys.argv = ["programa.py"]
+    _limitar_memoria(__TOPE_MEMORIA__)
     _aislar()
     runpy.run_path("programa.py", run_name="__main__")
 
@@ -178,7 +257,10 @@ class EjecutorPythonLocal:
             (raiz / "programa.py").write_text(
                 programa, encoding="utf-8", errors="replace"
             )
-            (raiz / "arranque.py").write_text(_ARRANQUE, encoding="utf-8")
+            (raiz / "arranque.py").write_text(
+                _ARRANQUE.replace("__TOPE_MEMORIA__", str(TOPE_MEMORIA_BYTES)),
+                encoding="utf-8",
+            )
             proceso = subprocess.Popen(
                 [sys.executable, "-I", "-B", "-X", "utf8", "arranque.py"],
                 cwd=directorio,
