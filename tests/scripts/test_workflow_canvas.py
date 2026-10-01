@@ -1,0 +1,67 @@
+"""El canvas vendido es una puerta más de la CI (P-046): job `canvas` en `tests.yml`."""
+
+import re
+from pathlib import Path
+
+import yaml
+
+RAIZ = Path(__file__).resolve().parents[2]
+TESTS_YML = RAIZ / ".github" / "workflows" / "tests.yml"
+INSTALADOR = RAIZ / "scripts" / "install-mag.ps1"
+NODE = "24.14.1"
+
+
+def _job() -> dict:
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    assert "canvas" in flujo["jobs"], "tests.yml no tiene el job canvas"
+    return flujo["jobs"]["canvas"]
+
+
+def _ordenes(job: dict) -> list[str]:
+    return [p["run"].strip() for p in job["steps"] if "run" in p]
+
+
+def test_el_job_corre_en_el_runner_propio_y_excluye_forks():
+    job = _job()
+    assert job["runs-on"] == ["self-hosted", "windows", "x64", "mag-ci"]
+    assert "head.repo.full_name == github.repository" in job["if"]
+    assert job["permissions"] == {"contents": "read"}
+    assert job["timeout-minutes"] <= 30
+
+
+def test_el_checkout_va_fijado_por_sha_y_sin_credenciales():
+    pasos = [
+        p for p in _job()["steps"] if p.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert len(pasos) == 1
+    assert re.fullmatch(r"actions/checkout@[0-9a-f]{40}", pasos[0]["uses"])
+    assert pasos[0]["with"]["persist-credentials"] is False
+
+
+def test_node_va_fijado_a_la_version_del_instalador_y_la_accion_por_sha():
+    pasos = [
+        p for p in _job()["steps"] if p.get("uses", "").startswith("actions/setup-node@")
+    ]
+    assert len(pasos) == 1
+    assert re.fullmatch(r"actions/setup-node@[0-9a-f]{40}", pasos[0]["uses"])
+    assert str(pasos[0]["with"]["node-version"]) == NODE
+    assert f'$MinNodeVersion = "{NODE}"' in INSTALADOR.read_text(encoding="utf-8")
+
+
+def test_los_pasos_son_npm_ci_typecheck_y_vitest_en_el_canvas():
+    job = _job()
+    assert job["defaults"]["run"]["working-directory"] == "vendor/agent-canvas"
+    assert _ordenes(job) == ["npm ci", "npm run typecheck", "npx vitest run"]
+
+
+def test_el_job_no_manda_telemetria_a_terceros():
+    entorno = _job()["env"]
+    for clave in ("NEXT_TELEMETRY_DISABLED", "DO_NOT_TRACK", "VITE_DO_NOT_TRACK"):
+        assert str(entorno[clave]) == "1", clave
+    for clave in ("npm_config_fund", "npm_config_audit", "npm_config_update_notifier"):
+        assert str(entorno[clave]).lower() == "false", clave
+
+
+def test_la_proteccion_de_la_rama_lista_el_job_en_la_cabecera():
+    cabecera = TESTS_YML.read_text(encoding="utf-8").split("name: CI")[0]
+    assert "canvas" in cabecera
