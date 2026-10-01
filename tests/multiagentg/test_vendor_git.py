@@ -113,6 +113,11 @@ def t_fsmonitor(repo):
 
 def t_gancho_indice(repo):
     gancho(repo, "post-index-change")
+    # `git status` solo reescribe el indice (y dispara el gancho) si al refrescarlo
+    # cambia la informacion de algun fichero; sin esto dependia de la resolucion de
+    # las marcas de tiempo y en Windows fallaba a veces. Mismo contenido, otra fecha.
+    dato = repo / "bin.dat"
+    os.utime(dato, (dato.stat().st_atime + 30, dato.stat().st_mtime + 30))
 
 
 def t_gancho_checkout(repo):
