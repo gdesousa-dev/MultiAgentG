@@ -23,14 +23,16 @@ Quién manda sobre quién, de mayor a menor:
    `&>`… y los operandos de `cp`, `mv`, `tee`, `sed -i`, `dd of=`, `rm`,
    `Set-Content`… y los de `find -delete`, `tar -x`, `unzip`, `perl -i`, `awk -i
    inplace`, `chmod` y `checkout -- ruta` (`domain.commands.escrituras`, P-078,
-   P-091). Y las rutas
+   P-091). Si hay alguna regla `edit` deny, `patch` sin fichero y `git apply`
+   (los ficheros van en un diff que no se lee) piden confirmar en todos los
+   modos, `bypass` incluido, y una regla `allow` no lo dispensa (P-095). Y las rutas
    protegidas del contexto (el `.env` del estado, que lleva el token, y
    `/proc/*/environ`, `cmdline` y `mem`, que lo llevan también, P-075) las
    deniega cualquier comando o herramienta que las nombre, o un comodín del
    shell que pueda expandirse a ellas (`~/.multiagentg/.e*`), diga lo que diga
    `permisos.toml`. Lo relativo se prueba también desde los directorios a los
    que el guion hace `cd` (`cd ~/.multiagentg && cat .env`). Bash no se puede
-   cerrar del todo: `python -c`, `node -e`, `patch -p1 < diff` o una variable que solo se expande al
+   cerrar del todo: `python -c`, `node -e` o una variable que solo se expande al
    ejecutar (`cd $D`) leen o escriben lo que esto no ve.
 2. Las sondas de solo lectura de la propia interfaz pasan (ver
    `domain.commands.sondas`), salvo lo anterior.
@@ -83,7 +85,10 @@ from multiagentg.domain.commands.analisis import (
     Palabra,
     analizar_guion,
 )
-from multiagentg.domain.commands.escrituras import destinos_de_escritura
+from multiagentg.domain.commands.escrituras import (
+    destinos_de_escritura,
+    escribe_sin_destino,
+)
 from multiagentg.domain.commands.git_riesgo import riesgo_de_git
 from multiagentg.domain.commands.sondas import es_sonda_de_ui
 from multiagentg.domain.risk import SecurityRisk
@@ -404,6 +409,18 @@ def _escritura_incierta(
     return _ruta_incierta(_palabras_de_escritura(guion), contexto, cwd)
 
 
+def _diff_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
+    """True si el guion aplica un diff sin saber qué ficheros toca y hay `edit` deny.
+
+    `patch -p1 < d.diff` y `git apply d.diff` escriben lo que dice el diff, que la
+    puerta no lee: con una regla `edit … deny no se puede asegurar que no la rompan.
+    """
+    return any(
+        regla.herramienta == "edit" and regla.veredicto == "deny"
+        for regla in contexto.reglas
+    ) and any(escribe_sin_destino(invocacion) for invocacion in guion.invocaciones)
+
+
 def _riesgo_de_git(guion: Analisis) -> str | None:
     """Por qué un `git` del guion ejecuta un programa o destruye, si se ve."""
     for invocacion in guion.invocaciones:
@@ -466,6 +483,14 @@ def decidir_comando(
             riesgo,
             f"una regla de permisos deniega escribir «{escritura[0]}» "
             f"(edit {escritura[1].patron})",
+        )
+
+    if _diff_opaco(guion, contexto):
+        return Decision(
+            Accion.CONFIRMAR,
+            riesgo,
+            "no se sabe qué ficheros toca el diff (`patch` sin fichero o `git apply`) "
+            "y hay reglas edit deny: se pide confirmar en todos los modos",
         )
 
     if sonda:
