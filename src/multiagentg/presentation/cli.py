@@ -503,6 +503,16 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
 
+    # El servidor trabaja desde su carpeta de estado: el canvas manda el
+    # directorio de trabajo de una conversación sin carpeta como ruta relativa
+    # (`workspace/project/<id>`) y el vendor la resuelve contra el directorio
+    # actual. Medido el 2026-10-05: caía en `C:\Users\<usuario>` o en el
+    # checkout del programa, según desde dónde se lanzara. La ruta absoluta se
+    # fija antes de entrar, porque `--data-dir` puede ser relativo.
+    legacy_cfg.data_dir = Path(legacy_cfg.data_dir).expanduser().resolve()
+    legacy_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    os.chdir(legacy_cfg.data_dir)
+
     try:
         from multiagentg.application.onboarding import completar_arranque
 

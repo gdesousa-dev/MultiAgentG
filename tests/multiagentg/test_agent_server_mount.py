@@ -296,6 +296,28 @@ def _run_server_capture_app(
     return seen["app"]
 
 
+def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> None:
+    """El canvas manda el directorio de trabajo de una conversación sin carpeta
+    como ruta relativa (`workspace/project/<id>`) y el servidor la resuelve contra
+    su directorio actual: medido el 2026-10-05, caía en `C:\\Users\\<usuario>` o en
+    el checkout del programa, según desde dónde se arrancara."""
+    desde = tmp_path / "desde-aqui"
+    desde.mkdir()
+    monkeypatch.chdir(desde)
+    estado = tmp_path / "estado"
+    _run_server_capture_app(["server"], estado, monkeypatch)
+    assert Path.cwd().resolve() == estado.resolve()
+
+
+def test_el_estado_relativo_se_resuelve_antes_de_cambiar_de_directorio(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    app = _run_server_capture_app(["server"], Path("datos-relativos"), monkeypatch)
+    assert Path.cwd().resolve() == (tmp_path / "datos-relativos").resolve()
+    assert app.state.mag_mount is not None
+
+
 def test_cli_auth_token_flag_reaches_app(tmp_path: Path, monkeypatch) -> None:
     app = _run_server_capture_app(
         ["server", "--auth-token", "secreto-x"], tmp_path, monkeypatch
