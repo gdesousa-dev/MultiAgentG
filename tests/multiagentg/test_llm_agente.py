@@ -1,0 +1,209 @@
+"""El LLM del agente sale del cerebro elegido en mag (P-053).
+
+La traducción perfil → LLM se prueba sin el vendor. La escritura en los ajustes
+del vendor y las rutas `/api/brains/*` se prueban en un proceso aparte con
+`vendor/` en la ruta (la suite no lo pone; patrón de `test_vendor_estado.py`),
+con HOME y el directorio de persistencia vacíos.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from multiagentg.domain.brain import BrainModel, BrainProfile
+from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
+
+RAIZ = Path(__file__).resolve().parents[2]
+
+
+def _perfil(**cambios) -> BrainProfile:
+    base = {
+        "name": "ollama",
+        "kind": "local",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen3:8b",
+        "band": "B",
+        "api_key_env": "",
+        "models": (BrainModel("qwen3:8b", True, "active", "vivo"),),
+        "timeout_s": 300.0,
+        "max_tokens": 4096,
+    }
+    base.update(cambios)
+    return BrainProfile(**base)
+
+
+def test_un_cerebro_local_sin_clave_usa_la_convencion_inerte():
+    llm = llm_del_perfil(_perfil())
+    assert llm["model"] == "openai/qwen3:8b"
+    assert llm["base_url"] == "http://127.0.0.1:11434/v1"
+    assert llm["api_key"] == "ollama"
+
+
+def test_la_clave_sale_del_entorno_del_perfil(monkeypatch):
+    monkeypatch.setenv("MAG_BRAIN_NVIDIA_API_KEY", "nvapi-de-prueba")
+    llm = llm_del_perfil(_perfil(api_key_env="MAG_BRAIN_NVIDIA_API_KEY"))
+    assert llm["api_key"] == "nvapi-de-prueba"
+
+
+def test_sin_la_variable_la_clave_no_se_inventa(monkeypatch):
+    monkeypatch.delenv("MAG_BRAIN_NVIDIA_API_KEY", raising=False)
+    llm = llm_del_perfil(_perfil(api_key_env="MAG_BRAIN_NVIDIA_API_KEY"))
+    assert llm["api_key"] == "ollama"
+
+
+def test_un_modelo_con_proveedor_no_recibe_otro_prefijo():
+    llm = llm_del_perfil(_perfil(model="openrouter/qwen/qwen3-coder"))
+    assert llm["model"] == "openrouter/qwen/qwen3-coder"
+
+
+def test_el_modelo_elegido_gana_al_del_perfil():
+    assert llm_del_perfil(_perfil(), "llama3.2:3b")["model"] == "openai/llama3.2:3b"
+
+
+def test_los_topes_del_perfil_limitan_al_agente():
+    llm = llm_del_perfil(_perfil(max_tokens=1234, timeout_s=45.0))
+    assert llm["max_output_tokens"] == 1234
+    assert llm["timeout"] == 45
+
+
+def test_un_perfil_sin_direccion_no_lleva_base_url():
+    assert "base_url" not in llm_del_perfil(_perfil(base_url=""))
+
+
+SONDA = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+datos = Path(sys.argv[1])
+estado = Path(sys.argv[2])
+os.environ["MULTIAGENTG_HOME"] = str(estado)
+os.environ["OH_PERSISTENCE_DIR"] = str(datos / "persistencia")
+
+from multiagentg.infrastructure.agent_server import agent_server as a
+from multiagentg.infrastructure.agent_server import llm_agente
+from openhands.agent_server.persistence import get_llm_profile_store, get_settings_store
+
+(estado / "brains.toml").write_text(
+    'default_profile = "ollama"\n'
+    '[[profiles]]\n'
+    'name = "ollama"\nkind = "local"\nband = "B"\n'
+    'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+    'api_key_env = ""\nmax_tokens = 2048\ntimeout_s = 120\n'
+    '[[profiles]]\n'
+    'name = "otro"\nkind = "openai_compatible"\nband = "A"\n'
+    'base_url = "http://127.0.0.1:9/v1"\nmodel = "m-grande"\n'
+    'api_key_env = "MAG_BRAIN_OTRO_API_KEY"\n',
+    encoding="utf-8",
+)
+os.environ["MAG_BRAIN_OTRO_API_KEY"] = "clave-de-otro"
+
+salida = {}
+
+
+def llm_actual():
+    ajustes = get_settings_store().load()
+    llm = ajustes.agent_settings.llm
+    clave = llm.api_key.get_secret_value() if llm.api_key else None
+    return {
+        "model": llm.model,
+        "base_url": llm.base_url,
+        "api_key": clave,
+        "max_output_tokens": llm.max_output_tokens,
+        "timeout": llm.timeout,
+        "activo": ajustes.active_profile,
+        "perfiles": sorted(n.removesuffix(".json") for n in get_llm_profile_store().list()),
+    }
+
+
+app = a.create_app(
+    auth_token="t" * 32,
+    conversations_path=datos / "conversations",
+    workspace_path=datos / "workspace",
+)
+salida["tras_arrancar"] = llm_actual()
+
+with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as c:
+    cab = {"Authorization": "Bearer " + "t" * 32}
+    r = c.post(
+        "/api/brains/use", json={"perfil": "otro", "modelo": "m-grande"}, headers=cab
+    )
+    salida["use"] = [r.status_code, r.json()]
+    salida["tras_use"] = llm_actual()
+
+# Un LLM puesto a mano no se pisa al arrancar de nuevo.
+a_mano = get_settings_store().update(
+    lambda s: (
+        s.update({"agent_settings_diff": {"llm": {"model": "openai/a-mano", "api_key": "mia"}}}),
+        s,
+    )[1]
+)
+salida["resultado_sembrar"] = llm_agente.sembrar_si_vacio(app.state.config)
+salida["tras_resembrar"] = llm_actual()
+print("SONDA " + json.dumps(salida))
+"""
+
+
+@pytest.fixture(scope="module")
+def sonda(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("llm-agente")
+    cwd, home, datos, estado = (tmp / n for n in ("cwd", "home", "datos", "estado"))
+    for carpeta in (cwd, home, datos, estado):
+        carpeta.mkdir()
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
+    entorno["HOME"] = str(home)
+    entorno["USERPROFILE"] = str(home)
+    for clave in ("OH_PERSISTENCE_DIR", "MAG_AUTH_TOKEN"):
+        entorno.pop(clave, None)
+    resultado = subprocess.run(
+        [sys.executable, "-c", SONDA, str(datos), str(estado)],
+        cwd=cwd,
+        env=entorno,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    lineas = [x for x in resultado.stdout.splitlines() if x.startswith("SONDA ")]
+    assert lineas, resultado.stdout[-2000:] + resultado.stderr[-3000:]
+    return json.loads(lineas[-1].removeprefix("SONDA "))
+
+
+def test_al_arrancar_el_cerebro_predeterminado_es_el_llm_del_agente(sonda):
+    assert sonda["tras_arrancar"] == {
+        "model": "openai/qwen3:8b",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key": "ollama",
+        "max_output_tokens": 2048,
+        "timeout": 120,
+        "activo": "ollama",
+        "perfiles": ["ollama"],
+    }
+
+
+def test_elegir_otro_cerebro_cambia_el_llm_del_agente(sonda):
+    estado, cuerpo = sonda["use"]
+    assert estado == 200
+    assert cuerpo["agente_llm"] == "sincronizado"
+    assert sonda["tras_use"] == {
+        "model": "openai/m-grande",
+        "base_url": "http://127.0.0.1:9/v1",
+        "api_key": "clave-de-otro",
+        "max_output_tokens": 4096,
+        "timeout": 300,
+        "activo": "otro",
+        "perfiles": ["ollama", "otro"],
+    }
+
+
+def test_un_llm_puesto_a_mano_no_se_pisa_al_arrancar(sonda):
+    assert sonda["resultado_sembrar"] == "ya configurado"
+    assert sonda["tras_resembrar"]["model"] == "openai/a-mano"
+    assert sonda["tras_resembrar"]["api_key"] == "mia"

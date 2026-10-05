@@ -810,6 +810,12 @@ def _register_brains_routes(app, token):
             "base_url": base_url,
             "vivos": len(vivos),
         }
+        # El primer cerebro conectado pasa a ser el predeterminado: también es
+        # el LLM del agente (P-053).
+        if _es_el_predeterminado(body.name):
+            respuesta["agente_llm"] = await asyncio.to_thread(
+                _sincronizar_llm_del_agente, request, body.name, modelos[0].id
+            )
         avisos = [aviso_clave] if aviso_clave else []
         if not vivos:
             avisos.append(discovery.aviso_sin_vivos(base_url))
@@ -835,7 +841,35 @@ def _register_brains_routes(app, token):
             fijar_defecto(None, body.perfil, body.modelo)
         except BrainProfilesError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
-        return {"default": body.perfil, "model": body.modelo}
+        return {
+            "default": body.perfil,
+            "model": body.modelo,
+            "agente_llm": await asyncio.to_thread(
+                _sincronizar_llm_del_agente, request, body.perfil, body.modelo
+            ),
+        }
+
+
+def _es_el_predeterminado(nombre: str) -> bool:
+    """¿Es `nombre` el cerebro predeterminado de `brains.toml`?"""
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        return load_brain_profiles(None).default_profile == nombre
+    except BrainProfilesError:
+        return False
+
+
+def _sincronizar_llm_del_agente(request, perfil: str, modelo: str) -> str:
+    """El cerebro elegido pasa a ser el LLM del agente (P-053); solo con vendor."""
+    if not getattr(request.app.state, "vendor_available", False):
+        return "sin servidor de agentes"
+    from multiagentg.infrastructure.agent_server import llm_agente
+
+    return llm_agente.sincronizar(request.app.state.config, perfil, modelo)
 
 
 def _ui_construida(static_files_path: Path | None) -> bool:
@@ -868,10 +902,9 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     """
     if static_files_path is None or not _ui_construida(static_files_path):
         return False
+    from fastapi.responses import RedirectResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException
-
-    from fastapi.responses import RedirectResponse
 
     class SPAStaticFiles(StaticFiles):
         async def get_response(self, path, scope):
@@ -1036,6 +1069,9 @@ def create_app(
     vendor_config = _sin_precarga_de_herramientas(vendor_config)
     vendor_config = _sin_servidor_vscode(vendor_config)
     _fijar_config_vendor(vendor_config)
+    from multiagentg.infrastructure.agent_server import llm_agente
+
+    llm_agente.sembrar_si_vacio(vendor_config)
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
