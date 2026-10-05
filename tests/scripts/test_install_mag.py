@@ -436,6 +436,11 @@ def test_actualizar_no_pregunta_ni_borra_y_desinstalar_solo_borra_lo_suyo(repo_r
     assert "{param:UPGRADE|0}" in iss
     fin = iss[iss.index("procedure CurUninstallStepChanged") :]
     assert fin.index("{param:UPGRADE|0}") < fin.index("MsgBox")
+    # El cuadro Sí/No no lo suprime ni /SUPPRESSMSGBOXES (medido con un
+    # desinstalador de prueba con este mismo código): un desinstalador silencioso
+    # se quedaba esperando una respuesta que nadie iba a dar. En silencio no
+    # pregunta y no borra.
+    assert fin.index("UninstallSilent") < fin.index("MsgBox")
     assert "MB_DEFBUTTON2" in fin, "por defecto, no borrar"
     assert r"'\.mag-instalado-por-el-setup'" in fin
     assert fin.index(".mag-instalado-por-el-setup") < fin.index("DelTree(Repo")
@@ -968,6 +973,34 @@ def test_el_path_se_rehace_con_el_del_registro_sin_perder_ni_reordenar_el_actual
     assert "C:\\m" in rutas and "C:\\u" in rutas, "falta lo que añadió el registro"
     assert rutas.count("C:\\m") == 1 and rutas.count("C:\\b") == 1, "sin duplicados"
     assert not any(r.lower() == "c:\\a" for r in rutas[1:]), "sin duplicados"
+
+
+def test_el_path_se_rehace_leyendo_el_registro_de_verdad(repo_root, tmp_path):
+    """Sin parámetros la función lee el registro de Windows (y fuera de Windows no
+    hace nada). Un `[string] $Maquina = $null` valía "" y la rama del registro no
+    se ejecutaba nunca: lo vio ejecutar la función, no los tests con parámetros."""
+    cuerpo = (
+        "$env:Path = 'C:\\solo-esto'\n"
+        "Update-PathDesdeElRegistro\n"
+        "if ($env:OS -eq 'Windows_NT') {\n"
+        "    $esperadas = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' |"
+        " Where-Object { $_ -ne '' } | ForEach-Object {"
+        " [Environment]::ExpandEnvironmentVariables($_) })\n"
+        "    $faltan = @($esperadas | Where-Object { ($env:Path -split ';') -notcontains $_ })\n"
+        "    Write-Output ('RESULTADO=' + $(if ($faltan.Count -eq 0) { 'registro-leido' }"
+        " else { 'faltan ' + ($faltan -join '|') }))\n"
+        "}\n"
+        "else {\n"
+        "    Write-Output ('RESULTADO=' + $(if ($env:Path -eq 'C:\\solo-esto')"
+        " { 'sin-registro' } else { 'cambio' }))\n"
+        "}\n"
+    )
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root, tmp_path, ("Update-PathDesdeElRegistro",), cuerpo
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    esperado = "registro-leido" if os.name == "nt" else "sin-registro"
+    assert f"RESULTADO={esperado}" in resultado.stdout, resultado.stdout
 
 
 def test_confirmar_un_programa_recien_instalado_relee_el_path_del_registro(

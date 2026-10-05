@@ -204,8 +204,11 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     // Una actualización llama al desinstalador anterior con /UPGRADE=1: no se
-    // pregunta nada y no se toca ni un fichero del usuario (P-036).
-    if ExpandConstant('{param:UPGRADE|0}') = '1' then
+    // pregunta nada y no se toca ni un fichero del usuario (P-036). Un
+    // desinstalador silencioso (winget, un administrador) tampoco pregunta: el
+    // cuadro de Sí/No no se suprime ni con /SUPPRESSMSGBOXES y dejaría el
+    // desinstalador esperando a nadie; en silencio, lo del usuario se queda.
+    if (ExpandConstant('{param:UPGRADE|0}') = '1') or UninstallSilent then
       exit;
     Estado := ExpandConstant('{%USERPROFILE}\.multiagentg');
     Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');

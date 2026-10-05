@@ -333,11 +333,13 @@ function Update-PathDesdeElRegistro {
     # equipo limpio (P-025). Solo añade lo que falta, al final: lo que ya había
     # no se quita ni se reordena. Fuera de Windows no hay registro: no hace nada.
     param(
-        [string] $Maquina = $null,
-        [string] $Usuario = $null
+        [string] $Maquina,
+        [string] $Usuario
     )
 
-    if (($null -eq $Maquina) -and ($null -eq $Usuario)) {
+    # Sin parametros se lee el registro. (Un [string] con valor por defecto
+    # `$null` pasa a ser "", por eso se mira lo que se pasó, no el valor.)
+    if (-not ($PSBoundParameters.ContainsKey("Maquina") -or $PSBoundParameters.ContainsKey("Usuario"))) {
         if ($env:OS -ne "Windows_NT") {
             return
         }
