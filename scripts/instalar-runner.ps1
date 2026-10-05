@@ -125,8 +125,6 @@ if ($Quitar) {
     return
 }
 
-$token = Get-TokenDeRegistro
-
 # Prerrequisitos que usan los workflows: avisa, no falla (uv y Python los instala el workflow).
 if (-not (Test-Path -LiteralPath (Join-Path $GitBin "sh.exe"))) {
     Write-Warning "No hay sh.exe en '$GitBin' (-GitBin): sin sh parte de las pruebas fallara."
@@ -157,16 +155,26 @@ $argumentos = @(
 if ($Efimero) { $argumentos += "--ephemeral" }
 if ($Servicio) { $argumentos += "--runasservice" }
 
-$env:ACTIONS_RUNNER_INPUT_TOKEN = $token
-Push-Location -LiteralPath $Directorio
-try {
-    & .\config.cmd @argumentos
-    if ($LASTEXITCODE -ne 0) { throw "config.cmd fallo con codigo $LASTEXITCODE" }
-}
-finally {
-    Pop-Location
-    Remove-Item Env:\ACTIONS_RUNNER_INPUT_TOKEN -ErrorAction SilentlyContinue
+# `config.cmd` se niega a configurar un runner ya configurado y `--replace` no lo
+# evita (P-098): con `.runner` presente se conserva el registro y solo se vuelve
+# a registrar la tarea. Para volver a registrarlo de cero, `-Quitar` primero.
+if (Test-Path -LiteralPath (Join-Path $Directorio ".runner")) {
+    Write-Host "El runner ya está registrado en '$Directorio': se conserva. Para registrarlo de nuevo, usa -Quitar antes."
     Remove-Item Env:\MAG_RUNNER_TOKEN -ErrorAction SilentlyContinue
+}
+else {
+    $token = Get-TokenDeRegistro
+    $env:ACTIONS_RUNNER_INPUT_TOKEN = $token
+    Push-Location -LiteralPath $Directorio
+    try {
+        & .\config.cmd @argumentos
+        if ($LASTEXITCODE -ne 0) { throw "config.cmd fallo con codigo $LASTEXITCODE" }
+    }
+    finally {
+        Pop-Location
+        Remove-Item Env:\ACTIONS_RUNNER_INPUT_TOKEN -ErrorAction SilentlyContinue
+        Remove-Item Env:\MAG_RUNNER_TOKEN -ErrorAction SilentlyContinue
+    }
 }
 
 if (-not $Servicio) {
@@ -179,8 +187,10 @@ if (-not $Servicio) {
         -Argument "-NoProfile -WindowStyle Minimized -Command `"$orden`"" -WorkingDirectory $Directorio
     $disparador = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+    # Sin -AllowStartIfOnBatteries y -DontStopIfGoingOnBatteries la tarea no
+    # arranca en batería y se para al desenchufar un portátil, a mitad de un job.
     $ajustes = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-        -ExecutionTimeLimit ([TimeSpan]::Zero)
+        -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName "mag-runner" -Action $accion -Trigger $disparador -Principal $principal `
         -Settings $ajustes -Description "Runner propio de GitHub Actions (mag-ci)" -Force | Out-Null
     Write-Host "Tarea 'mag-runner' registrada: arranca al iniciar sesion. Para arrancarlo ahora: Start-ScheduledTask mag-runner"
