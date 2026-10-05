@@ -1,16 +1,31 @@
-; install-mag-online.iss — Setup PEQUEÑO online de MultiAgentG con Inno Setup 6.
+﻿; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
 ;
-; Instalador único del producto (mismo AppId siempre). NO empaqueta nada
-; (pesa ~2 MB); descarga el motor scripts/install-mag.ps1 de main (igual que F1 clona main) y lo
-; ejecuta oculto; el ps1 detecta lo que falta y descarga+instala pieza a
-; pieza (versiones pineadas y sha256 de installer/third_party.toml: nada
-; flota a "latest"). Cada fase es una entrada [Run] con su StatusMsg en
-; esta GUI y solo corre si la anterior dejó su marca (reanudable).
+; Instalador único del producto (mismo AppId siempre). Lleva dentro la ventana de
+; la aplicación (MultiAgentG.exe, ya compilada) y el motor de instalación
+; (scripts/install-mag.ps1 + installer/third_party.toml), así que lo que se
+; instala es lo que se firmó: el script ya no se descarga de `main` (P-029).
+; Pesa unos 4 MB. El resto sí se descarga, pieza a pieza, con versiones
+; pineadas y sha256 de installer/third_party.toml: nada flota a «latest».
+; Cada fase es una entrada [Run] con su StatusMsg en esta GUI y solo corre si la
+; anterior dejó su marca (reanudable: volver a lanzar el setup).
 ; MAG_STATUS_FILE lleva la marca de fin a {tmp}.
-; Compilar: ISCC installer\install-mag-online.iss  →  installer\Output\setup-MultiAgentG-online-*.exe
-; El exe NO se commitea (ver .gitignore).
+;
+; Compilar con scripts/build-setup.ps1 (compila la ventana con Rust, fija la
+; versión del programa a un commit y llama a ISCC). A mano:
+;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
+; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
 #define AppVersion "6.2.56"
+
+; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
+; desarrollo sigue la rama principal.
+#ifndef MagRef
+  #define MagRef "main"
+#endif
+; La ventana de escritorio compilada (cargo build --release en desktop-tauri).
+#ifndef DesktopExe
+  #define DesktopExe "..\desktop-tauri\target\release\multiagentg-desktop.exe"
+#endif
 
 [Setup]
 AppId={{D0334E99-01AA-4BAE-A882-61C4C96FE09D}
@@ -23,6 +38,8 @@ OutputBaseFilename=setup-MultiAgentG-online-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=lowest
+; El mismo mutex que toma la ventana: con ella abierta el setup lo avisa y espera.
+AppMutex=Local\MultiAgentG.Desktop
 ArchitecturesAllowed=x64compatible
 ShowLanguageDialog=no
 DisableDirPage=no
@@ -32,57 +49,62 @@ FinishedHeadingLabel=MultiAgentG está listo
 FinishedLabel=La instalación terminó. Usa el acceso "MultiAgentG Doctor" para comprobarlo.
 
 [Files]
-; Sin ficheros propios: el motor se descarga en [Code] a {tmp} y los
-; accesos los deja el ps1 (F8) y el propio instalador de la app.
+; La ventana de la aplicación, ya compilada. Nada se compila en el equipo del
+; usuario (P-025).
+Source: "{#DesktopExe}"; DestDir: "{app}"; DestName: "MultiAgentG.exe"; Flags: ignoreversion
+; El motor de instalación va dentro del setup, no se descarga (P-029).
+Source: "..\scripts\install-mag.ps1"; DestDir: "{app}\motor"; Flags: ignoreversion
+Source: "third_party.toml"; DestDir: "{app}\motor"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Abrir MultiAgentG (un solo programa)"
+Name: "{group}\MultiAgentG"; Filename: "{app}\MultiAgentG.exe"; WorkingDir: "{app}"; Comment: "Abrir MultiAgentG"
 Name: "{group}\MultiAgentG Doctor"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "doctor"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Comment: "Chequeo del entorno (6 comprobaciones)"
 Name: "{group}\Carpeta de instalación"; Filename: "{app}"; Comment: "Abrir la carpeta de instalación"
 Name: "{group}\Desinstalar"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\MultiAgentG"; Filename: "{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"; Parameters: "server --app"; WorkingDir: "{%USERPROFILE}\MultiAgentG"; Tasks: escritorio; Comment: "Abrir MultiAgentG (un solo programa)"
+Name: "{autodesktop}\MultiAgentG"; Filename: "{app}\MultiAgentG.exe"; WorkingDir: "{app}"; Tasks: escritorio; Comment: "Abrir MultiAgentG"
 
 [Registry]
-; Deep link mag://: abre la app instalada.
+; Deep link mag://: abre la ventana de la aplicación instalada.
 Root: HKCU; Subkey: "Software\Classes\mag"; ValueType: string; ValueName: ""; ValueData: "URL:MultiAgentG"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\mag"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\mag\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe"" server --app"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\mag\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\MultiAgentG.exe"""; Flags: uninsdeletekey
 
 [Tasks]
 Name: escritorio; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: checkedonce
 
 [Run]
-; Motor descargado en [Code]; sin MAG_LOCAL_SOURCE F1 clona main. Una entrada
+; El motor va dentro del setup ({app}\motor); sin MAG_LOCAL_SOURCE F1 clona el
+; repositorio y lo deja en MAG_RELEASE_REF. Una entrada
 ; por fase: cada una enseña su StatusMsg en esta GUI y solo corre si la
 ; anterior dejó su marca (instalación reanudable). Todo oculto; fuera no
 ; sale ninguna otra ventana. MAG_STATUS_FILE lleva la marca de fin a {tmp}.
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F0"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F0"""; \
   Flags: runhidden waituntilterminated; \
   StatusMsg: "Paso 0 de 8: comprobando el equipo…"
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F1"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F1"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 1 de 8: preparando la carpeta…"; Check: CheckF1
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F2"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F2"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 2 de 8: instalando Python y uv…"; Check: CheckF2
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F3"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F3"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 3 de 8: instalando las piezas…"; Check: CheckF3
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F4"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F4"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 4 de 8: preparando la ventana…"; Check: CheckF4
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F5"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F5"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 5 de 8: instalando el cerebro local…"; Check: CheckF5
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F6"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F6"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 6 de 8: eligiendo tu cerebro…"; Check: CheckF6
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F7"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F7"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 7 de 8: probando que todo arranca…"; Check: CheckF7
 Filename: "powershell.exe"; \
-  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; & '{tmp}\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F8"""; \
+  Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F8"""; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 8 de 8: construyendo la aplicación…"; Check: CheckF8
 
 [UninstallDelete]
@@ -144,8 +166,10 @@ begin
   Desinstalador := '';
   if not RegQueryStringValue(HKCU, Clave, 'UninstallString', Desinstalador) then
     RegQueryStringValue(HKLM, Clave, 'UninstallString', Desinstalador);
+  // /UPGRADE=1: es una actualización, no una desinstalación: el desinstalador
+  // no pregunta ni toca las configuraciones del usuario (P-036).
   if Desinstalador <> '' then
-    Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+    Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART /UPGRADE=1', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;
 
 function InitializeSetup(): Boolean;
@@ -169,7 +193,7 @@ begin
       exit;
     end;
     if Desinstalador <> '' then
-      Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
+      Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART /UPGRADE=1', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
   end;
 end;
 
@@ -179,12 +203,19 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    // Una actualización llama al desinstalador anterior con /UPGRADE=1: no se
+    // pregunta nada y no se toca ni un fichero del usuario (P-036).
+    if ExpandConstant('{param:UPGRADE|0}') = '1' then
+      exit;
     Estado := ExpandConstant('{%USERPROFILE}\.multiagentg');
     Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');
-    if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO) = IDYES then
+    if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin
       DelTree(Estado, True, True, True);
-      DelTree(Repo, True, True, True);
+      // La carpeta del programa solo si la creó el instalador (F1 le deja una
+      // marca): `MultiAgentG` en el perfil puede ser un clon del usuario.
+      if FileExists(Repo + '\.mag-instalado-por-el-setup') then
+        DelTree(Repo, True, True, True);
     end;
   end;
 end;
@@ -195,7 +226,6 @@ var
   BrainPage: TInputOptionWizardPage;
   ProviderPage: TInputOptionWizardPage;
   KeyPage: TInputQueryWizardPage;
-  DownloadPage: TDownloadWizardPage;
 
 function SetTimer(hWnd: LongWord; nIDEvent, uElapse: LongWord; lpTimerFunc: LongWord): LongWord;
   external 'SetTimer@user32.dll stdcall';
@@ -314,8 +344,6 @@ begin
     'Clave API', 'Pega tu clave (no se muestra, solo se guarda en tu equipo).', '');
   KeyPage.Add('Clave:', True);
 
-  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), nil);
-  DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -370,26 +398,6 @@ begin
       + 'provider=' + ProveedorElegido() + #13#10
       + 'key=' + KeyPage.Values[0] + #13#10;
     SaveStringToFile(ExpandConstant('{tmp}\mag-answers.txt'), Respuestas, False);
-    // Motor: se descarga de main (igual que F1 clona main); el ps1 verifica
-    // cada pieza tercera contra el manifiesto pineado.
-    DownloadPage.Clear;
-    DownloadPage.Add(
-      'https://raw.githubusercontent.com/gdesousa-dev/MultiAgentG/main/scripts/install-mag.ps1',
-      'install-mag.ps1',
-      ''
-    );
-    DownloadPage.Show;
-    try
-      try
-        DownloadPage.Download;
-      except
-        MsgBox('No se pudo descargar el motor de instalación. Revisa tu conexión y reintenta.', mbError, MB_OK);
-        Result := False;
-        exit;
-      end;
-    finally
-      DownloadPage.Hide;
-    end;
   end;
   if CurPageID = wpFinished then
   begin

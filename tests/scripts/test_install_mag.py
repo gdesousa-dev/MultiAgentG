@@ -75,9 +75,10 @@ def test_install_mag_phases_in_order(repo_root):
         "function Ensure-Ollama",
         "function Invoke-BrainWizard",
         "function Invoke-FinalSmoke",
+        "function Install-DesktopApp",
     ]
     positions = [text.index(m) for m in markers]
-    assert positions == sorted(positions), "fases fuera de orden F1-F7"
+    assert positions == sorted(positions), "fases fuera de orden F1-F8"
 
 
 def test_silent_phases_have_no_prompts(repo_root):
@@ -132,15 +133,24 @@ def test_single_question_and_secret_hygiene(repo_root):
             )
 
 
-def test_smoke_token_printed_once_unmasked(repo_root):
+def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
+    """P-030: el token de usar y tirar del humo acababa en `install.log` (la
+    transcripción lo recoge todo). La ventana genera el suyo en cada arranque."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     smoke = _braced_body(text, "function Invoke-FinalSmoke")
-    prints = [
+    imprime = [
         line
         for line in smoke.splitlines()
-        if "Write-Host" in line and "$smokeToken" in line
+        if ("Write-Host" in line or "Write-Output" in line) and "$smokeToken" in line
     ]
-    assert len(prints) == 1, "el token del smoke debe imprimirse una sola vez"
+    assert imprime == [], "el token del humo se imprime: " + str(imprime)
+    assert "MAG_AUTH_TOKEN" in smoke, "el token viaja por entorno"
+
+
+def test_el_humo_usa_un_puerto_libre_y_no_el_8082_fijo(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    assert "TcpListener" in smoke and "LocalEndpoint.Port" in smoke
 
 
 def test_installer_mirrors_manifest_brains(repo_root):
@@ -211,10 +221,8 @@ def test_online_iss_gui_autonoma_sin_bundle(repo_root):
         "mag-answers.txt",
         "waituntilterminated",
         "ShouldSkipPage",
-        "CreateDownloadPage",
         "MAG_STATUS_FILE",
         "mag-phase.txt",
-        "raw.githubusercontent.com",
         "CheckF1",
         "CheckF8",
         "MarcaFase",
@@ -230,7 +238,10 @@ def test_online_iss_gui_autonoma_sin_bundle(repo_root):
         "sin puerta de fin real en tmp"
     )
     assert "MultiAgentG_is1" in iss, "sin limpieza de restos viejos"
-    assert "server --app" in iss, "acceso principal no abre la app"
+    assert "server --app" not in iss, "los accesos abren un navegador, no la ventana"
+    assert "CreateDownloadPage" not in iss and "raw.githubusercontent.com" not in iss, (
+        "el motor de instalación va dentro del setup, no se descarga de main (P-029)"
+    )
     assert "mag://" in iss, "sin deep link"
     assert "wpFinished" in iss, "sin puerta al terminar"
     assert "F0-F7 termine" not in iss, "jerga interna visible"
@@ -282,3 +293,152 @@ def test_build_del_canvas_no_envia_telemetria(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     body = _braced_body(text, "function Ensure-NodeUi")
     assert '$env:VITE_DO_NOT_TRACK = "1"' in body
+
+
+def test_f8_no_compila_nada_en_la_maquina_del_usuario(repo_root):
+    """P-025: F8 ejecutaba `cargo tauri build` sin `tauri-cli` ni Visual Studio
+    Build Tools y copiaba el asistente NSIS como si fuera la aplicación. La
+    ventana viene compilada dentro del setup."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    for prohibido in (
+        "cargo tauri",
+        "cargo build",
+        "rustup",
+        "RustInstaller",
+        "Install-RustSilently",
+        r"bundle\nsis",
+    ):
+        assert prohibido.lower() not in text.lower(), prohibido
+    body = _braced_body(text, "function Install-DesktopApp")
+    assert "MAG_APP_EXE" in body, "F8 no comprueba la ventana que trae el setup"
+    assert "app.json" in body and "python" in body and "repo" in body
+    assert "UTF8Encoding $false" in body, "app.json sin BOM: lo lee el shell en Rust"
+    assert "setx" not in body, "las rutas del motor van en app.json, no en el entorno"
+
+
+def test_ninguna_fase_persiste_variables_de_entorno_con_setx(repo_root):
+    """P-030 y P-025: `setx` dejaba la clave del proveedor y las rutas del motor
+    en el registro del usuario, y sobrevivían a la desinstalación."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    codigo = [
+        linea
+        for linea in text.splitlines()
+        if not linea.strip().startswith("#") and "setx" in linea
+    ]
+    assert codigo == [], codigo
+
+
+def test_f6_guarda_la_clave_protegida_por_la_entrada_estandar(repo_root):
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    wizard = _braced_body(text, "function Invoke-BrainWizard")
+    assert "secreto guardar" in wizard
+    assert "$plainKey | & $magExe secreto guardar" in wizard, (
+        "la clave debe ir por tubería"
+    )
+    assert '".env"' not in wizard and "icacls" not in wizard, "ya no hay .env en claro"
+    for linea in wizard.splitlines():
+        if "secreto guardar" in linea and "$plainKey |" not in linea:
+            assert "$plainKey" not in linea, (
+                "la clave en la linea de ordenes: " + linea.strip()
+            )
+
+
+def test_f1_fija_la_version_y_marca_la_carpeta_que_crea(repo_root):
+    """P-029 y P-036: el setup fija la versión (MAG_RELEASE_REF) y solo una
+    carpeta con la marca del instalador se mueve de versión o se borra."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert "$env:MAG_RELEASE_REF" in text
+    fijar = _braced_body(text, "function Set-RepoRef")
+    assert "checkout" in fijar and "--detach" in fijar and "--ff-only" in fijar
+    repo = _braced_body(text, "function Ensure-Repo")
+    assert "Write-MarcaDeCarpetaPropia" in repo and "Set-RepoRef" in repo
+    assert "--branch" not in repo, "el clon ya no sigue una rama a ciegas"
+
+
+def test_f0_borra_las_marcas_de_instalaciones_anteriores(repo_root):
+    """P-036: con marcas viejas, tras un fallo en una fase la siguiente seguía
+    corriendo porque la anterior «ya estaba hecha»."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    fase = _braced_body(text, "function Invoke-Fase")
+    f0 = fase[fase.index('"F0"') : fase.index('"F1"')]
+    assert f0.index("Clear-InstallMarks") < f0.index('Write-InstallMark -Phase "f0"')
+    limpiar = _braced_body(text, "function Clear-InstallMarks")
+    assert "*.ok" in limpiar
+
+
+def _iss(repo_root: Path) -> str:
+    return (repo_root / "installer" / "install-mag-online.iss").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_el_setup_lleva_la_ventana_y_el_motor_dentro(repo_root):
+    """P-025 y P-029: la ventana viene compilada y el motor de instalación va
+    dentro del setup (lo firmado es lo que se ejecuta), sin compilar nada en el
+    equipo del usuario ni bajar un script de `main`."""
+    iss = _iss(repo_root)
+    assert '{#DesktopExe}"; DestDir: "{app}"; DestName: "MultiAgentG.exe"' in iss
+    assert r'"..\scripts\install-mag.ps1"; DestDir: "{app}\motor"' in iss
+    assert r'"third_party.toml"; DestDir: "{app}\motor"' in iss
+    assert r"& '{app}\motor\install-mag.ps1'" in iss
+    assert r"& '{tmp}\install-mag.ps1'" not in iss
+
+
+def test_los_accesos_y_el_deep_link_abren_la_ventana(repo_root):
+    iss = _iss(repo_root)
+    accesos = [
+        linea
+        for linea in iss.splitlines()
+        if linea.startswith((r'Name: "{group}\MultiAgentG"', 'Name: "{autodesktop}'))
+    ]
+    assert len(accesos) == 2
+    for linea in accesos:
+        assert r'Filename: "{app}\MultiAgentG.exe"' in linea, linea
+        assert "Parameters" not in linea, "la ventana no lleva argumentos"
+    assert r'ValueData: """{app}\MultiAgentG.exe"""' in iss, "mag:// no abre la ventana"
+
+
+def test_cada_fase_recibe_la_ventana_y_la_version_a_instalar(repo_root):
+    iss = _iss(repo_root)
+    entradas = [linea for linea in iss.splitlines() if "-Phase F" in linea]
+    assert len(entradas) == 9, "F0 a F8"
+    for linea in entradas:
+        assert r"$env:MAG_APP_EXE='{app}\MultiAgentG.exe'" in linea, linea
+        assert "$env:MAG_RELEASE_REF='{#MagRef}'" in linea, linea
+    assert '#define MagRef "main"' in iss, (
+        "sin versión fijada se sigue la rama principal"
+    )
+
+
+def test_el_mutex_del_setup_es_el_de_la_ventana(repo_root):
+    """Si no coinciden, el setup actualiza con la ventana abierta."""
+    import re
+
+    rust = (repo_root / "desktop-tauri" / "src" / "instancia.rs").read_text(
+        encoding="utf-8"
+    )
+    en_rust = re.search(r'NOMBRE_MUTEX: &str = "([^"]+)"', rust)
+    en_iss = re.search(r"^AppMutex=(.+?)\s*$", _iss(repo_root), re.MULTILINE)
+    assert en_rust and en_iss
+    # En el fuente de Rust la barra va escapada ("Local\\MultiAgentG.Desktop").
+    assert en_rust.group(1).replace("\\\\", "\\") == en_iss.group(1)
+
+
+def test_actualizar_no_pregunta_ni_borra_y_desinstalar_solo_borra_lo_suyo(repo_root):
+    """P-036: el desinstalador anterior se llama con /UPGRADE=1 y entonces no
+    toca nada; y la carpeta del programa solo se borra si la creó el instalador."""
+    iss = _iss(repo_root)
+    assert iss.count("/SILENT /NORESTART /UPGRADE=1") == 2
+    assert "/SILENT /NORESTART'" not in iss, "un desinstalador sin /UPGRADE=1"
+    assert "{param:UPGRADE|0}" in iss
+    fin = iss[iss.index("procedure CurUninstallStepChanged") :]
+    assert fin.index("{param:UPGRADE|0}") < fin.index("MsgBox")
+    assert "MB_DEFBUTTON2" in fin, "por defecto, no borrar"
+    assert r"'\.mag-instalado-por-el-setup'" in fin
+    assert fin.index(".mag-instalado-por-el-setup") < fin.index("DelTree(Repo")
+
+
+def test_ps1_e_iss_llevan_bom_para_que_los_acentos_se_lean(repo_root):
+    """Sin BOM, Windows PowerShell 5.1 e Inno Setup leen el UTF-8 como ANSI."""
+    for ruta in ("scripts/install-mag.ps1", "installer/install-mag-online.iss"):
+        assert (repo_root / ruta).read_bytes()[:3] == b"\xef\xbb\xbf", ruta

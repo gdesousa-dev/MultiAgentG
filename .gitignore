@@ -43,3 +43,7 @@ installer/launcher/*.exe
 # Build de Rust (gigas regenerables; el lock sí se commitea).
 desktop-tauri/target/
 desktop-tauri/gen/
+# Marca que F1 deja en la carpeta del programa que crea el instalador.
+.mag-instalado-por-el-setup
+# Salida de las pruebas en navegador (Playwright).
+.playwright-mcp/
