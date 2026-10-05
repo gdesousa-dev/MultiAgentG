@@ -414,6 +414,12 @@ def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> P
     `mag`. Lo lee al importarse, así que se fija antes. Si el usuario ya lo
     eligió, se respeta.
     """
+    from multiagentg.infrastructure.clave_secretos import asegurar_en_entorno
+
+    # La clave que cifra los secretos del vendor (P-030): sin ella los guarda en
+    # claro y `/api/settings` responde 503. Va protegida por el sistema en el
+    # estado, no en una variable persistente.
+    asegurar_en_entorno(data_dir, entorno)
     elegida = entorno.get("OH_PERSISTENCE_DIR")
     if elegida:
         return Path(elegida)

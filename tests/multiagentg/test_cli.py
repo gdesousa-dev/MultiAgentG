@@ -180,6 +180,23 @@ def test_persistencia_vendor_cuelga_del_estado(tmp_path: Path) -> None:
     assert entorno["OH_PERSISTENCE_DIR"] == str(ruta)
 
 
+def test_persistencia_vendor_fija_la_clave_de_los_secretos(tmp_path: Path) -> None:
+    """P-030: sin `OH_SECRET_KEY` el vendor guarda sus secretos en claro y
+    `GET /api/settings` responde 503 (medido el 2026-10-05)."""
+    from multiagentg.infrastructure.clave_secretos import clave_de_secretos
+
+    entorno: dict[str, str] = {}
+    cli._persistencia_vendor(tmp_path / "estado", entorno)
+    assert entorno["OH_SECRET_KEY"] == clave_de_secretos(tmp_path / "estado")
+
+
+def test_persistencia_vendor_respeta_la_clave_elegida(tmp_path: Path) -> None:
+    entorno = {"OH_SECRET_KEY": "la-del-operador"}
+    cli._persistencia_vendor(tmp_path / "estado", entorno)
+    assert entorno["OH_SECRET_KEY"] == "la-del-operador"
+    assert not (tmp_path / "estado" / "secretos").exists()
+
+
 def test_persistencia_vendor_respeta_la_elegida(tmp_path: Path) -> None:
     entorno = {"OH_PERSISTENCE_DIR": str(tmp_path / "mia")}
     assert cli._persistencia_vendor(tmp_path / "estado", entorno) == tmp_path / "mia"
