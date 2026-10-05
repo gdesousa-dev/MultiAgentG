@@ -14,10 +14,12 @@ import { useSyncAutomationTelemetryConsent } from "#/hooks/use-sync-automation-t
 import { SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS } from "#/components/features/sidebar/sidebar-onboarding-checklist.constants";
 import { useAutomationHealth } from "./use-automation-health";
 import { useAutomationSdkVersion } from "./use-automation-sdk-version";
+import { useAutomations } from "./use-automations";
 
 vi.mock("#/api/automation-service/automation-service.api", () => ({
   default: {
     checkHealth: vi.fn(),
+    getAutomations: vi.fn(),
     getSdkVersion: vi.fn(),
     syncTelemetryConsent: vi.fn(),
   },
@@ -66,6 +68,14 @@ describe("sin servicio de automatizaciones", () => {
     renderHook(() => useAutomationHealth(), { wrapper });
     await Promise.resolve();
     expect(AutomationService.checkHealth).not.toHaveBeenCalled();
+  });
+
+  it("no pide la lista de automatizaciones, ni aunque quien la usa la active", async () => {
+    renderHook(() => useAutomations({ limit: 1, offset: 0, enabled: true }), {
+      wrapper,
+    });
+    await Promise.resolve();
+    expect(AutomationService.getAutomations).not.toHaveBeenCalled();
   });
 
   it("no pregunta la versión del SDK de automatizaciones", async () => {

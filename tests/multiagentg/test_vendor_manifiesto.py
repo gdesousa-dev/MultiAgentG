@@ -109,6 +109,7 @@ CANVAS_MODIFICADOS = frozenset(
         "src/components/features/sidebar/use-sidebar-onboarding-checklist.ts",
         "src/hooks/query/use-automation-health.ts",
         "src/hooks/query/use-automation-sdk-version.ts",
+        "src/hooks/query/use-automations.ts",
         "src/hooks/use-sync-automation-telemetry-consent.ts",
         "src/manifests/automation-interface.ts",
     }
