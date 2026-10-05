@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AutomationService from "#/api/automation-service/automation-service.api";
@@ -10,7 +10,6 @@ import {
 import type { Backend } from "#/api/backend-registry/types";
 import { ActiveBackendProvider } from "#/contexts/active-backend-context";
 import { hasAutomationInterface } from "#/manifests/automation-interface";
-import { useSyncAutomationTelemetryConsent } from "#/hooks/use-sync-automation-telemetry-consent";
 import { SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS } from "#/components/features/sidebar/sidebar-onboarding-checklist.constants";
 import { useAutomationHealth } from "./use-automation-health";
 import { useAutomationSdkVersion } from "./use-automation-sdk-version";
@@ -50,50 +49,63 @@ function wrapper({ children }: { children: ReactNode }) {
   );
 }
 
-// MultiAgentG no lleva un servicio de automatizaciones: el servidor responde
-// 404 a todo /api/automation/*. La interfaz no debe ofrecerlo ni preguntarle
-// nada en cada pantalla.
-describe("sin servicio de automatizaciones", () => {
+// MultiAgentG monta el servicio de automatizaciones en su servidor
+// (/api/automation): la interfaz lo ofrece y le pregunta lo que necesita.
+describe("con servicio de automatizaciones", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setRegisteredBackends([localBackend]);
     setActiveSelection({ backendId: localBackend.id });
+    vi.mocked(AutomationService.checkHealth).mockResolvedValue({
+      status: "ok",
+    });
+    vi.mocked(AutomationService.getAutomations).mockResolvedValue({
+      automations: [],
+      total: 0,
+    });
+    vi.mocked(AutomationService.getSdkVersion).mockResolvedValue("1.0.0");
   });
 
-  it("no ofrece la interfaz de automatizaciones", () => {
-    expect(hasAutomationInterface()).toBe(false);
+  it("ofrece la interfaz de automatizaciones", () => {
+    expect(hasAutomationInterface()).toBe(true);
   });
 
-  it("no consulta la salud del servicio", async () => {
+  it("consulta la salud del servicio", async () => {
     renderHook(() => useAutomationHealth(), { wrapper });
-    await Promise.resolve();
-    expect(AutomationService.checkHealth).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(AutomationService.checkHealth).toHaveBeenCalledTimes(1),
+    );
   });
 
-  it("no pide la lista de automatizaciones, ni aunque quien la usa la active", async () => {
+  it("pide la lista de automatizaciones cuando quien la usa la activa", async () => {
     renderHook(() => useAutomations({ limit: 1, offset: 0, enabled: true }), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(AutomationService.getAutomations).toHaveBeenCalledTimes(1),
+    );
+  });
+
+  it("no pide la lista si quien la usa no la activa", async () => {
+    renderHook(() => useAutomations({ limit: 1, offset: 0, enabled: false }), {
       wrapper,
     });
     await Promise.resolve();
     expect(AutomationService.getAutomations).not.toHaveBeenCalled();
   });
 
-  it("no pregunta la versión del SDK de automatizaciones", async () => {
+  it("pregunta la versión del servicio", async () => {
     renderHook(() => useAutomationSdkVersion(), { wrapper });
-    await Promise.resolve();
-    expect(AutomationService.getSdkVersion).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(AutomationService.getSdkVersion).toHaveBeenCalledTimes(1),
+    );
   });
 
-  it("no le manda el consentimiento de telemetría", async () => {
-    renderHook(() => useSyncAutomationTelemetryConsent(), { wrapper });
-    await Promise.resolve();
-    expect(AutomationService.syncTelemetryConsent).not.toHaveBeenCalled();
-  });
-
-  it("la lista «Getting started» no propone programar tareas ni unirse a Slack", () => {
+  it("la lista «Getting started» propone programar una tarea pero no unirse a Slack", () => {
     expect([...SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS]).toEqual([
       "configure-llm",
       "start-conversation",
+      "schedule-task",
       "customize-agent",
       "connect-mcp",
     ]);

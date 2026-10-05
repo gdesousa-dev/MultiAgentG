@@ -84,11 +84,12 @@ function admitInterfaceManifest(candidate: unknown): InterfaceManifest | null {
 const ADMITTED = admitInterfaceManifest(AUTOMATION_INTERFACE_CANDIDATE);
 
 /**
- * MultiAgentG ships no automations service: its server answers 404 to every
- * /api/automation/* call. The interface is therefore never offered, however the
- * pinned package's manifest reads.
+ * MultiAgentG's server mounts the automations service under /api/automation
+ * (local mode: SQLite in the state folder, runs as processes of the product).
+ * With `MAG_AUTOMATIZACIONES=0` the service is off and the server answers 404;
+ * the screens then show their own "unavailable" state from the health check.
  */
-const AUTOMATIONS_SERVICE_PRESENT = false;
+const AUTOMATIONS_SERVICE_PRESENT = true;
 
 /**
  * Whether this deployment has an automation interface at all. The nav entries

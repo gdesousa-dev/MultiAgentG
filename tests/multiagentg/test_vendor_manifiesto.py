@@ -115,10 +115,10 @@ CANVAS_MODIFICADOS = frozenset(
         # catálogo MCP y Google Fonts no se piden nunca.
         "src/components/features/mcp-logo-badge.tsx",
         "src/index.css",
-        # Sin servicio de automatizaciones: el servidor responde 404 a
-        # /api/automation/*, así que la interfaz no lo ofrece ni le pregunta
-        # (`hasAutomationInterface()` es falso) y la lista «Getting started» no
-        # propone programar tareas ni unirse a Slack.
+        # Servicio de automatizaciones montado en el servidor (docs/plans/
+        # PLAN-AUTOMATIZACIONES.md): la interfaz lo ofrece (`hasAutomationInterface()`
+        # y su puerta `AUTOMATIONS_SERVICE_PRESENT`) y la lista «Getting started»
+        # propone programar tareas pero no unirse a la comunidad de Slack.
         "src/components/features/sidebar/sidebar-onboarding-checklist.constants.ts",
         "src/components/features/sidebar/use-sidebar-onboarding-checklist.ts",
         "src/hooks/query/use-automation-health.ts",
@@ -169,8 +169,8 @@ CANVAS_PROPIOS = frozenset(
         "src/components/features/analytics/telemetry-consent-banner.test.tsx",
         "src/components/features/mcp-logo-badge.test.tsx",
         "src/services/telemetry-opted-out.test.ts",
-        # Test de las automatizaciones que el producto no ofrece.
-        "src/hooks/query/automation-sin-servicio.test.tsx",
+        # Test de la puerta de las automatizaciones y de la lista de bienvenida.
+        "src/hooks/query/automation-con-servicio.test.tsx",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",
