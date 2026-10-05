@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MultiAgentG</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main>
+      <h1>MultiAgentG</h1>
+      <section id="carga">
+        <div class="rueda" role="progressbar" aria-label="Arrancando"></div>
+        <p id="estado">Arrancando el motor…</p>
+        <p id="paciencia" hidden>
+          Sigue arrancando. La primera vez tarda más porque se preparan los
+          ficheros del motor.
+        </p>
+      </section>
+      <section id="fallo" hidden>
+        <p id="fallo-titulo" class="titulo"></p>
+        <p id="fallo-detalle"></p>
+        <p>
+          El registro del arranque está en
+          <code id="fallo-registro"></code>.
+        </p>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

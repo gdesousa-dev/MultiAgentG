@@ -38,6 +38,45 @@ def _version_instalador() -> str:
     return encontrada.group(1)
 
 
+def _versiones_de_la_app_de_escritorio() -> dict[str, str]:
+    """La versión de la ventana en sus tres sitios: Tauri, Cargo y el lock."""
+    carpeta = RAIZ / "desktop-tauri"
+    conf = json.loads((carpeta / "tauri.conf.json").read_text(encoding="utf-8"))
+    cargo = tomllib.loads((carpeta / "Cargo.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((carpeta / "Cargo.lock").read_text(encoding="utf-8"))
+    del_lock = [
+        paquete["version"]
+        for paquete in lock["package"]
+        if paquete["name"] == cargo["package"]["name"]
+    ]
+    assert len(del_lock) == 1, "Cargo.lock debe traer la app una sola vez"
+    return {
+        "tauri.conf.json": conf["version"],
+        "Cargo.toml": cargo["package"]["version"],
+        "Cargo.lock": del_lock[0],
+    }
+
+
+def test_la_app_de_escritorio_dice_la_version_del_producto():
+    """P-037: la ventana llevaba su propio 0.1.0. Decisión del agente por la
+    orden del dueño del 2026-10-05: una sola cifra para todo el producto."""
+    declarada = _version_pyproject()
+    assert _versiones_de_la_app_de_escritorio() == {
+        "tauri.conf.json": declarada,
+        "Cargo.toml": declarada,
+        "Cargo.lock": declarada,
+    }
+
+
+def test_el_ejemplo_de_la_plantilla_de_incidencias_es_la_version_del_producto():
+    plantilla = (RAIZ / ".github" / "ISSUE_TEMPLATE" / "bug-report.yml").read_text(
+        encoding="utf-8"
+    )
+    ejemplo = re.search(r'^\s+placeholder: "([^"]+)"', plantilla, re.MULTILINE)
+    assert ejemplo, "la plantilla ya no declara el placeholder de la versión"
+    assert ejemplo.group(1) == _version_pyproject()
+
+
 def test_pyproject_instalador_y_paquete_dicen_lo_mismo():
     declarada = _version_pyproject()
     assert _version_instalador() == declarada, (
