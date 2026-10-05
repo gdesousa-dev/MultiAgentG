@@ -40,7 +40,8 @@ Quién manda sobre quién, de mayor a menor:
    confirmar.
 4. El modo de permisos decide con su política y el riesgo del clasificador:
    `preguntar` lo pide siempre, `automatico` lo de riesgo HIGH o UNKNOWN y
-   `bypass` nada.
+   `bypass` nada, salvo un programa que no se ve (`$c x`) cuando hay alguna regla
+   `bash` deny: ninguna puede negarlo y se pide confirmar (P-042).
 5. Una regla `allow` dispensa la confirmación que el modo pediría, pero solo de
    un comando simple entero (sin lista, tubería, sustitución, redirección ni
    asignaciones), de un programa que se ve, sin operandos que solo se sepan al
@@ -421,6 +422,20 @@ def _diff_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
     ) and any(escribe_sin_destino(invocacion) for invocacion in guion.invocaciones)
 
 
+def _programa_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
+    """True si el guion lanza algo que no se lee y hay reglas `bash` deny.
+
+    `$c -rf x` no lo niega `rm *`: qué es `$c` solo se sabe al ejecutar, y en un
+    modo que no pregunta nada la regla deny quedaba hueca (P-042, decisión del
+    agente: confirmar, la opción recomendada y la más conservadora). Sin reglas
+    bash deny no hay nada que esquivar. Para dejarlo pasar, basta devolver False.
+    """
+    return guion.dinamico and any(
+        regla.herramienta == _HERRAMIENTA_SHELL and regla.veredicto == "deny"
+        for regla in contexto.reglas
+    )
+
+
 def _riesgo_de_git(guion: Analisis) -> str | None:
     """Por qué un `git` del guion ejecuta un programa o destruye, si se ve."""
     for invocacion in guion.invocaciones:
@@ -501,6 +516,14 @@ def decidir_comando(
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
 
     if not politica_de_permiso(contexto.permiso).should_confirm(riesgo):
+        if _programa_opaco(guion, contexto):
+            return Decision(
+                Accion.CONFIRMAR,
+                riesgo,
+                f"modo {contexto.permiso}: hay reglas bash deny y no se sabe qué "
+                "programa lanza el guion (solo se conoce al ejecutar), así que "
+                "ninguna puede negarlo",
+            )
         return Decision(
             Accion.PERMITIR, riesgo, f"modo {contexto.permiso}: riesgo {riesgo}"
         )
