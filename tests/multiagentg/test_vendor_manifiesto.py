@@ -87,6 +87,11 @@ CANVAS_MODIFICADOS = frozenset(
         "src/stores/conversation-store.ts",
         "src/types/agent-server/type-guards.ts",
         "src/utils/conversation-local-storage.ts",
+        # Sin telemetría a terceros: con ella apagada el canvas no pregunta por
+        # el consentimiento ni ofrece activarla (`isTelemetryOptedOut`).
+        "src/components/features/analytics/telemetry-consent-banner.tsx",
+        "src/routes/app-settings.tsx",
+        "src/services/telemetry.ts",
     }
 )
 
@@ -126,6 +131,9 @@ CANVAS_PROPIOS = frozenset(
         "src/components/features/conversation/conversation-tabs/conversation-tabs.test.tsx",
         "src/services/canvas-ui.test.ts",
         "src/utils/conversation-local-storage.test.ts",
+        # Tests de la telemetría apagada.
+        "src/components/features/analytics/telemetry-consent-banner.test.tsx",
+        "src/services/telemetry-opted-out.test.ts",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",
