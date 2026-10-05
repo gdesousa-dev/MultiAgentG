@@ -378,10 +378,15 @@ def test_stub_serves_built_ui(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
     app = create_app(auth_token="t", static_files_path=tmp_path)
     client = TestClient(app)
-    assert client.get("/static/index.html").status_code == 200
+    pagina = client.get("/static/")
+    assert pagina.status_code == 200
+    assert "canvas" in pagina.text
+    viejo = client.get("/static/index.html", follow_redirects=False)
+    assert viejo.status_code in (302, 307)
+    assert viejo.headers["location"] == "/static/"
     root = client.get("/", follow_redirects=False)
     assert root.status_code in (302, 307)
-    assert root.headers["location"] == "/static/index.html"
+    assert root.headers["location"] == "/static/"
 
 
 def test_stub_without_ui_serves_server_info_at_root() -> None:

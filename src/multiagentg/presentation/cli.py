@@ -575,7 +575,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
         if args.app:
             url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
-            url_app = f"http://{mount.host}:{mount.port}/static/index.html"
+            url_app = f"http://{mount.host}:{mount.port}/static/"
             hilo = threading.Thread(
                 target=uvicorn.run,
                 kwargs={

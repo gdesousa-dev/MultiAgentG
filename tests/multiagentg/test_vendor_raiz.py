@@ -1,6 +1,6 @@
 """Con el vendor cargado, `/` lleva a la interfaz cuando está construida (P-072).
 
-La rama sin vendor redirigía `/` a `/static/index.html`; la rama con vendor
+La rama sin vendor redirigía `/` a la interfaz; la rama con vendor
 servía en `/` el JSON de `/server_info` aunque hubiera interfaz, porque el
 vendor no recibe `static_files_path` (su montaje no tiene el fallback de una
 SPA) y la ruta `/` se registraba antes de montar la nuestra. Quien abría
@@ -51,7 +51,8 @@ def arrancar(nombre, estaticos):
 def ver(app):
     with TestClient(app, base_url="http://127.0.0.1") as c:
         raiz = c.get("/", follow_redirects=False)
-        estatico = c.get("/static/index.html")
+        estatico = c.get("/static/")
+        index_viejo = c.get("/static/index.html", follow_redirects=False)
         ruta_cliente = c.get("/static/conversation/abc")
         info = c.get("/server_info")
         return {
@@ -59,6 +60,8 @@ def ver(app):
             "destino": raiz.headers.get("location"),
             "raiz_json": raiz.json() if "json" in raiz.headers.get("content-type", "") else None,
             "estatico": estatico.status_code,
+            "index_viejo": index_viejo.status_code,
+            "index_viejo_destino": index_viejo.headers.get("location"),
             "ruta_cliente": ruta_cliente.status_code,
             "ruta_cliente_es_la_interfaz": "canvas" in ruta_cliente.text,
             "info": info.status_code,
@@ -104,7 +107,7 @@ def test_la_sonda_corre_con_el_vendor_de_verdad(sonda):
 
 def test_con_la_interfaz_construida_la_raiz_redirige_a_ella(sonda):
     assert sonda["con_ui"]["raiz"] == 302
-    assert sonda["con_ui"]["destino"] == "/static/index.html"
+    assert sonda["con_ui"]["destino"] == "/static/"
     assert sonda["con_ui"]["raiz_json"] is None
 
 
@@ -112,6 +115,14 @@ def test_la_interfaz_se_sirve_y_las_rutas_del_cliente_caen_en_ella(sonda):
     assert sonda["con_ui"]["estatico"] == 200
     assert sonda["con_ui"]["ruta_cliente"] == 200
     assert sonda["con_ui"]["ruta_cliente_es_la_interfaz"] is True
+
+
+def test_static_index_html_lleva_a_static_porque_no_es_una_ruta_del_cliente(sonda):
+    """El router del canvas cuelga de `/static`: en `/static/index.html` dice
+    «No route matches URL» y la ventana queda vacía (medido en el navegador el
+    2026-10-05). Los enlaces viejos a ese fichero aterrizan en `/static/`."""
+    assert sonda["con_ui"]["index_viejo"] in (302, 307)
+    assert sonda["con_ui"]["index_viejo_destino"] == "/static/"
 
 
 def test_sin_interfaz_la_raiz_sigue_siendo_el_json_del_servidor(sonda):

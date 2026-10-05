@@ -846,10 +846,15 @@ def _ui_construida(static_files_path: Path | None) -> bool:
 
 
 async def _raiz_hacia_la_ui():
-    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`."""
+    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`.
+
+    A `/static/` y no a `/static/index.html`: el router del canvas cuelga de
+    `/static` y en `/static/index.html` no reconoce ninguna ruta (404 del
+    cliente y ventana vacía, medido en el navegador el 2026-10-05).
+    """
     from fastapi.responses import RedirectResponse
 
-    return RedirectResponse(url="/static/index.html", status_code=302)
+    return RedirectResponse(url="/static/", status_code=302)
 
 
 def _mount_own_static(app, static_files_path: Path | None) -> bool:
@@ -866,8 +871,13 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException
 
+    from fastapi.responses import RedirectResponse
+
     class SPAStaticFiles(StaticFiles):
         async def get_response(self, path, scope):
+            if path == "index.html":
+                # Un enlace viejo al fichero: su ruta de cliente es `/static/`.
+                return RedirectResponse(url="/static/", status_code=307)
             try:
                 return await super().get_response(path, scope)
             except HTTPException as exc:
