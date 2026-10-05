@@ -25,17 +25,23 @@ usuarios, no al propio usuario (P-075 sigue abierto).
 """
 
 import base64
+import logging
 import os
+import re
 import secrets
 import sys
 from collections.abc import MutableMapping
 from pathlib import Path
 
 CARPETA = "secretos"
+CARPETA_CLAVES = "claves"
 FICHERO = "oh_secret_key.bin"
 VARIABLE = "OH_SECRET_KEY"
 _ENTROPIA = b"MultiAgentG/oh-secret-key/v1"
 _BYTES_DE_CLAVE = 48
+_NOMBRE_DE_CLAVE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+log = logging.getLogger(__name__)
 
 
 class ClaveSecretosError(RuntimeError):
@@ -148,3 +154,75 @@ def asegurar_en_entorno(estado: Path, entorno: MutableMapping[str, str]) -> bool
         return False
     entorno[VARIABLE] = clave_de_secretos(estado)
     return True
+
+
+# --- Claves de los proveedores de cerebro -------------------------------------
+#
+# Hasta ahora el instalador las dejaba en `.env` y en el entorno persistente de
+# Windows (`setx`), en claro y sobreviviendo a la desinstalación. Aquí van
+# protegidas igual que la clave de los secretos, una por fichero con el nombre de
+# la variable de entorno que lee `resolve_api_key`, y `mag server` las carga al
+# arrancar.
+
+
+def _ruta_de_clave(estado: Path, nombre: str) -> Path:
+    if not _NOMBRE_DE_CLAVE.fullmatch(nombre):
+        raise ClaveSecretosError(
+            f"nombre de clave no válido: {nombre!r} (mayúsculas, dígitos y _, "
+            "empieza por letra, 64 como mucho)"
+        )
+    return estado / CARPETA / CARPETA_CLAVES / f"{nombre}.bin"
+
+
+def guardar_clave(estado: Path, nombre: str, valor: str) -> None:
+    """Guarda o sustituye la clave `nombre`, protegida por el sistema."""
+    ruta = _ruta_de_clave(estado, nombre)
+    valor = valor.strip()
+    if not valor:
+        raise ClaveSecretosError(f"la clave {nombre} está vacía")
+    _escribir_privado(ruta, proteger(valor.encode("utf-8")))
+
+
+def quitar_clave(estado: Path, nombre: str) -> bool:
+    """Borra la clave `nombre`. `False` si no estaba guardada."""
+    ruta = _ruta_de_clave(estado, nombre)
+    try:
+        ruta.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def nombres_de_claves(estado: Path) -> list[str]:
+    """Los nombres de las claves guardadas, ordenados. Nunca sus valores."""
+    carpeta = estado / CARPETA / CARPETA_CLAVES
+    if not carpeta.is_dir():
+        return []
+    return sorted(
+        ruta.stem
+        for ruta in carpeta.glob("*.bin")
+        if _NOMBRE_DE_CLAVE.fullmatch(ruta.stem)
+    )
+
+
+def cargar_claves(estado: Path, entorno: MutableMapping[str, str]) -> list[str]:
+    """Pone en `entorno` las claves guardadas que falten. Devuelve sus nombres.
+
+    Lo que ya esté en el entorno gana (quien lanza el servidor manda). Una clave
+    que no se abre (otro usuario u otra máquina) se salta con un aviso al
+    registro: no impide arrancar ni cargar las demás.
+    """
+    cargadas: list[str] = []
+    for nombre in nombres_de_claves(estado):
+        if entorno.get(nombre):
+            continue
+        ruta = _ruta_de_clave(estado, nombre)
+        try:
+            entorno[nombre] = desproteger(ruta.read_bytes()).decode("utf-8")
+        except (OSError, ValueError, ClaveSecretosError) as error:
+            log.warning(
+                "no se pudo abrir la clave %s: %s", nombre, type(error).__name__
+            )
+            continue
+        cargadas.append(nombre)
+    return cargadas

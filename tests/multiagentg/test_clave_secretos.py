@@ -90,3 +90,89 @@ def test_no_deja_ficheros_temporales(tmp_path):
     assert sorted(p.name for p in (tmp_path / clave_secretos.CARPETA).iterdir()) == [
         clave_secretos.FICHERO
     ]
+
+
+# --- Claves de proveedor (P-030): la del instalador ya no va a `.env` ni a `setx`.
+
+
+def test_una_clave_de_proveedor_se_guarda_protegida_y_se_carga(tmp_path):
+    valor = "REDACTED"
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_OPENROUTER_API_KEY", valor)
+    ruta = (
+        tmp_path
+        / clave_secretos.CARPETA
+        / "claves"
+        / "MAG_BRAIN_OPENROUTER_API_KEY.bin"
+    )
+    assert valor.encode("ascii") not in ruta.read_bytes()
+    entorno: dict[str, str] = {}
+    assert clave_secretos.cargar_claves(tmp_path, entorno) == [
+        "MAG_BRAIN_OPENROUTER_API_KEY"
+    ]
+    assert entorno["MAG_BRAIN_OPENROUTER_API_KEY"] == valor
+
+
+def test_cargar_claves_no_pisa_lo_que_ya_esta_en_el_entorno(tmp_path):
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "del-almacen")
+    entorno = {"MAG_BRAIN_A_API_KEY": "del-entorno"}
+    assert clave_secretos.cargar_claves(tmp_path, entorno) == []
+    assert entorno["MAG_BRAIN_A_API_KEY"] == "del-entorno"
+
+
+def test_una_clave_que_no_se_abre_no_impide_cargar_las_demas(tmp_path):
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "valor-a")
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_B_API_KEY", "valor-b")
+    rota = tmp_path / clave_secretos.CARPETA / "claves" / "MAG_BRAIN_A_API_KEY.bin"
+    rota.write_bytes(b"\xff\xfe esto no se abre")
+    entorno: dict[str, str] = {}
+    assert clave_secretos.cargar_claves(tmp_path, entorno) == ["MAG_BRAIN_B_API_KEY"]
+    assert "MAG_BRAIN_A_API_KEY" not in entorno
+
+
+@pytest.mark.parametrize(
+    "nombre",
+    [
+        "",
+        "minuscula",
+        "CON ESPACIO",
+        r"..\FUERA",
+        "../FUERA",
+        "A/B",
+        "A" * 65,
+        "1EMPIEZA",
+    ],
+)
+def test_un_nombre_de_clave_no_valido_se_rechaza(tmp_path, nombre):
+    with pytest.raises(ClaveSecretosError, match="nombre"):
+        clave_secretos.guardar_clave(tmp_path, nombre, "x")
+    assert not (tmp_path / clave_secretos.CARPETA).exists()
+
+
+def test_una_clave_vacia_no_se_guarda(tmp_path):
+    with pytest.raises(ClaveSecretosError, match="vacía"):
+        clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "  \n")
+
+
+def test_quitar_y_listar_claves(tmp_path):
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_B_API_KEY", "b")
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "a")
+    assert clave_secretos.nombres_de_claves(tmp_path) == [
+        "MAG_BRAIN_A_API_KEY",
+        "MAG_BRAIN_B_API_KEY",
+    ]
+    assert clave_secretos.quitar_clave(tmp_path, "MAG_BRAIN_A_API_KEY") is True
+    assert clave_secretos.quitar_clave(tmp_path, "MAG_BRAIN_A_API_KEY") is False
+    assert clave_secretos.nombres_de_claves(tmp_path) == ["MAG_BRAIN_B_API_KEY"]
+
+
+def test_guardar_una_clave_de_nuevo_la_sustituye(tmp_path):
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "vieja")
+    clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_A_API_KEY", "nueva")
+    entorno: dict[str, str] = {}
+    clave_secretos.cargar_claves(tmp_path, entorno)
+    assert entorno["MAG_BRAIN_A_API_KEY"] == "nueva"
+
+
+def test_sin_carpeta_de_claves_no_hay_nada_que_cargar(tmp_path):
+    assert clave_secretos.nombres_de_claves(tmp_path) == []
+    assert clave_secretos.cargar_claves(tmp_path, {}) == []
