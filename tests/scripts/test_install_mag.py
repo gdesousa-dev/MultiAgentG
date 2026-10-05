@@ -508,11 +508,20 @@ def test_f1_con_fuente_local_copia_el_arbol_entero_y_lo_marca_como_suyo(
     assert (destino / ".mag-instalado-por-el-setup").is_file()
 
 
+def _powershell_del_instalador() -> str:
+    """Windows PowerShell 5.1, el que ejecuta el instalador de verdad; fuera de
+    Windows no existe y se usa `pwsh` (así corre también la suite en Linux)."""
+    nombre = "powershell" if os.name == "nt" else "pwsh"
+    ruta = shutil.which(nombre)
+    assert ruta, f"el entorno debe traer {nombre}"
+    return ruta
+
+
 def _ejecutar_funciones_del_instalador(
     repo_root: Path, tmp_path: Path, funciones: tuple[str, ...], cuerpo: str
 ) -> subprocess.CompletedProcess[str]:
-    """Ejecuta en Windows PowerShell 5.1 las funciones indicadas de
-    `install-mag.ps1`, tal como están escritas, seguidas de `cuerpo`."""
+    """Ejecuta las funciones indicadas de `install-mag.ps1`, tal como están
+    escritas, seguidas de `cuerpo`."""
     texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     definiciones = "\n".join(
         f"function {nombre} {{{_braced_body(texto, f'function {nombre}')}}}"
@@ -520,11 +529,9 @@ def _ejecutar_funciones_del_instalador(
     )
     guion = tmp_path / "prueba.ps1"
     guion.write_text(definiciones + "\n" + cuerpo + "\n", encoding="utf-8-sig")
-    windows_powershell = shutil.which("powershell")
-    assert windows_powershell, "el entorno debe traer Windows PowerShell 5.1"
     return subprocess.run(
         [
-            windows_powershell,
+            _powershell_del_instalador(),
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -588,19 +595,26 @@ def test_f6_arma_el_brains_toml_con_las_funciones_probadas(repo_root):
 
 
 def _ejecutar_f3_con_uv_falso(
-    repo_root: Path, tmp_path: Path, cuerpo_uv: str
+    repo_root: Path, tmp_path: Path, por_stderr: str, codigo: int
 ) -> subprocess.CompletedProcess[str]:
-    windows_powershell = shutil.which("powershell")
-    assert windows_powershell, "el entorno debe traer Windows PowerShell 5.1"
+    """Ejecuta F3 con un `uv` que escribe `por_stderr` y sale con `codigo`."""
     bin_falso = tmp_path / "bin"
     bin_falso.mkdir()
-    (bin_falso / "uv.cmd").write_text(f"@echo off\r\n{cuerpo_uv}\r\n", encoding="ascii")
+    if os.name == "nt":
+        (bin_falso / "uv.cmd").write_text(
+            f"@echo off\r\necho {por_stderr} 1>&2\r\nexit /b {codigo}\r\n",
+            encoding="ascii",
+        )
+    else:
+        uv_falso = bin_falso / "uv"
+        uv_falso.write_text(f'#!/bin/sh\necho "{por_stderr}" >&2\nexit {codigo}\n')
+        uv_falso.chmod(0o755)
     perfil = tmp_path / "perfil"
     (perfil / "MultiAgentG").mkdir(parents=True)
     (perfil / "MultiAgentG" / "pyproject.toml").write_text("[project]\nname='x'\n")
     return subprocess.run(
         [
-            windows_powershell,
+            _powershell_del_instalador(),
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -627,9 +641,10 @@ def test_f3_no_se_rompe_porque_uv_escriba_por_stderr(repo_root, tmp_path):
     todo vaya bien. En Windows PowerShell 5.1, con `$ErrorActionPreference =
     "Stop"`, redirigir ese stderr con `2>` lo convertía en un error que abortaba
     F3 (medido el 2026-10-05 ejecutando las fases con un perfil falso). Se
-    ejecuta F3 de verdad con un `uv` que escribe por stderr y sale con 0."""
+    ejecuta F3 de verdad con un `uv` que escribe por stderr y sale con 0; el
+    fallo original solo se reproduce en Windows PowerShell 5.1."""
     resultado = _ejecutar_f3_con_uv_falso(
-        repo_root, tmp_path, "echo Checked 156 packages in 30ms 1>&2\r\nexit /b 0"
+        repo_root, tmp_path, "Checked 156 packages in 30ms", 0
     )
     assert resultado.returncode == 0, resultado.stdout + resultado.stderr
     assert "Listo: piezas instaladas." in resultado.stdout
@@ -645,7 +660,7 @@ def test_f3_falla_diciendo_que_dijo_uv_cuando_uv_sale_con_error(repo_root, tmp_p
     """Si `uv sync` falla de verdad, el error lleva su salida: sin ella no hay
     forma de diagnosticarlo en el equipo del usuario."""
     resultado = _ejecutar_f3_con_uv_falso(
-        repo_root, tmp_path, "echo no se pudo resolver el lock 1>&2\r\nexit /b 2"
+        repo_root, tmp_path, "no se pudo resolver el lock", 2
     )
     assert resultado.returncode != 0
     salida = resultado.stdout + resultado.stderr
