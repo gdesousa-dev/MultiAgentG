@@ -657,7 +657,9 @@ function Ensure-Repo {
         if (($localSource -ne "") -and (Test-Path -LiteralPath (Join-Path $localSource "pyproject.toml"))) {
             Write-Host "Fuente local en $(Format-Argument $localSource); copiando sin tocar la red."
             New-Item -ItemType Directory -Force -Path $script:RepoDir | Out-Null
-            Copy-Item -LiteralPath (Join-Path $localSource "*") -Destination $script:RepoDir -Recurse -Force
+            # `-LiteralPath` no expande el comodín: se listan los hijos (con los
+            # ocultos, como `.python-version`) y se copian uno a uno.
+            Get-ChildItem -LiteralPath $localSource -Force | Copy-Item -Destination $script:RepoDir -Recurse -Force
             Write-MarcaDeCarpetaPropia
         }
         elseif (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
@@ -725,29 +727,27 @@ function Invoke-UvSync {
             throw "No se encontro 'pyproject.toml' en '$($script:RepoDir)'; completa F1 (Ensure-Repo) antes de F3."
         }
 
-        $stderrPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-uvsync-" + [guid]::NewGuid().ToString("N") + ".log")
+        # uv cuenta lo que hace por stderr aunque todo vaya bien ("Checked N
+        # packages"). Windows PowerShell 5.1 convierte el stderr redirigido en un
+        # error, y con "Stop" eso aborta F3 con un uv sano: la preferencia pasa a
+        # "Continue" solo alrededor de esta llamada y el exit code decide.
         $previousLocation = (Get-Location).Path
+        $previousPreference = $ErrorActionPreference
         try {
             Set-Location -LiteralPath $script:RepoDir
-            try {
-                Write-Host "+ uv sync --frozen"
-                & $uvCommand.Source sync --frozen 2> $stderrPath
-                $syncExit = $LASTEXITCODE
-            }
-            finally {
-                Set-Location -LiteralPath $previousLocation
-            }
-
-            if ($syncExit -ne 0) {
-                $stderrText = ""
-                if (Test-Path -LiteralPath $stderrPath) {
-                    $stderrText = [string] (Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)
-                }
-                throw "uv sync --frozen fallo con exit $syncExit en '$($script:RepoDir)': $stderrText"
-            }
+            Write-Host "+ uv sync --frozen"
+            $ErrorActionPreference = "Continue"
+            $uvOutput = @(& $uvCommand.Source sync --frozen 2>&1 | ForEach-Object { "$_" })
+            $syncExit = $LASTEXITCODE
         }
         finally {
-            Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $previousPreference
+            Set-Location -LiteralPath $previousLocation
+        }
+
+        $uvOutput | ForEach-Object { Write-Host $_ }
+        if ($syncExit -ne 0) {
+            throw "uv sync --frozen fallo con exit $syncExit en '$($script:RepoDir)': $($uvOutput -join ' | ')"
         }
         Write-Host "Listo: piezas instaladas."
     }
@@ -869,6 +869,49 @@ function Ensure-Ollama {
     Write-InstallMark -Phase "f5-ollama"
 }
 
+function New-BrainProfileLines {
+    # Un [[profiles]] de brains.toml con el esquema que valida BrainProfileStore.
+    # Cada línea va entre paréntesis: en una lista el operador coma liga más que
+    # `+` y `'a = "' + $x + '"'` sin paréntesis se parte en elementos sueltos.
+    param(
+        [string] $Name,
+        [string] $Kind,
+        [string] $BaseUrl,
+        [string] $Model,
+        [string] $Band,
+        [string] $ApiKeyEnv
+    )
+
+    return @(
+        '[[profiles]]'
+        ('name = "' + $Name + '"')
+        ('kind = "' + $Kind + '"')
+        ('base_url = "' + $BaseUrl + '"')
+        ('model = "' + $Model + '"')
+        ('band = "' + $Band + '"')
+        ('api_key_env = "' + $ApiKeyEnv + '"')
+        ''
+    )
+}
+
+function ConvertTo-BrainsToml {
+    # Las líneas completas de brains.toml: cabecera con default_profile y los
+    # [[profiles]] ya armados. Los paréntesis son los de New-BrainProfileLines:
+    # sin ellos `default_profile` salía con un salto de línea dentro de la cadena
+    # y el servidor respondía 500 a todo.
+    param(
+        [string] $DefaultProfile,
+        [string[]] $ProfileLines
+    )
+
+    $header = @(
+        '# Generado por scripts/install-mag.ps1 F6 desde installer/third_party.toml.'
+        ('default_profile = "' + $DefaultProfile + '"')
+        ''
+    )
+    return @($header + $ProfileLines)
+}
+
 function Invoke-BrainWizard {
     # F6: configura el cerebro elegido en Ask-BrainChoice. La pregunta
     # local/API/ambos YA esta hecha: esta funcion consume $BrainChoice, no la
@@ -927,14 +970,7 @@ function Invoke-BrainWizard {
                 throw "La pegada local contra Ollama ($localModel) fallo; revisa 'ollama list' y reintenta. ($($_.Exception.Message))"
             }
             Write-Host "Listo: $localModel responde."
-            $tomlLines += '[[profiles]]'
-            $tomlLines += 'name = "local"'
-            $tomlLines += 'kind = "local"'
-            $tomlLines += 'base_url = "' + $localBaseUrl + '"'
-            $tomlLines += 'model = "' + $localModel + '"'
-            $tomlLines += 'band = "A"'
-            $tomlLines += 'api_key_env = ""'
-            $tomlLines += ''
+            $tomlLines += New-BrainProfileLines -Name "local" -Kind "local" -BaseUrl $localBaseUrl -Model $localModel -Band "A" -ApiKeyEnv ""
         }
         if ($wantsRemote) {
             $choiceLabels = @()
@@ -1008,21 +1044,13 @@ function Invoke-BrainWizard {
             if ($null -ne $secureKey) {
                 $secureKey.Dispose()
             }
-            $tomlLines += '[[profiles]]'
-            $tomlLines += 'name = "' + $providerName + '"'
-            $tomlLines += 'kind = "openai_compatible"'
-            $tomlLines += 'base_url = "' + $remoteBase + '"'
-            $tomlLines += 'model = "' + $remoteModel + '"'
-            $tomlLines += 'band = "B"'
-            $tomlLines += 'api_key_env = "' + $remoteEnvVar + '"'
-            $tomlLines += ''
+            $tomlLines += New-BrainProfileLines -Name $providerName -Kind "openai_compatible" -BaseUrl $remoteBase -Model $remoteModel -Band "B" -ApiKeyEnv $remoteEnvVar
             if (-not $wantsLocal) {
                 $defaultProfile = $providerName
             }
         }
         $brainsPath = Join-Path $script:StateDir "brains.toml"
-        $brainsHeader = @("# Generado por scripts/install-mag.ps1 F6 desde installer/third_party.toml.", 'default_profile = "' + $defaultProfile + '"', "")
-        Set-Content -LiteralPath $brainsPath -Value ($brainsHeader + $tomlLines) -Encoding Ascii
+        Set-Content -LiteralPath $brainsPath -Value (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines) -Encoding Ascii
         if ($defaultProfile -eq "local") {
             $script:DefaultChatModel = $localModel
         }

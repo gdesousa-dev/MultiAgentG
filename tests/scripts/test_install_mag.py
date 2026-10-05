@@ -1,3 +1,6 @@
+import os
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -442,3 +445,211 @@ def test_ps1_e_iss_llevan_bom_para_que_los_acentos_se_lean(repo_root):
     """Sin BOM, Windows PowerShell 5.1 e Inno Setup leen el UTF-8 como ANSI."""
     for ruta in ("scripts/install-mag.ps1", "installer/install-mag-online.iss"):
         assert (repo_root / ruta).read_bytes()[:3] == b"\xef\xbb\xbf", ruta
+
+
+def test_build_setup_compila_la_ventana_fija_el_commit_y_llama_a_iscc(repo_root):
+    """El comando que construye el instalador: ventana compilada aquí, versión
+    fijada a un commit que esté en origin (F1 lo clona de allí) e ISCC."""
+    texto = (repo_root / "scripts" / "build-setup.ps1").read_text(encoding="utf-8")
+    assert "cargo build --release --locked" in texto
+    assert '"/DMagRef=$Ref"' in texto and '"/DDesktopExe=$ventana"' in texto
+    assert "git branch -r --contains" in texto, (
+        "no comprueba que el commit esté en origin"
+    )
+    assert "-Ref debe ser un commit completo o una etiqueta" in texto
+    assert "Get-FileHash" in texto, "sin sha256 del instalador"
+    assert texto.isascii(), (
+        "ASCII: Windows PowerShell 5.1 lee el UTF-8 sin BOM como ANSI"
+    )
+
+
+def test_f1_con_fuente_local_copia_el_arbol_entero_y_lo_marca_como_suyo(
+    repo_root, tmp_path
+):
+    """Con MAG_LOCAL_SOURCE F1 «copiaba» con `Copy-Item -LiteralPath <dir>/*`, que
+    no expande el comodín: no copiaba nada y solo dejaba la marca (medido el
+    2026-10-05 ejecutando las fases con un perfil falso). Se ejecuta F1 de
+    verdad."""
+    fuente = tmp_path / "fuente"
+    (fuente / "src" / "paquete").mkdir(parents=True)
+    (fuente / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    (fuente / ".python-version").write_text("3.14\n", encoding="utf-8")
+    (fuente / "src" / "paquete" / "modulo.py").write_text("X = 1\n", encoding="utf-8")
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    pwsh = shutil.which("pwsh")
+    assert pwsh, "el entorno debe traer PowerShell 7 (pwsh)"
+    resultado = subprocess.run(
+        [
+            pwsh,
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(repo_root / "scripts" / "install-mag.ps1"),
+            "-Phase",
+            "F1",
+        ],
+        env=os.environ
+        | {
+            "USERPROFILE": str(perfil),
+            "MAG_LOCAL_SOURCE": str(fuente),
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    destino = perfil / "MultiAgentG"
+    assert (destino / "pyproject.toml").is_file(), resultado.stdout
+    assert (destino / ".python-version").is_file(), "los ficheros ocultos también"
+    assert (destino / "src" / "paquete" / "modulo.py").read_text() == "X = 1\n"
+    assert (destino / ".mag-instalado-por-el-setup").is_file()
+
+
+def _ejecutar_funciones_del_instalador(
+    repo_root: Path, tmp_path: Path, funciones: tuple[str, ...], cuerpo: str
+) -> subprocess.CompletedProcess[str]:
+    """Ejecuta en Windows PowerShell 5.1 las funciones indicadas de
+    `install-mag.ps1`, tal como están escritas, seguidas de `cuerpo`."""
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    definiciones = "\n".join(
+        f"function {nombre} {{{_braced_body(texto, f'function {nombre}')}}}"
+        for nombre in funciones
+    )
+    guion = tmp_path / "prueba.ps1"
+    guion.write_text(definiciones + "\n" + cuerpo + "\n", encoding="utf-8-sig")
+    windows_powershell = shutil.which("powershell")
+    assert windows_powershell, "el entorno debe traer Windows PowerShell 5.1"
+    return subprocess.run(
+        [
+            windows_powershell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(guion),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_brains_toml_que_escribe_f6_lo_carga_el_producto(repo_root, tmp_path):
+    """En una lista con comas, el operador coma liga más que `+`:
+    `@("a", 'x = "' + $v + '"', "")` partía `default_profile` en tres líneas y
+    el `brains.toml` salía con un salto de línea dentro de la cadena. El
+    servidor respondía 500 a todo y F7 no pasaba (medido el 2026-10-05
+    ejecutando las fases con un perfil falso). Se ejecuta el código del
+    instalador y el fichero lo carga el mismo lector que usa el producto."""
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        load_brain_profiles,
+    )
+
+    salida = tmp_path / "estado"
+    salida.mkdir()
+    cuerpo = (
+        "$lineas = @()\n"
+        "$lineas += New-BrainProfileLines -Name 'local' -Kind 'local'"
+        " -BaseUrl 'http://127.0.0.1:11434/v1' -Model 'qwen3:8b' -Band 'A'"
+        " -ApiKeyEnv ''\n"
+        "$lineas += New-BrainProfileLines -Name 'openrouter'"
+        " -Kind 'openai_compatible' -BaseUrl 'https://openrouter.ai/api/v1'"
+        " -Model 'meta-llama/llama-3.3-70b-instruct:free' -Band 'B'"
+        " -ApiKeyEnv 'MAG_BRAIN_OPENROUTER_API_KEY'\n"
+        f"Set-Content -LiteralPath '{salida / 'brains.toml'}'"
+        " -Value (ConvertTo-BrainsToml -DefaultProfile 'local'"
+        " -ProfileLines $lineas) -Encoding Ascii\n"
+    )
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root, tmp_path, ("New-BrainProfileLines", "ConvertTo-BrainsToml"), cuerpo
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    almacen = load_brain_profiles(salida)
+    assert almacen.default_profile == "local"
+    assert set(almacen.profiles) == {"local", "openrouter"}
+    assert almacen.profiles["local"].model == "qwen3:8b"
+    assert almacen.profiles["openrouter"].api_key_env == "MAG_BRAIN_OPENROUTER_API_KEY"
+
+
+def test_f6_arma_el_brains_toml_con_las_funciones_probadas(repo_root):
+    cuerpo = _braced_body(
+        (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8"),
+        "function Invoke-BrainWizard",
+    )
+    assert "ConvertTo-BrainsToml" in cuerpo and "New-BrainProfileLines" in cuerpo
+    assert "'default_profile = " not in cuerpo, (
+        "el brains.toml no se arma a mano en la fase: va por las funciones probadas"
+    )
+
+
+def _ejecutar_f3_con_uv_falso(
+    repo_root: Path, tmp_path: Path, cuerpo_uv: str
+) -> subprocess.CompletedProcess[str]:
+    windows_powershell = shutil.which("powershell")
+    assert windows_powershell, "el entorno debe traer Windows PowerShell 5.1"
+    bin_falso = tmp_path / "bin"
+    bin_falso.mkdir()
+    (bin_falso / "uv.cmd").write_text(f"@echo off\r\n{cuerpo_uv}\r\n", encoding="ascii")
+    perfil = tmp_path / "perfil"
+    (perfil / "MultiAgentG").mkdir(parents=True)
+    (perfil / "MultiAgentG" / "pyproject.toml").write_text("[project]\nname='x'\n")
+    return subprocess.run(
+        [
+            windows_powershell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(repo_root / "scripts" / "install-mag.ps1"),
+            "-Phase",
+            "F3",
+        ],
+        env=os.environ
+        | {
+            "USERPROFILE": str(perfil),
+            "PATH": f"{bin_falso}{os.pathsep}{os.environ['PATH']}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_f3_no_se_rompe_porque_uv_escriba_por_stderr(repo_root, tmp_path):
+    """`uv sync` escribe su resumen («Checked N packages») por stderr aunque
+    todo vaya bien. En Windows PowerShell 5.1, con `$ErrorActionPreference =
+    "Stop"`, redirigir ese stderr con `2>` lo convertía en un error que abortaba
+    F3 (medido el 2026-10-05 ejecutando las fases con un perfil falso). Se
+    ejecuta F3 de verdad con un `uv` que escribe por stderr y sale con 0."""
+    resultado = _ejecutar_f3_con_uv_falso(
+        repo_root, tmp_path, "echo Checked 156 packages in 30ms 1>&2\r\nexit /b 0"
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert "Listo: piezas instaladas." in resultado.stdout
+    assert "Checked 156 packages" in resultado.stdout, (
+        "lo que dice uv debe quedar en la salida (y por tanto en install.log)"
+    )
+    assert (
+        tmp_path / "perfil" / ".multiagentg" / ".mag-install" / "f3-sync.ok"
+    ).is_file()
+
+
+def test_f3_falla_diciendo_que_dijo_uv_cuando_uv_sale_con_error(repo_root, tmp_path):
+    """Si `uv sync` falla de verdad, el error lleva su salida: sin ella no hay
+    forma de diagnosticarlo en el equipo del usuario."""
+    resultado = _ejecutar_f3_con_uv_falso(
+        repo_root, tmp_path, "echo no se pudo resolver el lock 1>&2\r\nexit /b 2"
+    )
+    assert resultado.returncode != 0
+    salida = resultado.stdout + resultado.stderr
+    assert "exit 2" in salida and "no se pudo resolver el lock" in salida, salida
+    assert not (
+        tmp_path / "perfil" / ".multiagentg" / ".mag-install" / "f3-sync.ok"
+    ).exists()
