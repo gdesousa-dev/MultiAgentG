@@ -50,6 +50,20 @@ PARCHEADOS = frozenset(
         "agent_server/tool_router.py",
         "agent_server/conversation_router.py",
         "agent_server/sub_agents_router.py",
+        # Servicio de automatizaciones en modo local (docs/plans/PLAN-
+        # AUTOMATIZACIONES.md): el almacén de nube se carga al pedirlo (sin
+        # google-cloud-storage ni boto3 para importar el paquete), la analítica
+        # es un no-op y el despachador ejecuta por el backend, que el producto
+        # registra. Cada cambio lleva su test (test_automat_vendor.py).
+        "automation/backends/__init__.py",
+        "automation/backends/base.py",
+        "automation/dispatcher.py",
+        "automation/storage/__init__.py",
+        "automation/storage/file_store.py",
+        "automation/storage/google_cloud.py",
+        "automation/storage/local.py",
+        "automation/storage/s3.py",
+        "automation/telemetry.py",
     }
 )
 
