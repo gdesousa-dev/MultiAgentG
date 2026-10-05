@@ -477,13 +477,13 @@ def test_f1_con_fuente_local_copia_el_arbol_entero_y_lo_marca_como_suyo(
     (fuente / "src" / "paquete" / "modulo.py").write_text("X = 1\n", encoding="utf-8")
     perfil = tmp_path / "perfil"
     perfil.mkdir()
-    pwsh = shutil.which("pwsh")
-    assert pwsh, "el entorno debe traer PowerShell 7 (pwsh)"
     resultado = subprocess.run(
         [
-            pwsh,
+            _powershell_del_instalador(),
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-File",
             str(repo_root / "scripts" / "install-mag.ps1"),
             "-Phase",
@@ -668,3 +668,351 @@ def test_f3_falla_diciendo_que_dijo_uv_cuando_uv_sale_con_error(repo_root, tmp_p
     assert not (
         tmp_path / "perfil" / ".multiagentg" / ".mag-install" / "f3-sync.ok"
     ).exists()
+
+
+def _programa_falso(
+    carpeta: Path, nombre: str, cuerpo_cmd: str, cuerpo_sh: str
+) -> None:
+    """Un programa de mentira en `carpeta` (un .cmd en Windows, un script en el
+    resto) para que el instalador lo encuentre en el PATH."""
+    carpeta.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        (carpeta / f"{nombre}.cmd").write_text(
+            "@echo off\r\n" + cuerpo_cmd.replace("\n", "\r\n") + "\r\n",
+            encoding="ascii",
+        )
+    else:
+        ruta = carpeta / nombre
+        ruta.write_text("#!/bin/sh\n" + cuerpo_sh + "\n")
+        ruta.chmod(0o755)
+
+
+def _ejecutar_fase(
+    repo_root: Path,
+    perfil: Path,
+    fase: str,
+    entorno: dict[str, str],
+    *argumentos: str,
+) -> subprocess.CompletedProcess[str]:
+    """Ejecuta una fase del instalador de verdad con un perfil de usuario falso."""
+    return subprocess.run(
+        [
+            _powershell_del_instalador(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(repo_root / "scripts" / "install-mag.ps1"),
+            "-Phase",
+            fase,
+            *argumentos,
+        ],
+        env=os.environ | {"USERPROFILE": str(perfil)} | entorno,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_f6_borra_el_fichero_de_respuestas_aunque_falle(repo_root, tmp_path):
+    """El fichero de respuestas lleva la clave del proveedor en claro. Se borraba
+    solo si F6 terminaba bien: si fallaba (modelo que no baja, clave que no vale),
+    la clave se quedaba en `{tmp}` mientras el setup siguiera abierto."""
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    _programa_falso(tmp_path / "bin", "ollama", "exit /b 1", "exit 1")
+    respuestas = tmp_path / "respuestas.txt"
+    respuestas.write_text("brain=local\nkey=CLAVE-DE-PRUEBA-123\n", encoding="ascii")
+    resultado = _ejecutar_fase(
+        repo_root,
+        perfil,
+        "F6",
+        {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"},
+        "-AnswersFile",
+        str(respuestas),
+    )
+    assert resultado.returncode != 0, "con ollama roto F6 debe fallar"
+    assert not respuestas.exists(), "la clave se quedó en el fichero de respuestas"
+    assert "CLAVE-DE-PRUEBA-123" not in resultado.stdout + resultado.stderr
+    log = perfil / ".multiagentg" / "install.log"
+    if log.exists():
+        assert "CLAVE-DE-PRUEBA-123" not in log.read_text(errors="replace")
+
+
+def test_f6_escribe_el_brains_toml_con_la_funcion_que_guarda_una_copia(repo_root):
+    cuerpo = _braced_body(
+        (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8"),
+        "function Invoke-BrainWizard",
+    )
+    assert "Save-BrainsToml" in cuerpo
+    assert "Set-Content -LiteralPath $brainsPath" not in cuerpo, (
+        "F6 pisaba el brains.toml del usuario sin guardar nada"
+    )
+
+
+def _guardar_brains_toml(
+    repo_root: Path, tmp_path: Path, lineas: str
+) -> subprocess.CompletedProcess[str]:
+    return _ejecutar_funciones_del_instalador(
+        repo_root,
+        tmp_path,
+        ("Save-BrainsToml", "Format-Argument"),
+        f"Save-BrainsToml -Path '{tmp_path / 'brains.toml'}' -Lines @({lineas})\n",
+    )
+
+
+def test_reinstalar_no_pierde_el_brains_toml_que_el_producto_o_el_usuario_cambiaron(
+    repo_root, tmp_path
+):
+    """El producto escribe en `brains.toml` (conectar un cerebro, fijar el
+    defecto) y F6 lo reescribía entero en cada instalación: actualizar encima
+    borraba esos perfiles. Ahora, si el fichero existe y es distinto, se guarda
+    una copia al lado antes de escribir el nuevo."""
+    original = 'default_profile = "gemini"\n\n[[profiles]]\nname = "gemini"\n'
+    (tmp_path / "brains.toml").write_text(original, encoding="utf-8")
+    resultado = _guardar_brains_toml(
+        repo_root, tmp_path, "'default_profile = \"local\"', ''"
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    copias = sorted(tmp_path.glob("brains.toml.anterior-*"))
+    assert len(copias) == 1, [p.name for p in tmp_path.iterdir()]
+    assert copias[0].read_text(encoding="utf-8") == original
+    assert 'default_profile = "local"' in (tmp_path / "brains.toml").read_text()
+
+
+def test_reinstalar_con_el_mismo_brains_toml_no_acumula_copias(repo_root, tmp_path):
+    for _ in range(2):
+        resultado = _guardar_brains_toml(
+            repo_root, tmp_path, "'default_profile = \"local\"', ''"
+        )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert list(tmp_path.glob("brains.toml.anterior-*")) == []
+    assert 'default_profile = "local"' in (tmp_path / "brains.toml").read_text()
+
+
+def test_f1_sin_credenciales_falla_pronto_y_dice_que_el_repo_es_privado(
+    repo_root, tmp_path
+):
+    """`git clone` de un repositorio privado sin credenciales pregunta el usuario
+    por la terminal; dentro del setup (oculto) esa pregunta no la ve nadie y la
+    fase se queda colgada para siempre. Con GIT_TERMINAL_PROMPT=0 falla en el
+    acto y el mensaje dice qué hacer."""
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    vista = tmp_path / "entorno-visto.txt"
+    _programa_falso(
+        tmp_path / "bin",
+        "git",
+        'if "%1"=="--version" (echo git version 2.47.1 & exit /b 0)\n'
+        f'echo [%GIT_TERMINAL_PROMPT%]> "{vista}"\n'
+        "exit /b 128",
+        '[ "$1" = "--version" ] && { echo "git version 2.47.1"; exit 0; }\n'
+        f'echo "[$GIT_TERMINAL_PROMPT]" > "{vista}"\n'
+        "exit 128",
+    )
+    resultado = _ejecutar_fase(
+        repo_root,
+        perfil,
+        "F1",
+        {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"},
+    )
+    assert resultado.returncode != 0
+    assert vista.read_text().strip() == "[0]", "git pudo preguntar por la terminal"
+    salida = resultado.stdout + resultado.stderr
+    assert "privado" in salida, salida
+    assert not (perfil / ".multiagentg" / ".mag-install" / "f1-repo.ok").exists()
+
+
+def _repositorio_de_origen(tmp_path: Path) -> tuple[Path, str, str]:
+    """Un repositorio con dos commits; devuelve su ruta y los dos hashes."""
+
+    def git(cwd: Path, *argumentos: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=prueba", "-c", "user.email=p@p", *argumentos],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    origen = tmp_path / "origen"
+    origen.mkdir()
+    git(origen, "init", "-q")
+    (origen / "pyproject.toml").write_text("[project]\nname='x'\n")
+    git(origen, "add", ".")
+    git(origen, "commit", "-q", "-m", "uno")
+    primero = git(origen, "rev-parse", "HEAD")
+    (origen / "nuevo.txt").write_text("nuevo\n")
+    git(origen, "add", ".")
+    git(origen, "commit", "-q", "-m", "dos")
+    segundo = git(origen, "rev-parse", "HEAD")
+    return origen, primero, segundo
+
+
+def _cabeza(carpeta: Path) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=carpeta,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_actualizar_lleva_la_carpeta_del_instalador_a_la_version_nueva(
+    repo_root, tmp_path
+):
+    """Actualizar el setup encima: la carpeta que creó el instalador (tiene la
+    marca) se lleva, con `fetch` y `checkout --detach`, al commit con que se
+    compiló el setup nuevo, sin tocar nada más."""
+    origen, primero, segundo = _repositorio_de_origen(tmp_path)
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    destino = perfil / "MultiAgentG"
+    subprocess.run(
+        ["git", "clone", "-q", str(origen), str(destino)], check=True, timeout=60
+    )
+    (destino / ".mag-instalado-por-el-setup").write_text("creada por el instalador\n")
+    (destino / "dato-del-usuario.txt").write_text("mío\n", encoding="utf-8")
+    for version in (primero, segundo):
+        resultado = _ejecutar_fase(
+            repo_root, perfil, "F1", {"MAG_RELEASE_REF": version}
+        )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+        assert _cabeza(destino) == version
+    assert (destino / "dato-del-usuario.txt").read_text(encoding="utf-8") == "mío\n"
+    assert (perfil / ".multiagentg" / ".mag-install" / "f1-repo.ok").is_file()
+
+
+def test_una_carpeta_que_no_creo_el_instalador_solo_recibe_un_fetch(
+    repo_root, tmp_path
+):
+    """`MultiAgentG` en el perfil puede ser el clon del propio usuario, con su
+    trabajo: no se le cambia de versión."""
+    origen, primero, segundo = _repositorio_de_origen(tmp_path)
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    destino = perfil / "MultiAgentG"
+    subprocess.run(
+        ["git", "clone", "-q", str(origen), str(destino)], check=True, timeout=60
+    )
+    resultado = _ejecutar_fase(repo_root, perfil, "F1", {"MAG_RELEASE_REF": primero})
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert _cabeza(destino) == segundo, "se cambió de versión una carpeta ajena"
+    assert "solo se ha hecho 'git fetch'" in resultado.stdout + resultado.stderr
+    assert not (destino / ".mag-instalado-por-el-setup").exists()
+
+
+def test_f1_repetida_con_fuente_local_no_borra_lo_que_ya_hay(repo_root, tmp_path):
+    """Reinstalar encima copia la fuente sobre la carpeta existente: lo que ya
+    hay y no viene en la fuente (el venv, node_modules, un dato del usuario) se
+    queda."""
+    fuente = tmp_path / "fuente"
+    fuente.mkdir()
+    (fuente / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    entorno = {"MAG_LOCAL_SOURCE": str(fuente)}
+    primera = _ejecutar_fase(repo_root, perfil, "F1", entorno)
+    assert primera.returncode == 0, primera.stdout + primera.stderr
+    venv = perfil / "MultiAgentG" / ".venv" / "Scripts"
+    venv.mkdir(parents=True)
+    (venv / "python.exe").write_text("falso")
+    (fuente / "pyproject.toml").write_text("[project]\nname='y'\n", encoding="utf-8")
+    segunda = _ejecutar_fase(repo_root, perfil, "F1", entorno)
+    assert segunda.returncode == 0, segunda.stdout + segunda.stderr
+    assert (venv / "python.exe").read_text() == "falso"
+    assert "name='y'" in (perfil / "MultiAgentG" / "pyproject.toml").read_text()
+
+
+def test_f0_borra_de_verdad_las_marcas_de_instalaciones_anteriores(repo_root, tmp_path):
+    """Se ejecuta `Clear-InstallMarks`: quita las marcas `.ok` y nada más."""
+    estado = tmp_path / "estado"
+    marcas = estado / ".mag-install"
+    marcas.mkdir(parents=True)
+    for nombre in ("f0.ok", "f3-sync.ok", "f7-smoke.ok"):
+        (marcas / nombre).write_text("ok")
+    (marcas / "notas.txt").write_text("no es una marca")
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root,
+        tmp_path,
+        ("Clear-InstallMarks", "Format-Argument"),
+        f"$DryRun = $false\n$script:StateDir = '{estado}'\nClear-InstallMarks\n",
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert sorted(p.name for p in marcas.iterdir()) == ["notas.txt"]
+
+
+def test_el_path_se_rehace_con_el_del_registro_sin_perder_ni_reordenar_el_actual(
+    repo_root, tmp_path
+):
+    """Git, Node, uv y Ollama se instalan en medio del setup y añaden su carpeta
+    al PATH del registro; este proceso, y las fases siguientes (el setup las
+    lanza heredando SU entorno, no el del registro), siguen con el PATH de
+    antes: el programa recién instalado «no estaba en el PATH»."""
+    cuerpo = (
+        "$env:Path = 'C:\\a;C:\\b'\n"
+        "Update-PathDesdeElRegistro -Maquina 'C:\\b\\;C:\\m' "
+        "-Usuario 'C:\\u;C:\\A;;C:\\m'\n"
+        "Write-Output ('RESULTADO=' + $env:Path)\n"
+    )
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root, tmp_path, ("Update-PathDesdeElRegistro",), cuerpo
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    linea = next(x for x in resultado.stdout.splitlines() if x.startswith("RESULTADO="))
+    rutas = linea.removeprefix("RESULTADO=").split(";")
+    assert rutas[:2] == ["C:\\a", "C:\\b"], "lo que ya había no se reordena"
+    assert "C:\\m" in rutas and "C:\\u" in rutas, "falta lo que añadió el registro"
+    assert rutas.count("C:\\m") == 1 and rutas.count("C:\\b") == 1, "sin duplicados"
+    assert not any(r.lower() == "c:\\a" for r in rutas[1:]), "sin duplicados"
+
+
+def test_confirmar_un_programa_recien_instalado_relee_el_path_del_registro(
+    repo_root, tmp_path
+):
+    """El instalador de Git acaba de dejar `git` en una carpeta nueva: el PATH de
+    este proceso no la tiene, y sin releerlo `Confirm-Application` decía «se
+    instaló, pero no está en el PATH» y la fase fallaba en un equipo limpio."""
+    carpeta = tmp_path / "recien-instalado"
+    _programa_falso(
+        carpeta, "herramienta-falsa", "echo herramienta 1.0", 'echo "herramienta 1.0"'
+    )
+    cuerpo = (
+        "$DryRun = $false\n$Detallado = $false\n"
+        "function Update-PathDesdeElRegistro {\n"
+        f"    $env:Path = $env:Path + [IO.Path]::PathSeparator + '{carpeta}'\n"
+        "}\n"
+        "Confirm-Application -CommandName 'herramienta-falsa' -DisplayName 'Falsa'\n"
+    )
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root,
+        tmp_path,
+        (
+            "Confirm-Application",
+            "Get-ApplicationCommand",
+            "Invoke-NativeCommand",
+            "Format-Command",
+            "Format-Argument",
+            "Write-Detalle",
+        ),
+        cuerpo,
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert "herramienta 1.0" in resultado.stdout
+
+
+def test_cada_fase_empieza_releyendo_el_path_del_registro(repo_root):
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    fase = _braced_body(texto, "function Invoke-Fase")
+    assert "Update-PathDesdeElRegistro" in fase
+    assert fase.index("Update-PathDesdeElRegistro") < fase.index("switch ($Id)")
+
+
+def test_el_ultimo_paso_del_setup_no_dice_que_construye_nada(repo_root):
+    """F8 ya no compila: deja la aplicación lista (P-025)."""
+    iss = _iss(repo_root)
+    assert "construyendo la aplicación" not in iss
+    assert 'StatusMsg: "Paso 8 de 8: dejando la aplicación lista…"' in iss

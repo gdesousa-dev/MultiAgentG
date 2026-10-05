@@ -314,9 +314,52 @@ function Confirm-Application {
 
     $command = Get-ApplicationCommand $CommandName
     if (-not $command) {
+        # Recién instalado: su carpeta está en el PATH del registro, no en el de
+        # este proceso.
+        Update-PathDesdeElRegistro
+        $command = Get-ApplicationCommand $CommandName
+    }
+    if (-not $command) {
         throw "$DisplayName was installed, but '$CommandName' is not available on PATH."
     }
     Invoke-NativeCommand -FilePath $command.Source -Arguments @("--version")
+}
+
+function Update-PathDesdeElRegistro {
+    # Git, Node, uv y Ollama añaden su carpeta al PATH del registro al instalarse,
+    # pero este proceso sigue con el PATH que tenía al nacer, y las fases que lanza
+    # el setup heredan el entorno del propio setup, no el del registro: sin esto
+    # el programa recién instalado «no está en el PATH» y la fase falla en un
+    # equipo limpio (P-025). Solo añade lo que falta, al final: lo que ya había
+    # no se quita ni se reordena. Fuera de Windows no hay registro: no hace nada.
+    param(
+        [string] $Maquina = $null,
+        [string] $Usuario = $null
+    )
+
+    if (($null -eq $Maquina) -and ($null -eq $Usuario)) {
+        if ($env:OS -ne "Windows_NT") {
+            return
+        }
+        $Maquina = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $Usuario = [Environment]::GetEnvironmentVariable("Path", "User")
+    }
+    $actuales = @(([string] $env:Path) -split ";" | Where-Object { $_ -ne "" })
+    $conocidas = @($actuales | ForEach-Object { $_.TrimEnd("\", "/").ToLowerInvariant() })
+    $nuevas = @()
+    foreach ($lista in @($Maquina, $Usuario)) {
+        foreach ($ruta in (([string] $lista) -split ";")) {
+            $ruta = [Environment]::ExpandEnvironmentVariables($ruta.Trim())
+            $clave = $ruta.TrimEnd("\", "/").ToLowerInvariant()
+            if (($clave -ne "") -and ($conocidas -notcontains $clave)) {
+                $nuevas += $ruta
+                $conocidas += $clave
+            }
+        }
+    }
+    if ($nuevas.Count -gt 0) {
+        $env:Path = (($actuales + $nuevas) -join ";")
+    }
 }
 
 function Write-InstallMark {
@@ -624,6 +667,30 @@ function Set-RepoRef {
     }
 }
 
+function Invoke-GitDeRed {
+    # git hablando con GitHub, sin preguntar nada por la terminal. El repositorio
+    # es privado: sin credenciales git las pide por la consola, y dentro del setup
+    # (oculto) nadie la ve y la fase se queda colgada para siempre. Con
+    # GIT_TERMINAL_PROMPT=0 falla en el acto; el Git Credential Manager sigue
+    # pudiendo abrir su propia ventana de inicio de sesion (P-029).
+    param(
+        [string] $GitPath,
+        [string[]] $Arguments
+    )
+
+    $previo = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = "0"
+    try {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments $Arguments
+    }
+    catch {
+        throw "No se pudo bajar el programa de $MagRepoUrl con git. Si el repositorio sigue siendo privado, hace falta haber iniciado sesion en GitHub con git en este equipo (Git Credential Manager): inicia sesion y vuelve a instalar. ($($_.Exception.Message))"
+    }
+    finally {
+        $env:GIT_TERMINAL_PROMPT = $previo
+    }
+}
+
 function Write-MarcaDeCarpetaPropia {
     $marca = Join-Path $script:RepoDir $MarcaDeCarpetaPropia
     Set-Content -LiteralPath $marca -Value ("creada por el instalador " + (Get-Date -Format "o")) -Encoding Ascii
@@ -663,7 +730,7 @@ function Ensure-Repo {
             Write-MarcaDeCarpetaPropia
         }
         elseif (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
-            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin", "--tags")
+            Invoke-GitDeRed -GitPath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin", "--tags")
             if (Test-Path -LiteralPath (Join-Path $script:RepoDir $MarcaDeCarpetaPropia)) {
                 Write-Host "Ya había una copia del instalador en $(Format-Argument $script:RepoDir); se lleva a $MagReleaseRef."
                 Set-RepoRef -GitPath $gitCommand.Source
@@ -675,7 +742,7 @@ function Ensure-Repo {
             }
         }
         else {
-            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("clone", $MagRepoUrl, $script:RepoDir)
+            Invoke-GitDeRed -GitPath $gitCommand.Source -Arguments @("clone", $MagRepoUrl, $script:RepoDir)
             Write-MarcaDeCarpetaPropia
             Set-RepoRef -GitPath $gitCommand.Source
         }
@@ -912,6 +979,28 @@ function ConvertTo-BrainsToml {
     return @($header + $ProfileLines)
 }
 
+function Save-BrainsToml {
+    # Escribe brains.toml. El producto también lo escribe (conectar un cerebro,
+    # fijar el defecto) y F6 corre en cada instalación, así que si ya hay uno
+    # distinto se guarda una copia al lado antes de sustituirlo: actualizar o
+    # reinstalar no puede borrar los perfiles que el usuario ya tenía (P-036).
+    param(
+        [string] $Path,
+        [string[]] $Lines
+    )
+
+    if (Test-Path -LiteralPath $Path) {
+        $anterior = ([string] (Get-Content -LiteralPath $Path -Raw)) -replace "`r`n", "`n"
+        $nuevo = ($Lines -join "`n")
+        if ($anterior.TrimEnd() -ne $nuevo.TrimEnd()) {
+            $copia = $Path + ".anterior-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+            Copy-Item -LiteralPath $Path -Destination $copia -Force
+            Write-Host "Ya habia un brains.toml distinto: se guardo una copia en $(Format-Argument $copia)."
+        }
+    }
+    Set-Content -LiteralPath $Path -Value $Lines -Encoding Ascii
+}
+
 function Invoke-BrainWizard {
     # F6: configura el cerebro elegido en Ask-BrainChoice. La pregunta
     # local/API/ambos YA esta hecha: esta funcion consume $BrainChoice, no la
@@ -1050,7 +1139,7 @@ function Invoke-BrainWizard {
             }
         }
         $brainsPath = Join-Path $script:StateDir "brains.toml"
-        Set-Content -LiteralPath $brainsPath -Value (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines) -Encoding Ascii
+        Save-BrainsToml -Path $brainsPath -Lines (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines)
         if ($defaultProfile -eq "local") {
             $script:DefaultChatModel = $localModel
         }
@@ -1190,6 +1279,9 @@ function Invoke-Fase {
     # se corre todo como siempre (monolito y manual).
     param([string] $Id)
 
+    # Cada fase es un proceso nuevo con el PATH del setup, que no ve lo que las
+    # fases anteriores instalaron (uv, Git, Node, Ollama).
+    Update-PathDesdeElRegistro
     switch ($Id) {
         "F0" {
             Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
@@ -1203,8 +1295,13 @@ function Invoke-Fase {
         "F4" { Ensure-NodeUi }
         "F5" { Ensure-Ollama }
         "F6" {
-            Invoke-BrainWizard
-            Remove-AnswersFile -Path $AnswersFile
+            # El fichero lleva la clave en claro: se borra también si F6 falla.
+            try {
+                Invoke-BrainWizard
+            }
+            finally {
+                Remove-AnswersFile -Path $AnswersFile
+            }
         }
         "F7" { Invoke-FinalSmoke }
         "F8" { Install-DesktopApp }

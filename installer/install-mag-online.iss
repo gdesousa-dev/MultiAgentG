@@ -105,7 +105,7 @@ Filename: "powershell.exe"; \
   Flags: runhidden waituntilterminated; StatusMsg: "Paso 7 de 8: probando que todo arranca…"; Check: CheckF7
 Filename: "powershell.exe"; \
   Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$env:MAG_STATUS_FILE='{tmp}\mag-phase.txt'; $env:MAG_APP_EXE='{app}\MultiAgentG.exe'; $env:MAG_RELEASE_REF='{#MagRef}'; & '{app}\motor\install-mag.ps1' -AnswersFile '{tmp}\mag-answers.txt' -Phase F8"""; \
-  Flags: runhidden waituntilterminated; StatusMsg: "Paso 8 de 8: construyendo la aplicación…"; Check: CheckF8
+  Flags: runhidden waituntilterminated; StatusMsg: "Paso 8 de 8: dejando la aplicación lista…"; Check: CheckF8
 
 [UninstallDelete]
 ; El desinstalador quita {app}; RepoDir/StateDir solo si el usuario
