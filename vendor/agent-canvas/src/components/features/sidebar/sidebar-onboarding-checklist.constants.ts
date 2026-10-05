@@ -37,6 +37,15 @@ export const SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS = [
 export type SidebarOnboardingChecklistItemId =
   (typeof SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS)[number];
 
+/**
+ * What the list offers in MultiAgentG: no automations service to schedule a
+ * task in and no community Slack to join.
+ */
+export const SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS =
+  SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS.filter(
+    (id) => id !== "schedule-task" && id !== "join-slack",
+  );
+
 export type SidebarOnboardingChecklistInternalItemId = Exclude<
   SidebarOnboardingChecklistItemId,
   "join-slack"

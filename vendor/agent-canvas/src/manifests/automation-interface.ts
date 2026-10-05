@@ -84,11 +84,18 @@ function admitInterfaceManifest(candidate: unknown): InterfaceManifest | null {
 const ADMITTED = admitInterfaceManifest(AUTOMATION_INTERFACE_CANDIDATE);
 
 /**
+ * MultiAgentG ships no automations service: its server answers 404 to every
+ * /api/automation/* call. The interface is therefore never offered, however the
+ * pinned package's manifest reads.
+ */
+const AUTOMATIONS_SERVICE_PRESENT = false;
+
+/**
  * Whether this deployment has an automation interface at all. The nav entries
  * and the route loaders ask before rendering; nothing else has to.
  */
 export function hasAutomationInterface(): boolean {
-  return ADMITTED !== null;
+  return AUTOMATIONS_SERVICE_PRESENT && ADMITTED !== null;
 }
 
 /**
