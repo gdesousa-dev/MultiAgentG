@@ -1,0 +1,121 @@
+"""Los cambios al servicio vendido se notan si se pierden (P-103).
+
+Cada fichero que se tocó consta en `PARCHEADOS` de `test_vendor_manifiesto.py`;
+aquí, qué hace cada cambio, para que un vendor nuevo que los pise falle con su
+motivo y no con un 404 en la pantalla.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[2]
+AUTOMATION = RAIZ / "vendor" / "openhands" / "automation"
+
+
+def _texto(ruta: str) -> str:
+    return (AUTOMATION / ruta).read_text(encoding="utf-8")
+
+
+def test_el_despachador_ejecuta_por_el_backend_y_no_por_el_shell_de_la_nube():
+    despachador = _texto("dispatcher.py")
+    assert "await backend.execute(" in despachador
+    assert "await execute_in_context(" not in despachador
+
+
+def test_get_backend_consulta_la_fabrica_que_registra_el_producto():
+    backends = _texto("backends/__init__.py")
+    assert "def set_backend_factory(" in backends
+    assert backends.index("_BACKEND_FACTORY(run)") < backends.index(
+        "LocalAgentServerBackend(\n            agent_server_url"
+    )
+
+
+def test_el_backend_base_conserva_el_comportamiento_original_por_defecto():
+    base = _texto("backends/base.py")
+    assert "async def execute(" in base
+    assert "execute_in_context(" in base
+
+
+def test_la_analitica_es_siempre_un_no_op():
+    texto = _texto("telemetry.py")
+    cuerpo = texto.split("async def _capture_automation_event(")[1]
+    # Lo primero que hace la función, antes de leer la configuración, es salir.
+    primera = [
+        linea.strip()
+        for linea in cuerpo.splitlines()
+        if linea.strip() and not linea.strip().startswith("#")
+    ]
+    cuerpo_util = primera[primera.index(") -> None:") + 1]
+    assert cuerpo_util == "return"
+
+
+def test_importar_el_almacen_no_exige_los_paquetes_de_nube():
+    almacen = _texto("storage/__init__.py")
+    assert "__getattr__" in almacen
+    for linea in almacen.splitlines():
+        assert not linea.startswith(
+            (
+                "from openhands.automation.storage.google_cloud",
+                "from openhands.automation.storage.s3",
+            )
+        )
+    for fichero in ("local.py", "file_store.py", "factory.py"):
+        texto = _texto("storage/" + fichero)
+        assert "from google" not in texto
+        assert "storage.google_cloud import" not in texto.replace(
+            "        from openhands.automation.storage.google_cloud import", ""
+        )
+
+
+def test_el_servicio_no_importa_paquetes_de_nube_ni_de_slack_para_arrancar():
+    """Los routers, el planificador, el despachador y el vigilante se importan sin
+    google, asyncpg, slack_sdk, prometheus_client ni pg8000."""
+    codigo = (
+        "import sys\n"
+        "import openhands.sdk.agent, openhands.sdk.event, openhands.sdk.llm, "
+        "openhands.sdk.tool\n"
+        "import openhands.automation.router, openhands.automation.preset_router, "
+        "openhands.automation.draft_router, openhands.automation.capabilities_router, "
+        "openhands.automation.telemetry_router, openhands.automation.scheduler, "
+        "openhands.automation.dispatcher, openhands.automation.watchdog\n"
+        "malos = [m for m in ('google', 'asyncpg', 'pg8000', 'slack_sdk', "
+        "'prometheus_client', 'boto3') if m in sys.modules]\n"
+        "print('MALOS', malos)\n"
+    )
+    entorno = dict(os.environ)
+    previo = entorno.get("PYTHONPATH")
+    ruta = [str(RAIZ / "src"), str(RAIZ / "vendor")] + ([previo] if previo else [])
+    entorno["PYTHONPATH"] = os.pathsep.join(ruta)
+    resultado = subprocess.run(
+        [sys.executable, "-W", "error", "-c", codigo],
+        env=entorno,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    assert "MALOS []" in resultado.stdout, resultado.stdout + resultado.stderr[-2000:]
+
+
+def test_el_servidor_pide_a_litellm_los_catalogos_que_trae_y_no_los_de_github():
+    """Sin esto, importar litellm descarga tres listas de raw.githubusercontent.com."""
+    codigo = (
+        "import os\n"
+        "import multiagentg.infrastructure.agent_server.agent_server\n"
+        "print('LITELLM', os.environ.get('LITELLM_LOCAL_MODEL_COST_MAP'), "
+        "os.environ.get('LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS'))\n"
+    )
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = str(RAIZ / "src")
+    entorno["LITELLM_LOCAL_MODEL_COST_MAP"] = "False"
+    resultado = subprocess.run(
+        [sys.executable, "-c", codigo],
+        env=entorno,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    assert "LITELLM True True" in resultado.stdout, resultado.stdout + resultado.stderr

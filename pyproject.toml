@@ -77,6 +77,26 @@ dependencies = [
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
     "cryptography>=50.0.0",
+    # Servicio de automatizaciones vendido (`vendor/openhands/automation`), en
+    # modo local: lo que su camino local importa de verdad (medido el
+    # 2026-10-05 con el cierre de imports de sus routers, del planificador, del
+    # despachador y del vigilante). La base es SQLite (`sqlalchemy`+`aiosqlite`)
+    # con migraciones de `alembic`; los horarios, `croniter`; en Windows no hay
+    # base de zonas horarias del sistema, la trae `tzdata`. NO entran
+    # `asyncpg`, `pg8000`, `cloud-sql-python-connector`, `google-cloud-storage`,
+    # `slack-sdk` ni `prometheus-client`: son de la nube, de Slack y del almacén
+    # de claves/valores, que el producto no monta (docs/plans/PLAN-AUTOMATIZACIONES.md).
+    "sqlalchemy[asyncio]>=2.0.40",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "croniter>=2",
+    "tzdata>=2024.1",
+    # Ya en el lock como transitivas; se declaran porque el servicio las importa.
+    "pydantic-settings>=2.14.2",
+    "pyjwt>=2.13.0",
+    "jmespath>=1.0",
+    "cachetools>=7.0.5",
+    "pyyaml>=6",
 ]
 
 [project.scripts]

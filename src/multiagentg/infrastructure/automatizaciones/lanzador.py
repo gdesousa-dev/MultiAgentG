@@ -1,0 +1,61 @@
+"""Punto de entrada del proceso de una corrida de automatización.
+
+No se importa desde el servidor: el ejecutor lo lanza como guion
+(`python lanzador.py <carpeta de la corrida>`) con el Python del propio producto y
+`vendor/` en `PYTHONPATH`. Solo usa la biblioteca estándar hasta que prepara las
+rutas.
+
+Hace lo que `main.py` (el guion del producto que trae cada paquete) no puede
+hacer solo:
+
+- importa el SDK vendido en el orden que evita su ciclo de imports
+  (`sdk.agent`, `sdk.event`, `sdk.llm`, `sdk.tool`); `main.py` empieza por
+  `from openhands.sdk import Conversation`, que sin ese orden falla;
+- pone la carpeta de la corrida primero en `sys.path` (de ahí importa
+  `finish_tool_hook`) y quita la del propio lanzador, y trabaja desde ella;
+- ejecuta `main.py` como `__main__`.
+
+Lo que sale por la salida estándar y de errores va al registro de la corrida.
+"""
+
+import importlib
+import os
+import runpy
+import sys
+
+#: El orden que evita el ciclo del SDK vendido (medido al montar el servidor).
+_ORDEN = (
+    "openhands.sdk.agent",
+    "openhands.sdk.event",
+    "openhands.sdk.llm",
+    "openhands.sdk.tool",
+)
+
+
+def preparar_rutas(carpeta: str) -> None:
+    propia = os.path.dirname(os.path.abspath(__file__))
+    sys.path[:] = [
+        ruta for ruta in sys.path if os.path.abspath(ruta or os.curdir) != propia
+    ]
+    sys.path.insert(0, carpeta)
+
+
+def principal(argumentos: list[str]) -> int:
+    if len(argumentos) != 1:
+        sys.stderr.write("uso: lanzador.py <carpeta de la corrida>\n")
+        return 2
+    carpeta = os.path.abspath(argumentos[0])
+    guion = os.path.join(carpeta, "main.py")
+    if not os.path.isfile(guion):
+        sys.stderr.write(f"falta main.py en {carpeta}\n")
+        return 2
+    preparar_rutas(carpeta)
+    os.chdir(carpeta)
+    for modulo in _ORDEN:
+        importlib.import_module(modulo)
+    runpy.run_path(guion, run_name="__main__")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(principal(sys.argv[1:]))
