@@ -24,7 +24,8 @@ NO_KEY_SENTINEL = (
 # fila (InternalServerError, BadGateway, APIConnectionError, validación de
 # respuesta) es UPSTREAM, que es lo que el ledger enfría tras tres fallos
 # seguidos. NotFound es INVALID_REQUEST como lo clasifica la propia API (modelo
-# o ruta que no existen en ese perfil): el router salta al siguiente.
+# o ruta que no existen en ese perfil): el router no salta ante INVALID_REQUEST
+# (NO_SALTAN, P-080) y deja el fallo a la vista con el perfil que lo dio.
 _FALLOS = (
     (litellm.AuthenticationError, FailureKind.AUTHENTICATION),
     (litellm.PermissionDeniedError, FailureKind.PERMISSION),
