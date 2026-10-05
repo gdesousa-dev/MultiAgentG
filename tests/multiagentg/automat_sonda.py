@@ -66,7 +66,7 @@ def _vigilar_red() -> None:
             SALIDAS.append(("dns", str(host), _pila()))
         return resolver(host, *a, **k)
 
-    socket.getaddrinfo = getaddrinfo
+    vars(socket)["getaddrinfo"] = getaddrinfo
 
 
 def _puerto_libre() -> int:
