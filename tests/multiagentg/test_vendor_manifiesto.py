@@ -92,6 +92,15 @@ CANVAS_MODIFICADOS = frozenset(
         "src/components/features/analytics/telemetry-consent-banner.tsx",
         "src/routes/app-settings.tsx",
         "src/services/telemetry.ts",
+        # Sin consultas a terceros: el canvas no pregunta al registro de npm
+        # cuál es su última versión; las actualizaciones las gestiona el
+        # instalador del producto.
+        "src/api/agent-canvas-updates.test.ts",
+        "src/api/agent-canvas-updates.ts",
+        # Sin imágenes ni tipografías de terceros: los logos remotos del
+        # catálogo MCP y Google Fonts no se piden nunca.
+        "src/components/features/mcp-logo-badge.tsx",
+        "src/index.css",
     }
 )
 
@@ -133,6 +142,7 @@ CANVAS_PROPIOS = frozenset(
         "src/utils/conversation-local-storage.test.ts",
         # Tests de la telemetría apagada.
         "src/components/features/analytics/telemetry-consent-banner.test.tsx",
+        "src/components/features/mcp-logo-badge.test.tsx",
         "src/services/telemetry-opted-out.test.ts",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
