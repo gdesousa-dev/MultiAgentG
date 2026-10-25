@@ -9,7 +9,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-10-05 | the automation service mounted inside `mag server`, its execution policy for unattended runs and its default caps; the open risks of plan §7 | `tasks-r1.md` | open |
+| r1 | 2026-10-05 | the automation service mounted inside `mag server`, its execution policy for unattended runs and its default caps; the end-to-end test from the built canvas with Ollama (P-103); the open risks of plan §7 | `tasks-r1.md` | open |
 | r2 | — | as the owner decides at step 3, inventory item 7: the run's command hooks do not run under `preguntar` (plan §7.2: let through the hooks the product itself writes, by fingerprint, or keep them under the gate) and runs share the user's permission mode, with no automations mode of their own (plan §7.3) | `tasks-r2.md` | not opened |
 
 ## Why
