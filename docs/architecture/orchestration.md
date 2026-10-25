@@ -1,0 +1,18 @@
+# Orchestration model
+
+> Translated, with nothing added, from the section "Modelo de orquestación confirmado" of the project memory file retired by spec 006 (lines 30-45 at `4247b06d`).
+
+- **Product**: a local code-execution agent, driven by a remote brain. It is
+  not a chat: it opens a folder, starts a coding agent, streams in real time
+  and asks for permission before acting.
+- **Brains**: three first-class ones (Arena, reserved until its API exists;
+  remote OpenAI-compatible; local LLM via Ollama) on top of LiteLLM; TOML
+  profiles in the state directory, keys only in the environment.
+  Failover by bands S/A/B/C within a band.
+- **Layers**: Presentation → Application → Domain → Infrastructure (R1–R6,
+  `mag capas --check`). Ports next to whoever consumes them; adapters in
+  infrastructure.
+- **Agent**: the loop (tools, MCP, skills, hooks, terminal, conversations) is
+  provided by the vendored server in `vendor/`, mounted behind `mag`; our own
+  part is the brain router, the configuration, the vault, the installer and the
+  development tools.
