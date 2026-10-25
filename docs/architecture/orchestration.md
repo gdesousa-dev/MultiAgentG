@@ -16,3 +16,6 @@
   provided by the vendored server in `vendor/`, mounted behind `mag`; our own
   part is the brain router, the configuration, the vault, the installer and the
   development tools.
+
+`docs/architecture/layers.md` is authoritative for the layer order: the list above
+keeps the source's order, which differs from the depth rule of `layers.md` §1.
