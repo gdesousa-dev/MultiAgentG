@@ -25,22 +25,20 @@ Use `uv run` for Python commands. Do not run the project with a global Python in
 
 ## Quality Checks
 
-Run the complete local CI sequence before opening a pull request:
+Run the seven gates before opening a pull request. All exit 0, except the suppressions
+gate, which passes on exit 1 (no match):
 
 ```bash
-uv run pytest
-uv run ruff check .
-uv run ty check src
+git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'  # 1 suppressions
+uv run --locked ruff format --check                     # 2 ruff-format
+uv run --locked ruff check                              # 3 ruff-check
+uv run --locked ty check --python-platform linux        # 4 ty
+uv run --locked python -m pytest tests/multiagentg tests/scripts -o addopts="" -q --noconftest -p no:cacheprovider  # 5 pytest
+cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # 6 canvas
+uv run --locked python scripts/auditar_dependencias.py  # 7 dependencias
 ```
 
-Individual repair and test commands:
-
-```bash
-uv run ruff format
-uv run ruff check --fix
-uv run ty check
-uv run pytest -v --tb=short
-```
+Details and environments: section 5 of `CLAUDE.md`.
 
 ## Layered Architecture Guidelines
 
