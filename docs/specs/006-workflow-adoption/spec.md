@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-10-25 | structure, documents and rules: the `docs/specs/` series (R1), root and history (R2), `CLAUDE.md` (R3), live documents in English (R4), ADRs from the recorded decisions (R5), configuration (R6), problems (R7), gates (R8), the post-PR loop reads `PROBLEMS.md` (R13), the pending-work queue (R14) | `tasks-r1.md` | open |
+| r1 | 2026-10-25 | structure, documents and rules: the `docs/specs/` series (R1), root and history (R2), `CLAUDE.md` (R3), live documents in English (R4), ADRs from the recorded decisions (R5), configuration (R6), problems (R7), gates (R8), the post-PR loop reads `PROBLEMS.md` (R13), the pending-work queue (R14) | `tasks-r1.md` | closed |
 | r2 | — | architecture: profile (R9), plan-versus-code report decided by the owner (R10), the decisions as ADRs and the documents the owner chose to update (R11); it carries the plan-versus-code drift of spec 001 (inventory item 14: `mag reset`, the band-drop warning, multi-platform channels; plan lines 222, 250-254, 275-287, 311 at `4247b06d`), the re-check of P-034's evidence before spec 013 (item 33), and the checks the inventory sends here: `command_basename` resolving `./cat` to `cat` (`docs/audits/HARDENING.md:51`), skills `` !`cmd` `` running with full privileges (`docs/audits/HARDENING.md:42`; to spec 003 r2 if confirmed), conversation export (spec 003's `tasks-r1.md` source, lines 28-31), the purge of expired `reset_at` and no hop after executed tool calls (spec 001 §6.2, §6.5) | `tasks-r2.md` | not opened |
 | r3 | — | the code fixes the owner chose in R10, one task per decision (R12), plus: the silent `except Exception: pass` blocks and the silent fallback of `_build_vendor_config` (inventory item 34, `docs/audits/GAPS.md:55`), the predictable temp zip of `/api/diagnostico` that is never deleted (item 35, `docs/audits/HARDENING.md:53`), `scripts/final_validation.sh` with `|| true` that always prints OK (item 36, `docs/audits/HARDENING.md:56`), and the `loop-post-pr` CLI help that promises refactor and hardening phases (item 39, `src/multiagentg/presentation/cli.py:232`) | `tasks-r3.md` | not opened |
 
@@ -88,4 +88,44 @@ Taken on 2026-10-25, while the request was explored and at the spec review:
 
 ## Final validation
 
-Pending.
+Round 1 (2026-10-25, `general` subagent with a clean context, 26 probes): does not close by two
+findings of the spec. H-1 (medium): the commit that carried 6.2.58 had removed the UTF-8 BOM of
+`installer/install-mag-online.iss`, so `tests/scripts/test_install_mag.py:452` failed. H-2 (low):
+`HANDOFF.md` was not current as of the branch head. A correction round (a new developer,
+`ab659cc5` and `0a1f4d01`) fixed both.
+
+Round 2 (2026-10-25, `general` subagent with a clean context, 26 probes): closes, 0 findings of the
+spec. H-1 closed with the byte proof (HEAD is `cfdc7e77`'s bytes with only the version line changed;
+`test_install_mag.py` 54 passed) and H-2 closed by re-reading every state row of `HANDOFF.md`
+against the branch (101 lines, English, state only, version 6.2.58, step 0 and dev2 merged, no push,
+runs recorded, problem counts probed). Full suite on HEAD: **6200 passed, 4 skipped, 16 errors,
+0 failed** (920 s); the 16 errors (`test_vendor_superficies.py`) and 4 skips
+(`test_ci_scripts.py:59`) are P-104, no `sh` on the workstation's PATH, and P-104 is their record.
+GGA not run: the repo has no `.gga`. The PR's CI is still unread: no PR exists at the audit.
+
+| Requirement | Result | Evidence |
+|---|---|---|
+| R1 | meets | `docs/specs/001`–`014`; six sha proofs from git objects equal at the post-T9 N (17/16/19/24/40/20); `git log --follow` reaches each original; row counts 5/10/26/6; pure `git mv` commits |
+| R2 | meets | root has exactly the six files; `AGENTS.md`, `MEMORIA.md`, `docs/auditoria` absent; milestone log sha equal; `HANDOFF.md` 101 lines, state only, current; each `docs/audits/*.md` leads with its status line |
+| R3 | meets | `CLAUDE.md` 150 lines, English, rules only, Language rule at `:52`, forbidden words empty; the rule table is the design's root-and-history table |
+| R4 | meets | Spanish-word grep empty on the live documents; references grep leaves only the allowed hits; each renamed document reaches its original; no assertion removed from the tests |
+| R5 | meets | 64 ADRs, every decision line cited, index 64 rows = 64 files, ADR-0005 superseded as the design says |
+| R6 | meets | `PROBLEMAS.md` with 34 headings = 34 `Verification` lines, `Next ID: P-105`; `.claude/handoff.json` tracked and identical to the design; `problems_open.py` names the file |
+| R7 | meets | 32 entries checked one by one (27 open, 5 blocked, 0 closed) plus 2 `pending ID` entries with evidence |
+| R8 | meets | the nine gates: suppressions, format, lint, `ty`, `mag capas`, suite (0 failed above), canvas (862 tests), dependencies (0 advisories), origin gate |
+| R13 | meets | the post-PR loop reads `PROBLEMS.md` (two tests red then green); the bump is 6.2.57 → 6.2.58 in the same commit as the code change |
+| R14 | meets | 15 steps, every `Tasks` cell resolves, the 32 open IDs on exactly one step each |
+
+### Learnings
+
+1. A file with a UTF-8 BOM (`installer/install-mag-online.iss`) loses it to a plain text edit; the
+   repo's own test guards it, and PowerShell's own writes are not byte-safe for the check.
+2. With `core.autocrlf=true`, every sha proof must read both sides from git objects: the working
+   tree is CRLF and the blobs are LF.
+3. Headers that grow (the queue's revision rows) shift the sha proof's N, which is why the proof
+   must be run again after each header edit.
+4. Adding `PROBLEMS.md` to the post-PR loop's state files must keep `PROBLEMAS.md`, or the owner's
+   repos that still use the old name lose their problems; the first name in the list wins on a
+   duplicated ID.
+5. A `proposed` ADR is only a proposal: 29 of them wait on the owner, and ADR-0063 already rests on
+   a source its own commit reversed.
