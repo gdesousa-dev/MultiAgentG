@@ -2,12 +2,30 @@
 
 - **Status:** open
 - **Spec:** `spec.md`, revision r1; design in `design.md`
-- **Developer:** one (a fresh subagent per task, in order): every task edits documents the next one reads, so they cannot run in parallel.
+- **Developer:** two subagents, a fresh one per assignment: dev1 in the spec's worktree does T1, T2, T5–T10 in order (each edits documents the next reads); dev2 in `.claude/worktrees/006-workflow-adoption-dev2` (branch `feat/006-workflow-adoption-dev2`) does T3 and T4, which touch only `docs/adr/**` and `CLAUDE.md`, merged into the spec's branch by the orchestrator.
 - **Branch:** `feat/006-workflow-adoption`, base `4247b06d` (head of `chore/informes-y-traspaso-ch0rwt`; step 0's later commits merged in when green; spec, "Changes during revision r1"), worktree `.claude/worktrees/006-workflow-adoption`
 
 ## Steps
 
-Pending: the orchestrator writes it from the pending-work inventory before T9 (R14).
+The project's pending-work queue (R14), in execution order. The item table (46 items, source → step) is in the T9 report; the revision rows of each spec list the IDs they carry.
+
+| Step | Repo / spec | Tasks | Unblocks | State | PR |
+|---|---|---|---|---|---|
+| 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | in progress | — |
+| 2 | 006 r1 · adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | in progress | this PR |
+| 3 | owner action: decide the `proposed` ADRs, the decisions steps 10–14 need, and the account actions (token rotation, repo settings, Dependabot PRs) | `docs/adr/README.md` (proposed rows) | 10–14 | pending | — |
+| 4 | 006 r2 · architecture profile, plan-vs-code (plan drift, P-034 inventory, unclassified checks) | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | pending | — |
+| 5 | 006 r3 · code fixes from r2 (+ silent `except`, diagnostics zip, `final_validation.sh`, CLI help) | `docs/specs/006-workflow-adoption/spec.md` r3 | — | pending | — |
+| 6 | 001 r2 · P-080 | `docs/specs/001-orchestration/spec.md` r2 | — | pending | — |
+| 7 | 004 r2 · installer leftovers P-030, P-029 (a), P-084 | `docs/specs/004-first-install/spec.md` r2 | 8 | pending | — |
+| 8 | owner action: clean-Windows run (P-025, P-036, P-103 end to end) | `docs/specs/004-first-install/tasks-r1.md`, `docs/specs/005-automations/tasks-r1.md` | — | pending | — |
+| 9 | 007 r1 · ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | pending | — |
+| 10 | 001 r3 · P-032, P-066, P-065, P-053, P-079 | `docs/specs/001-orchestration/spec.md` r3 | — | pending | — |
+| 11 | 008 r1 · gate-surfaces: P-044, P-040, P-042, P-043, P-059, P-060; 005 r2 (automation hooks and mode) | `docs/specs/008-gate-surfaces/spec.md` r1 | — | pending | — |
+| 12 | 009 auth-token-hardening (P-075, P-092), 010 git-hardening (P-096, P-090), 011 canvas-hygiene (P-050, P-085, P-087), 012 supply-chain (P-029 b, c, P-063), each r1 | `docs/specs/009-*`, `010-*`, `011-*`, `012-*` `spec.md` r1 | — | pending | — |
+| 13 | 013 r1 · dead-code: P-034 | `docs/specs/013-dead-code/spec.md` r1 | 15 | pending | — |
+| 14 | 002 r2 (post-PR phases, CI path) and 003 r2 (parity scope), as far as the owner approves | `docs/specs/002-post-pr-loop/spec.md` r2, `docs/specs/003-product-parity/spec.md` r2 | 15 | pending | — |
+| 15 | 014 r1 · english-identifiers, last | `docs/specs/014-english-identifiers/spec.md` r1 | — | pending | — |
 
 ## Tasks
 
@@ -80,3 +98,4 @@ None yet.
 ## Log
 
 - 2026-10-25 · Revision opened on `feat/006-workflow-adoption` from `4247b06d`, worktree `.claude/worktrees/006-workflow-adoption`; owner's goal of the same day.
+- 2026-10-25 · T1 assigned to dev1; T3 and T4 to dev2 in a second worktree (disjoint files). The `## Steps` index written from the pending-work inventory (46 items at `4247b06d`).
