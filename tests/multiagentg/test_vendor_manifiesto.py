@@ -39,8 +39,8 @@ class Arbol(NamedTuple):
     prefijos_propios: tuple[str, ...] = ()
 
 
-# Parches propios sobre el servidor vendido, cada uno con su test (HANDOFF §4,
-# trampa 11).
+# Parches propios sobre el servidor vendido, cada uno con su test (trampa 11 de
+# docs/guides/environment-and-tests.md).
 PARCHEADOS = frozenset(
     {
         "sdk/utils/command.py",
@@ -50,8 +50,8 @@ PARCHEADOS = frozenset(
         "agent_server/tool_router.py",
         "agent_server/conversation_router.py",
         "agent_server/sub_agents_router.py",
-        # Servicio de automatizaciones en modo local (docs/plans/PLAN-
-        # AUTOMATIZACIONES.md): el almacén de nube se carga al pedirlo (sin
+        # Servicio de automatizaciones en modo local (docs/specs/005-automations/
+        # tasks-r1.md): el almacén de nube se carga al pedirlo (sin
         # google-cloud-storage ni boto3 para importar el paquete), la analítica
         # es un no-op y el despachador ejecuta por el backend, que el producto
         # registra. Cada cambio lleva su test (test_automat_vendor.py).
@@ -67,7 +67,8 @@ PARCHEADOS = frozenset(
     }
 )
 
-# Ficheros de la interfaz que cambiaron a propósito (HANDOFF §4, trampa 11).
+# Ficheros de la interfaz que cambiaron a propósito (trampa 11 de
+# docs/guides/environment-and-tests.md).
 CANVAS_MODIFICADOS = frozenset(
     {
         # Marca «MultiAgentG», rutas y pantallas propias.
@@ -115,8 +116,8 @@ CANVAS_MODIFICADOS = frozenset(
         # catálogo MCP y Google Fonts no se piden nunca.
         "src/components/features/mcp-logo-badge.tsx",
         "src/index.css",
-        # Servicio de automatizaciones montado en el servidor (docs/plans/
-        # PLAN-AUTOMATIZACIONES.md): la interfaz lo ofrece (`hasAutomationInterface()`
+        # Servicio de automatizaciones montado en el servidor (docs/specs/
+        # 005-automations/tasks-r1.md): la interfaz lo ofrece (`hasAutomationInterface()`
         # y su puerta `AUTOMATIONS_SERVICE_PRESENT`) y la lista «Getting started»
         # propone programar tareas pero no unirse a la comunidad de Slack.
         "src/components/features/sidebar/sidebar-onboarding-checklist.constants.ts",

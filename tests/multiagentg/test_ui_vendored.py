@@ -111,7 +111,7 @@ def test_the_server_does_not_import_the_interface_it_serves():
 
     Con el movimiento a capas, el servidor montaba la interfaz importando
     `multiagentg.ui`, que es presentación: un import hacia arriba. Ahora
-    `create_app(..., ui=...)` la recibe (ver docs/ARCHITECTURE_LAYERS.md §6), y
+    `create_app(..., ui=...)` la recibe (ver docs/architecture/layers.md §6), y
     sin ella responde 503 con las órdenes de construcción.
     """
     server = (

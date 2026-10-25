@@ -223,7 +223,7 @@ def test_edicion_sin_ejecutor_distingue_true_de_1() -> None:
 
 
 def test_sin_ejecutor_no_se_lanza_ningun_proceso(monkeypatch) -> None:
-    """Ejecutar código del modelo exige `--ejecutar-codigo` (AGENTS.md §8): sin
+    """Ejecutar código del modelo exige `--ejecutar-codigo` (CLAUDE.md §6): sin
     ejecutor las ediciones se comprueban sobre el árbol y nada más."""
 
     def prohibido(*args, **kwargs):

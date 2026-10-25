@@ -479,7 +479,7 @@ def test_las_consultas_de_tree_sitter_vienen_en_el_paquete() -> None:
 
     Este es el punto que rompió al primer proveedor que se probó:
     `tree-sitter-language-pack` desde 1.x baja los parsers en runtime, y el
-    mapa tiene que salir sin red (HANDOFF §4.16).
+    mapa tiene que salir sin red (trampa 10 de docs/guides/environment-and-tests.md).
     """
     consultas = sorted(QUERIES.glob("*-tags.scm"))
     assert len(consultas) >= 20, f"solo hay {len(consultas)} consultas versionadas"
