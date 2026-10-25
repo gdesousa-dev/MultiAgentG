@@ -1,87 +1,87 @@
-# Entorno y pruebas: qué corre dónde
+# Environment and tests: what runs where
 
-El proyecto es **Python 3.14** (`pyproject.toml`, `.python-version`, `ruff.target-version`
-y `doctor.MIN_PYTHON` lo dicen, y `tests/multiagentg/test_doctor.py` lo comprueba).
-Las pruebas y las puertas se ejecutan en dos sitios que no ven lo mismo:
+The project is **Python 3.14** (`pyproject.toml`, `.python-version`, `ruff.target-version`
+and `doctor.MIN_PYTHON` say so, and `tests/multiagentg/test_doctor.py` checks it).
+The tests and the gates run in two places that do not see the same thing:
 
-| | CI (runner propio, `docs/RUNNER.md`) | Puesto de trabajo |
+| | CI (own runner, `docs/guides/runner.md`) | Workstation |
 |---|---|---|
-| SO | Windows x64 | Windows x64 |
-| Python | 3.14, instalado por `uv` con `.python-version` | 3.14 con `uv` |
-| Dependencias | `uv run --locked` (lock completo) | `uv sync` |
-| Puertas | supresiones, `ruff format --check`, `ruff check`, `ty check --python-platform linux`, `pytest`, `canvas` (Node 24.14.1) | las mismas |
+| OS | Windows x64 | Windows x64 |
+| Python | 3.14, installed by `uv` with `.python-version` | 3.14 with `uv` |
+| Dependencies | `uv run --locked` (full lock) | `uv sync` |
+| Gates | suppressions, `ruff format --check`, `ruff check`, `ty check --python-platform linux`, `pytest`, `canvas` (Node 24.14.1) | the same |
 
-## Las siete puertas
+## The seven gates
 
 ```bash
-git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'   # sin salida
+git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'   # no output
 ruff format --check .
 ruff check .
 ty check --python-platform linux
 RUFF=<venv>/Scripts/ruff.exe PYTHONPATH=src python -m pytest tests/multiagentg tests/scripts \
     -o addopts="" -q --noconftest -p no:cacheprovider
-mag capas --check      # R1..R6, no es una puerta de CI pero se comprueba siempre
-cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # puerta `canvas`, Node 24.14.1
-uv run --locked python scripts/auditar_dependencias.py   # puerta `dependencias` (pip-audit y npm audit)
+mag capas --check      # R1..R6, not a CI gate but always checked
+cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # `canvas` gate, Node 24.14.1
+uv run --locked python scripts/auditar_dependencias.py   # `dependencias` gate (pip-audit and npm audit)
 ```
 
-- **Supresiones.** Están prohibidos `# type: ignore`, `# ty: ignore` y
-  `from __future__ import annotations`. La regla se aplica a todo el `.py`
-  del repo salvo `vendor/` (código de terceros que se versiona tal cual). Los
-  literales baneados tampoco van en comentarios ni en cadenas: `ty` lee los
-  de supresión y el formateador vuelve a pegar cadenas partidas.
-- **`ty` y la plataforma.** Se mide con `--python-platform linux`, que es la
-  plataforma del producto. El chequeo nativo de Windows marcaba 5 `fcntl` POSIX
-  de `tests/multiagentg/test_doctor.py`; desde el 2026-09-30 esos tests ya no
-  importan `fcntl` (la otra instancia es un proceso aparte), sin medir aún en
+- **Suppressions.** `# type: ignore`, `# ty: ignore` and
+  `from __future__ import annotations` are forbidden. The rule applies to every `.py`
+  of the repo except `vendor/` (third-party code versioned as it is). The
+  banned literals go neither in comments nor in strings: `ty` reads the
+  suppression ones and the formatter glues split strings back together.
+- **`ty` and the platform.** It is measured with `--python-platform linux`, which is the
+  product's platform. The native Windows check flagged 5 POSIX `fcntl` uses
+  in `tests/multiagentg/test_doctor.py`; since 2026-09-30 those tests no longer
+  import `fcntl` (the other instance is a separate process), not yet measured on
   Windows.
-- **`ruff`.** Para acusar a un fichero de estar mal formateado hay que usar la
-  versión que fija `uv.lock`; con otra el resultado no es comparable.
-- **Lock.** `pyproject.toml` y `uv.lock` son dos ficheros: cambiar dependencias
-  sin regenerar el lock hace fallar `uv run --locked`. Regenerarlo exige Python
-  3.14 real. `uv lock --check` lo comprueba sin tocar el entorno.
+- **`ruff`.** To accuse a file of being badly formatted, use the
+  version that `uv.lock` pins; with another one the result is not comparable.
+- **Lock.** `pyproject.toml` and `uv.lock` are two files: changing dependencies
+  without regenerating the lock makes `uv run --locked` fail. Regenerating it needs a real Python
+  3.14. `uv lock --check` checks it without touching the environment.
 
-## Qué se salta y por qué
+## What is skipped and why
 
-En un entorno completo la suite propia da **0 saltos** (medido el 2026-09-30 en
-Linux: 1140 pasados), igual con el comando de `AGENTS.md` §4 que con `pytest` y
-la config de `pyproject.toml`. Es la norma: un test que depende de la
-plataforma se escribe para las dos y uno que necesita el servidor vendido corre
-en un proceso aparte con `vendor/` en la ruta (ver `HANDOFF.md` §4, trampa 18).
+In a complete environment the project's own suite gives **0 skipped** (measured on 2026-09-30 on
+Linux: 1140 passed), the same with the pytest command of the seven gates in `CLAUDE.md` as with `pytest` and
+the configuration of `pyproject.toml`. It is the norm: a platform-dependent
+test is written for both, and one that needs the vendored server runs
+in a separate process with `vendor/` on the path (see trap 18 below).
 
-Los únicos saltos que quedan son guardas por una herramienta que no está en
-`PATH`; si aparecen, falta la herramienta en el entorno:
+The only skips left are guards for a tool that is not on
+`PATH`; if they appear, the tool is missing from the environment:
 
-- Sin `RUFF` (o `ruff` en `PATH`), las pruebas que pasan un corte por el
-  formateador.
-- Sin `sh` (Git for Windows), las pruebas de `scripts/ci.sh`.
-- Sin `pwsh` (PowerShell 7), las pruebas de los `.ps1` y la de la caché de
-  PowerShell. En Linux se instala desde el repositorio apt de Microsoft.
-- Sin `git`, la del diff de la ronda post-PR; sin `tmux` fuera de Windows, las
-  de conversación del agente con el servidor vendido.
-- Sin permiso para crear symlinks en Windows no salta nada: la prueba usa un
+- Without `RUFF` (or `ruff` on `PATH`), the tests that pass a cut through the
+  formatter.
+- Without `sh` (Git for Windows), the tests of `scripts/ci.sh`.
+- Without `pwsh` (PowerShell 7), the tests of the `.ps1` files and the one of the
+  PowerShell cache. On Linux it is installed from Microsoft's apt repository.
+- Without `git`, the one of the post-PR round's diff; without `tmux` outside Windows, the
+  agent conversation tests with the vendored server.
+- Without permission to create symlinks on Windows nothing is skipped: the test uses a
   junction.
 
-## Cosas que confunden
+## Things that confuse
 
-- **`tests/__init__.py` es estructural.** Sin él, pytest resuelve
-  `tests/multiagentg` como un paquete de primer nivel `multiagentg` que eclipsa a
-  `src/multiagentg` (errores de colección). No se borra.
-- **Los tests del CLI ejecutan el módulo** (`test_cli.py` corre
-  `python -m multiagentg.presentation.cli` y exige salida no vacía).
-- **Gramáticas del mapa del repo.** `tree-sitter-language-pack==0.13.0` va fijado
-  porque trae las gramáticas dentro del wheel; desde la 1.x las descarga en
-  runtime y el mapa tiene que funcionar sin red. Los fragmentos que verifican el
-  mapa viven como fixture en `tests/fixtures/grammars/`.
-- **Un job con 0 pasos y fallo en segundos** no es un fallo del workflow: es un
-  job que GitHub no arrancó (facturación, P-012). Se comprueba en las
-  anotaciones del check-run
-  (`gh api repos/<o>/<r>/check-runs/<id>/annotations`); los logs de Actions
-  cuelgan de un bucket que a veces no se puede leer, y lo único que se ve por
-  API son las anotaciones. Por eso `ty` corre con `--output-format github`: cada
-  diagnóstico sale como anotación con su fichero y su línea.
-- **Un paso en gris o un `|| true` no son «aquí no hay nada que ver»**: son un
-  sitio donde un fallo se esconde.
+- **`tests/__init__.py` is structural.** Without it, pytest resolves
+  `tests/multiagentg` as a top-level package `multiagentg` that shadows
+  `src/multiagentg` (collection errors). It is not deleted.
+- **The CLI tests run the module** (`test_cli.py` runs
+  `python -m multiagentg.presentation.cli` and requires non-empty output).
+- **Repo map grammars.** `tree-sitter-language-pack==0.13.0` is pinned
+  because it carries the grammars inside the wheel; from 1.x on it downloads them at
+  runtime, and the map has to work without a network. The snippets that verify the
+  map live as a fixture in `tests/fixtures/grammars/`.
+- **A job with 0 steps that fails within seconds** is not a workflow failure: it is a
+  job GitHub did not start (billing, P-012). It is checked in the
+  check-run annotations
+  (`gh api repos/<o>/<r>/check-runs/<id>/annotations`); the Actions logs
+  hang from a bucket that sometimes cannot be read, and the only thing visible through the
+  API is the annotations. That is why `ty` runs with `--output-format github`: each
+  diagnostic comes out as an annotation with its file and line.
+- **A grey step or an `|| true` are not "nothing to see here"**: they are a
+  place where a failure hides.
 
 ## Do not blame a new failure on a historical measurement
 
