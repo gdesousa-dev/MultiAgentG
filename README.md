@@ -1,29 +1,23 @@
 # MultiAgentG
 
-Agente de **ejecución de código en local**, dirigido por un cerebro remoto.
+A **local code-execution** agent, directed by a remote brain.
 
-No es un chat. Abre una carpeta de tu equipo, arranca un agente de código,
-transmite lo que hace en tiempo real y **te pide permiso antes de actuar**.
-
----
-
-## Estado actual
-
-Este repositorio sigue una **arquitectura por capas estándar** (Presentation → Application → Domain → Infrastructure).
-
-Arquitectura detallada en [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
-
-Estado de implementación por capas:
-- Presentación ✅
-- Application ✅ (parcial)
-- Domain ✅
-- Infrastructure ✅
+It is not a chat. It opens a folder on your machine, starts a coding agent,
+streams what it does in real time and **asks for your permission before acting**.
 
 ---
 
-## Instalación
+## Current state
 
-Requiere **Python 3.14** y `uv`.
+Where the project is, what works and what comes next: `HANDOFF.md`.
+Everything found and not yet fixed, with its evidence and its plan:
+`PROBLEMS.md`. The rules of the repo: `CLAUDE.md`.
+
+---
+
+## Installation
+
+Requires **Python 3.14** and `uv`.
 
 ```bash
 git clone https://github.com/gdesousa-dev/MultiAgentG.git
@@ -31,19 +25,19 @@ cd MultiAgentG
 uv sync
 ```
 
-## Uso
+## Usage
 
 ```bash
 uv run mag version --verbose
 uv run mag doctor
-uv run mag capas               # arquitectura por capas: mapa y regla de dependencias
+uv run mag capas               # layered architecture: map and dependency rule
 ```
 
-## Estructura por capas
+## Layer structure
 
-El código está en cuatro capas, y las dependencias **solo apuntan hacia abajo**:
-`domain` (modelos y reglas puras) → `application` (casos de uso) →
-`infrastructure` (disco, procesos, red) → `presentation` (CLI e interfaz).
+The code is in four layers, and dependencies **only point downwards**:
+`domain` (models and pure rules) → `application` (use cases) →
+`infrastructure` (disk, processes, network) → `presentation` (CLI and interface).
 
 ```
 src/multiagentg/
@@ -51,29 +45,29 @@ src/multiagentg/
 ├── application/     bench · ladder
 ├── infrastructure/  api · store · runner · git · installer · doctor
 ├── presentation/    cli · ui
-└── tooling/         layers   (herramienta de desarrollo, fuera del orden)
+└── tooling/         layers   (development tool, outside the order)
 ```
 
-Seis reglas, y se comprueban, no se dibujan (R1 capa declarada · R2 nada sube de
-capa · R3 solo presentación importa el tooling · **R4 el núcleo no toca el borde**
-· R5 el grafo de componentes no tiene ciclos · R6 los puertos declarados tienen
-adaptador). R4 es la regla del hexágono en corto: `domain` y `application` no
-importan `subprocess`, `socket`, `sqlite3`, `httpx`, `fastapi` ni `uvicorn`; lo que
-toca el sistema vive en `infrastructure`.
+Six rules, and they are checked, not drawn (R1 declared layer · R2 nothing goes up a
+layer · R3 only presentation imports the tooling · **R4 the core does not touch the edge**
+· R5 the component graph has no cycles · R6 the declared ports have an
+adapter). R4 is the hexagon's rule in short: `domain` and `application` do not
+import `subprocess`, `socket`, `sqlite3`, `httpx`, `fastapi` or `uvicorn`; what
+touches the system lives in `infrastructure`.
 
 ```bash
-uv run mag capas              # mapa, violaciones y el porqué
-uv run mag capas --grafo      # el grafo horizontal: componentes y sus cruces
-uv run mag capas --puertos    # puertos declarados y quién los implementa
-uv run mag capas --check      # exit 1 si se rompe alguna regla (R1..R6)
+uv run mag capas              # map, violations and the reason why
+uv run mag capas --grafo      # the horizontal graph: components and their crossings
+uv run mag capas --puertos    # declared ports and who implements them
+uv run mag capas --check      # exit 1 if any rule breaks (R1..R6)
 uv run pytest tests/multiagentg/test_capas.py -q
 ```
 
-Detalle y decisiones: [`docs/ARCHITECTURE_LAYERS.md`](docs/ARCHITECTURE_LAYERS.md).
-Qué corre en cada entorno y por qué hay tests que se saltan o no pueden
-leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
+Detail and decisions: [`docs/architecture/layers.md`](docs/architecture/layers.md).
+What runs in each environment and why some tests are skipped or cannot
+run here: [`docs/guides/environment-and-tests.md`](docs/guides/environment-and-tests.md).
 
-`mag doctor` comprueba el entorno y **no modifica nada**:
+`mag doctor` checks the environment and **modifies nothing**:
 
 ```
 [ ok ] python       Python 3.14.7
@@ -84,70 +78,70 @@ leerse aquí: [`docs/ENTORNO-Y-PRUEBAS.md`](docs/ENTORNO-Y-PRUEBAS.md).
 [skip] ollama       no hay nada en 127.0.0.1:11434
 ```
 
-Exit code 1 si algo bloquea. Los avisos no fallan: una instalación limpia sin
-agente es un estado normal.
+Exit code 1 if something blocks. Warnings do not fail: a clean installation without
+an agent is a normal state.
 
-### Ronda post-PR
+### Post-PR round
 
-`mag loop-post-pr` mira qué cambió el PR con un `git diff` real y activa las
-esquinas que tocan (manifiestos, migraciones, servidor...):
+`mag loop-post-pr` looks at what the PR changed with a real `git diff` and activates the
+corners it touches (manifests, migrations, server...):
 
 ```bash
-uv run mag loop-post-pr --base main                 # rama actual contra main (main...HEAD)
-uv run mag loop-post-pr --base main --head feat/x   # dos refs cualquiera
-uv run mag loop-post-pr                             # sin refs: solo lo no commiteado
+uv run mag loop-post-pr --base main                 # current branch against main (main...HEAD)
+uv run mag loop-post-pr --base main --head feat/x   # any two refs
+uv run mag loop-post-pr                             # no refs: only what is uncommitted
 ```
 
-Con una ref que no existe sale con código 2 y dice cuál. `--head` sin `--base`
-también es un error. El informe enseña el alcance (`alcance: N ficheros`) y las
-esquinas activas.
+With a ref that does not exist it exits with code 2 and says which one. `--head` without `--base`
+is an error too. The report shows the scope (`alcance: N ficheros`) and the
+active corners.
 
-### Agentes de código
+### Coding agents
 
-`mag doctor` dice cuáles están en el PATH y `mag install-agent` instala uno de
-verdad con el gestor que le toca (`npm` o `uv tool`). Antes de ejecutar nada
-enseña el comando exacto y pide confirmación; no usa shell y, al terminar,
-comprueba que el ejecutable quedó en el PATH y responde a `--version`:
+`mag doctor` says which ones are on the PATH and `mag install-agent` really installs one
+with the manager it belongs to (`npm` or `uv tool`). Before running anything it
+shows the exact command and asks for confirmation; it uses no shell and, when it finishes,
+checks that the executable is on the PATH and answers `--version`:
 
 ```bash
-uv run mag install-agent claude --dry-run   # solo enseña el comando
-uv run mag install-agent claude             # pregunta [s/N] y lo instala
-uv run mag install-agent claude --yes       # sin preguntar (CI, scripts)
+uv run mag install-agent claude --dry-run   # only shows the command
+uv run mag install-agent claude             # asks [s/N] and installs it
+uv run mag install-agent claude --yes       # without asking (CI, scripts)
 ```
 
-`mag uninstall <agente>` hace lo contrario con el mismo gestor, con la misma
-confirmación, y comprueba que el ejecutable ya no está en el PATH. Sin nombre de
-agente limpia el estado local de MultiAgentG (`MULTIAGENTG_HOME`, por defecto
-`~/.multiagentg`): sin `--purge` solo lo que el arranque regenera (lock y logs);
-con `--purge`, todo, incluidas sesiones, ajustes y secretos. Enseña la lista
-antes de borrar, se niega mientras haya una instancia activa y nunca toca la
-raíz, tu carpeta personal ni un repositorio git:
+`mag uninstall <agent>` does the opposite with the same manager, with the same
+confirmation, and checks that the executable is no longer on the PATH. Without an agent
+name it cleans MultiAgentG's local state (`MULTIAGENTG_HOME`, by default
+`~/.multiagentg`): without `--purge` only what startup regenerates (lock and logs);
+with `--purge`, everything, sessions, settings and secrets included. It shows the list
+before deleting, refuses while an instance is running and never touches the
+root, your home folder or a git repository:
 
 ```bash
-uv run mag uninstall claude                 # pregunta [s/N] y lo quita
-uv run mag uninstall                        # limpia lock y logs
-uv run mag uninstall --purge --dry-run      # enseña todo lo que borraría
-uv run mag uninstall --purge --yes          # borra todo el estado sin preguntar
+uv run mag uninstall claude                 # asks [s/N] and removes it
+uv run mag uninstall                        # cleans lock and logs
+uv run mag uninstall --purge --dry-run      # shows everything it would delete
+uv run mag uninstall --purge --yes          # deletes the whole state without asking
 ```
 
-Los agentes y cómo se instalan están en `src/multiagentg/domain/agents.py`: es la
-única lista y la leen el doctor y el instalador. Integridad: la del gestor (npm
-comprueba el `integrity` que publica el registro); MultiAgentG no añade firma ni
-sumas propias. Si el agente ya está en el PATH no se toca.
+The agents and how they are installed are in `src/multiagentg/domain/agents.py`: it is the
+only list, and the doctor and the installer read it. Integrity: the manager's (npm
+checks the `integrity` the registry publishes); MultiAgentG adds no signature or
+checksums of its own. If the agent is already on the PATH it is not touched.
 
-## Desarrollo
+## Development
 
 ```bash
-uv run pytest          # suites multiagentg y scripts
+uv run pytest          # multiagentg and scripts suites
 uv run ruff check .
 uv run ty check src
 ```
 
 ---
 
-## Diseño
+## Design
 
-Arquitectura por capas estándar de la industria:
+Industry-standard layered architecture:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -165,31 +159,30 @@ Arquitectura por capas estándar de la industria:
 └─────────────────────────────────────────────────────────────┘
 ```
 
-**Tres decisiones que definen el proyecto:**
+**Three decisions that define the project:**
 
-**1. Ejecuta, no conversa.** El núcleo son 4 conceptos: sesión (una carpeta),
-turno (una petición), evento (lo que el agente emite) y pregunta (cuando pide
-permiso).
+**1. It executes, it does not converse.** The core is 4 concepts: session (a folder),
+turn (a request), event (what the agent emits) and question (when it asks for
+permission).
 
-**2. Seguro por defecto.** El servidor escucha en `127.0.0.1` con
-autenticación siempre activa.
+**2. Secure by default.** The server listens on `127.0.0.1` with
+authentication always on.
 
-**3. La inteligencia se mide, no se opina.** El orden de respaldo entre modelos
-saldrá de `mag bench`, no de una lista tecleada a mano.
+**3. Intelligence is measured, not opined on.** The fallback order between models
+will come from `mag bench`, not from a list typed by hand.
 
-## Deuda conocida
+## Known debt
 
-- **Problemas abiertos**: todo lo detectado y aún sin arreglar está en
-  `PROBLEMAS.md`, con su evidencia y su plan.
-- **App de escritorio**: la ventana Tauri (`desktop-tauri/`) la construye F8
-  del instalador; se distribuye con `installer/install-mag-online.iss`
-  (setup de ~2 MB, GUI única que descarga e instala pieza a pieza).
+- **Open problems**: everything detected and not yet fixed is in
+  `PROBLEMS.md`, with its evidence and its plan.
+- **Desktop app**: the state of the desktop window and its installer is in
+  `HANDOFF.md`.
 
-## Licencia
+## License
 
-MIT. Ver [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).
 
-Avisos de código de terceros: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Third-party code notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-"Claude" y "Claude Code" son marcas de Anthropic. Este proyecto no está
-afiliado ni respaldado por Anthropic.
+"Claude" and "Claude Code" are trademarks of Anthropic. This project is not
+affiliated with or endorsed by Anthropic.
