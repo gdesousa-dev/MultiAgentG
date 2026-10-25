@@ -54,7 +54,8 @@ JsonObject: TypeAlias = dict[str, object]
 
 #: Umbrales de banda sobre la puntuación (0..1). Son provisionales: nadie los ha
 #: calibrado contra modelos reales, así que la banda es una primera lectura de
-#: esta suite y no una verdad (HANDOFF §7).
+#: esta suite y no una verdad (docs/guides/environment-and-tests.md, "The model
+#: ladder is a hypothesis, not a measurement").
 BAND_THRESHOLDS: tuple[tuple[str, float], ...] = (("S", 0.9), ("A", 0.75), ("B", 0.5))
 
 #: Escala de los rankings (P-068, decisión del dueño): 0-100, la de las semillas
