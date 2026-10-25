@@ -502,6 +502,10 @@ EXENTOS = {
     "de trabajo remoto; el servidor no lo ejecuta",
     "agent_server/skills_service.py": "clona las skills de una organización, y "
     "`REMOTE_FETCH_ENABLED = False` (P-039) corta antes del clon",
+    "automation/git_sync/client.py": "sincroniza las automatizaciones con un "
+    "repositorio; solo lo llaman las rutas `/v1/git-sync` y el bucle "
+    "`git_sync_loop`, y el producto no monta esas rutas, no arranca ese bucle y "
+    "deja vacío `git_sync_repo_url` (`test_automatizaciones_git_sync.py`)",
 }
 
 LANZA_PROCESO = re.compile(
