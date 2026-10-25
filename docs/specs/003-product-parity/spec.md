@@ -10,6 +10,7 @@
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-09-27 | the prioritized product backlog left after the re-verification of 2026-09-27, ten items | `tasks-r1.md` | open |
+| r2 | — | as far as the owner approves: undo with a per-turn snapshot and redo (inventory item 41); per-path rules beyond `mag comando run` (item 42); format on save (item 43); the product scope backlog: `mag run`/`chat`, monkey test, GitHub tools, Docker runtime, skills isolation (including skills `!cmd` running with full privileges, if spec 006 r2's check confirms it), memory, LSP/TUI/ACP, cloud (item 44) | `tasks-r2.md` | not opened |
 
 ## Why
 
