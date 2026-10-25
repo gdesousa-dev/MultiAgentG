@@ -10,7 +10,7 @@ datos (el texto de la tarea, repositorios, plugins) y se escribe sin ejecutarse.
 
 Un paquete con otro guion, con un fichero que no se conoce, con rutas con
 carpetas o con un tamaño fuera de tope se rechaza entero: una automatización
-personalizada no se ejecuta en local (docs/plans/PLAN-AUTOMATIZACIONES.md).
+personalizada no se ejecuta en local (docs/specs/005-automations/tasks-r1.md).
 """
 
 import hashlib

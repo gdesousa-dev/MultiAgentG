@@ -5,8 +5,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-_ESTADO = ("PROBLEMAS.md", "TODO.md", "HANDOFF.md")
+# PROBLEMS.md is the current name; PROBLEMAS.md is still read for repos that
+# keep the old one. With both present, a problem ID is listed once.
+_ESTADO = ("PROBLEMS.md", "PROBLEMAS.md", "TODO.md", "HANDOFF.md")
 _ENCABEZADO = re.compile(r"^##\s+(P-\d+.*|TODO.*|.*en curso.*)\s*$", re.IGNORECASE)
+_ID_PROBLEMA = re.compile(r"^##\s+(P-\d+)", re.IGNORECASE)
 _MAX_ITEMS = 20
 
 
@@ -16,6 +19,7 @@ class EscanerTareas:
 
     def _de_estado(self) -> list[str]:
         items: list[str] = []
+        vistos: set[str] = set()
         for nombre in _ESTADO:
             ruta = self._repo / nombre
             if not ruta.is_file():
@@ -25,8 +29,16 @@ class EscanerTareas:
             except OSError:
                 continue
             for linea in texto.splitlines():
-                if _ENCABEZADO.match(linea.strip()) and len(items) < _MAX_ITEMS:
-                    items.append(nombre + ": " + linea.strip("# ").strip())
+                limpia = linea.strip()
+                if not _ENCABEZADO.match(limpia) or len(items) >= _MAX_ITEMS:
+                    continue
+                id_problema = _ID_PROBLEMA.match(limpia)
+                if id_problema:
+                    clave = id_problema.group(1).upper()
+                    if clave in vistos:
+                        continue
+                    vistos.add(clave)
+                items.append(nombre + ": " + linea.strip("# ").strip())
         return items
 
     def _de_gh(self) -> list[str]:

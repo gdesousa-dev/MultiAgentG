@@ -2,7 +2,7 @@
 
 Esto vive en `tooling` porque es una herramienta de construcción: describe cómo
 está montado el repositorio, no cómo funciona el producto. El documento que manda
-es `docs/ARCHITECTURE_LAYERS.md`; esto es su versión ejecutable.
+es `docs/architecture/layers.md`; esto es su versión ejecutable.
 
 Las reglas, enteras:
 
@@ -611,7 +611,7 @@ def render_graph(root: Path | None = None) -> str:
         + (", ".join(f"{a} → {b}" for a, b in sorted(cruces)) or "ninguno")
     )
     lines.append(
-        "Un cruce no es un error; un ciclo sí (R5). Ver docs/ARCHITECTURE_LAYERS.md §3."
+        "Un cruce no es un error; un ciclo sí (R5). Ver docs/architecture/layers.md §3."
     )
     return "\n".join(lines)
 
@@ -638,7 +638,7 @@ def render_violations(root: Path | None = None) -> str:
     lines = [f"{len(problems)} problemas de arquitectura:"]
     lines += [f"  {problem}" for problem in problems]
     lines.append("")
-    lines.append("Ver docs/ARCHITECTURE_LAYERS.md.")
+    lines.append("Ver docs/architecture/layers.md.")
     return "\n".join(lines)
 
 
