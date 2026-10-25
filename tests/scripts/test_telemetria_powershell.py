@@ -161,7 +161,7 @@ def test_el_instalador_escribe_el_env_antes_de_configurar_el_runner():
 
 
 def test_la_documentacion_del_runner_explica_la_telemetria():
-    doc = (RAIZ / "docs" / "RUNNER.md").read_text(encoding="utf-8")
+    doc = (RAIZ / "docs" / "guides" / "runner.md").read_text(encoding="utf-8")
     assert VARIABLE in doc
     assert ".env" in doc
     assert "telemetr" in doc.lower()

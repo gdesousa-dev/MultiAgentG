@@ -189,7 +189,7 @@ def test_script_del_runner_ofrece_efimero_y_avisa_si_hay_elevacion():
 
 
 def test_la_documentacion_del_runner_nombra_el_script_y_la_etiqueta():
-    doc = (RAIZ / "docs" / "RUNNER.md").read_text(encoding="utf-8")
+    doc = (RAIZ / "docs" / "guides" / "runner.md").read_text(encoding="utf-8")
     assert "scripts\\instalar-runner.ps1" in doc
     assert "mag-ci" in doc
     assert "MAG_RUNNER_TOKEN" in doc

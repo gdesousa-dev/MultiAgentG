@@ -196,7 +196,7 @@ def test_una_ref_hostil_llega_como_un_solo_argumento(repo_de_dos_commits, hostil
 
 
 def test_la_documentacion_del_runner_explica_las_refs():
-    doc = (RAIZ / "docs" / "RUNNER.md").read_text(encoding="utf-8")
+    doc = (RAIZ / "docs" / "guides" / "runner.md").read_text(encoding="utf-8")
     assert "-f base=" in doc, "falta como lanzar la ronda con sus refs"
     assert "origin/main" in doc, "con fetch-depth 0 las ramas son origin/<rama>"
 

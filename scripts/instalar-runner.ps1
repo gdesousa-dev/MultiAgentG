@@ -15,7 +15,7 @@
   caduca a la hora y solo sirve una vez.
 
   Ejecutalo con un usuario local DEDICADO y sin permisos de administrador, nunca
-  con el perfil donde vive el arbol de trabajo (ver docs/RUNNER.md).
+  con el perfil donde vive el arbol de trabajo (ver docs/guides/runner.md).
 
 .EXAMPLE
   $env:MAG_RUNNER_TOKEN = "<token de registro>"

@@ -1,4 +1,4 @@
-# Siete puertas de calidad. Corren en el runner propio (ver docs/RUNNER.md).
+# Siete puertas de calidad. Corren en el runner propio (ver docs/guides/runner.md).
 #
 # Protección de la rama: exigir cada check que informa este workflow:
 #   Ban suppressions and legacy annotations
