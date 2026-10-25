@@ -217,8 +217,40 @@ def test_create_app_for_mag_exposes_mount():
     assert app.state.mag_mount.epoch == mount.epoch
 
 
-def test_cli_rejects_wildcard():
-    assert main(["server", "--host", "0.0.0.0"]) == 1
+def _main_aislado(argv: list[str], monkeypatch) -> int:
+    """`main` con el directorio actual y el entorno devueltos al acabar el test.
+
+    `mag server` trabaja desde su carpeta de estado (`os.chdir`) y deja en
+    `os.environ` lo que el vendor lee al importarse (`OH_SECRET_KEY`,
+    `OH_PERSISTENCE_DIR`, las claves de los proveedores). Dentro del proceso de
+    pruebas eso se quedaba para los tests siguientes: uno leía `src/...` relativo
+    contra la carpeta de estado y otro pasaba `OH_SECRET_KEY` a su servidor, que
+    respondía 401 donde se esperaba 404. Lo que cambie `main` se rehace aquí a
+    través de `monkeypatch`, para que su cierre lo deshaga sin quitárselo al test
+    (que puede mirar el entorno que dejó `main`).
+    """
+    monkeypatch.chdir(Path.cwd())
+    antes = dict(os.environ)
+    try:
+        return main(argv)
+    finally:
+        despues = dict(os.environ)
+        for clave in antes.keys() | despues.keys():
+            if antes.get(clave) == despues.get(clave):
+                continue
+            if clave in antes:
+                os.environ[clave] = antes[clave]
+            else:
+                del os.environ[clave]
+            if clave in despues:
+                monkeypatch.setenv(clave, despues[clave])
+            else:
+                monkeypatch.delenv(clave)
+
+
+def test_cli_rejects_wildcard(tmp_path: Path, monkeypatch) -> None:
+    argv = ["server", "--host", "0.0.0.0", "--data-dir", str(tmp_path)]
+    assert _main_aislado(argv, monkeypatch) == 1
 
 
 def test_cli_uses_mount_wiring():
@@ -289,7 +321,8 @@ def _run_server_capture_app(
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
     try:
-        assert main([*argv, "--port", "18101", "--data-dir", str(tmp_path)]) == 0
+        argv = [*argv, "--port", "18101", "--data-dir", str(tmp_path)]
+        assert _main_aislado(argv, monkeypatch) == 0
     finally:
         for store in opened:
             asyncio.run(store.close())
