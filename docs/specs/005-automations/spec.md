@@ -3,7 +3,7 @@
 - **Status:** implemented
 - **Approval:** owner's decision, 2026-10-05 (plan: "integradas el 2026-10-05, decisión del dueño")
 - **Origin:** written on 2026-10-25 from `docs/plans/PLAN-AUTOMATIZACIONES.md`; nothing in it is new
-- **Decisions:** none recorded
+- **Decisions:** ADR-0002 (loopback only, so incoming webhooks stay off), ADR-0007 (no telemetry), ADR-0028 and ADR-0037 (the execution gate and its surfaces), ADR-0057 (the state folder); the plan reverses ADR-0063 (commit 6401ea58)
 
 ## Revisions
 

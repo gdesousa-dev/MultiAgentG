@@ -4,7 +4,7 @@
 - **Status:** closed
 - **Approval:** not recorded (pre-workflow)
 - **Origin:** `docs/superpowers/plans/2026-09-26-loop-post-pr.md`, first commit ac7256c4 2026-09-26
-- **Decisions:** none recorded
+- **Decisions:** ADR-0008 and ADR-0009 (the plan's global constraints: no future annotations or suppression comments; ports next to their consumer, adapters in `infrastructure`)
 
 ## Tasks
 

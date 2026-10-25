@@ -4,7 +4,7 @@
 - **Status:** in force
 - **Approval:** owner, 2026-09-17: six explicit answers, recorded in §10 of the body
 - **Origin:** `docs/plans/PLAN-ORQUESTACION.md`, first commit 6c1ddc39 2026-09-17
-- **Decisions:** none recorded
+- **Decisions:** ADR-0002, ADR-0003, ADR-0004, ADR-0006, ADR-0007 and ADR-0012 (the closed decisions of §9 of the body); the "zero third-party CLIs" line of §7 is ADR-0005, superseded by ADR-0012
 
 ## Revisions
 

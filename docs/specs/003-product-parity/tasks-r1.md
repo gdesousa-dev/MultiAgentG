@@ -4,7 +4,7 @@
 - **Status:** open
 - **Approval:** not recorded (pre-workflow)
 - **Origin:** `docs/superpowers/plans/2026-09-27-paridad-fase2.md`, first commit f5418d41 2026-09-27
-- **Decisions:** none recorded
+- **Decisions:** ADR-0011 (items 1, 2 and 4 depend on the vendored agent server) and ADR-0055 (the evidence of item 9)
 
 ## Tasks
 

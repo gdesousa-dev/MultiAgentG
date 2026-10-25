@@ -3,7 +3,7 @@
 - **Status:** approved
 - **Approval:** not recorded (pre-workflow); the plan answers the owner's goal of 2026-10-05
 - **Origin:** written on 2026-10-25 from `docs/plans/PLAN-PRIMERA-INSTALACION.md`; nothing in it is new
-- **Decisions:** none recorded
+- **Decisions:** ADR-0007 (requirement R6), ADR-0012 (the installer downloads Ollama for a local brain) and ADR-0055 to ADR-0064 (the agents' decisions under the owner's order of 2026-10-05, §4 of the plan); block E reverses ADR-0063 (commit 6401ea58)
 
 ## Revisions
 

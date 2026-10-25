@@ -3,7 +3,7 @@
 - **Status:** approved
 - **Approval:** not recorded (pre-workflow)
 - **Origin:** written on 2026-10-25 from `docs/superpowers/plans/2026-09-27-paridad-fase2.md`; nothing in it is new
-- **Decisions:** none recorded
+- **Decisions:** ADR-0011 (items 1, 2 and 4 depend on the vendored agent server)
 
 ## Revisions
 

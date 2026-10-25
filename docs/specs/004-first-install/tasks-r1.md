@@ -4,7 +4,7 @@
 - **Status:** open
 - **Approval:** not recorded (pre-workflow)
 - **Origin:** `docs/plans/PLAN-PRIMERA-INSTALACION.md`, first commit 75162643 2026-10-05
-- **Decisions:** none recorded
+- **Decisions:** ADR-0007 (requirement 6 of §1 of the body), ADR-0012 (the installer downloads Ollama for a local brain) and ADR-0055 to ADR-0064 (the agents' decisions under the owner's order of 2026-10-05, §4 of the body); block E reverses ADR-0063 (commit 6401ea58)
 
 ## Tasks
 
