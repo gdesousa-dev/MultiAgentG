@@ -190,7 +190,10 @@ def sonda(tmp_path_factory: pytest.TempPathFactory) -> dict:
     entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
     entorno["HOME"] = str(home)
     entorno["USERPROFILE"] = str(home)
-    for clave in ("OH_PERSISTENCE_DIR", "OH_DEFERRED_INIT"):
+    # Sin `OH_SECRET_KEY` el vendor deja `/api/init` sin su propia clave
+    # (`init_router.py:329-331`): el peor caso, que es el que se prueba. Con ella,
+    # heredada del entorno, respondería 401 antes de llegar al 404 de `mag`.
+    for clave in ("OH_PERSISTENCE_DIR", "OH_DEFERRED_INIT", "OH_SECRET_KEY"):
         entorno.pop(clave, None)
     # litellm enmascara por su cuenta `session_api_key=` en los loggers de uvicorn
     # al importarse, y se apaga con esta variable. Se apaga aquí para probar el

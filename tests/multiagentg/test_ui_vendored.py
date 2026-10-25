@@ -100,9 +100,9 @@ def test_health_anuncia_la_version_del_paquete():
     assert response.status_code == 200
     assert response.json()["version"] == multiagentg.__version__
 
-    server = Path("src/multiagentg/infrastructure/api/server.py").read_text(
-        encoding="utf-8"
-    )
+    server = (
+        REPO / "src" / "multiagentg" / "infrastructure" / "api" / "server.py"
+    ).read_text(encoding="utf-8")
     assert '"6.2.' not in server, "la versión del servidor no se escribe a mano"
 
 
