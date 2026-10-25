@@ -1,5 +1,6 @@
 """Catálogo de agentes: una sola fuente de verdad que leen doctor e instalador."""
 
+import dataclasses
 import os
 import re
 import stat
@@ -87,7 +88,7 @@ def test_comandos_de_npm_son_listas_de_argumentos_exactas():
         "/usr/bin/npm",
         "install",
         "--global",
-        "@anthropic-ai/claude-code",
+        f"@anthropic-ai/claude-code@{claude.version}",
     )
     assert agents.comando_desinstalar(claude, "npm") == (
         "npm",
@@ -106,7 +107,7 @@ def test_comandos_de_uv_fijan_el_python_que_admite_el_paquete():
         "install",
         "--python",
         "3.12",
-        "aider-chat",
+        f"aider-chat=={aider.version}",
     )
     assert agents.comando_desinstalar(aider, "uv") == (
         "uv",
@@ -120,4 +121,38 @@ def test_todo_agente_del_catalogo_tiene_receta():
     for agente in agents.AGENTS:
         assert agents.comando_instalar(agente, "g")[0] == "g"
         assert agents.comando_desinstalar(agente, "g")[0] == "g"
-        assert agente.paquete in agents.comando_instalar(agente, "g")
+        assert agents.especificacion(agente) in agents.comando_instalar(agente, "g")
+
+
+# Versión fijada por agente (P-063)
+
+_VERSION_EXACTA = re.compile(r"\d+\.\d+\.\d+")
+
+
+def test_todo_agente_lleva_una_version_exacta_decidida():
+    """Ni `latest`, ni rangos, ni prerrelease: lo que se instala es lo decidido."""
+    for agente in agents.AGENTS:
+        assert _VERSION_EXACTA.fullmatch(agente.version), (
+            agente.nombre,
+            agente.version,
+        )
+
+
+def test_ningun_comando_de_instalar_deja_el_paquete_sin_version():
+    for agente in agents.AGENTS:
+        comando = agents.comando_instalar(agente, "g")
+        assert agente.paquete not in comando, agente.nombre  # va con su versión
+        assert comando[-1] == agents.especificacion(agente)
+        assert agente.version in comando[-1]
+
+
+def test_desinstalar_no_necesita_la_version():
+    for agente in agents.AGENTS:
+        assert agents.comando_desinstalar(agente, "g")[-1] == agente.paquete
+
+
+def test_la_version_no_tiene_valor_por_defecto():
+    """Un agente nuevo sin versión no se puede declarar: falla al importar."""
+    campo = next(c for c in dataclasses.fields(agents.AgentSpec) if c.name == "version")
+    assert campo.default is dataclasses.MISSING
+    assert campo.default_factory is dataclasses.MISSING

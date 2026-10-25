@@ -128,7 +128,8 @@ def test_sin_el_gestor_dice_cual_falta(tmp_path, monkeypatch):
 
 def test_agente_desconocido_no_ejecuta_nada(tmp_path, monkeypatch):
     falsos = gestor_falso.montar(tmp_path, monkeypatch)
-    resultado = uninstall_agent("hermes", confirmar=_si)
+    # hermes, dsh y grok dicen por qué no se ofrecen (P-062, test_install_agent.py).
+    resultado = uninstall_agent("inexistente", confirmar=_si)
     assert resultado.success is False
     assert "desconocido" in resultado.message.lower()
     assert falsos.llamadas() == []

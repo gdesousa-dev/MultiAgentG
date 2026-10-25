@@ -19,6 +19,7 @@ from typing import Protocol
 
 from multiagentg.domain.agents import (
     KNOWN_AGENTS,
+    NO_OFRECIDOS,
     AgentSpec,
     buscar,
     comando_desinstalar,
@@ -82,6 +83,13 @@ def cola_de_salida(texto: str) -> str:
 
 
 def desconocido(nombre: str) -> InstallResult:
+    motivo = NO_OFRECIDOS.get(nombre)
+    if motivo is not None:
+        return InstallResult(
+            success=False,
+            message=f"{nombre} no se ofrece: sin paquete verificable que instalar.",
+            hint=f"{motivo}. Agentes conocidos: {', '.join(KNOWN_AGENTS)}",
+        )
     return InstallResult(
         success=False,
         message=f"Agente desconocido: {nombre}",
