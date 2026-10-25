@@ -11,6 +11,7 @@
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-09-26 | the guided generic post-PR loop: pure domain and triggers, the orchestrator with three retries per phase and batch, the git, checks and tasks adapters, `mag loop-post-pr` and the manual CI workflow | `tasks-r1.md` | done |
+| r2 | — | as far as the owner approves: `loop-post-pr.yml` run once through `workflow_dispatch` (inventory item 37); the refactor and hardening phases, the guided pauses, the `loop/post-*` branch and the batch revert, designed but not built (item 38); the automatic CI path (b) and its exclusion of `pull_request_target` (item 40) | `tasks-r2.md` | not opened |
 
 ---
 # Loop post-PR genérico guiado — spec de diseño
