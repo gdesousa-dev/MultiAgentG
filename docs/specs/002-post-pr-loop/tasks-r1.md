@@ -1,3 +1,22 @@
+<!-- Migrated on 2026-10-25 from docs/superpowers/plans/2026-09-26-loop-post-pr.md (commit dc886d81); body unchanged. -->
+# Tasks r1 · Spec 002 · Post-PR loop
+
+- **Status:** closed
+- **Approval:** not recorded (pre-workflow)
+- **Origin:** `docs/superpowers/plans/2026-09-26-loop-post-pr.md`, first commit ac7256c4 2026-09-26
+- **Decisions:** none recorded
+
+## Tasks
+
+| ID | Task | Status | Evidence |
+|---|---|---|---|
+| T1 | Domain: corners, severity and pure triggers (body Task 1) | done | `src/multiagentg/domain/postpr.py:12` (`ESQUINAS`), `:38` (`esquinas_activas`); `tests/multiagentg/test_postpr_gatillos.py`; commit a2260eea |
+| T2 | Application: ports and orchestrator with three retries (body Task 2) | done | `src/multiagentg/application/postpr/puertos.py:14-28` (`DiffPort`, `CheckPort`, `TasksPort`), `orquestador.py:23` (`ejecutar_ronda`); `tests/multiagentg/test_postpr_orquestador.py`; commit 8f6ecf30 |
+| T3 | Infrastructure: git, checks and tasks adapters (body Task 3) | done | `src/multiagentg/infrastructure/postpr/git_diff.py:16`, `checks.py:24`, `tareas.py:13`; `tests/multiagentg/test_postpr_infra.py`; commit e1ff15ee |
+| T4 | Presentation: `mag loop-post-pr` (body Task 4) | done | `src/multiagentg/presentation/cli.py:231` (subparser), `:988` (`_run_loop_postpr`), `:1402` (dispatch); `tests/multiagentg/test_postpr_cli.py`; commit 2773a5ea |
+| T5 | Manual CI workflow (body Task 5) | done | `.github/workflows/loop-post-pr.yml:10` (`workflow_dispatch`); commit 635972e3; the automatic post-merge trigger is not added, on purpose (`:3-5`) |
+
+---
 # Loop post-PR genérico guiado Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

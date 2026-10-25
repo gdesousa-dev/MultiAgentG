@@ -1,3 +1,23 @@
+<!-- Migrated on 2026-10-25 from docs/plans/PLAN-AUTOMATIZACIONES.md (commit 6401ea58); body unchanged. -->
+# Tasks r1 · Spec 005 · Automations
+
+- **Status:** open
+- **Approval:** not recorded (pre-workflow)
+- **Origin:** `docs/plans/PLAN-AUTOMATIZACIONES.md`, first commit 6401ea58 2026-10-05
+- **Decisions:** none recorded
+
+## Tasks
+
+| ID | Task | Status | Evidence |
+|---|---|---|---|
+| T1 | No cap in money or tokens (§7.1, P-053) | pending | P-053 still open at the base commit 4247b06d |
+| T2 | The run's command hooks do not run in `preguntar` (§7.2) | pending | no P-ID tracks it; the decision (let the hooks the product writes through by fingerprint, or keep them under the gate) is still open |
+| T3 | The run's agent and the user share the permission mode (§7.3) | pending | no P-ID tracks it; there is no mode of its own for automations |
+| T4 | Load: a local model serves one request at a time (§7.4) | pending | no P-ID tracks it; only mitigated by the default of 2 runs at a time |
+| T5 | Restart: a run in progress when the server restarts is marked failed (§7.5) | pending | no P-ID tracks it |
+| T6 | Startup: the service adds about 4 s to startup (§7.6) | pending | no P-ID tracks it |
+
+---
 # Plan: automatizaciones en el producto (P-103)
 
 **Estado:** integradas el 2026-10-05, decisión del dueño. Este documento dice qué

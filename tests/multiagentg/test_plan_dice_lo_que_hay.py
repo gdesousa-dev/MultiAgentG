@@ -9,7 +9,7 @@ workflow; si no, el plan la cuenta como pendiente sin usar su nombre de promesa.
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
-PLAN = RAIZ / "docs" / "plans" / "PLAN-ORQUESTACION.md"
+PLAN = RAIZ / "docs" / "specs" / "001-orchestration" / "spec.md"
 PRODUCEN = ("scripts", ".github", "installer")
 PROMESAS = ("SHA256SUMS", "cosign")
 

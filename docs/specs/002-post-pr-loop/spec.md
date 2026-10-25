@@ -1,3 +1,18 @@
+<!-- Migrated on 2026-10-25 from docs/superpowers/specs/2026-09-26-loop-post-pr-design.md (commit ac7256c4); body unchanged. -->
+# Spec 002 · Post-PR loop
+
+- **Status:** implemented
+- **Approval:** 2026-09-26, in conversation (body: "Aprobado en charla el 2026-09-26"); the approver is not named
+- **Origin:** `docs/superpowers/specs/2026-09-26-loop-post-pr-design.md`, first commit ac7256c4 2026-09-26
+- **Decisions:** none recorded
+
+## Revisions
+
+| Rev | Date | What it delivers or changes | Tasks | Status |
+|---|---|---|---|---|
+| r1 | 2026-09-26 | the guided generic post-PR loop: pure domain and triggers, the orchestrator with three retries per phase and batch, the git, checks and tasks adapters, `mag loop-post-pr` and the manual CI workflow | `tasks-r1.md` | done |
+
+---
 # Loop post-PR genérico guiado — spec de diseño
 
 > Aprobado en charla el 2026-09-26 (secciones 1–5 + 10 esquinas + gatillos +

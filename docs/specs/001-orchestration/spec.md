@@ -1,3 +1,18 @@
+<!-- Migrated on 2026-10-25 from docs/plans/PLAN-ORQUESTACION.md (commit 1211dfeb); body unchanged. -->
+# Spec 001 · Orchestration
+
+- **Status:** in force
+- **Approval:** owner, 2026-09-17: six explicit answers, recorded in §10 of the body
+- **Origin:** `docs/plans/PLAN-ORQUESTACION.md`, first commit 6c1ddc39 2026-09-17
+- **Decisions:** none recorded
+
+## Revisions
+
+| Rev | Date | What it delivers or changes | Tasks | Status |
+|---|---|---|---|---|
+| r1 | 2026-09-17 | the product contract: the session model, the `HarnessConnection` contract, the data model and permission levels, security, the failover ladder, the installer and slices 0 to 7 | — (slice table in §8 of the body) | done |
+
+---
 # MultiAgentG — Plan de orquestación
 
 > **ORIGEN DE ESTE DOCUMENTO.** Derivado inicialmente de dos frases del usuario

@@ -1,3 +1,27 @@
+<!-- Migrated on 2026-10-25 from docs/superpowers/plans/2026-09-27-paridad-fase2.md (commit dc886d81); body unchanged. -->
+# Tasks r1 · Spec 003 · Product parity
+
+- **Status:** open
+- **Approval:** not recorded (pre-workflow)
+- **Origin:** `docs/superpowers/plans/2026-09-27-paridad-fase2.md`, first commit f5418d41 2026-09-27
+- **Decisions:** none recorded
+
+## Tasks
+
+| ID | Task | Status | Evidence |
+|---|---|---|---|
+| 1 | `/undo` and action history | done | `mag deshacer` (`src/multiagentg/presentation/cli.py:341`), `/api/deshacer` (`src/multiagentg/infrastructure/agent_server/mag_api.py:489`), the "Deshacer" screen (`vendor/agent-canvas/src/routes/mag-preferences.tsx:59`); built on git snapshots per turn (`src/multiagentg/infrastructure/ops_historial.py:1`), not on an agent operation log; `tests/multiagentg/test_deshacer_cli.py`, `test_ops_historial.py`; commit 6df787f8 |
+| 2 | Rules per path | done | `src/multiagentg/infrastructure/reglas.py:1`; `tests/multiagentg/test_reglas.py`; commits 6df787f8, bcb215cc |
+| 3 | Formatters | done | `mag formato` (`src/multiagentg/presentation/cli.py:351`), `src/multiagentg/infrastructure/formato.py`; `tests/multiagentg/test_formato.py`, `test_formato_cli.py`; commit 6df787f8 |
+| 4 | Share with a link, or export a conversation | pending | only the diagnostics zip exists (`/api/diagnostico`, `src/multiagentg/infrastructure/agent_server/mag_api.py:712`); the conversation export is missing, and a share link waits for the owner's cloud gate |
+| 5 | ACP, IDE remotes, Go client | pending | not to be done unless the product changes (body item 5) |
+| 6 | Third-party plugins and a public SDK | pending | waits until there are third parties (body item 6) |
+| 7 | SSO, teams, roles, billing | pending | blocked by the owner's cloud gate (cloud with accounts yes/no) |
+| 8 | Own model gateway | pending | blocked by the same gate as item 7 |
+| 9 | Tauri shell and single window | done | `desktop-tauri/src/main.rs` (commit bcb215cc); the window starts the engine with its own token and free port and keeps one instance (commit 05cd19bd) |
+| 10 | Personal/Free badges, mobile pairing | pending | discarded with the owner unless there is a cloud (body item 10); waits for the owner's cloud gate |
+
+---
 # Fase 2 de producto (lo que aún falta tras reverificación 2026-09-27)
 
 > Reverificación profunda: suite 541/9, puertas verdes, humo vivo en buque
