@@ -60,6 +60,8 @@ In the Test column, `\|` is Markdown escaping and stands for `|`; the commands a
 - 2026-10-25 · R4's references grep excludes `docs/adr`: R5 requires every ADR to cite its `MEMORIA.md:<line>` source (T3 report).
 - 2026-10-25 · R1's test lists 001–014: R14's queue adds the micro specs 007–014 (T9).
 - 2026-10-25 · R4's references grep also excludes `docs/specs/006-workflow-adoption`: this spec's own documents name the old paths to describe the renames (T6 report).
+- 2026-10-25 · R13's version bump is one patch bump for r1 (6.2.57 to 6.2.58, `bc89b98a`) covering every r1 commit that touches runtime code, scripts or packaging, instead of one per commit: the owner's "Sí, subir el patch" (review I-11) is honoured by the revision's bump; R13's test reads the bump in that commit.
+- 2026-10-25 · R6's `git grep PROBLEMAS.md` also accepts spec 006's own documents, which name the old file to describe the rename (T8 report).
 
 ## Decisions of the owner
 
