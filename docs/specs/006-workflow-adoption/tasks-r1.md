@@ -31,7 +31,7 @@ The project's pending-work queue (R14), in execution order. The item table (46 i
 
 | ID | Task | Files it touches | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|
-| T1 | Migration: `git mv` of the six sources (commit 1); header blocks, micro specs 003–005, task tables, the path in `test_plan_dice_lo_que_hay.py` (commit 2) | `docs/plans/**`, `docs/superpowers/**`, `docs/specs/00[1-5]-*/**`, `tests/multiagentg/test_plan_dice_lo_que_hay.py` | R1 | work-unit-commits | pending | — |
+| T1 | Migration: `git mv` of the six sources (commit 1); header blocks, micro specs 003–005, task tables, the path in `test_plan_dice_lo_que_hay.py` (commit 2) | `docs/plans/**`, `docs/superpowers/**`, `docs/specs/00[1-5]-*/**`, `tests/multiagentg/test_plan_dice_lo_que_hay.py` | R1 | work-unit-commits | done | `5fa0266a`, `9eddbb15` |
 | T2 | Renames only: `PROBLEMAS.md` → `PROBLEMS.md` (commit), then the three R4 `git mv` (commit) | `PROBLEMAS.md`, `PROBLEMS.md`, `docs/ARCHITECTURE_LAYERS.md`, `docs/ENTORNO-Y-PRUEBAS.md`, `docs/RUNNER.md`, `docs/architecture/layers.md`, `docs/guides/*.md` | R4, R6 | work-unit-commits | pending | — |
 | T3 | ADRs: `docs/adr/README.md` and one ADR per decision of `MEMORIA.md` and `AGENTS.md` §6; then the `Decisions` field of the migrated headers (separate commit) | `docs/adr/**`, `docs/specs/00[1-5]-*/*.md` (header lines only) | R5 | architecture-decision-records, work-unit-commits | pending | — |
 | T4 | `CLAUDE.md` per the design outline, with the rule table in the report | `CLAUDE.md` | R3 | cognitive-doc-design | pending | — |
@@ -89,7 +89,7 @@ Plus the per-requirement checks of `spec.md`. The CI of the PR runs on the self-
 
 ## Spec problems
 
-None yet.
+- R1 vs R4: R1's headers name the old paths and R4's grep allowed them only in migrated bodies; R4's test now accepts those header lines (spec, Changes during r1).
 
 ## Deviations accepted in the audit
 
@@ -99,3 +99,4 @@ None yet.
 
 - 2026-10-25 · Revision opened on `feat/006-workflow-adoption` from `4247b06d`, worktree `.claude/worktrees/006-workflow-adoption`; owner's goal of the same day.
 - 2026-10-25 · T1 assigned to dev1; T3 and T4 to dev2 in a second worktree (disjoint files). The `## Steps` index written from the pending-work inventory (46 items at `4247b06d`).
+- 2026-10-25 · T1 done (dev1): six sources moved and headed, sha proofs equal for all six, row counts 5/10/26/6; the `Migrated` comment cites the last commit that changed each source (the version migrated), `Origin` the first: accepted. Spec 003 items 1 and 3 found done in code (`6df787f8`). The origin-gate test lives at `tests/scripts/test_gate_origenes.py`; pytest needs `--basetemp` on this machine.
