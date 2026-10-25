@@ -71,9 +71,12 @@ dependencies = [
     # --frozen` deja `VENDOR_AVAILABLE=False`. `fastmcp==4.0.8` es un
     # metapaquete vacío (RECORD sin código): por eso los pines exactos. La
     # 3.4.10 (aviso GHSA-7xgj-8392-5q4r hasta la 3.4.9) también es un
-    # metapaquete, sobre `fastmcp-slim[client,server]==3.4.10`, que trae el
-    # módulo `fastmcp`; `mcp` 1.30.0 cierra CVE-2026-59951.
-    "fastmcp==3.4.10",
+    # metapaquete, sobre `fastmcp-slim[client,server]==3.4.10`: el módulo
+    # `fastmcp` lo trae `fastmcp-slim`, y por eso se declara esa distribución
+    # con los mismos extras que pedía el metapaquete (el vendor usa el cliente,
+    # `scripts/verify.py` levanta un `FastMCP` de prueba). `mcp` 1.30.0
+    # cierra CVE-2026-59951.
+    "fastmcp-slim[client,server]==3.4.10",
     "mcp==1.30.0",
     "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
