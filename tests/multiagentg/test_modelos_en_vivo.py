@@ -21,6 +21,7 @@ import pytest
 from multiagentg.application.brain_routing.sonda import ResultadoSonda
 from multiagentg.infrastructure.brain_discovery import discovery
 from multiagentg.infrastructure.brain_health import SondaHttp, sonda
+from tests.multiagentg.plazos import MARGEN_S, RETENCION_S
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 VIAS = ["vivo", "sonda"]
@@ -133,8 +134,8 @@ def test_corta_a_un_servidor_que_gotea(via) -> None:
             try:
                 self.wfile.write(b'{"data": [')
                 self.wfile.flush()
-                # Acaba solo a los 8 s: el test no se cuelga aunque falle.
-                for _ in range(26):
+                # Acaba solo tras RETENCION_S: el test no se cuelga aunque falle.
+                for _ in range(int(RETENCION_S / 0.3)):
                     if parar.wait(0.3):
                         return
                     self.wfile.write(b" ")
@@ -154,7 +155,7 @@ def test_corta_a_un_servidor_que_gotea(via) -> None:
         finally:
             parar.set()
     assert ids == []
-    assert espera < 4
+    assert espera < RETENCION_S
 
 
 @contextlib.contextmanager
@@ -163,7 +164,7 @@ def _servidor_que_gotea_las_cabeceras():
 
     Rinde la URL y un evento que se activa cuando el servidor deja de escribir:
     o porque el cliente cortó el socket (la escritura falla) o, como tope para que
-    un fallo no cuelgue el test, a los 8 s.
+    un fallo no cuelgue el test, tras RETENCION_S.
     """
     parar = threading.Event()
     terminado = threading.Event()
@@ -173,7 +174,7 @@ def _servidor_que_gotea_las_cabeceras():
             try:
                 self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Lento: ")
                 self.wfile.flush()
-                for _ in range(26):
+                for _ in range(int(RETENCION_S / 0.3)):
                     if parar.wait(0.3):
                         return
                     self.wfile.write(b"x")
@@ -205,9 +206,11 @@ def test_corta_a_un_servidor_que_gotea_las_cabeceras(via) -> None:
         inicio = time.monotonic()
         ids = _listar(via, url, None, 1)
         espera = time.monotonic() - inicio
-        assert terminado.wait(3), "la sonda dejó el socket abierto, leyendo al servidor"
+        assert terminado.wait(MARGEN_S), (
+            "la sonda dejó el socket abierto, leyendo al servidor"
+        )
     assert ids == []
-    assert espera < 2.5
+    assert espera < RETENCION_S
 
 
 def test_la_sonda_dice_tiempo_agotado_con_un_servidor_que_gotea_las_cabeceras() -> None:
@@ -224,24 +227,24 @@ def test_el_plazo_cubre_tambien_la_conexion(via, monkeypatch) -> None:
     liberar = threading.Event()
 
     def conexion_que_no_acaba(direccion, *args, **kwargs):
-        liberar.wait(5)
+        liberar.wait(RETENCION_S)
         raise OSError("liberada por el test")
 
     monkeypatch.setattr(socket, "create_connection", conexion_que_no_acaba)
     try:
         inicio = time.monotonic()
         assert _listar(via, "http://127.0.0.1:1/v1", None, 1) == []
-        assert time.monotonic() - inicio < 2.5
+        assert time.monotonic() - inicio < RETENCION_S
     finally:
         liberar.set()
 
 
 @pytest.mark.parametrize("via", VIAS)
 def test_un_servidor_que_no_contesta_agota_el_plazo(via) -> None:
-    with ServidorFalso(retraso_modelos_s=3.0) as srv:
+    with ServidorFalso(retraso_modelos_s=RETENCION_S) as srv:
         inicio = time.monotonic()
         assert _listar(via, srv.url, None, 1) == []
-        assert time.monotonic() - inicio < 2.5
+        assert time.monotonic() - inicio < RETENCION_S
 
 
 def test_vivo_no_tiene_camino_propio(monkeypatch) -> None:

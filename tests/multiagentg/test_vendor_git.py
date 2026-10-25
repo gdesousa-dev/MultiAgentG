@@ -32,6 +32,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.compartido import una_vez_por_ejecucion
+from tests.multiagentg.plazos import MARGEN_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 VENDOR = RAIZ / "vendor" / "openhands"
 
@@ -48,6 +51,7 @@ from multiagentg.infrastructure.agent_server import agent_server as a
 from multiagentg.infrastructure import git_seguro as gs
 
 base = Path(sys.argv[1])
+PLAZO_GIT_S = float(sys.argv[2])
 TOKEN = "t" * 32
 SESION = {"X-Session-API-Key": TOKEN}
 MARCAS = base / "marcas"
@@ -61,7 +65,12 @@ contador = [0]
 
 def git(repo, *args, check=True):
     return subprocess.run(
-        ["git", *args], cwd=repo, capture_output=True, text=True, check=check, timeout=120
+        ["git", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=check,
+        timeout=PLAZO_GIT_S,
     )
 
 
@@ -341,8 +350,44 @@ TRAMPAS = [
 RUTAS = ["changes", "diff", "commits", "archivo", "conversacion"]
 
 
+#: Plazo de cada `git` de la sonda y de la sonda entera (P-102). El primero era de
+#: 120 s y en el runner compartido, cargado por otros runners, un `git worktree add`
+#: lo agotó: la sonda entera falló y con ella un centenar de tests que la comparten.
+PLAZO_GIT_S = 300.0
+PLAZO_SONDA_S = 1800.0
+
+
+def _por_tiempo(salida_de_error: str) -> str | None:
+    """Si la sonda cayó porque un `git` agotó su plazo, el motivo en claro."""
+    if "subprocess.TimeoutExpired" not in salida_de_error:
+        return None
+    return (
+        f"un `git` de la sonda agotó su plazo de {PLAZO_GIT_S:g} s: es de tiempo "
+        "(equipo sobrecargado o git colgado), no un fallo de la protección de git. "
+        "Salida de error:\n" + salida_de_error[-1500:]
+    )
+
+
 @pytest.fixture(scope="module")
 def sonda(tmp_path_factory):
+    """El resultado de la sonda, calculado una vez por ejecución de pytest.
+
+    Con xdist cada worker que recibe un test de este módulo montaría la suya (unos
+    14 minutos cada una) y se lanzaban hasta ocho a la vez: la carga que ellas
+    mismas creaban agotaba los plazos de sus `git` (P-102).
+    """
+    ejecucion = os.environ.get("PYTEST_XDIST_TESTRUNUID")
+    if ejecucion is None:
+        return _correr_la_sonda(tmp_path_factory)
+    compartida = tmp_path_factory.getbasetemp().parent / f"sonda-git-{ejecucion}"
+    return una_vez_por_ejecucion(
+        compartida,
+        lambda: _correr_la_sonda(tmp_path_factory),
+        PLAZO_SONDA_S + MARGEN_S,
+    )
+
+
+def _correr_la_sonda(tmp_path_factory):
     base = tmp_path_factory.mktemp("git")
     cwd, home = base / "cwd", base / "home"
     cwd.mkdir()
@@ -364,16 +409,32 @@ def sonda(tmp_path_factory):
     entorno["OH_PERSISTENCE_DIR"] = str(base / "agente")
     entorno["OH_CONVERSATION_WORKTREE_ROOT"] = str(base / "arboles")
     resultado = subprocess.run(
-        [sys.executable, "-c", SONDA, str(base)],
+        [sys.executable, "-c", SONDA, str(base), str(PLAZO_GIT_S)],
         cwd=cwd,
         env=entorno,
         capture_output=True,
         text=True,
-        timeout=900,
+        timeout=PLAZO_SONDA_S,
     )
     lineas = [x for x in resultado.stdout.splitlines() if x.startswith("RESULTADO ")]
-    assert lineas, resultado.stdout[-2000:] + resultado.stderr[-3000:]
+    if not lineas:
+        pytest.fail(
+            _por_tiempo(resultado.stderr)
+            or resultado.stdout[-2000:] + resultado.stderr[-3000:]
+        )
     return json.loads(lineas[-1][len("RESULTADO ") :])
+
+
+def test_un_git_que_agota_su_plazo_se_dice_de_tiempo():
+    traza = (
+        "Traceback (most recent call last):\n"
+        "subprocess.TimeoutExpired: Command '['git', 'worktree', 'add', '-b', "
+        "'ctl', 'r5/ctl']' timed out after 120 seconds\n"
+    )
+    motivo = _por_tiempo(traza)
+    assert motivo is not None
+    assert "es de tiempo" in motivo and "'worktree', 'add'" in motivo
+    assert _por_tiempo("ModuleNotFoundError: No module named 'x'\n") is None
 
 
 def test_la_sonda_corre_con_el_vendor_de_verdad(sonda):

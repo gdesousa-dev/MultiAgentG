@@ -24,9 +24,10 @@ from multiagentg.infrastructure.ejecutor_python import (
     TOPE_SALIDA_BYTES,
     EjecutorPythonLocal,
 )
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_HOLGADO_S
 
 
-def _ejecutar(programa: str, plazo_s: float = 20.0):
+def _ejecutar(programa: str, plazo_s: float = PLAZO_HOLGADO_S):
     return EjecutorPythonLocal().ejecutar(programa, plazo_s)
 
 
@@ -50,7 +51,7 @@ def _proceso_vivo(pid: int) -> bool:
 
 def test_cumple_el_puerto() -> None:
     ejecutor: EjecutorPython = EjecutorPythonLocal()
-    resultado = ejecutor.ejecutar("print('hola')", 20.0)
+    resultado = ejecutor.ejecutar("print('hola')", PLAZO_HOLGADO_S)
     assert resultado.correcto
     assert resultado.salida.strip() == "hola"
 
@@ -107,27 +108,28 @@ def test_corre_en_un_directorio_temporal_que_desaparece() -> None:
 
 
 def test_un_bucle_infinito_se_corta_por_plazo_y_el_proceso_muere() -> None:
+    plazo_s = 1.0
     inicio = time.monotonic()
     resultado = _ejecutar(
         "import os, sys\nprint(os.getpid(), flush=True)\nwhile True:\n    pass",
-        plazo_s=1.0,
+        plazo_s=plazo_s,
     )
     espera = time.monotonic() - inicio
     assert resultado.agotado and not resultado.correcto
     assert resultado.codigo is None
-    assert 0.9 <= espera < 10
+    assert 0.9 * plazo_s <= espera < plazo_s + MARGEN_S
     pid = int(resultado.salida.split()[0])
-    hasta = time.monotonic() + 10
+    hasta = time.monotonic() + MARGEN_S
     while _proceso_vivo(pid) and time.monotonic() < hasta:
         time.sleep(0.05)
     assert not _proceso_vivo(pid)
 
 
 def test_un_bucle_que_imprime_sin_parar_se_corta_por_tope_de_salida() -> None:
-    inicio = time.monotonic()
-    resultado = _ejecutar("while True:\n    print('x' * 1000)", plazo_s=20.0)
-    assert time.monotonic() - inicio < 15
-    assert resultado.truncado and not resultado.correcto
+    resultado = _ejecutar("while True:\n    print('x' * 1000)")
+    # Lo corta el tope de salida y no el plazo (holgado): sin cota de tiempo, que
+    # en un equipo cargado se pasa sin que el ejecutor haya hecho nada mal.
+    assert resultado.truncado and not resultado.agotado and not resultado.correcto
     assert 0 < len(resultado.salida) <= TOPE_SALIDA_BYTES
 
 

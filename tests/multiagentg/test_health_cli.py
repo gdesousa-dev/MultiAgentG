@@ -23,6 +23,7 @@ from tests.multiagentg.destinos_falsos import (
     servidor_que_anota,
     sin_salida,
 )
+from tests.multiagentg.plazos import RETENCION_S
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 
@@ -227,13 +228,13 @@ def test_health_una_respuesta_que_no_es_openai_es_un_aviso(tmp_path, capsys) -> 
 
 
 def test_health_un_servidor_colgado_agota_el_tiempo(tmp_path, capsys) -> None:
-    with ServidorFalso(retraso_modelos_s=3.0) as srv:
+    with ServidorFalso(retraso_modelos_s=RETENCION_S) as srv:
         _brains(tmp_path, _perfil("vivo", srv.url))
         inicio = time.monotonic()
         codigo = _health(tmp_path, "--timeout", "0.3")
         duracion = time.monotonic() - inicio
     out = capsys.readouterr().out
-    assert codigo == 1 and duracion < 2.5
+    assert codigo == 1 and duracion < RETENCION_S
     assert "[fail] vivo" in out and "inalcanzable" in out and "tiempo agotado" in out
 
 

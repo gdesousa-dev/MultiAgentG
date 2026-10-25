@@ -7,6 +7,7 @@ camino por HTTP real, con el servidor falso y el transporte LiteLLM del producto
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -29,13 +30,14 @@ from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
     transporte_acotado,
 )
-from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+from tests.multiagentg.plazos import RETENCION_S, EjecutorHolgado
 from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
 
 PERFIL = BrainProfile("p", "openai_compatible", "http://x.example/v1", "m-1", "B", "")
 OBJETIVO = BenchTarget("p/m-1", PERFIL)
-# La tarea `instr-1` ejecuta el código del modelo (P-070): con el ejecutor de verdad.
-EJECUTOR = EjecutorPythonLocal()
+# La tarea `instr-1` ejecuta el código del modelo (P-070): con el ejecutor de
+# verdad y un plazo holgado, porque aquí no se mide el plazo (P-102).
+EJECUTOR = EjecutorHolgado()
 
 
 class Transporte:
@@ -164,14 +166,25 @@ def test_un_objetivo_bloqueado_no_hace_ninguna_peticion() -> None:
 
 
 def test_un_transporte_que_ignora_su_timeout_no_cuelga_la_medicion() -> None:
+    liberar = threading.Event()
+
     def lento(prompt: str) -> str:
-        time.sleep(0.6)
+        liberar.wait(RETENCION_S)
         return "x"
 
     suite = BenchSuite(Transporte(lento), get_suite()[:2], timeout_s=0.1)
-    inicio = time.monotonic()
-    resultado = asyncio.run(suite.run_all(OBJETIVO))
-    assert time.monotonic() - inicio < 3
+
+    async def medir():
+        inicio = time.monotonic()
+        try:
+            return await suite.run_all(OBJETIVO), time.monotonic() - inicio
+        finally:
+            # Sin esto `asyncio.run` esperaría a los hilos dormidos al cerrar.
+            liberar.set()
+
+    resultado, espera = asyncio.run(medir())
+    # Volvió con el transporte aún dormido: la guarda cortó, no el transporte.
+    assert espera < RETENCION_S
     assert resultado.errors == 2
     assert all("sin respuesta" in (r.error or "") for r in resultado.task_results)
 
@@ -271,7 +284,7 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
         if posicion == 2:
             return Respuesta(estado=500)
         if posicion == 3:
-            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=10.0)
+            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=RETENCION_S)
         return ok(por_prompt[prompt].reference)
 
     with ServidorFalso(responder=responder) as srv:
@@ -292,7 +305,8 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
     assert por_id["tool-5"].passed
     assert resultado.passed == 2 and resultado.errors == 2
     assert resultado.total_score == pytest.approx(2 / 5) and resultado.band == "C"
-    assert duracion < 6
+    # La tarea colgada se cortó a los 2 s con el servidor reteniendo su respuesta.
+    assert duracion < RETENCION_S
     assert len(srv.chats()) == 5
     cuerpo = srv.chats()[0].cuerpo
     assert cuerpo["max_tokens"] == max_tokens_suite() and cuerpo["temperature"] == 0

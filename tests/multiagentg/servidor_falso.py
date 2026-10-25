@@ -9,7 +9,6 @@ Lo único falso es quien contesta. Lo que contesta lo decide cada test con
 import json
 import socket
 import threading
-import time
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -91,6 +90,9 @@ class ServidorFalso:
         self.retraso_modelos_s = retraso_modelos_s
         self.redireccion_modelos = redireccion_modelos
         self.peticiones: list[Peticion] = []
+        #: Se activa al cerrar: las respuestas retenidas por un retraso se sueltan
+        #: entonces, así un retraso largo (P-102) no deja hilos dormidos.
+        self.cierre = threading.Event()
         servidor = self
 
         class Manejador(BaseHTTPRequestHandler):
@@ -114,7 +116,7 @@ class ServidorFalso:
                     Peticion("GET", self.path, self.headers.get("Authorization", ""))
                 )
                 if servidor.retraso_modelos_s:
-                    time.sleep(servidor.retraso_modelos_s)
+                    servidor.cierre.wait(servidor.retraso_modelos_s)
                 if servidor.redireccion_modelos:
                     self.send_response(302)
                     self.send_header("Location", servidor.redireccion_modelos)
@@ -158,7 +160,7 @@ class ServidorFalso:
                 prompt = cuerpo["messages"][-1]["content"]
                 respuesta = servidor.responder(prompt)
                 if respuesta.retraso_s:
-                    time.sleep(respuesta.retraso_s)
+                    servidor.cierre.wait(respuesta.retraso_s)
                 if respuesta.estado != 200:
                     self._enviar(respuesta.estado, b'{"error": "fallo simulado"}')
                     return
@@ -207,6 +209,7 @@ class ServidorFalso:
         return self
 
     def __exit__(self, *exc) -> None:
+        self.cierre.set()
         self._http.shutdown()
         self._http.server_close()
         self._hilo.join(timeout=5)

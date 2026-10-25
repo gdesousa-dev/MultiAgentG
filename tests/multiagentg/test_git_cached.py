@@ -27,6 +27,7 @@ from multiagentg.infrastructure.git.cached_repo import (
     GitHelper,
     try_cached_clone_or_update,
 )
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 REPO = Path(__file__).resolve().parents[2]
 GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"
@@ -163,7 +164,7 @@ def test_dos_procesos_a_la_vez_no_se_pisan(origen: Path, tmp_path: Path):
         )
         for _ in range(3)
     ]
-    salidas = [proceso.communicate(timeout=120) for proceso in procesos]
+    salidas = [proceso.communicate(timeout=PLAZO_PROCESO_S) for proceso in procesos]
 
     assert [proceso.returncode for proceso in procesos] == [0, 0, 0], salidas
     assert [salida[0].strip() for salida in salidas] == ["ok"] * 3

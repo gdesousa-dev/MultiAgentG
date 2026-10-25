@@ -22,8 +22,12 @@ from multiagentg.application.bench.suite import BenchTask, TaskCategory
 from multiagentg.application.brain_routing.transport import TextChunk
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+from tests.multiagentg.plazos import MARGEN_S, EjecutorHolgado
 
-EJECUTOR = EjecutorPythonLocal()
+#: El ejecutor de verdad, con el plazo holgado (P-102): lo usan los tests que
+#: miden QUÉ devuelve el código. Los que miden que SE CORTA por plazo, `CORTA`.
+EJECUTOR = EjecutorHolgado()
+CORTA = EjecutorPythonLocal()
 
 
 def _instr1():
@@ -96,10 +100,10 @@ def test_un_programa_que_no_llega_a_comprobarse_falla_diciendo_por_que(
 
 
 def test_un_bucle_infinito_del_modelo_se_corta_por_plazo() -> None:
-    comprobacion = FuncionSeComporta("add", (((1, 2), 3),), EJECUTOR, plazo_s=1.0)
+    comprobacion = FuncionSeComporta("add", (((1, 2), 3),), CORTA, plazo_s=1.0)
     inicio = time.monotonic()
     motivo = comprobacion.revisar(_add("while True:\n        pass"))
-    assert time.monotonic() - inicio < 10
+    assert time.monotonic() - inicio < comprobacion.plazo_s + MARGEN_S
     assert motivo is not None and "1 s" in motivo
 
 
@@ -215,11 +219,11 @@ def test_el_fichero_editado_se_ejecuta_entero_y_su_fallo_se_dice() -> None:
 def test_un_bucle_infinito_en_la_edicion_se_corta_por_plazo() -> None:
     (comprobacion,) = _edit3().checks
     assert isinstance(comprobacion, EdicionAnadeFuncion)
-    corta = replace(comprobacion, plazo_s=1.0)
+    corta = replace(comprobacion, plazo_s=1.0, ejecutor=CORTA)
     bucle = _edicion(_edit3(), "    while True:\n        pass\n")
     inicio = time.monotonic()
     motivo = corta.revisar(bucle)
-    assert time.monotonic() - inicio < 10
+    assert time.monotonic() - inicio < corta.plazo_s + MARGEN_S
     assert motivo is not None and "1 s" in motivo
 
 
@@ -309,8 +313,12 @@ def test_la_suite_completa_por_defecto_lleva_el_ejecutor_que_se_le_da() -> None:
 
 
 def test_verificar_el_codigo_no_bloquea_el_bucle_de_eventos() -> None:
-    """La comprobación lanza un proceso y espera: va a un hilo, no al bucle."""
-    comprobacion = FuncionSeComporta("add", (((1, 2), 3),), EJECUTOR, plazo_s=1.0)
+    """La comprobación lanza un proceso y espera: va a un hilo, no al bucle.
+
+    Con el plazo a 3 s caben unos 60 latidos de 0,05 s y se piden 10: el bucle
+    bloqueado daría cero y uno cargado sigue por encima (P-102).
+    """
+    comprobacion = FuncionSeComporta("add", (((1, 2), 3),), CORTA, plazo_s=3.0)
     tarea = BenchTask(
         id="bucle",
         category=TaskCategory.INSTRUCTION_FOLLOWING,
