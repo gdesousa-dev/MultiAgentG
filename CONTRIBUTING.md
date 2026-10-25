@@ -1,6 +1,6 @@
 # Contributing to MultiAgentG
 
-Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architecture** (Presentation → Application → Domain → Infrastructure).
+Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architecture** (Presentation → Infrastructure → Application → Domain).
 
 ## Before Opening A Pull Request
 
@@ -44,10 +44,10 @@ uv run pytest -v --tb=short
 
 ## Layered Architecture Guidelines
 
-- **Presentation Layer:** UI Web, Electron Desktop, CLI - Keep dependencies minimal
+- **Presentation Layer:** UI Web, Tauri desktop window, CLI - Keep dependencies minimal
+- **Infrastructure Layer:** API, storage, processes - Technical implementation only
 - **Application Layer:** Business logic, session management - Test without infrastructure
 - **Domain Layer:** Core models, contracts - Pure logic, no infrastructure dependencies
-- **Infrastructure Layer:** API, storage, processes - Technical implementation only
 
 See [`docs/architecture/layers.md`](docs/architecture/layers.md) for detailed guidelines.
 
