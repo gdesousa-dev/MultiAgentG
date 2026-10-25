@@ -52,6 +52,7 @@ def test_invalid_request_no_salta_al_siguiente_cerebro(almacen):
         router.chat(MENSAJES, model="a")
     assert caught.value.kind is FailureKind.INVALID_REQUEST
     assert transporte.llamadas == ["a"]
+    assert router.last_profile is not None
     assert router.last_profile.name == "a"
 
 
