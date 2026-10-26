@@ -14,7 +14,7 @@ Step 6 of the queue of spec 006; no index of its own (one spec, one repo).
 | ID | Task | Files it touches | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|
 | T1 | P-080: `/v1` answers 400 and carries no provider text when the request arrives with `INVALID_REQUEST`, with a test that fails before and passes after | the module that answers `/v1` (`src/multiagentg/infrastructure/agent_server.py:610-619`), its test (`tests/multiagentg/test_agent_server*.py` or the closest one, named in the report) | P-080 (r2) | test-driven-development | done | `2f2a8322` |
-| T2 | The nine gates | — | R8 of the branch's derivation (`CLAUDE.md` §5) | verification-before-completion | pending | — |
+| T2 | The nine gates | — | R8 of the branch's derivation (`CLAUDE.md` §5) | verification-before-completion | done | `7f8a6a8f` |
 | T3 | Round audit. **The auditor does it** | — | all | — | pending | — |
 
 Skills, with their exact path for the brief: test-driven-development: `C:\Users\user\.config\opencode\skills\test-driven-development\SKILL.md`; verification-before-completion: `C:\Users\user\.config\opencode\skills\verification-before-completion\SKILL.md`.
@@ -59,3 +59,4 @@ None yet.
 
 - 2026-10-26 · Revision opened on `feat/001-orchestration-r2` from `059ac5df`, worktree `.claude/worktrees/001-orchestration-r2`: step 6 of spec 006's queue, the part of P-080 that is left (the router's part landed in `efe90ee4`).
 - 2026-10-26 · T1 done (dev1): `/v1` answers 400 without the provider's text when the failure is `INVALID_REQUEST`; new test in `test_brain_v1_endpoints.py:243` (RED `assert 502 == 400`, GREEN), the file 21 passed, neighbours 58 and 50 passed; ruff, ty, `mag capas` and the origin gate green. The real file is `agent_server/agent_server.py` (`agent_server` is a package). T2 bumps the patch version, since T1 changes runtime code (one bump per revision).
+- 2026-10-26 · T2 done (dev1): the nine gates on `7f8a6a8f` (suite 6201 passed, 4 skipped, 16 errors of P-104, 0 failed, 14m52s; canvas 862 tests; dependencies 0 advisories; ruff, ty, `mag capas` and the origin gate green), and the patch bump to 6.2.59 carried to the six version sources.
