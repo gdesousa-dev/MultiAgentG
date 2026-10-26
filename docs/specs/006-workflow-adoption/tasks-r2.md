@@ -13,8 +13,8 @@ The project's pending-work queue is the `## Steps` index of `tasks-r1.md`; r2 co
 
 | ID | Task | Files it touches | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|
-| T1 | Architecture profile: `.claude/architecture.json` declaring what `docs/architecture/layers.md` plans, validated | `.claude/architecture.json` | R9 | architecture (profile mode) | pending | — |
-| T2 | Plan versus code: `/architecture review all` plus the reading of `docs/architecture/layers.md` produce `docs/architecture/plan-vs-code.md`, one row per rule-and-area pair that deviates, and the report under `docs/architecture/reports/` | `docs/architecture/plan-vs-code.md`, `docs/architecture/reports/*` | R10 | architecture (review mode) | pending | — |
+| T1 | Architecture profile: `.claude/architecture.json` declaring what `docs/architecture/layers.md` plans, validated | `.claude/architecture.json` | R9 | architecture (profile mode) | done | `761a4eb7` |
+| T2 | Plan versus code: `/architecture review all` plus the reading of `docs/architecture/layers.md` produce `docs/architecture/plan-vs-code.md`, one row per rule-and-area pair that deviates, and the report under `docs/architecture/reports/` | `docs/architecture/plan-vs-code.md`, `docs/architecture/reports/*` | R10 | architecture (review mode) | done | `1f5a9ffa` |
 | T3 | The owner's decisions: every row of `plan-vs-code.md` gets the owner's decision with its date, and each decision becomes an ADR; the documents the owner chose to update are updated | `docs/architecture/plan-vs-code.md`, `docs/adr/NNNN-*`, the documents the owner names | R11 | — | pending | — |
 | T4 | The nine gates green on the revision's head (R8) | — | R8 | verification-before-completion | pending | — |
 | T5 | Round audit. **The auditor does it** | — | all | — | pending | — |
@@ -67,3 +67,4 @@ None yet.
 ## Log
 
 - 2026-10-26 · Revision opened on `feat/006-workflow-adoption-r2` from `059ac5df`, worktree `.claude/worktrees/006-workflow-adoption-r2`, while the r1 PR (#33) is open and unmerged: the owner's decision of one PR per revision needs a branch of its own per revision.
+- 2026-10-26 · T1 done (dev1): `.claude/architecture.json` with one zone `src/multiagentg`, the four layers in depth order, the seven packages R4 bans as `forbidden` for domain and application, and `commands.verify` from `CLAUDE.md` §5; `check.py --validate` exit 0. T2 done: `check.py --all` over 147 files, 2 findings (`location` × `tooling`, medium), 18 rows in `plan-vs-code.md` (PC-01 to PC-18) each with its outcome and the owner's decision pending; the report and its JSON in `docs/architecture/reports/2026-10-26-all.*`; one `pending ID` entry in `PROBLEMS.md`. `check.py --branch` exits 1 with 1 finding (`tooling/layers.py`), no `high` anywhere.
