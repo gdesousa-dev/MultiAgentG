@@ -9,6 +9,10 @@ ADRs 0001–0064 were written by spec 006 (R5) from the decisions recorded in
 base commit `4247b06d`. They translate the source's wording and add nothing it does not
 say; their `Sources` section cites the lines.
 
+ADRs 0065–0072 are the owner's decisions of 2026-10-26 on the rows of the plan-versus-code
+review (`docs/architecture/plan-vs-code.md`, spec 006 r2, R11): one ADR per group of rows
+decided the same way, and each row of the report cites the ADR it became.
+
 ## Format
 
 Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
@@ -98,3 +102,7 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0062](0062-installer-ships-the-window-built-and-pins-the-version.md) | The installer ships the window built and pins the version | proposed | 2026-10-05 |
 | [0063](0063-canvas-hides-the-automations.md) | The canvas does not offer automations | proposed | 2026-10-05 |
 | [0064](0064-installer-changes-tested-on-windows-powershell-5-1.md) | Installer changes are tested by running them on Windows PowerShell 5.1 | proposed | 2026-10-05 |
+| [0065](0065-tooling-stays-outside-the-four-layers.md) | tooling stays outside the four layers (PC-01) | in force | 2026-10-26 |
+| [0066](0066-the-installer-ships-one-unsigned-windows-channel.md) | The installer ships one channel, the Windows setup, unsigned (PC-04) | in force | 2026-10-26 |
+| [0070](0070-the-purge-of-expired-reset-at-runs-on-request.md) | The purge of expired reset_at runs on request, the recovery at read time (PC-10) | in force | 2026-10-26 |
+| [0071](0071-presentations-bridges-to-infrastructure-are-accepted.md) | Presentation's bridges to infrastructure are accepted (PC-11) | in force | 2026-10-26 |
