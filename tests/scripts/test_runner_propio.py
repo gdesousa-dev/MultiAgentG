@@ -109,6 +109,32 @@ def test_la_tarea_pone_sh_en_el_path_y_corre_sin_elevar():
     assert "New-ScheduledTaskPrincipal" in texto
 
 
+def test_repetir_el_alta_con_el_runner_ya_registrado_no_vuelve_a_configurarlo():
+    """P-098: `config.cmd` se niega a configurar un runner ya configurado
+    («run 'config.cmd remove' first», código 1; medido el 2026-10-05) y `--replace`
+    no lo evita, así que repetir el script fallaba antes de llegar a la tarea. Con
+    el runner registrado (`.runner`) se conserva y solo se vuelve a registrar la
+    tarea."""
+    texto = SCRIPT.read_text(encoding="utf-8")
+    guarda = texto.find('Join-Path $Directorio ".runner"')
+    configurar = texto.find("& .\\config.cmd @argumentos")
+    tarea = texto.find("Register-ScheduledTask")
+    assert guarda != -1, "el alta no mira si el runner ya está registrado"
+    assert guarda < configurar < tarea
+    assert "ya está registrado" in texto
+
+
+def test_la_tarea_no_depende_de_la_bateria():
+    """P-098: la prueba real del 2026-10-05 en el portátil del dueño mostró que
+    la tarea salía con `DisallowStartIfOnBatteries` y `StopIfGoingOnBatteries` en
+    true (el valor por defecto de `New-ScheduledTaskSettingsSet`): el runner no
+    arrancaba en batería y se paraba a mitad de un job al desenchufar. El
+    montaje manual los tenía en false."""
+    texto = SCRIPT.read_text(encoding="utf-8")
+    assert "-AllowStartIfOnBatteries" in texto
+    assert "-DontStopIfGoingOnBatteries" in texto
+
+
 def _funcion(nombre: str) -> str:
     coincide = re.search(
         rf"^function {nombre} \{{.*?^\}}",

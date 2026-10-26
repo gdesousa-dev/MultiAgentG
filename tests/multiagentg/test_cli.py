@@ -180,7 +180,105 @@ def test_persistencia_vendor_cuelga_del_estado(tmp_path: Path) -> None:
     assert entorno["OH_PERSISTENCE_DIR"] == str(ruta)
 
 
+def test_persistencia_vendor_fija_la_clave_de_los_secretos(tmp_path: Path) -> None:
+    """P-030: sin `OH_SECRET_KEY` el vendor guarda sus secretos en claro y
+    `GET /api/settings` responde 503 (medido el 2026-10-05)."""
+    from multiagentg.infrastructure.clave_secretos import clave_de_secretos
+
+    entorno: dict[str, str] = {}
+    cli._persistencia_vendor(tmp_path / "estado", entorno)
+    assert entorno["OH_SECRET_KEY"] == clave_de_secretos(tmp_path / "estado")
+
+
+def test_persistencia_vendor_respeta_la_clave_elegida(tmp_path: Path) -> None:
+    entorno = {"OH_SECRET_KEY": "la-del-operador"}
+    cli._persistencia_vendor(tmp_path / "estado", entorno)
+    assert entorno["OH_SECRET_KEY"] == "la-del-operador"
+    assert not (tmp_path / "estado" / "secretos").exists()
+
+
 def test_persistencia_vendor_respeta_la_elegida(tmp_path: Path) -> None:
     entorno = {"OH_PERSISTENCE_DIR": str(tmp_path / "mia")}
     assert cli._persistencia_vendor(tmp_path / "estado", entorno) == tmp_path / "mia"
     assert entorno["OH_PERSISTENCE_DIR"] == str(tmp_path / "mia")
+
+
+def test_persistencia_vendor_carga_las_claves_de_los_proveedores(
+    tmp_path: Path,
+) -> None:
+    """P-030: la clave del instalador ya no va a `setx`; el servidor la carga de
+    su almacén protegido antes de resolver los cerebros."""
+    from multiagentg.infrastructure import clave_secretos
+
+    estado = tmp_path / "estado"
+    clave_secretos.guardar_clave(estado, "MAG_BRAIN_OPENROUTER_API_KEY", "sk-prueba")
+    entorno: dict[str, str] = {}
+    cli._persistencia_vendor(estado, entorno)
+    assert entorno["MAG_BRAIN_OPENROUTER_API_KEY"] == "sk-prueba"
+
+
+def test_mag_secreto_guarda_por_la_entrada_estandar_y_no_enseña_el_valor(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import io
+
+    from multiagentg.infrastructure import clave_secretos
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("sk-secreta-de-prueba\r\n"))
+    codigo = cli.main(
+        ["secreto", "--state-dir", str(tmp_path), "guardar", "MAG_BRAIN_X_API_KEY"]
+    )
+    salida = capsys.readouterr()
+    assert codigo == 0
+    assert "MAG_BRAIN_X_API_KEY" in salida.out
+    assert "sk-secreta-de-prueba" not in salida.out + salida.err
+    entorno: dict[str, str] = {}
+    clave_secretos.cargar_claves(tmp_path, entorno)
+    assert entorno["MAG_BRAIN_X_API_KEY"] == "sk-secreta-de-prueba"
+
+
+def test_mag_secreto_lista_y_quita(tmp_path: Path, monkeypatch, capsys) -> None:
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("valor"))
+    cli.main(
+        ["secreto", "--state-dir", str(tmp_path), "guardar", "MAG_BRAIN_X_API_KEY"]
+    )
+    capsys.readouterr()
+    assert cli.main(["secreto", "--state-dir", str(tmp_path), "lista"]) == 0
+    assert capsys.readouterr().out.split() == ["MAG_BRAIN_X_API_KEY"]
+    assert (
+        cli.main(
+            ["secreto", "--state-dir", str(tmp_path), "quitar", "MAG_BRAIN_X_API_KEY"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert cli.main(["secreto", "--state-dir", str(tmp_path), "lista"]) == 0
+    assert capsys.readouterr().out.strip() == ""
+    assert (
+        cli.main(
+            ["secreto", "--state-dir", str(tmp_path), "quitar", "MAG_BRAIN_X_API_KEY"]
+        )
+        == 1
+    )
+
+
+def test_mag_secreto_rechaza_un_nombre_no_valido_y_una_entrada_vacia(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("valor"))
+    assert (
+        cli.main(["secreto", "--state-dir", str(tmp_path), "guardar", "minuscula"]) == 1
+    )
+    assert "nombre de clave no válido" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "stdin", io.StringIO("  \n"))
+    assert (
+        cli.main(
+            ["secreto", "--state-dir", str(tmp_path), "guardar", "MAG_BRAIN_X_API_KEY"]
+        )
+        == 1
+    )
+    assert "vacía" in capsys.readouterr().out

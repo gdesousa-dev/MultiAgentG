@@ -217,8 +217,40 @@ def test_create_app_for_mag_exposes_mount():
     assert app.state.mag_mount.epoch == mount.epoch
 
 
-def test_cli_rejects_wildcard():
-    assert main(["server", "--host", "0.0.0.0"]) == 1
+def _main_aislado(argv: list[str], monkeypatch) -> int:
+    """`main` con el directorio actual y el entorno devueltos al acabar el test.
+
+    `mag server` trabaja desde su carpeta de estado (`os.chdir`) y deja en
+    `os.environ` lo que el vendor lee al importarse (`OH_SECRET_KEY`,
+    `OH_PERSISTENCE_DIR`, las claves de los proveedores). Dentro del proceso de
+    pruebas eso se quedaba para los tests siguientes: uno leía `src/...` relativo
+    contra la carpeta de estado y otro pasaba `OH_SECRET_KEY` a su servidor, que
+    respondía 401 donde se esperaba 404. Lo que cambie `main` se rehace aquí a
+    través de `monkeypatch`, para que su cierre lo deshaga sin quitárselo al test
+    (que puede mirar el entorno que dejó `main`).
+    """
+    monkeypatch.chdir(Path.cwd())
+    antes = dict(os.environ)
+    try:
+        return main(argv)
+    finally:
+        despues = dict(os.environ)
+        for clave in antes.keys() | despues.keys():
+            if antes.get(clave) == despues.get(clave):
+                continue
+            if clave in antes:
+                os.environ[clave] = antes[clave]
+            else:
+                del os.environ[clave]
+            if clave in despues:
+                monkeypatch.setenv(clave, despues[clave])
+            else:
+                monkeypatch.delenv(clave)
+
+
+def test_cli_rejects_wildcard(tmp_path: Path, monkeypatch) -> None:
+    argv = ["server", "--host", "0.0.0.0", "--data-dir", str(tmp_path)]
+    assert _main_aislado(argv, monkeypatch) == 1
 
 
 def test_cli_uses_mount_wiring():
@@ -289,11 +321,34 @@ def _run_server_capture_app(
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
     try:
-        assert main([*argv, "--port", "18101", "--data-dir", str(tmp_path)]) == 0
+        argv = [*argv, "--port", "18101", "--data-dir", str(tmp_path)]
+        assert _main_aislado(argv, monkeypatch) == 0
     finally:
         for store in opened:
             asyncio.run(store.close())
     return seen["app"]
+
+
+def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> None:
+    """El canvas manda el directorio de trabajo de una conversación sin carpeta
+    como ruta relativa (`workspace/project/<id>`) y el servidor la resuelve contra
+    su directorio actual: medido el 2026-10-05, caía en `C:\\Users\\<usuario>` o en
+    el checkout del programa, según desde dónde se arrancara."""
+    desde = tmp_path / "desde-aqui"
+    desde.mkdir()
+    monkeypatch.chdir(desde)
+    estado = tmp_path / "estado"
+    _run_server_capture_app(["server"], estado, monkeypatch)
+    assert Path.cwd().resolve() == estado.resolve()
+
+
+def test_el_estado_relativo_se_resuelve_antes_de_cambiar_de_directorio(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    app = _run_server_capture_app(["server"], Path("datos-relativos"), monkeypatch)
+    assert Path.cwd().resolve() == (tmp_path / "datos-relativos").resolve()
+    assert app.state.mag_mount is not None
 
 
 def test_cli_auth_token_flag_reaches_app(tmp_path: Path, monkeypatch) -> None:
@@ -378,10 +433,15 @@ def test_stub_serves_built_ui(tmp_path: Path) -> None:
     (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
     app = create_app(auth_token="t", static_files_path=tmp_path)
     client = TestClient(app)
-    assert client.get("/static/index.html").status_code == 200
+    pagina = client.get("/static/")
+    assert pagina.status_code == 200
+    assert "canvas" in pagina.text
+    viejo = client.get("/static/index.html", follow_redirects=False)
+    assert viejo.status_code in (302, 307)
+    assert viejo.headers["location"] == "/static/"
     root = client.get("/", follow_redirects=False)
     assert root.status_code in (302, 307)
-    assert root.headers["location"] == "/static/index.html"
+    assert root.headers["location"] == "/static/"
 
 
 def test_stub_without_ui_serves_server_info_at_root() -> None:

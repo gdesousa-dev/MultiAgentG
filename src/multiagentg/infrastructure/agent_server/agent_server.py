@@ -39,6 +39,7 @@ Montaje completo:
 """
 
 import asyncio
+import contextlib
 import functools
 import json
 import os
@@ -58,6 +59,7 @@ from multiagentg.infrastructure.api.security import (
     SecurityError,
     check_request_security,
 )
+from multiagentg.infrastructure.automatizaciones import ConfigAutomatizaciones
 
 LOOPBACK_HOST = "127.0.0.1"
 WILDCARD_HOSTS = ("0.0.0.0", "::", "[::]")
@@ -162,6 +164,17 @@ def mount_for_mag(
         auth_enabled=True,
     )
 
+
+# LiteLLM, al importarse, descarga de GitHub el catálogo de precios de modelos y
+# otras dos listas, salvo que se le pida usar las que trae. Eso es una petición a
+# un tercero (con la dirección IP del usuario) cada vez que arranca el servidor:
+# contra la decisión de cero telemetría. Se fuerza antes de que nada importe
+# litellm (el vendor lo hace en el bloque de abajo) y no se respeta lo que haya.
+for _variable in (
+    "LITELLM_LOCAL_MODEL_COST_MAP",
+    "LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS",
+):
+    os.environ[_variable] = "True"
 
 VENDOR_AVAILABLE: bool = False
 _vendor_error: str | None = None
@@ -810,6 +823,12 @@ def _register_brains_routes(app, token):
             "base_url": base_url,
             "vivos": len(vivos),
         }
+        # El primer cerebro conectado pasa a ser el predeterminado: también es
+        # el LLM del agente (P-053).
+        if _es_el_predeterminado(body.name):
+            respuesta["agente_llm"] = await asyncio.to_thread(
+                _sincronizar_llm_del_agente, request, body.name, modelos[0].id
+            )
         avisos = [aviso_clave] if aviso_clave else []
         if not vivos:
             avisos.append(discovery.aviso_sin_vivos(base_url))
@@ -835,7 +854,35 @@ def _register_brains_routes(app, token):
             fijar_defecto(None, body.perfil, body.modelo)
         except BrainProfilesError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
-        return {"default": body.perfil, "model": body.modelo}
+        return {
+            "default": body.perfil,
+            "model": body.modelo,
+            "agente_llm": await asyncio.to_thread(
+                _sincronizar_llm_del_agente, request, body.perfil, body.modelo
+            ),
+        }
+
+
+def _es_el_predeterminado(nombre: str) -> bool:
+    """¿Es `nombre` el cerebro predeterminado de `brains.toml`?"""
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        return load_brain_profiles(None).default_profile == nombre
+    except BrainProfilesError:
+        return False
+
+
+def _sincronizar_llm_del_agente(request, perfil: str, modelo: str) -> str:
+    """El cerebro elegido pasa a ser el LLM del agente (P-053); solo con vendor."""
+    if not getattr(request.app.state, "vendor_available", False):
+        return "sin servidor de agentes"
+    from multiagentg.infrastructure.agent_server import llm_agente
+
+    return llm_agente.sincronizar(request.app.state.config, perfil, modelo)
 
 
 def _ui_construida(static_files_path: Path | None) -> bool:
@@ -846,10 +893,15 @@ def _ui_construida(static_files_path: Path | None) -> bool:
 
 
 async def _raiz_hacia_la_ui():
-    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`."""
+    """`/` lleva a la interfaz. Es la misma en las dos ramas de `create_app`.
+
+    A `/static/` y no a `/static/index.html`: el router del canvas cuelga de
+    `/static` y en `/static/index.html` no reconoce ninguna ruta (404 del
+    cliente y ventana vacía, medido en el navegador el 2026-10-05).
+    """
     from fastapi.responses import RedirectResponse
 
-    return RedirectResponse(url="/static/index.html", status_code=302)
+    return RedirectResponse(url="/static/", status_code=302)
 
 
 def _mount_own_static(app, static_files_path: Path | None) -> bool:
@@ -863,11 +915,15 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     """
     if static_files_path is None or not _ui_construida(static_files_path):
         return False
+    from fastapi.responses import RedirectResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.exceptions import HTTPException
 
     class SPAStaticFiles(StaticFiles):
         async def get_response(self, path, scope):
+            if path == "index.html":
+                # Un enlace viejo al fichero: su ruta de cliente es `/static/`.
+                return RedirectResponse(url="/static/", status_code=307)
             try:
                 return await super().get_response(path, scope)
             except HTTPException as exc:
@@ -957,6 +1013,40 @@ def _register_vendor_server_info(
         app.get("/", tags=["Server Details"])(server_info)
 
 
+def _con_automatizaciones(ciclo_del_vendor, servicio):
+    """El ciclo de vida del servidor de agentes, con el de las automatizaciones dentro.
+
+    Arranca primero el del servidor (el servicio le hace llamadas por loopback) y
+    para primero el de las automatizaciones. Sin servicio, es el del vendor tal cual.
+    """
+    if servicio is None:
+        return ciclo_del_vendor
+
+    @contextlib.asynccontextmanager
+    async def ciclo(app):
+        async with ciclo_del_vendor(app), servicio.ciclo_de_vida(app):
+            yield
+
+    return ciclo
+
+
+def _servicio_de_automatizaciones(automatizaciones, token: str):
+    """El servicio de automatizaciones a montar, o None si no se pidió o no puede ser."""
+    if automatizaciones is None or not VENDOR_AVAILABLE:
+        return None
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+        autenticar_peticion,
+    )
+    from multiagentg.infrastructure.automatizaciones.servicio import (
+        ServicioAutomatizaciones,
+    )
+
+    return ServicioAutomatizaciones(
+        automatizaciones,
+        autenticar=lambda peticion: autenticar_peticion(peticion, token),
+    )
+
+
 def create_app(
     *,
     auth_token: str | None = None,
@@ -964,8 +1054,13 @@ def create_app(
     workspace_path: Path | None = None,
     config: object | None = None,
     static_files_path: Path | None = None,
+    automatizaciones: ConfigAutomatizaciones | None = None,
 ):
-    """Crea la app FastAPI con el servidor vendido completo detrás de mag."""
+    """Crea la app FastAPI con el servidor vendido completo detrás de mag.
+
+    `automatizaciones` monta además el servicio de automatizaciones (rutas bajo
+    `/api/automation` y sus bucles); sin ello no hay nada de eso.
+    """
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
 
@@ -1026,6 +1121,9 @@ def create_app(
     vendor_config = _sin_precarga_de_herramientas(vendor_config)
     vendor_config = _sin_servidor_vscode(vendor_config)
     _fijar_config_vendor(vendor_config)
+    from multiagentg.infrastructure.agent_server import llm_agente
+
+    llm_agente.sembrar_si_vacio(vendor_config)
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
@@ -1036,6 +1134,7 @@ def create_app(
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
+    servicio = _servicio_de_automatizaciones(automatizaciones, token)
     app = FastAPI(
         title="MultiAgentG Agent Server",
         version=_get_version(),
@@ -1045,7 +1144,7 @@ def create_app(
             "conversation_service + event_service + persistence + sockets, con "
             "política loopback/auth/telemetría propia)"
         ),
-        lifespan=_vendor_api_lifespan,
+        lifespan=_con_automatizaciones(_vendor_api_lifespan, servicio),
         root_path=_vendor_get_root_path(vendor_config),
     )
     app.state.__dict__["config"] = vendor_config
@@ -1062,6 +1161,8 @@ def create_app(
 
     instalar_gate_ejecucion(app, token)
     _vendor_add_api_routes(app)
+    if servicio is not None:
+        servicio.incluir_rutas(app)
     from openhands.agent_server.api import (
         _setup_static_files as _vendor_setup_static_files,
     )
@@ -1086,6 +1187,31 @@ def create_app(
     return app
 
 
+def _config_de_automatizaciones(mount, conversations_path: Path | None):
+    """La configuración del servicio de automatizaciones para este servidor, o None.
+
+    El servicio vive en `<estado>/automatizaciones` y habla con este mismo servidor
+    por su puerto y su token reales. No se monta con `MAG_AUTOMATIZACIONES=0`, sin
+    carpeta de estado conocida o con puerto 0 (el puerto elegido por el sistema no
+    se conoce hasta después de arrancar). Un tope mal escrito es un error que se ve
+    al arrancar.
+    """
+    from multiagentg.infrastructure.automatizaciones import (
+        ConfigAutomatizaciones,
+        Topes,
+        activado,
+    )
+
+    if not activado() or conversations_path is None or not mount.port:
+        return None
+    return ConfigAutomatizaciones(
+        carpeta=Path(conversations_path).parent / "automatizaciones",
+        puerto=mount.port,
+        token=mount.auth_token,
+        topes=Topes.desde_entorno(),
+    )
+
+
 def create_app_for_mag(
     store: EpochStore,
     *,
@@ -1103,6 +1229,7 @@ def create_app_for_mag(
         conversations_path=conversations_path,
         workspace_path=workspace_path,
         static_files_path=static_files_path,
+        automatizaciones=_config_de_automatizaciones(mount, conversations_path),
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount

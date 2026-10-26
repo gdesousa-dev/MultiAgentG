@@ -9,7 +9,7 @@ sus dos primeras líneas el titular, la licencia y la nota de modificación.
 
 | Titular | Dónde |
 |---|---|
-| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` y `vendor/agent-canvas/` (cada uno con su `LICENSE` original) y porciones modificadas en `src/multiagentg/` |
+| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (con `vendor/openhands/automation/`, el servicio de automatizaciones, que lleva su propio `LICENSE`) y `vendor/agent-canvas/` (cada uno con su `LICENSE` original) y porciones modificadas en `src/multiagentg/` |
 | Ali Khokhar | porciones modificadas en `src/multiagentg/` |
 
 ```

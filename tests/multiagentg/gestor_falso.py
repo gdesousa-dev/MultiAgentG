@@ -125,7 +125,9 @@ def montar(tmp_path: Path, monkeypatch) -> GestoresFalsos:
                 f'#!/bin/sh\nexec "{sys.executable}" "{raiz / "gestor_falso.py"}" {nombre} "$@"\n'
             )
             lanzador.chmod(0o755)
-    mapa = {agente.paquete: agente.ejecutable for agente in agents.AGENTS}
+    mapa = {agente.paquete: agente.ejecutable for agente in agents.AGENTS} | {
+        agents.especificacion(agente): agente.ejecutable for agente in agents.AGENTS
+    }
     log = raiz / "llamadas.jsonl"
     monkeypatch.setenv("PATH", str(carpeta))
     monkeypatch.setenv("FAKE_BIN", str(carpeta))

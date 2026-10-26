@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.56"
+version = "6.2.57"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -69,14 +69,39 @@ dependencies = [
     "websockets>=12",
     # Subárbol MCP del servidor vendido (P-017): sin estos tres, `uv sync
     # --frozen` deja `VENDOR_AVAILABLE=False`. `fastmcp==4.0.8` es un
-    # metapaquete vacío (RECORD sin código): por eso los pines exactos, los
-    # mismos que se probaron a mano en el puesto de trabajo.
-    "fastmcp==3.2.0",
-    "mcp==1.28.1",
+    # metapaquete vacío (RECORD sin código): por eso los pines exactos. La
+    # 3.4.10 (aviso GHSA-7xgj-8392-5q4r hasta la 3.4.9) también es un
+    # metapaquete, sobre `fastmcp-slim[client,server]==3.4.10`: el módulo
+    # `fastmcp` lo trae `fastmcp-slim`, y por eso se declara esa distribución
+    # con los mismos extras que pedía el metapaquete (el vendor usa el cliente,
+    # `scripts/verify.py` levanta un `FastMCP` de prueba). `mcp` 1.30.0
+    # cierra CVE-2026-59951.
+    "fastmcp-slim[client,server]==3.4.10",
+    "mcp==1.30.0",
     "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
     "cryptography>=50.0.0",
+    # Servicio de automatizaciones vendido (`vendor/openhands/automation`), en
+    # modo local: lo que su camino local importa de verdad (medido el
+    # 2026-10-05 con el cierre de imports de sus routers, del planificador, del
+    # despachador y del vigilante). La base es SQLite (`sqlalchemy`+`aiosqlite`)
+    # con migraciones de `alembic`; los horarios, `croniter`; en Windows no hay
+    # base de zonas horarias del sistema, la trae `tzdata`. NO entran
+    # `asyncpg`, `pg8000`, `cloud-sql-python-connector`, `google-cloud-storage`,
+    # `slack-sdk` ni `prometheus-client`: son de la nube, de Slack y del almacén
+    # de claves/valores, que el producto no monta (docs/plans/PLAN-AUTOMATIZACIONES.md).
+    "sqlalchemy[asyncio]>=2.0.40",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "croniter>=2",
+    "tzdata>=2024.1",
+    # Ya en el lock como transitivas; se declaran porque el servicio las importa.
+    "pydantic-settings>=2.14.2",
+    "pyjwt>=2.13.0",
+    "jmespath>=1.0",
+    "cachetools>=7.0.5",
+    "pyyaml>=6",
 ]
 
 [project.scripts]
@@ -239,4 +264,25 @@ allowed-unresolved-imports = [
     "openhands.agent_server.file_router",
     "openhands.sdk.git.utils",
     "openhands.sdk.skills.utils",
+    # Servicio de automatizaciones vendido (vendor/openhands/automation), por la misma
+    # razón que el resto de `openhands.*`.
+    "openhands.automation",
+    "openhands.automation.auth",
+    "openhands.automation.backends",
+    "openhands.automation.backends.base",
+    "openhands.automation.capabilities_router",
+    "openhands.automation.config",
+    "openhands.automation.db",
+    "openhands.automation.dispatcher",
+    "openhands.automation.draft_router",
+    "openhands.automation.exceptions",
+    "openhands.automation.execution",
+    "openhands.automation.models",
+    "openhands.automation.preset_router",
+    "openhands.automation.presets",
+    "openhands.automation.router",
+    "openhands.automation.scheduler",
+    "openhands.automation.telemetry_router",
+    "openhands.automation.utils.agent_server",
+    "openhands.automation.watchdog",
 ]

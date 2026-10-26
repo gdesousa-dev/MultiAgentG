@@ -374,6 +374,29 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser = env_sub.add_parser("export", help="Vuelca claves a fichero.")
     export_parser.add_argument("fichero")
 
+    secreto_parser = subparsers.add_parser(
+        "secreto",
+        help="Claves de proveedores guardadas protegidas por el sistema.",
+    )
+    secreto_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor).",
+    )
+    secreto_sub = secreto_parser.add_subparsers(dest="secreto_cmd")
+    guardar_parser = secreto_sub.add_parser(
+        "guardar",
+        help="Guarda una clave; el valor se lee de la entrada estándar.",
+    )
+    guardar_parser.add_argument(
+        "nombre", help="Variable de entorno que lee el perfil (MAG_BRAIN_<X>_API_KEY)."
+    )
+    quitar_parser = secreto_sub.add_parser("quitar", help="Borra una clave guardada.")
+    quitar_parser.add_argument("nombre")
+    secreto_sub.add_parser(
+        "lista", help="Nombres de las claves guardadas (nunca valores)."
+    )
+
     return parser
 
 
@@ -414,6 +437,17 @@ def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> P
     `mag`. Lo lee al importarse, así que se fija antes. Si el usuario ya lo
     eligió, se respeta.
     """
+    from multiagentg.infrastructure.clave_secretos import (
+        asegurar_en_entorno,
+        cargar_claves,
+    )
+
+    # La clave que cifra los secretos del vendor (P-030): sin ella los guarda en
+    # claro y `/api/settings` responde 503. Va protegida por el sistema en el
+    # estado, no en una variable persistente. Con ella, las claves de los
+    # proveedores que dejó el instalador (`mag secreto guardar`).
+    asegurar_en_entorno(data_dir, entorno)
+    cargar_claves(data_dir, entorno)
     elegida = entorno.get("OH_PERSISTENCE_DIR")
     if elegida:
         return Path(elegida)
@@ -497,6 +531,16 @@ def _run_server(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: {e}\n")
         return 1
 
+    # El servidor trabaja desde su carpeta de estado: el canvas manda el
+    # directorio de trabajo de una conversación sin carpeta como ruta relativa
+    # (`workspace/project/<id>`) y el vendor la resuelve contra el directorio
+    # actual. Medido el 2026-10-05: caía en `C:\Users\<usuario>` o en el
+    # checkout del programa, según desde dónde se lanzara. La ruta absoluta se
+    # fija antes de entrar, porque `--data-dir` puede ser relativo.
+    legacy_cfg.data_dir = Path(legacy_cfg.data_dir).expanduser().resolve()
+    legacy_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    os.chdir(legacy_cfg.data_dir)
+
     try:
         from multiagentg.application.onboarding import completar_arranque
 
@@ -575,7 +619,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
         if args.app:
             url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
-            url_app = f"http://{mount.host}:{mount.port}/static/index.html"
+            url_app = f"http://{mount.host}:{mount.port}/static/"
             hilo = threading.Thread(
                 target=uvicorn.run,
                 kwargs={
@@ -1302,6 +1346,36 @@ def _run_env(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+def _run_secreto(args: argparse.Namespace, stream) -> int:
+    from pathlib import Path as _Ruta
+
+    from multiagentg.infrastructure import clave_secretos, doctor
+
+    estado = _Ruta(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    try:
+        if args.secreto_cmd == "guardar":
+            # Por la entrada estándar: un argumento se vería en la lista de
+            # procesos del usuario (P-092).
+            clave_secretos.guardar_clave(estado, args.nombre, sys.stdin.read())
+            stream.write(f"clave {args.nombre} guardada en {estado}.\n")
+            return 0
+        if args.secreto_cmd == "quitar":
+            if clave_secretos.quitar_clave(estado, args.nombre):
+                stream.write(f"clave {args.nombre} borrada.\n")
+                return 0
+            stream.write(f"la clave {args.nombre} no estaba guardada.\n")
+            return 1
+        if args.secreto_cmd == "lista":
+            for nombre in clave_secretos.nombres_de_claves(estado):
+                stream.write(nombre + "\n")
+            return 0
+    except clave_secretos.ClaveSecretosError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag secreto {guardar,quitar,lista}\n")
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1337,6 +1411,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_formato(args, sys.stdout)
     if args.command == "env":
         return _run_env(args, sys.stdout)
+    if args.command == "secreto":
+        return _run_secreto(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

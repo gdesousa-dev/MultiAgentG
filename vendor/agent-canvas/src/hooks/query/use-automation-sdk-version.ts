@@ -3,6 +3,7 @@ import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import AutomationService from "#/api/automation-service/automation-service.api";
 import { isNoBackend } from "#/api/backend-registry/active-store";
 import { useActiveBackend } from "#/contexts/active-backend-context";
+import { hasAutomationInterface } from "#/manifests/automation-interface";
 import { getQueryClient } from "#/query-client-config";
 
 export const AUTOMATION_SDK_VERSION_CACHE_NAMESPACE = "automation-sdk-version";
@@ -25,6 +26,7 @@ export function useAutomationSdkVersion() {
   const { backend } = active;
   const providerQueryClient = React.useContext(QueryClientContext);
   const canFetchSdkVersion =
+    hasAutomationInterface() &&
     !isNoBackend(backend) &&
     typeof AutomationService.getSdkVersion === "function";
   const { data } = useQuery(

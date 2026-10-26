@@ -1,6 +1,7 @@
 import React from "react";
 import AutomationService from "#/api/automation-service/automation-service.api";
 import { useActiveBackend } from "#/contexts/active-backend-context";
+import { hasAutomationInterface } from "#/manifests/automation-interface";
 import {
   getPendingLocalTelemetryRevocationId,
   getTelemetryConsent,
@@ -20,6 +21,7 @@ export function useSyncAutomationTelemetryConsent() {
     const pendingRevocationId =
       consent === "pending" ? getPendingLocalTelemetryRevocationId() : null;
     if (
+      !hasAutomationInterface() ||
       backend.kind !== "local" ||
       (consent === "pending" && !pendingRevocationId)
     ) {

@@ -23,6 +23,13 @@ from multiagentg.domain.failures import FailureKind
 JsonObject: TypeAlias = dict[str, object]
 
 
+# Fallos que dicen que la petición, no el cerebro, está mal (un 400, un 422, un
+# modelo que no existe, un contenido vetado): saltar enviaría lo mismo a otro
+# proveedor, con su coste, y taparía el error de quien llama (P-080, decisión del
+# agente: la más conservadora). Para que salten, basta quitar el fallo de aquí.
+NO_SALTAN = frozenset({FailureKind.INVALID_REQUEST})
+
+
 class HopPolicy(StrEnum):
     TURN_BOUNDARY = "turn_boundary"
     IMMEDIATE = "immediate"
@@ -97,6 +104,16 @@ class Ladder:
                 should_hop=False,
                 next_model=None,
                 reason="tool calls already executed, hop at turn boundary",
+            )
+
+        if failure_kind in NO_SALTAN:
+            return FailoverDecision(
+                should_hop=False,
+                next_model=None,
+                reason=(
+                    f"{failure_kind}: la petición es la culpable, "
+                    "otro cerebro recibiría lo mismo"
+                ),
             )
 
         # CONTEXT_OVERFLOW should hop by context size, not intelligence

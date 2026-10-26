@@ -10,7 +10,7 @@ import { useLlmConfigured } from "#/hooks/use-llm-configured";
 import { parseMcpConfig } from "#/utils/mcp-config";
 import {
   isCustomizeChecklistPath,
-  SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS,
+  SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS,
   type SidebarOnboardingChecklistItemId,
 } from "./sidebar-onboarding-checklist.constants";
 import { isConfigureLlmChecklistItemComplete } from "./sidebar-onboarding-checklist-llm-complete";
@@ -114,7 +114,7 @@ export function useSidebarOnboardingChecklist() {
 
   const items = useMemo(
     (): SidebarOnboardingChecklistItemState[] =>
-      SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS.map((id) => ({
+      SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS.map((id) => ({
         id,
         isComplete: completionById[id],
       })),

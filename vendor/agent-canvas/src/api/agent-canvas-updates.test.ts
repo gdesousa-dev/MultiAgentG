@@ -1,41 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchLatestAgentCanvasVersion } from "./agent-canvas-updates";
+import { fetchLatestAgentCanvasVersion } from "#/api/agent-canvas-updates";
 
-function stubFetchResponse(response: Partial<Response>) {
-  const fetchMock = vi.fn().mockResolvedValue(response as Response);
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
-}
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
+// MultiAgentG no consulta a terceros: las actualizaciones las gestiona el
+// instalador del producto, no el registro de npm del canvas original.
 describe("fetchLatestAgentCanvasVersion", () => {
-  it("fetches the npm registry latest dist-tag and returns the trimmed version", async () => {
-    const fetchMock = stubFetchResponse({
-      ok: true,
-      json: async () => ({ version: " 1.6.0 " }),
-    });
-
-    await expect(fetchLatestAgentCanvasVersion()).resolves.toBe("1.6.0");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://registry.npmjs.org/@openhands/agent-canvas/latest",
-      expect.objectContaining({ headers: { Accept: "application/json" } }),
-    );
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("rejects when the registry responds with an error status", async () => {
-    stubFetchResponse({ ok: false, status: 503 });
+  it("no hace ninguna petición de red", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
 
-    await expect(fetchLatestAgentCanvasVersion()).rejects.toThrow("503");
-  });
+    await expect(fetchLatestAgentCanvasVersion()).rejects.toThrow();
 
-  it("rejects when the response has no usable version field", async () => {
-    stubFetchResponse({ ok: true, json: async () => ({ version: 42 }) });
-
-    await expect(fetchLatestAgentCanvasVersion()).rejects.toThrow(
-      "missing version",
-    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

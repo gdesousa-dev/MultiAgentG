@@ -217,7 +217,8 @@ def test_la_entrada_indescifrable_no_rompe_la_puerta():
     decision = decidir_comando("echo \ud800", _ctx())
     assert decision.accion is Accion.CONFIRMAR
     assert decision.riesgo is SecurityRisk.UNKNOWN
-    assert _accion("echo \ud800", permiso=PermissionMode.BYPASS) is Accion.PERMITIR
+    # Lo que no se puede leer es «programa que no se ve»: con reglas deny, confirma.
+    assert _accion("echo \ud800", permiso=PermissionMode.BYPASS) is Accion.CONFIRMAR
 
 
 def test_el_comando_vacio_se_trata_como_cualquier_otro():
@@ -459,10 +460,11 @@ def test_un_allow_total_si_dispensa_un_programa_que_se_ve():
     assert _accion("git status", reglas=reglas) is Accion.PERMITIR
 
 
-def test_un_programa_dinamico_en_bypass_sigue_sin_preguntar():
-    # Decisión pendiente del dueño (ver el informe de P-042): `bypass` es «nada
-    # pregunta» y una regla deny no puede negar lo que no se ve.
-    assert _accion("$c fichero.txt", permiso=PermissionMode.BYPASS) is Accion.PERMITIR
+def test_un_programa_dinamico_en_bypass_pide_confirmar_si_hay_reglas_deny():
+    # `bypass` es «nada pregunta», pero una regla deny no puede negar lo que no se
+    # ve: con reglas bash deny se confirma (P-042; el detalle, en
+    # `test_gate_programa_dinamico.py`).
+    assert _accion("$c fichero.txt", permiso=PermissionMode.BYPASS) is Accion.CONFIRMAR
 
 
 def test_un_guion_anidado_demasiado_hondo_no_se_da_por_visto():

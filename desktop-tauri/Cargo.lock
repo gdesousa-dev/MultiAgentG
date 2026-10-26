@@ -1812,12 +1812,14 @@ dependencies = [
 
 [[package]]
 name = "multiagentg-desktop"
-version = "0.1.0"
+version = "6.2.57"
 dependencies = [
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

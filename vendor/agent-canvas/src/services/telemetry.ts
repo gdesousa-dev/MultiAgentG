@@ -329,6 +329,15 @@ function isDoNotTrackEnabled(): boolean {
 }
 
 /**
+ * True when telemetry is switched off for good (build flag, environment,
+ * runtime window flag or the browser's Do Not Track). In that case nothing is
+ * ever sent, so the UI must neither ask for consent nor offer to enable it.
+ */
+export function isTelemetryOptedOut(): boolean {
+  return isDoNotTrackEnabled();
+}
+
+/**
  * Initialize PostHog SDK.
  *
  * @param enableCapturing - If true, enable capturing immediately (for install tracking).

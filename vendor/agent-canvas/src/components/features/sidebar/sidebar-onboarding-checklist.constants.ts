@@ -37,6 +37,13 @@ export const SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS = [
 export type SidebarOnboardingChecklistItemId =
   (typeof SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS)[number];
 
+/**
+ * What the list offers in MultiAgentG: everything but the community Slack,
+ * which links to a site that is not part of the product.
+ */
+export const SIDEBAR_ONBOARDING_CHECKLIST_OFFERED_ITEM_IDS =
+  SIDEBAR_ONBOARDING_CHECKLIST_ITEM_IDS.filter((id) => id !== "join-slack");
+
 export type SidebarOnboardingChecklistInternalItemId = Exclude<
   SidebarOnboardingChecklistItemId,
   "join-slack"

@@ -6,6 +6,7 @@ from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     LiteLLMTransport,
 )
+from tests.multiagentg.plazos import RETENCION_S
 
 
 def test_maps_profile_to_openai_compatible_call():
@@ -222,7 +223,7 @@ def test_timeout_real_corta_la_espera_y_es_fallo_timeout():
     class Mudo(BaseHTTPRequestHandler):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            liberar.wait(30)
+            liberar.wait(RETENCION_S)
 
         def log_message(self, format, *args):
             pass
@@ -253,7 +254,9 @@ def test_timeout_real_corta_la_espera_y_es_fallo_timeout():
         servidor.shutdown()
         servidor.server_close()
     assert caught.value.kind is FailureKind.TIMEOUT
-    assert espera < 20
+    # Volvió mientras el servidor aún retenía la respuesta: cortó por su plazo
+    # (con los reintentos del cliente, P-054), no porque el servidor soltase.
+    assert espera < RETENCION_S
 
 
 def _perfil_remoto():

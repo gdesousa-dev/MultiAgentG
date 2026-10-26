@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import AutomationService from "#/api/automation-service/automation-service.api";
 import { useActiveBackend } from "#/contexts/active-backend-context";
 import { useTracking } from "#/hooks/use-tracking";
+import { hasAutomationInterface } from "#/manifests/automation-interface";
 import type { Automation, AutomationSpec } from "#/types/automation";
 import {
   AUTOMATION_DETAIL_QUERY_KEY,
@@ -28,7 +29,7 @@ export function useAutomations(options: UseAutomationsOptions = {}) {
     ],
     queryFn: () => AutomationService.getAutomations(limit, offset),
     staleTime: 0,
-    enabled,
+    enabled: enabled && hasAutomationInterface(),
   });
 }
 

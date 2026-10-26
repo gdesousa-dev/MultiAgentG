@@ -1,0 +1,82 @@
+:root {
+  color-scheme: dark light;
+  --fondo: #0b0f19;
+  --texto: #e6e9f2;
+  --suave: #9aa3b8;
+  --acento: #6aa5ff;
+  --error: #ff7a7a;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --fondo: #f5f7fb;
+    --texto: #1b2233;
+    --suave: #5b657a;
+    --acento: #2563eb;
+    --error: #b42318;
+  }
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--fondo);
+  color: var(--texto);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  display: grid;
+  place-items: center;
+}
+
+main {
+  text-align: center;
+  max-width: 34rem;
+  padding: 0 1.5rem;
+}
+
+h1 {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin: 0 0 2rem;
+}
+
+p {
+  color: var(--suave);
+  line-height: 1.5;
+}
+
+.titulo {
+  color: var(--error);
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+code {
+  word-break: break-all;
+  color: var(--texto);
+}
+
+.rueda {
+  width: 2.5rem;
+  height: 2.5rem;
+  margin: 0 auto 1.25rem;
+  border: 3px solid var(--suave);
+  border-top-color: var(--acento);
+  border-radius: 50%;
+  animation: giro 0.9s linear infinite;
+}
+
+@keyframes giro {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rueda {
+    animation-duration: 3s;
+  }
+}

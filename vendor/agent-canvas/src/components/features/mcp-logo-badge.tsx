@@ -62,17 +62,9 @@ export function McpLogoBadge({
     >
       {LocalLogoIcon ? (
         <LocalLogoIcon />
-      ) : entry?.logoUrl ? (
-        <img
-          src={entry.logoUrl}
-          alt={`${entry.name} logo`}
-          className="h-full w-full object-contain p-[22%]"
-          onError={(e) => {
-            const image = e.currentTarget;
-            image.style.display = "none";
-          }}
-        />
       ) : (
+        // MultiAgentG never loads third-party images: the catalog's remote
+        // `logoUrl` is ignored and the badge keeps its fallback mark.
         (fallback ?? <Bot className="h-5 w-5" strokeWidth={2.25} />)
       )}
     </span>

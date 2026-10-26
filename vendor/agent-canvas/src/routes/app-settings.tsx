@@ -4,7 +4,10 @@ import { useSaveSettings } from "#/hooks/mutation/use-save-settings";
 import { useSettings } from "#/hooks/query/use-settings";
 import { AvailableLanguages } from "#/i18n";
 import { DEFAULT_SETTINGS } from "#/services/settings";
-import { setTelemetryConsent } from "#/services/telemetry";
+import {
+  isTelemetryOptedOut,
+  setTelemetryConsent,
+} from "#/services/telemetry";
 import { BrandButton } from "#/components/features/settings/brand-button";
 import { SettingsSwitch } from "#/components/features/settings/settings-switch";
 import { SettingsInput } from "#/components/features/settings/settings-input";
@@ -198,22 +201,24 @@ export function AppSettingsScreen() {
 
           <ThemeInput />
 
-          <SettingsSwitch
-            testId="enable-analytics-switch"
-            name={isCloudBackend ? undefined : "enable-analytics-switch"}
-            defaultIsToggled={
-              isCloudBackend
-                ? true
-                : (settings.user_consents_to_analytics ?? true)
-            }
-            isToggled={isCloudBackend ? true : undefined}
-            isDisabled={isCloudBackend}
-            onToggle={
-              isCloudBackend ? undefined : checkIfAnalyticsSwitchHasChanged
-            }
-          >
-            {t(I18nKey.ANALYTICS$SEND_ANONYMOUS_DATA)}
-          </SettingsSwitch>
+          {!isTelemetryOptedOut() && (
+            <SettingsSwitch
+              testId="enable-analytics-switch"
+              name={isCloudBackend ? undefined : "enable-analytics-switch"}
+              defaultIsToggled={
+                isCloudBackend
+                  ? true
+                  : (settings.user_consents_to_analytics ?? true)
+              }
+              isToggled={isCloudBackend ? true : undefined}
+              isDisabled={isCloudBackend}
+              onToggle={
+                isCloudBackend ? undefined : checkIfAnalyticsSwitchHasChanged
+              }
+            >
+              {t(I18nKey.ANALYTICS$SEND_ANONYMOUS_DATA)}
+            </SettingsSwitch>
+          )}
 
           <SettingsSwitch
             testId="enable-sound-notifications-switch"

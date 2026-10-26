@@ -82,6 +82,7 @@ from multiagentg.infrastructure.api.security import (
     SecurityError,
     check_request_security,
 )
+from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
 
 #: Cuánto vale una confirmación sin usar, en segundos.
 CADUCIDAD_S = 300.0
@@ -279,7 +280,7 @@ def _envolver_bash(servicio) -> None:
     servicio.start_bash_command = start_bash_command
 
 
-def _autenticar(request: Request, token: str) -> None:
+def autenticar_peticion(request: Request, token: str) -> None:
     """Bearer nuestro o la clave de sesión del vendor, más loopback."""
     autorizacion = request.headers.get("authorization")
     if not autorizacion:
@@ -301,7 +302,7 @@ def _autenticar(request: Request, token: str) -> None:
 def _registrar_rutas(app, token: str) -> None:
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
-        _autenticar(request, token)
+        autenticar_peticion(request, token)
         if not CONFIRMACIONES.aprobar(confirmacion):
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
@@ -456,13 +457,22 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     contexto = leer_contexto()
     cwd = _directorio_de_trabajo(state)
     puede_pedir = not agente_sin_efectos(herramientas)
+    sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
-            hay_que_pedir = True
+            if sin_nadie:
+                # Corrida de automatización: no hay quien confirme. Lo que
+                # pediría confirmación se deniega (política de las corridas sin
+                # supervisión), y la conversación no se queda esperando.
+                state.block_action(
+                    accion.id, politica_de_corridas.MOTIVO_SIN_SUPERVISION
+                )
+            else:
+                hay_que_pedir = True
     if hay_que_pedir:
         state.execution_status = espera
     return hay_que_pedir
@@ -495,7 +505,7 @@ def _envolver_agente(agente) -> None:
 
 
 def politica_para_conversacion_nueva(
-    politica, contexto: ContextoDePuerta, herramientas=None
+    politica, contexto: ContextoDePuerta, herramientas=None, *, sin_supervision=False
 ):
     """La política con la que nace una conversación: la pedida, sin rebajar el modo.
 
@@ -506,6 +516,11 @@ def politica_para_conversacion_nueva(
     se respeta la política pedida: con `AlwaysConfirm` el vendor le pediría
     confirmar hasta cada búsqueda.
     """
+    if sin_supervision:
+        # Una corrida sin nadie delante no puede esperar una confirmación: la
+        # puerta deniega lo que la pediría (`pasar_por_la_puerta`), así que la
+        # conversación conserva la política con que se creó.
+        return politica
     from openhands.sdk.security.confirmation_policy import AlwaysConfirm
 
     if herramientas is not None and agente_sin_efectos(herramientas):
@@ -538,10 +553,14 @@ def _envolver_conversaciones(servicio) -> None:
         def envolver(original):
             @functools.wraps(original)
             async def arrancar(self, request):
+                carpeta = getattr(
+                    getattr(request, "workspace", None), "working_dir", None
+                )
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
                     leer_contexto(),
                     _herramientas_del_agente(request),
+                    sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
                 )
                 if politica is not request.confirmation_policy:
                     request = request.model_copy(

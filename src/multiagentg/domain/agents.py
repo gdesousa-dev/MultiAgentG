@@ -38,22 +38,40 @@ class AgentSpec:
     gestor: str
     #: Nombre del paquete en el gestor.
     paquete: str
+    #: Versión exacta que se instala (P-063). Sin valor por defecto: un agente nuevo
+    #: no entra sin que alguien decida su versión. Subirla es un cambio de código,
+    #: con su commit; `mag install-agent` nunca instala «la última».
+    version: str
     #: Solo `uv`: versión de Python que admite el paquete (`requires-python`).
     python: str = ""
     #: Argumentos con los que el ejecutable responde sin hacer nada más.
     verificar: tuple[str, ...] = ("--version",)
 
 
+# Versiones: las últimas publicadas en el registro el 2026-10-05, comprobadas ese
+# día con `npm view <paquete> version` y con el JSON de PyPI de `aider-chat`. Para
+# subir una: comprobar la versión nueva en el registro, instalarla con
+# `mag install-agent <nombre>` en un prefijo temporal y cambiarla aquí.
 AGENTS: tuple[AgentSpec, ...] = (
-    AgentSpec("claude", "claude", NPM, "@anthropic-ai/claude-code"),
-    AgentSpec("codex", "codex", NPM, "@openai/codex"),
+    AgentSpec("claude", "claude", NPM, "@anthropic-ai/claude-code", "2.1.289"),
+    AgentSpec("codex", "codex", NPM, "@openai/codex", "0.160.0"),
     # aider-chat declara `requires-python >=3.10,<3.13`: sin fijar intérprete,
     # `uv` usaría el 3.14 del proyecto y no resolvería.
-    AgentSpec("aider", "aider", UV, "aider-chat", python="3.12"),
-    AgentSpec("opencode", "opencode", NPM, "opencode-ai"),
-    AgentSpec("cline", "cline", NPM, "cline"),
-    AgentSpec("copilot", "copilot", NPM, "@github/copilot"),
+    AgentSpec("aider", "aider", UV, "aider-chat", "0.86.2", python="3.12"),
+    AgentSpec("opencode", "opencode", NPM, "opencode-ai", "1.18.34"),
+    AgentSpec("cline", "cline", NPM, "cline", "3.0.68"),
+    AgentSpec("copilot", "copilot", NPM, "@github/copilot", "1.0.91"),
 )
+
+#: Agentes que se han pedido y NO se ofrecen, con el motivo (P-062, decisión del
+#: agente: no se ofrece nada sin un paquete verificable). Para ofrecer uno, basta
+#: añadirlo a `AGENTS` con su gestor, paquete, ejecutable y versión reales y quitarlo
+#: de aquí; mientras tanto `mag install-agent` dice por qué en vez de «desconocido».
+NO_OFRECIDOS: dict[str, str] = {
+    "hermes": "no hay un paquete verificable con ese nombre (los de npm y cargo son otros proyectos)",
+    "dsh": "`@dsh/cli` no existe en npm y el paquete `dsh` es otro proyecto",
+    "grok": "el paquete npm `grok-cli` es otro proyecto",
+}
 
 #: Los nombres, en el orden del catálogo. No se escribe a mano en otro sitio.
 KNOWN_AGENTS: tuple[str, ...] = tuple(agente.nombre for agente in AGENTS)
@@ -73,18 +91,31 @@ def detectar(localizar: Callable[[str], str | None]) -> dict[str, str | None]:
     return {agente.nombre: localizar(agente.ejecutable) for agente in AGENTS}
 
 
+def especificacion(agente: AgentSpec) -> str:
+    """El paquete con su versión exacta, en la sintaxis de su gestor.
+
+    npm lo escribe `paquete@versión` y uv (pip) `paquete==versión`.
+    """
+    if agente.gestor == NPM:
+        return f"{agente.paquete}@{agente.version}"
+    if agente.gestor == UV:
+        return f"{agente.paquete}=={agente.version}"
+    raise ValueError(f"gestor sin receta de instalación: {agente.gestor}")
+
+
 def comando_instalar(agente: AgentSpec, gestor: str) -> tuple[str, ...]:
     """El comando exacto que instala el agente, como lista de argumentos.
 
     `gestor` es el ejecutable del gestor tal como se va a lanzar (nombre o ruta
     resuelta). Es una lista y no una cadena: nada de esto pasa por un shell, así
-    que ningún nombre de paquete se interpreta como otra cosa.
+    que ningún nombre de paquete se interpreta como otra cosa. Siempre con la
+    versión fijada en el catálogo (P-063).
     """
     if agente.gestor == NPM:
-        return (gestor, "install", "--global", agente.paquete)
+        return (gestor, "install", "--global", especificacion(agente))
     if agente.gestor == UV:
         python = ("--python", agente.python) if agente.python else ()
-        return (gestor, "tool", "install", *python, agente.paquete)
+        return (gestor, "tool", "install", *python, especificacion(agente))
     raise ValueError(f"gestor sin receta de instalación: {agente.gestor}")
 
 

@@ -84,11 +84,19 @@ function admitInterfaceManifest(candidate: unknown): InterfaceManifest | null {
 const ADMITTED = admitInterfaceManifest(AUTOMATION_INTERFACE_CANDIDATE);
 
 /**
+ * MultiAgentG's server mounts the automations service under /api/automation
+ * (local mode: SQLite in the state folder, runs as processes of the product).
+ * With `MAG_AUTOMATIZACIONES=0` the service is off and the server answers 404;
+ * the screens then show their own "unavailable" state from the health check.
+ */
+const AUTOMATIONS_SERVICE_PRESENT = true;
+
+/**
  * Whether this deployment has an automation interface at all. The nav entries
  * and the route loaders ask before rendering; nothing else has to.
  */
 export function hasAutomationInterface(): boolean {
-  return ADMITTED !== null;
+  return AUTOMATIONS_SERVICE_PRESENT && ADMITTED !== null;
 }
 
 /**

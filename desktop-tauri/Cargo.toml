@@ -1,6 +1,6 @@
 [package]
 name = "multiagentg-desktop"
-version = "0.1.0"
+version = "6.2.57"
 edition = "2021"
 
 [build-dependencies]
@@ -10,3 +10,19 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+getrandom = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# Sin esto la ventana busca `devUrl` en vez de servir la página de carga que
+# lleva dentro; `cargo tauri build` lo activa solo, `cargo build --release` no.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

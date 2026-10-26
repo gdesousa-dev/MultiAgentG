@@ -30,6 +30,7 @@ from tests.multiagentg.destinos_falsos import (
     servidor_que_anota,
     sin_salida,
 )
+from tests.multiagentg.plazos import RETENCION_S
 from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 
 PERFIL = BrainProfile(
@@ -203,10 +204,10 @@ def test_la_sonda_http_conserva_el_codigo_http_de_un_error() -> None:
 
 
 def test_la_sonda_http_agota_el_tiempo_sin_esperar_al_servidor() -> None:
-    with ServidorFalso(retraso_modelos_s=3.0) as srv:
+    with ServidorFalso(retraso_modelos_s=RETENCION_S) as srv:
         inicio = time.monotonic()
         resultado = SondaHttp().probar(srv.url, None, 0.3)
-        assert time.monotonic() - inicio < 2.5
+        assert time.monotonic() - inicio < RETENCION_S
     assert not resultado.alcanzable and resultado.error == "tiempo agotado"
 
 
@@ -301,7 +302,7 @@ def test_el_plazo_de_la_sonda_cubre_la_resolucion_del_nombre(monkeypatch) -> Non
     liberar = threading.Event()
 
     def dns_que_no_contesta(host, puerto):
-        liberar.wait(5)
+        liberar.wait(RETENCION_S)
         return [PUBLICO]
 
     monkeypatch.setattr(destinos, "_resolver", dns_que_no_contesta)
@@ -312,7 +313,7 @@ def test_el_plazo_de_la_sonda_cubre_la_resolucion_del_nombre(monkeypatch) -> Non
         espera = time.monotonic() - inicio
     finally:
         liberar.set()
-    assert espera < 2.5
+    assert espera < RETENCION_S
     assert not resultado.alcanzable and resultado.error == "tiempo agotado"
     assert conexiones == []
 
@@ -343,9 +344,14 @@ def _hilos_de_sonda() -> set[threading.Thread]:
 def test_varias_direcciones_mudas_no_alargan_la_sonda(esquema, monkeypatch) -> None:
     """P-088: cada dirección de un nombre recibía el timeout entero al conectar, así
     que con N direcciones que no contestan el hilo seguía vivo N plazos. Aquí la
-    cola del servidor está llena y no acepta: cada `connect` se queda esperando."""
+    cola del servidor está llena y no acepta: cada `connect` se queda esperando.
+
+    Se distingue «un plazo» de «un plazo por dirección» con seis direcciones y un
+    plazo de 2 s: el fallo daría 12 s y la cota queda en 6, así que aguanta cuatro
+    segundos de retraso del equipo sin dar por buena la sonda rota (P-102)."""
     import socket
 
+    plazo_s, direcciones = 2.0, 6
     lleno = socket.socket()
     lleno.bind(("127.0.0.1", 0))
     lleno.listen(0)
@@ -361,8 +367,10 @@ def test_varias_direcciones_mudas_no_alargan_la_sonda(esquema, monkeypatch) -> N
     real = socket.getaddrinfo
 
     def dns(host, *args, **kwargs):
-        # Solo el nombre tiene tres direcciones; la IP se resuelve de verdad.
-        return [direccion] * 3 if host == "mudo.test" else real(host, *args, **kwargs)
+        # Solo el nombre tiene varias direcciones; la IP se resuelve de verdad.
+        if host == "mudo.test":
+            return [direccion] * direcciones
+        return real(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", dns)
     for variable in ("NO_PROXY", "no_proxy"):
@@ -370,12 +378,14 @@ def test_varias_direcciones_mudas_no_alargan_la_sonda(esquema, monkeypatch) -> N
     antes = _hilos_de_sonda()
     try:
         inicio = time.monotonic()
-        resultado = SondaHttp().probar(f"{esquema}://mudo.test:{puerto}/v1", None, 1.0)
-        assert time.monotonic() - inicio < 1.8
+        resultado = SondaHttp().probar(
+            f"{esquema}://mudo.test:{puerto}/v1", None, plazo_s
+        )
+        assert time.monotonic() - inicio < plazo_s * direcciones / 2
         assert not resultado.alcanzable and resultado.error == "tiempo agotado"
         nuevos = _hilos_de_sonda() - antes
         for hilo in nuevos:
-            hilo.join(0.6)
+            hilo.join(plazo_s)
         assert [h for h in nuevos if h.is_alive()] == []
     finally:
         lleno.close()

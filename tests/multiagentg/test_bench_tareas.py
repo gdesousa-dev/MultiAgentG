@@ -24,8 +24,10 @@ from multiagentg.application.bench.checks import (
 )
 from multiagentg.application.bench.suite import TaskCategory
 from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+from tests.multiagentg.plazos import EjecutorHolgado
 
-EJECUTOR = EjecutorPythonLocal()
+# El ejecutor de verdad con el plazo holgado: no se mide su plazo (P-102).
+EJECUTOR = EjecutorHolgado()
 
 RELLENO = ("", "   ", "No lo sé.", "OK", "```\n```", "{}", "ANSWER:")
 

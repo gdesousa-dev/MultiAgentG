@@ -50,6 +50,20 @@ PARCHEADOS = frozenset(
         "agent_server/tool_router.py",
         "agent_server/conversation_router.py",
         "agent_server/sub_agents_router.py",
+        # Servicio de automatizaciones en modo local (docs/plans/PLAN-
+        # AUTOMATIZACIONES.md): el almacén de nube se carga al pedirlo (sin
+        # google-cloud-storage ni boto3 para importar el paquete), la analítica
+        # es un no-op y el despachador ejecuta por el backend, que el producto
+        # registra. Cada cambio lleva su test (test_automat_vendor.py).
+        "automation/backends/__init__.py",
+        "automation/backends/base.py",
+        "automation/dispatcher.py",
+        "automation/storage/__init__.py",
+        "automation/storage/file_store.py",
+        "automation/storage/google_cloud.py",
+        "automation/storage/local.py",
+        "automation/storage/s3.py",
+        "automation/telemetry.py",
     }
 )
 
@@ -87,6 +101,31 @@ CANVAS_MODIFICADOS = frozenset(
         "src/stores/conversation-store.ts",
         "src/types/agent-server/type-guards.ts",
         "src/utils/conversation-local-storage.ts",
+        # Sin telemetría a terceros: con ella apagada el canvas no pregunta por
+        # el consentimiento ni ofrece activarla (`isTelemetryOptedOut`).
+        "src/components/features/analytics/telemetry-consent-banner.tsx",
+        "src/routes/app-settings.tsx",
+        "src/services/telemetry.ts",
+        # Sin consultas a terceros: el canvas no pregunta al registro de npm
+        # cuál es su última versión; las actualizaciones las gestiona el
+        # instalador del producto.
+        "src/api/agent-canvas-updates.test.ts",
+        "src/api/agent-canvas-updates.ts",
+        # Sin imágenes ni tipografías de terceros: los logos remotos del
+        # catálogo MCP y Google Fonts no se piden nunca.
+        "src/components/features/mcp-logo-badge.tsx",
+        "src/index.css",
+        # Servicio de automatizaciones montado en el servidor (docs/plans/
+        # PLAN-AUTOMATIZACIONES.md): la interfaz lo ofrece (`hasAutomationInterface()`
+        # y su puerta `AUTOMATIONS_SERVICE_PRESENT`) y la lista «Getting started»
+        # propone programar tareas pero no unirse a la comunidad de Slack.
+        "src/components/features/sidebar/sidebar-onboarding-checklist.constants.ts",
+        "src/components/features/sidebar/use-sidebar-onboarding-checklist.ts",
+        "src/hooks/query/use-automation-health.ts",
+        "src/hooks/query/use-automation-sdk-version.ts",
+        "src/hooks/query/use-automations.ts",
+        "src/hooks/use-sync-automation-telemetry-consent.ts",
+        "src/manifests/automation-interface.ts",
     }
 )
 
@@ -126,6 +165,12 @@ CANVAS_PROPIOS = frozenset(
         "src/components/features/conversation/conversation-tabs/conversation-tabs.test.tsx",
         "src/services/canvas-ui.test.ts",
         "src/utils/conversation-local-storage.test.ts",
+        # Tests de la telemetría apagada.
+        "src/components/features/analytics/telemetry-consent-banner.test.tsx",
+        "src/components/features/mcp-logo-badge.test.tsx",
+        "src/services/telemetry-opted-out.test.ts",
+        # Test de la puerta de las automatizaciones y de la lista de bienvenida.
+        "src/hooks/query/automation-con-servicio.test.tsx",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",

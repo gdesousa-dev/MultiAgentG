@@ -1,6 +1,6 @@
-# install-mag.ps1 — Instalador autocontenido de MultiAgentG para maquinas Windows limpias.
+﻿# install-mag.ps1 — Instalador autocontenido de MultiAgentG para maquinas Windows limpias.
 #
-# Fases: F0 (requisitos) + F1-F8 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final, app desktop).
+# Fases: F0 (requisitos) + F1-F8 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final, app desktop lista).
 # Fuente de verdad de las versiones pineadas: installer/third_party.toml (bump trimestral por PR).
 # Autocontenido a proposito: NO hace dot-source de scripts/install.ps1 (ese fichero se ejecuta
 # al cargarse). Los helpers copian sus patrones probados (echo "+ ...", respeto a $DryRun,
@@ -62,14 +62,14 @@ $OllamaInstallerUrls = @(
 )
 $OllamaInstallerSha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
 
-$RustInstallerUrls = @(
-    "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe",
-    "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe"
-)
-$RustInstallerSha256 = "6f4bef66261261fcb43131be8720bab817d403a09edec7455c371974b90bdb7e"
-
 $MagRepoUrl = "https://github.com/gdesousa-dev/MultiAgentG.git"
-$MagReleaseRef = "main"
+# Lo que se instala: el setup lo fija a un commit o etiqueta con MAG_RELEASE_REF
+# (P-029); sin él, una instalación a mano sigue la rama principal.
+$MagReleaseRef = $env:MAG_RELEASE_REF
+if ([string]::IsNullOrWhiteSpace($MagReleaseRef)) { $MagReleaseRef = "main" }
+# Lo escribe F1 en la carpeta que crea: solo una carpeta con esta marca es del
+# instalador y solo esa borra el desinstalador (P-036).
+$MarcaDeCarpetaPropia = ".mag-instalado-por-el-setup"
 
 $RequiredFreeBytesOnC = 12GB
 
@@ -137,7 +137,7 @@ Fases:
   F0  Requisitos: Windows x64, ~12 GB libres en C:, red a github.com.
   F1  Repo (Ensure-Repo), F2 Python/uv (Ensure-PythonUv), F3 sync (Invoke-UvSync),
   F4  Node/UI (Ensure-NodeUi), F5 Ollama (Ensure-Ollama), F6 cerebro (Invoke-BrainWizard),
-  F7  humo final (Invoke-FinalSmoke), F8 app desktop (Build-TauriApp).
+  F7  humo final (Invoke-FinalSmoke), F8 app desktop (Install-DesktopApp).
   -Phase F0..F8 ejecuta una sola fase (el instalador online lanza una por
   entrada [Run], cada una con su mensaje en la GUI; sin -Phase corre todo).
 
@@ -207,6 +207,20 @@ function Invoke-NativeCommand {
     if ($exitCode -ne 0) {
         throw "Command failed with exit code ${exitCode}: $commandText"
     }
+}
+
+function Get-MagExe {
+    # El `mag` del programa instalado: el del PATH o el del venv del checkout
+    # (F3 lo deja ahí). Sin él no hay nada que ejecutar.
+    $magCommand = Get-ApplicationCommand "mag"
+    if ($magCommand) {
+        return $magCommand.Source
+    }
+    $venvMag = Join-Path $script:RepoDir ".venv\Scripts\mag.exe"
+    if (Test-Path -LiteralPath $venvMag) {
+        return $venvMag
+    }
+    throw "No se encontro 'mag' en PATH ni en el venv del checkout; completa F3 (Invoke-UvSync) antes."
 }
 
 function Get-ApplicationCommand {
@@ -300,9 +314,54 @@ function Confirm-Application {
 
     $command = Get-ApplicationCommand $CommandName
     if (-not $command) {
+        # Recién instalado: su carpeta está en el PATH del registro, no en el de
+        # este proceso.
+        Update-PathDesdeElRegistro
+        $command = Get-ApplicationCommand $CommandName
+    }
+    if (-not $command) {
         throw "$DisplayName was installed, but '$CommandName' is not available on PATH."
     }
     Invoke-NativeCommand -FilePath $command.Source -Arguments @("--version")
+}
+
+function Update-PathDesdeElRegistro {
+    # Git, Node, uv y Ollama añaden su carpeta al PATH del registro al instalarse,
+    # pero este proceso sigue con el PATH que tenía al nacer, y las fases que lanza
+    # el setup heredan el entorno del propio setup, no el del registro: sin esto
+    # el programa recién instalado «no está en el PATH» y la fase falla en un
+    # equipo limpio (P-025). Solo añade lo que falta, al final: lo que ya había
+    # no se quita ni se reordena. Fuera de Windows no hay registro: no hace nada.
+    param(
+        [string] $Maquina,
+        [string] $Usuario
+    )
+
+    # Sin parametros se lee el registro. (Un [string] con valor por defecto
+    # `$null` pasa a ser "", por eso se mira lo que se pasó, no el valor.)
+    if (-not ($PSBoundParameters.ContainsKey("Maquina") -or $PSBoundParameters.ContainsKey("Usuario"))) {
+        if ($env:OS -ne "Windows_NT") {
+            return
+        }
+        $Maquina = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $Usuario = [Environment]::GetEnvironmentVariable("Path", "User")
+    }
+    $actuales = @(([string] $env:Path) -split ";" | Where-Object { $_ -ne "" })
+    $conocidas = @($actuales | ForEach-Object { $_.TrimEnd("\", "/").ToLowerInvariant() })
+    $nuevas = @()
+    foreach ($lista in @($Maquina, $Usuario)) {
+        foreach ($ruta in (([string] $lista) -split ";")) {
+            $ruta = [Environment]::ExpandEnvironmentVariables($ruta.Trim())
+            $clave = $ruta.TrimEnd("\", "/").ToLowerInvariant()
+            if (($clave -ne "") -and ($conocidas -notcontains $clave)) {
+                $nuevas += $ruta
+                $conocidas += $clave
+            }
+        }
+    }
+    if ($nuevas.Count -gt 0) {
+        $env:Path = (($actuales + $nuevas) -join ";")
+    }
 }
 
 function Write-InstallMark {
@@ -316,6 +375,23 @@ function Write-InstallMark {
 
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $markPath) | Out-Null
     Set-Content -LiteralPath $markPath -Value ("$Phase ok " + (Get-Date -Format "o")) -Encoding Ascii
+}
+
+function Clear-InstallMarks {
+    # Cada instalación empieza sin marcas (P-036). El setup solo lanza una fase
+    # si la anterior dejó la suya; con marcas de una instalación anterior, tras un
+    # fallo en F4 la F5 seguía corriendo porque su predecesora «ya estaba hecha».
+    # Reanudar es volver a lanzar el setup: las fases ya hechas son rápidas.
+    $carpeta = Join-Path $script:StateDir ".mag-install"
+    if ($DryRun) {
+        Write-Host "+ borrar las marcas de fases de $(Format-Argument $carpeta)"
+        return
+    }
+    if (Test-Path -LiteralPath $carpeta) {
+        Get-ChildItem -LiteralPath $carpeta -Filter "*.ok" -File | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName -Force
+        }
+    }
 }
 
 function Sync-AccesosAlPerfilReal {
@@ -577,6 +653,51 @@ function Install-UvSilently {
     }
 }
 
+function Set-RepoRef {
+    # Deja el checkout de F1 en la versión que se instala (P-029): un commit
+    # completo o una etiqueta `v…` se fija sin cabeza; una rama avanza solo en
+    # fast-forward, nunca con un merge que pueda dejar conflictos.
+    param([string] $GitPath)
+
+    $repo = $script:RepoDir
+    if (($MagReleaseRef -match '^[0-9a-f]{40}$') -or ($MagReleaseRef -match '^v\d')) {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", "--detach", $MagReleaseRef)
+    }
+    else {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", $MagReleaseRef)
+        Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "merge", "--ff-only", "origin/$MagReleaseRef")
+    }
+}
+
+function Invoke-GitDeRed {
+    # git hablando con GitHub, sin preguntar nada por la terminal. El repositorio
+    # es privado: sin credenciales git las pide por la consola, y dentro del setup
+    # (oculto) nadie la ve y la fase se queda colgada para siempre. Con
+    # GIT_TERMINAL_PROMPT=0 falla en el acto; el Git Credential Manager sigue
+    # pudiendo abrir su propia ventana de inicio de sesion (P-029).
+    param(
+        [string] $GitPath,
+        [string[]] $Arguments
+    )
+
+    $previo = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = "0"
+    try {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments $Arguments
+    }
+    catch {
+        throw "No se pudo bajar el programa de $MagRepoUrl con git. Si el repositorio sigue siendo privado, hace falta haber iniciado sesion en GitHub con git en este equipo (Git Credential Manager): inicia sesion y vuelve a instalar. ($($_.Exception.Message))"
+    }
+    finally {
+        $env:GIT_TERMINAL_PROMPT = $previo
+    }
+}
+
+function Write-MarcaDeCarpetaPropia {
+    $marca = Join-Path $script:RepoDir $MarcaDeCarpetaPropia
+    Set-Content -LiteralPath $marca -Value ("creada por el instalador " + (Get-Date -Format "o")) -Encoding Ascii
+}
+
 function Ensure-Repo {
     Write-InstallProgress "Preparando carpeta del programa"
     Write-Step "Paso 1 de 8: preparando la carpeta del programa"
@@ -591,7 +712,8 @@ function Ensure-Repo {
             Write-Host "+ copiar arbol local $(Format-Argument $localSource) a $(Format-Argument $script:RepoDir) (MAG_LOCAL_SOURCE, sin clone)"
         }
         else {
-            Write-Host "+ git clone --branch $MagReleaseRef $MagRepoUrl $(Format-Argument $script:RepoDir) (o git fetch si el checkout ya existe)"
+            Write-Host "+ git clone $MagRepoUrl $(Format-Argument $script:RepoDir) y git checkout $MagReleaseRef (o git fetch si el checkout ya existe)"
+            Write-Host "+ marca $MarcaDeCarpetaPropia en la carpeta que crea el instalador"
         }
     }
     else {
@@ -604,14 +726,27 @@ function Ensure-Repo {
         if (($localSource -ne "") -and (Test-Path -LiteralPath (Join-Path $localSource "pyproject.toml"))) {
             Write-Host "Fuente local en $(Format-Argument $localSource); copiando sin tocar la red."
             New-Item -ItemType Directory -Force -Path $script:RepoDir | Out-Null
-            Copy-Item -LiteralPath (Join-Path $localSource "*") -Destination $script:RepoDir -Recurse -Force
+            # `-LiteralPath` no expande el comodín: se listan los hijos (con los
+            # ocultos, como `.python-version`) y se copian uno a uno.
+            Get-ChildItem -LiteralPath $localSource -Force | Copy-Item -Destination $script:RepoDir -Recurse -Force
+            Write-MarcaDeCarpetaPropia
         }
         elseif (Test-Path -LiteralPath (Join-Path $script:RepoDir ".git")) {
-            Write-Host "Ya había una copia en $(Format-Argument $script:RepoDir); se actualiza sin tocar tu trabajo."
-            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin")
+            Invoke-GitDeRed -GitPath $gitCommand.Source -Arguments @("-C", $script:RepoDir, "fetch", "origin", "--tags")
+            if (Test-Path -LiteralPath (Join-Path $script:RepoDir $MarcaDeCarpetaPropia)) {
+                Write-Host "Ya había una copia del instalador en $(Format-Argument $script:RepoDir); se lleva a $MagReleaseRef."
+                Set-RepoRef -GitPath $gitCommand.Source
+            }
+            else {
+                # Una carpeta que el instalador no creó puede ser un clon del
+                # usuario con su trabajo: se baja lo nuevo y no se mueve nada.
+                Write-Warning "La carpeta $(Format-Argument $script:RepoDir) no la creó este instalador: solo se ha hecho 'git fetch', no se cambia de versión ni se borrará al desinstalar."
+            }
         }
         else {
-            Invoke-NativeCommand -FilePath $gitCommand.Source -Arguments @("clone", "--branch", $MagReleaseRef, $MagRepoUrl, $script:RepoDir)
+            Invoke-GitDeRed -GitPath $gitCommand.Source -Arguments @("clone", $MagRepoUrl, $script:RepoDir)
+            Write-MarcaDeCarpetaPropia
+            Set-RepoRef -GitPath $gitCommand.Source
         }
     }
     Write-InstallMark -Phase "f1-repo"
@@ -661,29 +796,27 @@ function Invoke-UvSync {
             throw "No se encontro 'pyproject.toml' en '$($script:RepoDir)'; completa F1 (Ensure-Repo) antes de F3."
         }
 
-        $stderrPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-uvsync-" + [guid]::NewGuid().ToString("N") + ".log")
+        # uv cuenta lo que hace por stderr aunque todo vaya bien ("Checked N
+        # packages"). Windows PowerShell 5.1 convierte el stderr redirigido en un
+        # error, y con "Stop" eso aborta F3 con un uv sano: la preferencia pasa a
+        # "Continue" solo alrededor de esta llamada y el exit code decide.
         $previousLocation = (Get-Location).Path
+        $previousPreference = $ErrorActionPreference
         try {
             Set-Location -LiteralPath $script:RepoDir
-            try {
-                Write-Host "+ uv sync --frozen"
-                & $uvCommand.Source sync --frozen 2> $stderrPath
-                $syncExit = $LASTEXITCODE
-            }
-            finally {
-                Set-Location -LiteralPath $previousLocation
-            }
-
-            if ($syncExit -ne 0) {
-                $stderrText = ""
-                if (Test-Path -LiteralPath $stderrPath) {
-                    $stderrText = [string] (Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)
-                }
-                throw "uv sync --frozen fallo con exit $syncExit en '$($script:RepoDir)': $stderrText"
-            }
+            Write-Host "+ uv sync --frozen"
+            $ErrorActionPreference = "Continue"
+            $uvOutput = @(& $uvCommand.Source sync --frozen 2>&1 | ForEach-Object { "$_" })
+            $syncExit = $LASTEXITCODE
         }
         finally {
-            Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
+            $ErrorActionPreference = $previousPreference
+            Set-Location -LiteralPath $previousLocation
+        }
+
+        $uvOutput | ForEach-Object { Write-Host $_ }
+        if ($syncExit -ne 0) {
+            throw "uv sync --frozen fallo con exit $syncExit en '$($script:RepoDir)': $($uvOutput -join ' | ')"
         }
         Write-Host "Listo: piezas instaladas."
     }
@@ -752,25 +885,6 @@ function Ensure-NodeUi {
     Write-InstallMark -Phase "f4-node-ui"
 }
 
-function Install-RustSilently {
-    # Rust via rustup-init.exe: descarga con sha256 verificado ANTES de
-    # ejecutar, instalación silenciosa con defaults (stable toolchain).
-    if ($DryRun) {
-        Write-Host "+ download rustup-init.exe (verifica sha256 del manifiesto)"
-        Write-Host "+ rustup-init.exe -y --default-toolchain stable --profile default"
-        return
-    }
-
-    $installerPath = Join-Path ([IO.Path]::GetTempPath()) ("mag-rustup-" + [guid]::NewGuid().ToString("N") + ".exe")
-    try {
-        Save-VerifiedFile -Piece "rust" -Urls $RustInstallerUrls -Sha256 $RustInstallerSha256 -Destination $installerPath
-        Invoke-NativeCommand -FilePath $installerPath -Arguments @("-y", "--default-toolchain", "stable", "--profile", "default")
-    }
-    finally {
-        Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
-    }
-}
-
 function Ensure-Ollama {
     # F5: Ollama SOLO si la pregunta unica incluyo local (local/ambos).
     # Con "api" no hay nada que instalar: se salta dejando marca. winget
@@ -824,6 +938,71 @@ function Ensure-Ollama {
     Write-InstallMark -Phase "f5-ollama"
 }
 
+function New-BrainProfileLines {
+    # Un [[profiles]] de brains.toml con el esquema que valida BrainProfileStore.
+    # Cada línea va entre paréntesis: en una lista el operador coma liga más que
+    # `+` y `'a = "' + $x + '"'` sin paréntesis se parte en elementos sueltos.
+    param(
+        [string] $Name,
+        [string] $Kind,
+        [string] $BaseUrl,
+        [string] $Model,
+        [string] $Band,
+        [string] $ApiKeyEnv
+    )
+
+    return @(
+        '[[profiles]]'
+        ('name = "' + $Name + '"')
+        ('kind = "' + $Kind + '"')
+        ('base_url = "' + $BaseUrl + '"')
+        ('model = "' + $Model + '"')
+        ('band = "' + $Band + '"')
+        ('api_key_env = "' + $ApiKeyEnv + '"')
+        ''
+    )
+}
+
+function ConvertTo-BrainsToml {
+    # Las líneas completas de brains.toml: cabecera con default_profile y los
+    # [[profiles]] ya armados. Los paréntesis son los de New-BrainProfileLines:
+    # sin ellos `default_profile` salía con un salto de línea dentro de la cadena
+    # y el servidor respondía 500 a todo.
+    param(
+        [string] $DefaultProfile,
+        [string[]] $ProfileLines
+    )
+
+    $header = @(
+        '# Generado por scripts/install-mag.ps1 F6 desde installer/third_party.toml.'
+        ('default_profile = "' + $DefaultProfile + '"')
+        ''
+    )
+    return @($header + $ProfileLines)
+}
+
+function Save-BrainsToml {
+    # Escribe brains.toml. El producto también lo escribe (conectar un cerebro,
+    # fijar el defecto) y F6 corre en cada instalación, así que si ya hay uno
+    # distinto se guarda una copia al lado antes de sustituirlo: actualizar o
+    # reinstalar no puede borrar los perfiles que el usuario ya tenía (P-036).
+    param(
+        [string] $Path,
+        [string[]] $Lines
+    )
+
+    if (Test-Path -LiteralPath $Path) {
+        $anterior = ([string] (Get-Content -LiteralPath $Path -Raw)) -replace "`r`n", "`n"
+        $nuevo = ($Lines -join "`n")
+        if ($anterior.TrimEnd() -ne $nuevo.TrimEnd()) {
+            $copia = $Path + ".anterior-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+            Copy-Item -LiteralPath $Path -Destination $copia -Force
+            Write-Host "Ya habia un brains.toml distinto: se guardo una copia en $(Format-Argument $copia)."
+        }
+    }
+    Set-Content -LiteralPath $Path -Value $Lines -Encoding Ascii
+}
+
 function Invoke-BrainWizard {
     # F6: configura el cerebro elegido en Ask-BrainChoice. La pregunta
     # local/API/ambos YA esta hecha: esta funcion consume $BrainChoice, no la
@@ -832,9 +1011,9 @@ function Invoke-BrainWizard {
     # 127.0.0.1:11434. api/ambos: un proveedor de la lista fija con
     # PromptForChoice (la lista fija no abre otro prompt con eco: el cupo de
     # prompts con eco lo limita test_install_mag_has_single_question) + clave
-    # con lectura oculta (solo memoria; al .env del state dir con ACL de
-    # usuario + setx en el entorno de usuario para futuros terminales;
-    # jamas a log) + pegada POST contra el perfil con timeout 120s.
+    # con lectura oculta (solo memoria; al almacén protegido por Windows con
+    # `mag secreto guardar`, por la entrada estándar; ni .env ni setx; jamas a
+    # log) + pegada POST contra el perfil con timeout 120s.
     # Escribe brains.toml (default_profile + [[profiles]] del esquema que
     # valida BrainProfileStore: kind local/openai_compatible, banda A/B).
     Write-InstallProgress "Configurando tu cerebro"
@@ -854,8 +1033,8 @@ function Invoke-BrainWizard {
     if ($DryRun) {
         Write-Host "+ ollama pull $localModel (solo si cerebro local o ambos)"
         Write-Host "+ eleccion de proveedor OpenRouter/Gemini/NVIDIA/OpenAI/Anthropic (solo si cerebro api o ambos)"
-        Write-Host "+ clave con lectura oculta a $(Format-Argument (Join-Path $script:StateDir '.env')) (solo memoria, ACL de usuario, jamas a log)"
-        Write-Host "+ setx MAG_BRAIN_<proveedor>_API_KEY *** (persiste la clave en el entorno de usuario; terminal nuevo para verla)"
+        Write-Host "+ clave con lectura oculta (solo memoria, jamas a log)"
+        Write-Host "+ mag secreto guardar MAG_BRAIN_<proveedor>_API_KEY (la clave por la entrada estandar; protegida por Windows en $(Format-Argument (Join-Path $script:StateDir 'secretos')))"
         Write-Host "+ pegada POST /v1/chat/completions con timeout 120s"
         Write-Host "+ escribe $(Format-Argument (Join-Path $script:StateDir 'brains.toml'))"
     }
@@ -882,14 +1061,7 @@ function Invoke-BrainWizard {
                 throw "La pegada local contra Ollama ($localModel) fallo; revisa 'ollama list' y reintenta. ($($_.Exception.Message))"
             }
             Write-Host "Listo: $localModel responde."
-            $tomlLines += '[[profiles]]'
-            $tomlLines += 'name = "local"'
-            $tomlLines += 'kind = "local"'
-            $tomlLines += 'base_url = "' + $localBaseUrl + '"'
-            $tomlLines += 'model = "' + $localModel + '"'
-            $tomlLines += 'band = "A"'
-            $tomlLines += 'api_key_env = ""'
-            $tomlLines += ''
+            $tomlLines += New-BrainProfileLines -Name "local" -Kind "local" -BaseUrl $localBaseUrl -Model $localModel -Band "A" -ApiKeyEnv ""
         }
         if ($wantsRemote) {
             $choiceLabels = @()
@@ -912,7 +1084,7 @@ function Invoke-BrainWizard {
                 $secureKey = $null
             }
             else {
-                $secureKey = Read-Host "Pega la clave de $providerName (no se muestra; solo se guarda en el .env local)" -AsSecureString
+                $secureKey = Read-Host "Pega la clave de $providerName (no se muestra; solo se guarda protegida en tu equipo)" -AsSecureString
                 $keyBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
                 $plainKey = $null
                 try {
@@ -925,27 +1097,20 @@ function Invoke-BrainWizard {
             if ([string]::IsNullOrWhiteSpace($plainKey)) {
                 throw "La clave de $providerName esta vacia; pega una clave valida y reintenta."
             }
-            $envPath = Join-Path $script:StateDir ".env"
+            # La clave va al almacén protegido del producto (DPAPI de Windows):
+            # por la entrada estándar y nunca por argumentos, y no queda en un
+            # `.env` ni en el entorno persistente del usuario (P-030). `mag server`
+            # la carga solo al arrancar.
             New-Item -ItemType Directory -Force -Path $script:StateDir | Out-Null
-            $envLines = @()
-            if (Test-Path -LiteralPath $envPath) {
-                foreach ($line in (Get-Content -LiteralPath $envPath)) {
-                    if ($line -notmatch ("^" + $remoteEnvVar + "=")) {
-                        $envLines += $line
-                    }
-                }
-            }
-            $envLines += ($remoteEnvVar + "=" + $plainKey)
-            Set-Content -LiteralPath $envPath -Value $envLines -Encoding Ascii
-            Invoke-NativeCommand -FilePath "icacls" -Arguments @($envPath, "/inheritance:r", "/grant:r", ($env:USERNAME + ":(R,W)"))
-            [Environment]::SetEnvironmentVariable($remoteEnvVar, $plainKey, "Process")
-            Write-Host "+ setx $remoteEnvVar *** (persiste la clave en el entorno de usuario; valor oculto)"
+            $magExe = Get-MagExe
+            $env:MULTIAGENTG_HOME = $script:StateDir
             $global:LASTEXITCODE = 0
-            & setx $remoteEnvVar $plainKey | Out-Null
+            $plainKey | & $magExe secreto guardar $remoteEnvVar | Out-Null
             if ($LASTEXITCODE -ne 0) {
-                throw "setx no pudo persistir '$remoteEnvVar' en el entorno de usuario; abre un terminal nuevo y repite F6."
+                throw "mag secreto guardar no pudo guardar '$remoteEnvVar' (codigo $LASTEXITCODE); repite F6."
             }
-            Write-Host "Abre un terminal NUEVO para usar $remoteEnvVar con futuros 'mag server'; este terminal ya la tiene en memoria."
+            [Environment]::SetEnvironmentVariable($remoteEnvVar, $plainKey, "Process")
+            Write-Host "Clave de $providerName guardada y protegida por Windows (no se muestra)."
             if ([string]::IsNullOrWhiteSpace($remoteBase)) {
                 $anthropicHeaders = @{ "x-api-key" = $plainKey; "anthropic-version" = "2023-06-01" }
                 try {
@@ -970,21 +1135,13 @@ function Invoke-BrainWizard {
             if ($null -ne $secureKey) {
                 $secureKey.Dispose()
             }
-            $tomlLines += '[[profiles]]'
-            $tomlLines += 'name = "' + $providerName + '"'
-            $tomlLines += 'kind = "openai_compatible"'
-            $tomlLines += 'base_url = "' + $remoteBase + '"'
-            $tomlLines += 'model = "' + $remoteModel + '"'
-            $tomlLines += 'band = "B"'
-            $tomlLines += 'api_key_env = "' + $remoteEnvVar + '"'
-            $tomlLines += ''
+            $tomlLines += New-BrainProfileLines -Name $providerName -Kind "openai_compatible" -BaseUrl $remoteBase -Model $remoteModel -Band "B" -ApiKeyEnv $remoteEnvVar
             if (-not $wantsLocal) {
                 $defaultProfile = $providerName
             }
         }
         $brainsPath = Join-Path $script:StateDir "brains.toml"
-        $brainsHeader = @("# Generado por scripts/install-mag.ps1 F6 desde installer/third_party.toml.", 'default_profile = "' + $defaultProfile + '"', "")
-        Set-Content -LiteralPath $brainsPath -Value ($brainsHeader + $tomlLines) -Encoding Ascii
+        Save-BrainsToml -Path $brainsPath -Lines (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines)
         if ($defaultProfile -eq "local") {
             $script:DefaultChatModel = $localModel
         }
@@ -999,39 +1156,33 @@ function Invoke-BrainWizard {
 function Invoke-FinalSmoke {
     # F7: humo final; equivale a P1-P4 de la bateria 2026-09-24: mag doctor,
     # arranque de mag server, GET /v1/models con 200 y chat real contra el
-    # perfil por defecto de F6. El token Bearer se genera una vez con RNG y se
-    # imprime una sola vez para el usuario; al log solo viaja oculto con ***.
+    # perfil por defecto de F6. El token Bearer es de usar y tirar: se genera con
+    # RNG, viaja por entorno y no se imprime ni llega al log (P-030); la ventana
+    # de la aplicación genera el suyo en cada arranque.
     Write-InstallProgress "Probando que todo arranca"
     Write-Step "Paso 7 de 8: probando que todo arranca"
+    # Un puerto libre y no el 8082 fijo: otro programa del usuario puede tenerlo.
     $smokePort = 8082
+    if (-not $DryRun) {
+        $sondaDePuerto = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), 0
+        $sondaDePuerto.Start()
+        $smokePort = $sondaDePuerto.LocalEndpoint.Port
+        $sondaDePuerto.Stop()
+    }
     if ($DryRun) {
         Write-Host "+ mag doctor"
-        Write-Host "+ mag server --port $smokePort (token por entorno MAG_AUTH_TOKEN: generado una vez, impreso una vez)"
+        Write-Host "+ mag server --port <puerto libre> (token de usar y tirar por entorno MAG_AUTH_TOKEN, sin imprimirlo)"
         Write-Host "+ GET http://127.0.0.1:$smokePort/v1/models (200 con auth)"
         Write-Host "+ POST http://127.0.0.1:$smokePort/v1/chat/completions (chat real, timeout 120s)"
         Write-Host "+ detiene el servidor de prueba"
     }
     else {
-        $magCommand = Get-ApplicationCommand "mag"
-        $magPath = ""
-        if ($magCommand) {
-            $magPath = $magCommand.Source
-        }
-        else {
-            $venvMag = Join-Path $script:RepoDir ".venv\Scripts\mag.exe"
-            if (Test-Path -LiteralPath $venvMag) {
-                $magPath = $venvMag
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($magPath)) {
-            throw "No se encontro 'mag' en PATH ni en el venv del checkout; completa F3 (Invoke-UvSync) antes de F7."
-        }
+        $magPath = Get-MagExe
         Invoke-NativeCommand -FilePath $magPath -Arguments @("doctor")
         $tokenBytes = New-Object byte[] 32
         (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($tokenBytes)
         $smokeToken = [Convert]::ToBase64String($tokenBytes)
-        Write-Host "Token de esta instalacion (guardalo: solo se muestra una vez): $smokeToken"
-        Write-Host "+ mag server --port $smokePort (token por entorno MAG_AUTH_TOKEN, oculto en el log y fuera de argv)"
+        Write-Host "+ mag server --port $smokePort (token por entorno MAG_AUTH_TOKEN, fuera de argv y del log)"
         $serverJob = Start-Job -ScriptBlock {
             param($InnerMag, $InnerPort, $InnerToken, $InnerState)
             $env:MULTIAGENTG_HOME = $InnerState
@@ -1087,97 +1238,36 @@ function Invoke-FinalSmoke {
     Write-InstallMark -Phase "f7-smoke"
 }
 
-function Build-TauriApp {
-    # F8: compila la app Tauri (ventana única con sidecar Python) y crea
-    # accesos directos. Requiere Rust (instalado al principio) y Node.js
-    # (ya en F4). La config vive plana en desktop-tauri/tauri.conf.json
-    # (--config). El bundle NSIS genera un .exe que contiene la UI canvas
-    # y arranca mag server como proceso hijo con cleanup al cerrar.
-    # Fija MAG_TAURI_REPO/MAG_TAURI_PYTHON (P-025) para que el .exe
-    # instalado encuentre el motor.
-    Write-InstallProgress "Construyendo la aplicación de escritorio"
-    Write-Step "Paso 8 de 8: construyendo la aplicación de escritorio"
-    $tauriDir = Join-Path $script:RepoDir "desktop-tauri"
+function Install-DesktopApp {
+    # F8: deja la aplicación de escritorio lista. La ventana (MultiAgentG.exe)
+    # ya viene compilada dentro del setup y el propio setup crea los accesos:
+    # aquí solo se comprueba que está y se escribe `app.json`, que le dice dónde
+    # está el motor (python del venv y carpeta del programa). Nada se compila en
+    # la máquina del usuario: sin Rust, sin Visual Studio Build Tools y sin
+    # variables de entorno persistentes (P-025).
+    Write-InstallProgress "Dejando la aplicacion lista"
+    Write-Step "Paso 8 de 8: dejando la aplicacion lista"
+    $appExe = $env:MAG_APP_EXE
+    $sidecarPython = Join-Path $script:RepoDir ".venv\Scripts\python.exe"
+    $appJson = Join-Path $script:StateDir "app.json"
     if ($DryRun) {
-        Write-Host "+ rustc --version"
-        Write-Host "+ cargo --version"
-        Write-Host "+ cargo tauri build --config tauri.conf.json (en $(Format-Argument $tauriDir))"
-        Write-Host "+ copiar .exe generado a $(Format-Argument $script:StateDir)"
-        Write-Host "+ crear acceso directo en Desktop"
-        Write-Host "+ crear acceso directo en Start Menu"
-        Write-Host "+ setx MAG_TAURI_REPO (repo instalado, para el sidecar)"
-        Write-Host "+ setx MAG_TAURI_PYTHON (python del venv, para el sidecar)"
+        Write-Host "+ comprobar la ventana de la aplicacion (MAG_APP_EXE) y el python del venv"
+        Write-Host "+ escribir $(Format-Argument $appJson) (python y carpeta del motor, para la ventana)"
     }
     else {
-        if (-not (Get-ApplicationCommand "rustc")) {
-            Install-RustSilently
+        if ([string]::IsNullOrWhiteSpace($appExe) -or -not (Test-Path -LiteralPath $appExe)) {
+            throw "No se encontro la ventana de la aplicacion en '$appExe': el setup debe traer MultiAgentG.exe y pasar su ruta en MAG_APP_EXE."
         }
-        Confirm-Application -CommandName "rustc" -DisplayName "Rust"
-        Confirm-Application -CommandName "cargo" -DisplayName "Cargo"
-
-        if (-not (Test-Path -LiteralPath (Join-Path $tauriDir "Cargo.toml"))) {
-            throw "No se encontro 'desktop-tauri/Cargo.toml' en '$tauriDir': el repo debe traer el proyecto Tauri."
-        }
-
-        $cargoCommand = Get-ApplicationCommand "cargo"
-        $previousLocation = (Get-Location).Path
-        try {
-            Set-Location -LiteralPath $tauriDir
-            Write-Host "+ cargo tauri build --config tauri.conf.json (esto puede tardar varios minutos)"
-            & $cargoCommand.Source tauri build --config tauri.conf.json
-            $buildExit = $LASTEXITCODE
-        }
-        finally {
-            Set-Location -LiteralPath $previousLocation
-        }
-
-        if ($buildExit -ne 0) {
-            throw "cargo tauri build fallo con exit $buildExit en '$tauriDir'; revisa el log de Tauri y reintenta."
-        }
-
-        $bundleDir = Join-Path $tauriDir "src-tauri\target\release\bundle\nsis"
-        if (-not (Test-Path -LiteralPath $bundleDir)) {
-            $bundleDir = Join-Path $tauriDir "target\release\bundle\nsis"
-        }
-        $exeFile = Get-ChildItem -LiteralPath $bundleDir -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $exeFile) {
-            throw "No se encontro el .exe generado por Tauri en '$bundleDir'; revisa 'cargo tauri build'."
-        }
-
-        $installDir = Join-Path $script:StateDir "app"
-        New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-        $targetExe = Join-Path $installDir $exeFile.Name
-        Copy-Item -LiteralPath $exeFile.FullName -Destination $targetExe -Force
-        Write-Host "Listo: aplicacion construida en $(Format-Argument $targetExe)."
-
-        $shell = New-Object -ComObject WScript.Shell
-        $desktopShortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "MultiAgentG.lnk"))
-        $desktopShortcut.TargetPath = $targetExe
-        $desktopShortcut.WorkingDirectory = $installDir
-        $desktopShortcut.Save()
-
-        $startMenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "MultiAgentG"
-        New-Item -ItemType Directory -Force -Path $startMenuDir | Out-Null
-        $startMenuShortcut = $shell.CreateShortcut((Join-Path $startMenuDir "MultiAgentG.lnk"))
-        $startMenuShortcut.TargetPath = $targetExe
-        $startMenuShortcut.WorkingDirectory = $installDir
-        $startMenuShortcut.Save()
-
-        Write-Host "Listo: accesos directos creados en Desktop y Start Menu."
-
-        # P-025: la app instalada arranca el sidecar con MAG_TAURI_REPO (chdir)
-        # y MAG_TAURI_PYTHON (`python -m multiagentg...`). Sin estas variables
-        # el .exe no encuentra el motor. Rutas, no secretos: setx en usuario.
-        $sidecarPython = Join-Path $script:RepoDir ".venv\Scripts\python.exe"
         if (-not (Test-Path -LiteralPath $sidecarPython)) {
             throw "No se encontro el python del venv en '$sidecarPython': F3 (uv sync) debe completarse antes de F8."
         }
-        Write-Host "+ setx MAG_TAURI_REPO (repo instalado, para el sidecar)"
-        & setx MAG_TAURI_REPO $script:RepoDir | Out-Null
-        Write-Host "+ setx MAG_TAURI_PYTHON (python del venv, para el sidecar)"
-        & setx MAG_TAURI_PYTHON $sidecarPython | Out-Null
+        New-Item -ItemType Directory -Force -Path $script:StateDir | Out-Null
+        $contenido = @{ python = $sidecarPython; repo = $script:RepoDir } | ConvertTo-Json
+        # UTF-8 sin BOM: lo lee el shell de la ventana (Rust).
+        [IO.File]::WriteAllText($appJson, $contenido, (New-Object Text.UTF8Encoding $false))
+        Write-Host "Listo: la aplicacion sabe donde esta el motor ($(Format-Argument $appJson))."
     }
-    Write-InstallMark -Phase "f8-tauri"
+    Write-InstallMark -Phase "f8-app"
 }
 
 if ($Help) {
@@ -1191,9 +1281,13 @@ function Invoke-Fase {
     # se corre todo como siempre (monolito y manual).
     param([string] $Id)
 
+    # Cada fase es un proceso nuevo con el PATH del setup, que no ve lo que las
+    # fases anteriores instalaron (uv, Git, Node, Ollama).
+    Update-PathDesdeElRegistro
     switch ($Id) {
         "F0" {
             Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
+            Clear-InstallMarks
             Test-F0Requirements
             Write-InstallMark -Phase "f0"
         }
@@ -1203,11 +1297,16 @@ function Invoke-Fase {
         "F4" { Ensure-NodeUi }
         "F5" { Ensure-Ollama }
         "F6" {
-            Invoke-BrainWizard
-            Remove-AnswersFile -Path $AnswersFile
+            # El fichero lleva la clave en claro: se borra también si F6 falla.
+            try {
+                Invoke-BrainWizard
+            }
+            finally {
+                Remove-AnswersFile -Path $AnswersFile
+            }
         }
         "F7" { Invoke-FinalSmoke }
-        "F8" { Build-TauriApp }
+        "F8" { Install-DesktopApp }
         default { throw "Fase desconocida: '$Id' (F0-F8)." }
     }
 }

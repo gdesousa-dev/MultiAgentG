@@ -24,7 +24,16 @@ NO_KEY_SENTINEL = (
 # fila (InternalServerError, BadGateway, APIConnectionError, validación de
 # respuesta) es UPSTREAM, que es lo que el ledger enfría tras tres fallos
 # seguidos. NotFound es INVALID_REQUEST como lo clasifica la propia API (modelo
-# o ruta que no existen en ese perfil): el router salta al siguiente.
+# o ruta que no existen en ese perfil): el router no salta ante INVALID_REQUEST
+# (NO_SALTAN, P-080) y deja el fallo a la vista con el perfil que lo dio.
+#
+# Reintentos del propio cliente: ninguno (P-054, decisión del agente: la más
+# conservadora). Con los 2 que trae el cliente openai un perfil que falla llegaba
+# 3 veces al proveedor (medido: un 503 -> 3 conexiones) y el peor caso era
+# 3 x timeout_s, sin que el router ni el ledger de salud lo supieran. Los
+# reintentos son del router. Para devolverlos, basta subir este número.
+REINTENTOS_DEL_CLIENTE = 0
+
 _FALLOS = (
     (litellm.AuthenticationError, FailureKind.AUTHENTICATION),
     (litellm.PermissionDeniedError, FailureKind.PERMISSION),
@@ -54,6 +63,7 @@ class LiteLLMTransport(LLMTransport):
                 "api_key": api_key or NO_KEY_SENTINEL,
                 "timeout": profile.timeout_s,
                 "max_tokens": profile.max_tokens,
+                "max_retries": REINTENTOS_DEL_CLIENTE,
             }
             if profile.base_url:
                 kwargs["api_base"] = profile.base_url
