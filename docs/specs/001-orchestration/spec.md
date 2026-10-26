@@ -11,7 +11,7 @@
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-09-17 | the product contract: the session model, the `HarnessConnection` contract, the data model and permission levels, security, the failover ladder, the installer and slices 0 to 7 | — (slice table in §8 of the body) | done |
-| r2 | — | P-080: `/v1` answers 400, without the provider's text, when the provider rejects the request as invalid (`INVALID_REQUEST`), and 502 for every other transport failure | `tasks-r2.md` | not opened |
+| r2 | — | P-080: `/v1` answers 400, without the provider's text, when the provider rejects the request as invalid (`INVALID_REQUEST`), and 502 for every other transport failure | `tasks-r2.md` | open |
 | r3 | — | P-032 (`/v1/chat/completions` drops `tools` and the other parameters), P-066 (the bench measures native tool calling), P-065 (`mag bench` results reach the model ladder), P-053 (money cap, band failover for the agent's LLM, the vendor's `num_retries=5`), P-079 (the bench executor's isolation), as the owner decides at step 3 | `tasks-r3.md` | not opened |
 
 ---
