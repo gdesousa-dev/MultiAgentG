@@ -1,0 +1,64 @@
+# Tasks r2 · Spec 004 · First install, the installer's leftovers
+
+- **Status:** open
+- **Spec:** `spec.md`, revision r2; the installer's contract is the spec's body.
+- **Developer:** one (a fresh subagent).
+- **Branch:** `feat/004-first-install-r2`, base `059ac5df` (the head of `feat/006-workflow-adoption`), worktree `.claude/worktrees/004-first-install-r2`
+
+## Steps
+
+Step 7 of spec 006's queue (004 r2: P-030 and part a of P-029).
+
+## Tasks
+
+| ID | Task | Files it touches | Requirements | Skills | Status | Commit |
+|---|---|---|---|---|---|---|
+| T1 | P-030's leftover: the answers file with the key in plain text is cleaned at the end of the install, and the `MAG_BRAIN_*` variables and the `.env` of earlier installs are removed, with tests | the installer (`installer/install-mag-online.iss`, `installer/install-mag.ps1` and its siblings), its tests (`tests/scripts/test_install_mag.py` or the closest, named in the report) | P-030 (leftover) | test-driven-development | pending | — |
+| T2 | P-029 part a: the installer's third-party tools stop pointing at "latest" (uv, Ollama, Git): pinned versions, and the hash or a documented integrity check for each | `installer/third_party.toml`, the installer code that downloads them, their tests | P-029 a | test-driven-development | pending | — |
+| T3 | The nine gates (with the revision's single patch bump, since T1/T2 change installer scripts) | the six version sources | `CLAUDE.md` §5 | verification-before-completion | pending | — |
+| T4 | Round audit. **The auditor does it** | — | all | — | pending | — |
+
+Skills, with their exact path for the brief: test-driven-development: `C:\Users\user\.config\opencode\skills\test-driven-development\SKILL.md`; verification-before-completion: `C:\Users\user\.config\opencode\skills\verification-before-completion\SKILL.md`.
+
+Order: T1 → T2 → T3 → T4. Test first on each task. Forecast: ~200 lines between code and tests.
+
+## Exploration
+
+- `PROBLEMS.md` P-030 (translated entry): the part already done (the key in the system-protected file, `0aad02a2`), and what is left: `{tmp}\mag-answers.txt` holds the key in plain text from the moment the wizard asks for it until F6 ends (it is deleted only if F6 fails), and removing the `MAG_BRAIN_*` and the `.env` that earlier installs left behind. Evidence: `install-mag-online.iss:371`, `install-mag.ps1:913-929`, `:1018`.
+- P-029 part a: `installer/third_party.toml:29,33,52` name uv, Ollama and Git on "latest" (the entry's own words). The Authenticode signature (part b) and the private-repo decision (part c) are NOT in this revision: they are spec 012 r1 of the queue.
+- P-084 (telemetry of `pwsh`) is not in this revision: it needs the owner's decision (its own plan offers documenting it or the installer setting the variable).
+- `CLAUDE.md` §5: the nine gates; §4: the installer's changes are tested by running them on Windows PowerShell 5.1 (ADR-0064).
+
+## How it is verified
+
+```
+uv run --locked ruff format --check
+uv run --locked ruff check
+uv run --locked ty check --python-platform linux
+uv run --locked mag capas --check
+uv run --locked python -m pytest tests/scripts tests/multiagentg -o addopts="" -q --noconftest -p no:cacheprovider --basetemp C:\Users\user\AppData\Local\Temp\opencode\t004r2\pt -rfEs
+uv run --locked python scripts/auditar_dependencias.py
+uv run --locked python scripts/gate_origenes.py
+plus, if the environment allows it, the installer's own gates of CLAUDE.md §5 (canvas in vendor/agent-canvas)
+```
+
+The suite's baseline on this workstation: 6201 passed, 4 skipped, 16 errors of P-104 and 0 failed (the head `feat/001-orchestration-r2` carries one more test than the previous baseline).
+
+## Requirement → tests
+
+| Requirement | Tests |
+|---|---|
+| P-030 (leftover) | after a simulated install, `{tmp}\mag-answers.txt` no longer exists and `reg query HKCU\\Environment` shows no `MAG_BRAIN_*`; RED before, GREEN after |
+| P-029 a | `third_party.toml` names a fixed version for uv, Ollama and Git, with its hash or the documented check; a test that fails if a name points at "latest" |
+
+## Spec problems
+
+None yet.
+
+## Deviations accepted in the audit
+
+None yet.
+
+## Log
+
+- 2026-10-26 · Revision opened on `feat/004-first-install-r2` from `059ac5df`, worktree `.claude/worktrees/004-first-install-r2`: step 7 of spec 006's queue, P-030's leftover and part a of P-029.
