@@ -151,3 +151,15 @@ The round prints `alcance: N ficheros (base...head)`; if it says
 - **Persistent versus ephemeral:** a persistent runner shares disk between
   jobs. It is fine for a private repo with trusted collaborators; for third-party
   code use `-Efimero` on a clean VM.
+
+## One CI at a time on this machine (owner, 2026-10-27)
+
+This PC hosts the self-hosted GitHub Actions runners of several of the owner's repos (D:\ci\runners\: claude, web, ot, pp, equity, mag). Each runner takes jobs for its own repo, so without a shared rule six CI runs could use the machine at once.
+
+The rule: **only one CI runs on this machine at a time**. A job that finds the machine busy waits for the running one's turn (it queues behind it), it does not run in parallel.
+
+How it works: every job of every workflow takes this machine's single CI slot at its first step and releases it at its last, with a lock file at `%LOCALAPPDATA%\ci-one-at-a-time.lock`. The steps are the anchors `*ci-slot-lock` and `*ci-slot-release` of `.github/workflows/tests.yml`, and **every repo of this PC must use the same file path and the same protocol**. A lock left behind by a killed job is taken over after 90 minutes, and a job that cannot get the slot in 60 minutes fails instead of piling up.
+
+To apply it to another repo of this machine, add the two steps to each job of its workflow (first step: take the slot; last step: release it, with `if: always()`), and record the repo in this section's list.
+
+Repos with the rule in force: MultiAgentG (this file's repo). another-project, the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
