@@ -292,6 +292,45 @@ function Remove-AnswersFile {
     Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
+function Remove-LegacyBrainSecrets {
+    # P-030: las instalaciones anteriores (antes de que la clave fuera al almacen
+    # protegido con `mag secreto guardar`) la dejaban en dos sitios que el
+    # instalador gestionaba y que ya no se usan: el `.env` en claro de la carpeta
+    # de estado, y las variables MAG_BRAIN_* fijadas con setx en el entorno de
+    # usuario (sobrevivian hasta a la desinstalacion). La clave nueva vive en el
+    # almacen protegido, asi que estos restos se quitan. Solo lo del instalador:
+    # variables de USUARIO que empiecen por MAG_BRAIN_, nunca las de maquina ni
+    # las de proceso, y nunca una variable ajena. Solo se llama con la clave
+    # nueva ya guardada: si F6 falla antes, la clave vieja puede ser la unica
+    # copia que queda y no se toca (ver Invoke-BrainWizard).
+    if ($DryRun) {
+        Write-Host "+ quitar el .env en claro y las variables MAG_BRAIN_* de usuario de instalaciones anteriores (la clave vive protegida)"
+        return
+    }
+    $carpetas = @($script:StateDir)
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        # Instalaciones de antes del 2026-09-30: el estado caia en LOCALAPPDATA.
+        $carpetas += (Join-Path $env:LOCALAPPDATA "MultiAgentG")
+    }
+    foreach ($carpeta in $carpetas) {
+        $envPath = Join-Path $carpeta ".env"
+        if (Test-Path -LiteralPath $envPath) {
+            Remove-Item -LiteralPath $envPath -Force
+            Write-Host "Quitado el .env en claro de $(Format-Argument $envPath): la clave vive en el almacen protegido."
+        }
+    }
+    if ($env:OS -ne "Windows_NT") {
+        return
+    }
+    $deUsuario = [Environment]::GetEnvironmentVariables("User")
+    $nombres = @($deUsuario.Keys | Where-Object { $_ -like "MAG_BRAIN_*" })
+    foreach ($nombre in $nombres) {
+        # $null como valor borra la variable del usuario.
+        [Environment]::SetEnvironmentVariable($nombre, $null, "User")
+        Write-Host "Quitada la variable de usuario ${nombre}: la clave vive en el almacen protegido."
+    }
+}
+
 function Test-Interactivo {
     try {
         return [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
@@ -1037,6 +1076,7 @@ function Invoke-BrainWizard {
         Write-Host "+ mag secreto guardar MAG_BRAIN_<proveedor>_API_KEY (la clave por la entrada estandar; protegida por Windows en $(Format-Argument (Join-Path $script:StateDir 'secretos')))"
         Write-Host "+ pegada POST /v1/chat/completions con timeout 120s"
         Write-Host "+ escribe $(Format-Argument (Join-Path $script:StateDir 'brains.toml'))"
+        Write-Host "+ quitar el .env en claro y las variables MAG_BRAIN_* de usuario de instalaciones anteriores (la clave vive protegida)"
     }
     else {
         $choice = $script:BrainChoice
@@ -1148,6 +1188,12 @@ function Invoke-BrainWizard {
         else {
             $script:DefaultChatModel = $remoteModel
         }
+        # P-030: la clave nueva ya esta en el almacen protegido y brains.toml
+        # escrito. Los sitios en claro que dejaban las instalaciones anteriores
+        # (el `.env` del estado y las variables MAG_BRAIN_* de usuario) ya no se
+        # usan y se quitan aqui, no en el camino del fallo: si algo de lo de
+        # arriba fallo, la clave vieja puede ser la unica copia que queda.
+        Remove-LegacyBrainSecrets
         Write-Host "Listo: cerebro '$choice' configurado."
     }
     Write-InstallMark -Phase "f6-wizard"

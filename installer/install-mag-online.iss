@@ -197,6 +197,16 @@ begin
   end;
 end;
 
+procedure DeinitializeSetup();
+begin
+  // P-030: el asistente guarda la clave del proveedor en {tmp}\mag-answers.txt
+  // desde que se contesta hasta que F6 la consume; F6 (el motor) borra el
+  // fichero al terminar, bien o mal. Si la instalación aborta antes de F6 o el
+  // proceso muere, la clave no puede quedarse en claro: se borra también al
+  // salir del setup.
+  DeleteFile(ExpandConstant('{tmp}\mag-answers.txt'));
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Estado, Repo: String;
