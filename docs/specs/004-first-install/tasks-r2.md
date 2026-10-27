@@ -14,7 +14,7 @@ Step 7 of spec 006's queue (004 r2: P-030 and part a of P-029).
 | ID | Task | Files it touches | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|
 | T1 | P-030's leftover: the answers file with the key in plain text is cleaned at the end of the install, and the `MAG_BRAIN_*` variables and the `.env` of earlier installs are removed, with tests | the installer (`installer/install-mag-online.iss`, `installer/install-mag.ps1` and its siblings), its tests (`tests/scripts/test_install_mag.py` or the closest, named in the report) | P-030 (leftover) | test-driven-development | pending | — |
-| T2 | P-029 part a: the installer's third-party tools stop pointing at "latest" (uv, Ollama, Git): pinned versions, and the hash or a documented integrity check for each | `installer/third_party.toml`, the installer code that downloads them, their tests | P-029 a | test-driven-development | pending | — |
+| T2 | P-029 part a: the installer's third-party tools stop pointing at "latest" (uv, Ollama, Git): pinned versions, and the hash or a documented integrity check for each | `installer/third_party.toml`, the installer code that downloads them, their tests | P-029 a | test-driven-development | done | ``b1020954`` |
 | T3 | The nine gates (with the revision's single patch bump, since T1/T2 change installer scripts) | the six version sources | `CLAUDE.md` §5 | verification-before-completion | pending | — |
 | T4 | Round audit. **The auditor does it** | — | all | — | pending | — |
 
@@ -62,3 +62,4 @@ None yet.
 ## Log
 
 - 2026-10-26 · Revision opened on `feat/004-first-install-r2` from `059ac5df`, worktree `.claude/worktrees/004-first-install-r2`: step 7 of spec 006's queue, P-030's leftover and part a of P-029.
+- 2026-10-28 · T3 part 1 done (`2acdf52e`): the version moves to 6.2.61 in its six sources because T2 changed the installer and its packaging; it goes one above the adoption branch (6.2.60) so merging this revision is an increment. `test_version_unica.py` and the installer's file: 72 passed. What remains of T3: the full suite, the canvas and the rest of the gates, run when this machine's CI is free (one CI at a time).
