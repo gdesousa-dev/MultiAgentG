@@ -33,11 +33,53 @@ def test_manifest_exists_with_all_tools():
 def test_every_tool_has_pinned_version_two_urls_and_hash():
     for name, spec in _manifest()["tool"].items():
         assert spec["version"], f"{name} sin version"
-        assert len(spec["urls"]) >= 2, f"{name} sin espejo"
+        # Espejo: dos origenes como minimo, salvo que el proveedor publique uno
+        # solo y el manifiesto lo declare con su comprobacion de integridad
+        # documentada (ollama: un origen en GitHub releases; ollama.com/download
+        # es un 307 a releases/latest/download, o sea que flota a "latest").
+        if spec.get("single_origin"):
+            assert len(spec["urls"]) == 1, f"{name}: single_origin con mas de un origen"
+            assert str(spec.get("checksum_url", "")).startswith("https://"), (
+                f"{name}: origen unico sin checksum_url documentada"
+            )
+        else:
+            assert len(spec["urls"]) >= 2, f"{name} sin espejo"
         assert all(u.startswith("https://") for u in spec["urls"]), (
             f"{name} con URL no https"
         )
         assert len(spec["sha256"]) == 64, f"{name} sin sha256"
+
+
+def test_ninguna_pieza_de_terceros_flota_a_latest(repo_root):
+    """P-029 a: los origenes apuntaban a «latest»: uv con
+    `releases.astral.sh/installers/uv/latest/uv-installer.ps1` y
+    `astral.sh/uv/install.ps1`, y Ollama con `ollama.com/download/OllamaSetup.exe`
+    (comprobado el 2026-10-27: es un 307 a `releases/latest/download`). Con el
+    sha256 pineado eso no se rompe en silencio: en cuanto el proveedor publica
+    una version, el hash deja de cuadrar y la instalacion falla, asi que el
+    «bump por PR» se volvia obligatorio cada pocos dias. Cada origen debe llevar
+    la version pineada y ninguno puede nombrar «latest». El espejo del
+    instalador (lo que descargan F1-F2 de verdad) tampoco."""
+    manifest = _manifest()
+    for name, spec in manifest["tool"].items():
+        version = str(spec["version"]).lower()
+        sha256 = str(spec["sha256"]).lower()
+        assert version, f"{name}: sin version pineada"
+        assert len(sha256) == 64, f"{name}: sin sha256"
+        assert all(c in "0123456789abcdef" for c in sha256), f"{name}: sha256 no hex"
+        for url in spec["urls"]:
+            low = url.lower()
+            assert "latest" not in low, f"{name}: el origen flota a 'latest': {url}"
+            assert version in low, (
+                f"{name}: el origen no lleva la version {version} pineada: {url}"
+            )
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    flotantes = [
+        linea.strip()
+        for linea in texto.splitlines()
+        if "http" in linea.lower() and "latest" in linea.lower()
+    ]
+    assert flotantes == [], "install-mag.ps1 apunta a latest: " + str(flotantes)
 
 
 def test_brain_defaults_have_review_date():

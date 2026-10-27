@@ -23,6 +23,7 @@ $ProgressPreference = "SilentlyContinue"
 # las URLs + sha256 las consumen las fases F1-F2 al descargar (verifican el hash
 # ANTES de usar el artefacto; espejo caido o hash distinto = siguiente URL).
 # No editar a mano: bump por PR junto con installer/third_party.toml.
+# Regla (P-029 a): cada url lleva la version pineada y ninguna apunta a "latest".
 $MinGitVersion = "2.47.1"
 $MinPythonVersion = "3.14.0"
 $MinUvVersion = "0.12.13"
@@ -37,10 +38,10 @@ $GitInstallerUrls = @(
 $GitInstallerSha256 = "25527923debc06515b3016f2d6bca0820656e8281a23be2f43bfb658bd5dda70"
 
 $UvInstallerUrls = @(
-    "https://astral.sh/uv/install.ps1",
-    "https://releases.astral.sh/installers/uv/latest/uv-installer.ps1"
+    "https://github.com/astral-sh/uv/releases/download/0.12.13/uv-installer.ps1",
+    "https://astral.sh/uv/0.12.13/install.ps1"
 )
-$UvInstallerSha256 = "f44cf87798d181653f4c160ee28df6353ccf0ac4efea16c9a32abff694c8f45b"
+$UvInstallerSha256 = "6a749fe05b2617ede62127832d6f4c37e7b406740c7bc0dc62fe77f5e5ebdb20"
 
 # Pins espejados para las fases siguientes (los consume Task 4; F2 resuelve Python
 # via `uv python install`, el exe queda como pin espejado fijado por el test).
@@ -57,8 +58,7 @@ $NodeInstallerUrls = @(
 $NodeInstallerSha256 = "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec"
 
 $OllamaInstallerUrls = @(
-    "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe",
-    "https://ollama.com/download/OllamaSetup.exe"
+    "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe"
 )
 $OllamaInstallerSha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
 
