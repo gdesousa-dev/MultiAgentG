@@ -15,7 +15,7 @@ Step 6 of the queue of spec 006; no index of its own (one spec, one repo).
 |---|---|---|---|---|---|---|
 | T1 | P-080: `/v1` answers 400 and carries no provider text when the request arrives with `INVALID_REQUEST`, with a test that fails before and passes after | the module that answers `/v1` (`src/multiagentg/infrastructure/agent_server.py:610-619`), its test (`tests/multiagentg/test_agent_server*.py` or the closest one, named in the report) | P-080 (r2) | test-driven-development | done | `2f2a8322` |
 | T2 | The nine gates | — | R8 of the branch's derivation (`CLAUDE.md` §5) | verification-before-completion | done | `7f8a6a8f` |
-| T3 | Round audit. **The auditor does it** | — | all | — | pending | — |
+| T3 | Round audit. **The auditor does it** | — | all | — | done | round audit |
 
 Skills, with their exact path for the brief: test-driven-development: `C:\Users\user\.config\opencode\skills\test-driven-development\SKILL.md`; verification-before-completion: `C:\Users\user\.config\opencode\skills\verification-before-completion\SKILL.md`.
 
@@ -60,3 +60,5 @@ None yet.
 - 2026-10-26 · Revision opened on `feat/001-orchestration-r2` from `059ac5df`, worktree `.claude/worktrees/001-orchestration-r2`: step 6 of spec 006's queue, the part of P-080 that is left (the router's part landed in `efe90ee4`).
 - 2026-10-26 · T1 done (dev1): `/v1` answers 400 without the provider's text when the failure is `INVALID_REQUEST`; new test in `test_brain_v1_endpoints.py:243` (RED `assert 502 == 400`, GREEN), the file 21 passed, neighbours 58 and 50 passed; ruff, ty, `mag capas` and the origin gate green. The real file is `agent_server/agent_server.py` (`agent_server` is a package). T2 bumps the patch version, since T1 changes runtime code (one bump per revision).
 - 2026-10-26 · T2 done (dev1): the nine gates on `7f8a6a8f` (suite 6201 passed, 4 skipped, 16 errors of P-104, 0 failed, 14m52s; canvas 862 tests; dependencies 0 advisories; ruff, ty, `mag capas` and the origin gate green), and the patch bump to 6.2.59 carried to the six version sources.
+- 2026-10-27 · T3 done: audit round 1 (`general` subagent, clean context, 14 probes) **closes** with 0 findings of the spec. P-080 verified: `/v1` answers 400 with no provider text (RED 502 with the pre-fix module, GREEN 400), 403 → PERMISSION stays 502, a `sk-falso` payload never appears in any body, and the six version sources read 6.2.59 together. The suite's delta against the baseline is 11 setup errors of `test_automat_servicio.py`: the P-105 load family, pre-existing/environmental, which the infrastructure of the branch does not touch. GGA not run: no `.gga`.
+- 2026-10-27 · Revision closed (`spec-close` items 1 to 7). The final validation lives here, not in `spec.md`, because the spec's body is a migrated historical body proved by sha (spec 006 R1). Its PR is stacked on PR #33 (base `feat/006-workflow-adoption`): when r1 merges, it is retargeted to `main`.
