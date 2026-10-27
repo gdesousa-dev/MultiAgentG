@@ -17,3 +17,10 @@ id = "CVE-2026-114612"
 paquete = "litellm"
 motivo = "Afecta al servidor de administracion del proxy de litellm (un internal_user escala a proxy_admin). MultiAgentG usa litellm como transporte del cliente (enrutador de cerebros, src/multiagentg/application/), no despliega su proxy ni su API de administracion: la ruta vulnerable no se alcanza. Subir a litellm >= 1.104, donde esta arreglado, obliga a filelock < 4, y filelock 3.32.7 tiene tres avisos propios (CVE-2026-112907/112913/112940): es un trueque peor. Se revisa cuando litellm admita filelock >= 4."
 expira = "2027-01-27"
+
+
+[[excepcion]]
+id = "GHSA-gcqx-w48m-w2h4"
+paquete = "deepmerge"
+motivo = "Sin version arreglada: 4.3.1 es la ultima publicada y el aviso abarca <=4.3.1. Lo usa @heroui/theme ( transitivo de @heroui/react) para fusionar sus objetos de tema: defaultColors y defaultLayout de la libreria con el preset que el usuario elige por nombre (index.js:12588, :12603, :12605). Ningun objeto controlado por el usuario llega a mergeObject en el uso que hace el canvas, que es el unico consumidor. intoxicacion de prototipo de baja severidad sobre objetos propios de la UI."
+expira = "2027-01-27"
