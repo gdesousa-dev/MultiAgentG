@@ -156,10 +156,19 @@ The round prints `alcance: N ficheros (base...head)`; if it says
 
 This PC hosts the self-hosted GitHub Actions runners of several of the owner's repos (D:\ci\runners\: claude, web, ot, pp, equity, mag). Each runner takes jobs for its own repo, so without a shared rule six CI runs could use the machine at once.
 
-The rule: **only one CI runs on this machine at a time**. A job that finds the machine busy waits for the running one's turn (it queues behind it), it does not run in parallel.
+The rule: **only one CI runs on this machine at a time**. A job that finds the machine busy waits for the running one's turn (it queues behind it), it does not run in parallel. The CI of another-project (the repo of this machine's agent tooling, runner claude) runs on this PC too and it was added to the rule on 2026-10-27.
 
 How it works: every job of every workflow takes this machine's single CI slot at its first step and releases it at its last, with a lock file at `%LOCALAPPDATA%\ci-one-at-a-time.lock`. The steps are the anchors `*ci-slot-lock` and `*ci-slot-release` of `.github/workflows/tests.yml`, and **every repo of this PC must use the same file path and the same protocol**. A lock left behind by a killed job is taken over after 90 minutes, and a job that cannot get the slot in 60 minutes fails instead of piling up.
 
 To apply it to another repo of this machine, add the two steps to each job of its workflow (first step: take the slot; last step: release it, with `if: always()`), and record the repo in this section's list.
 
-Repos with the rule in force: MultiAgentG (this file's repo). another-project, the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
+Repos with the rule in force: MultiAgentG (this file's repo). another-project runs its CI on this PC as well and must obey the same rule; the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
+## Before starting a CI on this machine (owner, 2026-10-27)
+
+The lock above only binds the repos that use it. Before triggering or launching anything that loads the machine the same way a CI does — a push that starts a CI, a workflow_dispatch, a full suite, the canvas gate — check that no CI is already running on this PC, for ANY repo:
+
+1. Get-Process Runner.Worker — one such process means a job is executing RIGHT NOW. If it exists, wait: a second CI on this machine doubles the load and both fail, the timing-sensitive tests (	est_automat_servicio / P-102 family) fail first and unpredictably.
+2. Test-Path (Join-Path C:\Users\user\AppData\Local 'ci-one-at-a-time.lock') — the slot of this repo's rule, and of any repo that has adopted it.
+3. gh run list -R <each repo of this PC> --limit 2 filtered by in_progress and queued — a queued run is already waiting for the machine and does not need company.
+
+If none of the three shows anything, the machine is free and the CI may start. If something is running, the new work waits (or is launched as a queued run after it). This check is part of the same rule, not an optional courtesy: the failure it prevents looks like a bug in the code and is not.
