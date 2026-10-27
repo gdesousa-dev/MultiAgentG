@@ -1,6 +1,6 @@
 # Tasks r2 · Spec 001 · Orchestration, the router's answer to an invalid request
 
-- **Status:** open
+- **Status:** closed
 - **Spec:** `spec.md`, revision r2 (P-080's remaining part: `/v1` must answer 400, without the provider's text, when the provider rejects the request as invalid); the product contract is the spec's body.
 - **Developer:** one (a fresh subagent).
 - **Branch:** `feat/001-orchestration-r2`, base `059ac5df` (the head of `feat/006-workflow-adoption`, whose PR #33 is open), worktree `.claude/worktrees/001-orchestration-r2`
@@ -61,4 +61,5 @@ None yet.
 - 2026-10-26 · T1 done (dev1): `/v1` answers 400 without the provider's text when the failure is `INVALID_REQUEST`; new test in `test_brain_v1_endpoints.py:243` (RED `assert 502 == 400`, GREEN), the file 21 passed, neighbours 58 and 50 passed; ruff, ty, `mag capas` and the origin gate green. The real file is `agent_server/agent_server.py` (`agent_server` is a package). T2 bumps the patch version, since T1 changes runtime code (one bump per revision).
 - 2026-10-26 · T2 done (dev1): the nine gates on `7f8a6a8f` (suite 6201 passed, 4 skipped, 16 errors of P-104, 0 failed, 14m52s; canvas 862 tests; dependencies 0 advisories; ruff, ty, `mag capas` and the origin gate green), and the patch bump to 6.2.59 carried to the six version sources.
 - 2026-10-27 · T3 done: audit round 1 (`general` subagent, clean context, 14 probes) **closes** with 0 findings of the spec. P-080 verified: `/v1` answers 400 with no provider text (RED 502 with the pre-fix module, GREEN 400), 403 → PERMISSION stays 502, a `sk-falso` payload never appears in any body, and the six version sources read 6.2.59 together. The suite's delta against the baseline is 11 setup errors of `test_automat_servicio.py`: the P-105 load family, pre-existing/environmental, which the infrastructure of the branch does not touch. GGA not run: no `.gga`.
+- 2026-10-27 · Revision closed (`spec-close` items 1 to 7). The final validation lives here, not in `spec.md`, because the spec's body is a migrated historical body proved by sha (spec 006 R1). Its PR is stacked on PR #33 (base `feat/006-workflow-adoption`): when r1 merges, it is retargeted to `main`.
 - 2026-10-27 · Revision closed (`spec-close` items 1 to 7). The final validation lives here, not in `spec.md`, because the spec's body is a migrated historical body proved by sha (spec 006 R1). Its PR is stacked on PR #33 (base `feat/006-workflow-adoption`): when r1 merges, it is retargeted to `main`.
