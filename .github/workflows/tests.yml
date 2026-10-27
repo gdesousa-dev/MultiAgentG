@@ -31,50 +31,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Norma del dueño (2026-10-27): en este PC corren los runners auto-hospedados de
-# varios repos, y solo puede correr UNA CI a la vez. Cada job toma el único sitio
-# de la máquina al empezar y lo suelta al terminar, así el resto se pone a la cola
-# de ese y no en paralelo. El mismo candado deben usarlo los demás repos del PC.
-x-ci-slot-lock: &ci-slot-lock
-  name: "CI slot: take this machine's single slot"
-  shell: pwsh
-  run: |
-    $lock = Join-Path $env:LOCALAPPDATA 'ci-one-at-a-time.lock'
-    for ($i = 0; $i -lt 180; $i++) {
-      try {
-        $s = [System.IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
-        $b = [System.Text.Encoding]::UTF8.GetBytes("$env:GITHUB_REPOSITORY $env:GITHUB_RUN_ID $env:GITHUB_JOB $(Get-Date -Format o)")
-        $s.Write($b, 0, $b.Length); $s.Close()
-        Write-Host "CI slot taken by $env:GITHUB_REPOSITORY run $env:GITHUB_RUN_ID job $env:GITHUB_JOB"
-        exit 0
-      } catch {
-        if ((Test-Path -LiteralPath $lock) -and ((Get-Item -LiteralPath $lock).LastWriteTime -lt (Get-Date).AddMinutes(-90))) {
-          Write-Host "the CI slot is stale (over 90 minutes old): taking it over"
-          Remove-Item -LiteralPath $lock -Force
-          continue
-        }
-        Write-Host "waiting for this machine's single CI slot"
-        Start-Sleep -Seconds 20
-      }
-    }
-    Write-Error "this machine's single CI slot did not free up in 60 minutes"
-    exit 1
-
-x-ci-slot-release: &ci-slot-release
-  name: "CI slot: release it"
-  if: ${{ always() }}
-  shell: pwsh
-  run: |
-    $lock = Join-Path $env:LOCALAPPDATA 'ci-one-at-a-time.lock'
-    if (Test-Path -LiteralPath $lock) {
-      if ([IO.File]::ReadAllText($lock) -like "*$env:GITHUB_REPOSITORY*$env:GITHUB_RUN_ID*") {
-        Remove-Item -LiteralPath $lock -Force
-        Write-Host "CI slot released"
-      } else {
-        Write-Host "the slot belongs to another run: not released"
-      }
-    }
-
 jobs:
   no-suppressions-or-legacy-annotations:
     name: Ban suppressions and legacy annotations
@@ -91,7 +47,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - <<: *ci-slot-lock
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: "Fail on type ignores and legacy future annotations"
         run: |
@@ -103,7 +61,10 @@ jobs:
           if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
           exit 0
 
-      - <<: *ci-slot-release
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   quality:
     name: ${{ matrix.id }}
@@ -136,7 +97,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - <<: *ci-slot-lock
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: Read Python version
         id: python
@@ -163,7 +126,10 @@ jobs:
         if: failure() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
 
-      - <<: *ci-slot-release
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   canvas:
     name: canvas
@@ -190,7 +156,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - <<: *ci-slot-lock
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       # Node fijado a la version exacta que instala scripts/install-mag.ps1
       # ($MinNodeVersion); engines.node del canvas pide >=24. Accion fijada por
@@ -209,7 +177,10 @@ jobs:
       - name: Vitest
         run: npx vitest run
 
-      - <<: *ci-slot-release
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   # Vulnerabilidades conocidas en las dependencias (decisión del dueño,
   # 2026-10-01): pip-audit sobre el lock de Python y npm audit sobre el del
@@ -233,7 +204,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - <<: *ci-slot-lock
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: Read Python version
         id: python
@@ -261,4 +234,7 @@ jobs:
       - name: Audit
         run: uv run --locked python scripts/auditar_dependencias.py
 
-      - <<: *ci-slot-release
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
