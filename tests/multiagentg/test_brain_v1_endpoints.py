@@ -240,6 +240,37 @@ def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
     assert "remoto" in response.text
 
 
+def test_v1_chat_invalid_request_is_400_without_provider_text(tmp_path, monkeypatch):
+    """P-080: the provider's invalid request is a 400, not a 502.
+
+    An invalid request is the caller's fault, not the brain's: answering 502
+    told the client that the profile broke when its own request was rejected.
+    The /v1 answer is 400 and never echoes the provider's text (it can carry
+    secrets, as the 502 beside it already guarantees). The request is not
+    retried against another brain either: one call, as the router decided.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(responder=lambda prompt: Respuesta(estado=400)) as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        chats = len(servidor.chats())
+    assert response.status_code == 400
+    assert "invalid_request" in response.text
+    assert "local" in response.text
+    assert "fallo simulado" not in response.text
+    assert chats == 1
+
+
 def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
     """La clave resuelta del entorno llega a litellm.completion (no al sentinel).
 
