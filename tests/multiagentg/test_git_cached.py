@@ -22,7 +22,11 @@ from pathlib import Path
 import pytest
 from filelock import FileLock
 
-from multiagentg.infrastructure.git import get_git_commits, run_git_command
+from multiagentg.infrastructure.git import (
+    cached_repo,
+    get_git_commits,
+    run_git_command,
+)
 from multiagentg.infrastructure.git.cached_repo import (
     GitHelper,
     try_cached_clone_or_update,
@@ -196,6 +200,72 @@ def test_el_helper_de_git_se_puede_injectar(tmp_path: Path):
 
     assert llamadas == [("https://example.com/ajeno.git", 1, None)]
     assert not (cache / ".git").exists(), "con helper falso no se clona de verdad"
+
+
+def test_un_destino_con_forma_de_opcion_se_clona_como_dato(
+    origen: Path, tmp_path: Path, monkeypatch
+):
+    """Un operando que empieza por `-` es un dato, no una opción de git.
+
+    `git clone [<options>] [--] <repo> [<dir>]`: sin el separador, el destino se
+    lee como opción (`error: unknown switch`) y el clon no ocurre; con él, git
+    crea la carpeta que se le pidió. Se prueba contra un origen local de verdad,
+    sin red, para que falle hoy por el motivo real y no por un mock.
+
+    El destino va relativo a propósito: uno absoluto empieza por la unidad, así
+    que nunca tiene forma de opción. Un destino relativo que empiece por `-`
+    demuestra que git se lee cualquier operando (la URL incluida) como opción
+    cuando falta el separador.
+    """
+    monkeypatch.chdir(tmp_path)
+    destino = Path("-inyectado")
+
+    # El plazo del clon es un `int` (producto), el de los procesos un float.
+    GitHelper().clone(origen.as_uri(), destino, timeout=int(PLAZO_PROCESO_S))
+
+    assert (tmp_path / "-inyectado" / ".git").is_dir()
+    assert (tmp_path / "-inyectado" / "pieza.txt").read_text(encoding="utf-8") == (
+        "entera\n"
+    )
+    assert _head(tmp_path / "-inyectado") == _head(origen)
+
+
+def test_la_url_y_el_destino_van_tras_el_separador(tmp_path: Path, monkeypatch):
+    """Los operandos del clon son datos de git: van después de `--`.
+
+    Sin el separador, cualquier URL que empiece por `-` se la lee
+    `parse-options` como opción del comando (y en el caso de `-upload-pack=<orden>`
+    eso ejecuta una orden, no una URL). Se observa el argv exacto que sale hacia
+    git: las opciones primero, el separador, y la URL y el destino como dos
+    argumentos separados. `run_git_command` va falsificado, así que no se clona.
+    """
+    vistos: list[list[str]] = []
+
+    def falso(args: list[str], **_: object) -> str:
+        vistos.append(list(args))
+        return ""
+
+    monkeypatch.setattr(cached_repo, "run_git_command", falso)
+    pedidos = [
+        ("-upload-pack=orden", tmp_path / "cache" / "pieza", 1, "main"),
+        ("../origen", tmp_path / "cache" / "otra", None, None),
+    ]
+
+    for url, destino, profundidad, rama in pedidos:
+        GitHelper().clone(url, destino, depth=profundidad, branch=rama)
+
+    assert len(vistos) == len(pedidos)
+    for args, (url, destino, profundidad, rama) in zip(vistos, pedidos, strict=True):
+        assert "--" in args, f"sin `--`, git se lee la URL como opción: {args}"
+        operands = args[args.index("--") + 1 :]
+        assert operands == [url, str(destino)], (
+            "la URL y el destino son dos argumentos, y van como datos tras `--`: "
+            f"{operands}"
+        )
+        if profundidad is not None:
+            assert args[args.index("--depth") + 1] == str(profundidad)
+        if rama is not None:
+            assert args[args.index("--branch") + 1] == rama
 
 
 def test_la_fachada_del_paquete_lo_ofrece():
