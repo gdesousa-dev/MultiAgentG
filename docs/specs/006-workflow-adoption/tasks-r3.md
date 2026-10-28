@@ -13,11 +13,11 @@ Step 5 of the queue of spec 006: the code fixes the owner decided on 2026-10-26 
 
 | ID | Task | Files it touches | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|
-| T1 | PC-07: `command_basename` resolves `./cat` to `cat`, so a path-written command is judged as the system binary: classify the literal path and fail closed, with a test | `src/multiagentg/infrastructure/gate_ejecucion/*` (`views.py`, `classify.py` and their neighbours), `tests/multiagentg/test_gate_ejecucion*` | ADR-0068 (PC-07) | test-driven-development | pending | — |
-| T2 | PC-06, first half: `git clone` without `--` and `/admin/api/files` without confining: fix the arguments, confine the path, with tests | `src/multiagentg/infrastructure/git/cached_repo.py`, `src/multiagentg/infrastructure/api/server.py`, their tests | ADR-0068 (PC-06) | test-driven-development | pending | — |
-| T3 | PC-03: the band-drop warning is computed and discarded: `RouterResult` carries it and the CLI/server shows it, with a test | `src/multiagentg/application/ladder/*`, `src/multiagentg/presentation/cli.py`, their tests | ADR-0068 (PC-03) | test-driven-development | pending | — |
+| T1 | PC-07: `command_basename` resolves `./cat` to `cat`, so a path-written command is judged as the system binary: classify the literal path and fail closed, with a test | `src/multiagentg/domain/commands/{classify,views}.py`, `tests/multiagentg/test_gate_ejecucion.py` (done: the classification lives there, not in infrastructure/api) | ADR-0068 (PC-07) | test-driven-development | done | `3d161e1b` |
+| T2 | PC-06, first half: `git clone` without `--` and `/admin/api/files` without confining: fix the arguments, confine the path, with tests | `src/multiagentg/infrastructure/git/cached_repo.py`, `src/multiagentg/infrastructure/api/server.py` (the `/api/files` route), their tests | ADR-0068 (PC-06) | test-driven-development | pending | — |
+| T3 | PC-03: the band-drop warning is computed and discarded: `RouterResult` carries it and the CLI/server shows it, with a test | `src/multiagentg/application/ladder/failover.py`, `src/multiagentg/application/brain_routing/router.py`, `src/multiagentg/presentation/cli.py`, their tests | ADR-0068 (PC-03) | test-driven-development | pending | — |
 | T4 | PC-02: `mag reset` does not exist although the plan promises it: either implement it or say in the docs that it does not exist (the owner decided "fix the code": implement it minimally, documented in `mag --help`), with a test | `src/multiagentg/presentation/cli.py`, its tests, `docs/guides/*` where the commands are listed | ADR-0068 (PC-02) | test-driven-development | pending | — |
-| T5 | PC-09: the conversation export: the canvas offers `utils/transcript-export` and the product only has `/api/diagnostico`: expose the export with its test | `vendor/agent-canvas/src/**` (the canvas) plus its tests, or our own surface if the export lives there | ADR-0068 (PC-09) | test-driven-development | pending | — |
+| T5 | PC-09: the conversation export: the canvas offers `utils/transcript-export` and the product only has `/api/diagnostico`: expose the export with its test | `src/multiagentg/infrastructure/agent_server/mag_api.py` (`/api/diagnostico`), `vendor/agent-canvas/src/components/features/conversation/transcript-export-modal.tsx` plus its tests | ADR-0068 (PC-09) | test-driven-development | pending | — |
 | T6 | The nine gates, with the revision's single patch bump (runtime code changes) | the six version sources | R8 (`CLAUDE.md` §5) | verification-before-completion | pending | — |
 | T7 | Round audit. **The auditor does it** | — | all | — | pending | — |
 
@@ -27,7 +27,7 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7. Each one, test first (red, 
 
 ## Exploration
 
-- The review's rows with their evidence: `docs/architecture/plan-vs-code.md` PC-02, PC-03, PC-06, PC-07, PC-09 (each with its `file:line` at the review base; re-measure at HEAD).
+- The review's rows with their evidence: `docs/architecture/plan-vs-code.md` PC-02, PC-03, PC-06, PC-07, PC-09. **Re-measure each `file:line` at HEAD before using it: the HARDENING rows the table took them from predate the migration, and PC-07's pointed at `infrastructure/api/` when the classification lives in `domain/commands/` (T1 lost a round on that).**
 - The decisions: `docs/adr/0068-*.md` (the six fixes land in r3) and `0069-*.md` (PC-08 goes to spec 003 r2, not here).
 - `PROBLEMS.md` entries that each fix touches: P-096 (git filters), P-090 (vendor git), none for `mag reset`; the plans that promised them: `docs/specs/001-orchestration/spec.md` §6.6 and §7.
 - `CLAUDE.md` §5 (the gates) and §4 (tests red before and green after, no future annotations).
@@ -69,3 +69,4 @@ None yet.
 ## Log
 
 - 2026-10-28 · Revision opened on `feat/006-workflow-adoption-r3` from `origin/main` (`9720f52c`, which carries r1 and r2): the code fixes the owner decided on 2026-10-26, one per row.
+- 2026-10-28 · T1 done (`3d161e1b`): a verb written as a path is judged as written, not by its basename; 5 tests RED then GREEN and 29 pass in the gate's file. The table's paths are corrected at HEAD in this same commit.
