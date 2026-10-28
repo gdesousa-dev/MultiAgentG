@@ -1,6 +1,6 @@
 # Tasks r2 · Spec 006 · Workflow adoption, architecture
 
-- **Status:** open
+- **Status:** closed
 - **Spec:** `spec.md`, revision r2; design in `design.md`
 - **Developer:** one (a fresh subagent per assignment): T1 writes the profile the review reads, so they run in order.
 - **Branch:** `feat/006-workflow-adoption-r2`, base `059ac5df` (the head of `feat/006-workflow-adoption`), worktree `.claude/worktrees/006-workflow-adoption-r2`
