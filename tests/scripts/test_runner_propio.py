@@ -109,6 +109,18 @@ def test_la_tarea_pone_sh_en_el_path_y_corre_sin_elevar():
     assert "New-ScheduledTaskPrincipal" in texto
 
 
+def test_la_tarea_pone_pwsh_en_el_path_delante_de_powershell():
+    """P-104: la terminal del vendor prueba pwsh.exe, pwsh, powershell.exe y
+    powershell con 5 s cada uno, y powershell.exe tarda mas que eso con la
+    maquina cargada (5,89 s medido el 2026-10-28). Sin pwsh en el PATH los
+    cuatro candidatos se agotan y la conversacion falla con "PowerShell is not
+    available on this system". La tarea antepone la carpeta de WindowsApps del
+    usuario, que es donde esta el alias de pwsh."""
+    texto = SCRIPT.read_text(encoding="utf-8")
+    assert "Microsoft\\WindowsApps" in texto
+    assert "$GitBin;$pwsh;" in texto
+
+
 def test_repetir_el_alta_con_el_runner_ya_registrado_no_vuelve_a_configurarlo():
     """P-098: `config.cmd` se niega a configurar un runner ya configurado
     («run 'config.cmd remove' first», código 1; medido el 2026-10-05) y `--replace`

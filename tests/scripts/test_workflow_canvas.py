@@ -18,7 +18,13 @@ def _job() -> dict:
 
 
 def _ordenes(job: dict) -> list[str]:
-    return [p["run"].strip() for p in job["steps"] if "run" in p]
+    # Los pasos del candado de CI de la máquina (una CI a la vez, regla del
+    # dueño 2026-10-27) son de infraestructura, no del canvas: no se listan.
+    return [
+        p["run"].strip()
+        for p in job["steps"]
+        if "run" in p and "ci-slot.ps1" not in p["run"]
+    ]
 
 
 def test_el_job_corre_en_el_runner_propio_y_excluye_forks():

@@ -11,12 +11,12 @@ The project's pending-work queue (R14), in execution order. The item table (46 i
 
 | Step | Repo / spec | Tasks | Unblocks | State | PR |
 |---|---|---|---|---|---|
-| 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | in progress | — |
+| 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | closed | PR #32 (merged by the orchestrator, owner's delegation of 2026-10-26) |
 | 2 | 006 r1 · adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | in progress | this PR |
 | 3 | owner action: decide the `proposed` ADRs, the decisions steps 10–14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (proposed rows) | 9–14 | pending | — |
 | 4 | 006 r2 · architecture profile, plan-vs-code (plan drift, P-034 inventory, unclassified checks) | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | pending | — |
 | 5 | 006 r3 · code fixes from r2 (+ silent `except`, diagnostics zip, `final_validation.sh`, CLI help) | `docs/specs/006-workflow-adoption/spec.md` r3 | — | pending | — |
-| 6 | 001 r2 · P-080 | `docs/specs/001-orchestration/spec.md` r2 | — | pending | — |
+| 6 | 001 r2 · P-080 | `docs/specs/001-orchestration/spec.md` r2 | — | closed | PR #35 (merged into the revision branch, green on the seven gates) |
 | 7 | 004 r2 · installer leftovers P-030, P-029 (a), P-084 | `docs/specs/004-first-install/spec.md` r2 | 8 | pending | — |
 | 8 | owner action: clean-Windows run (P-025, P-036, P-103 end to end) | `docs/specs/004-first-install/tasks-r1.md`, `docs/specs/005-automations/tasks-r1.md` | — | pending | — |
 | 9 | 007 r1 · ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | pending | — |
@@ -113,3 +113,5 @@ None yet.
 - 2026-10-25 · H-1 resolved (`ab659cc5`): the Inno script has its BOM again, HEAD is `cfdc7e77`'s bytes with only the version line, `test_install_mag.py` 54 passed. H-2 resolved (`0a1f4d01`, `c0a353b3`): `HANDOFF.md` is current at the branch head; the round-2 auditor re-read every state row against the branch.
 - 2026-10-25 · Audit round 2 (`general` subagent, clean context, 26 probes): **closes**, 0 findings. Suite on HEAD: 6200 passed, 4 skipped, 16 errors (P-104), 0 failed. GGA not run: no `.gga`. Round 1 (26 probes) did not close: H-1 and H-2, both fixed by the correction round. Verdict per requirement in `spec.md`.
 - 2026-10-25 · Revision closed with `spec-close` items 1-7. The revision's status is `closed` and the spec stays `in progress`: r2 and r3 are still to be opened. Per the owner's decision there is one PR per revision, so items 8 and 9 run for r1, after the approval.
+- 2026-10-26 · Step 1 closed: PR #32 merged into main (PR #32, the seven gates green) under the owner's delegation to merge green PRs of approved specs. main moves to the merge commit.
+- 2026-10-27 · Step 6 closed: revision r2 of spec 001 done and audited (closes with no findings), PR #35 open and green on the seven gates and merged into this branch by the orchestrator under the owner's delegation.
