@@ -1,0 +1,100 @@
+# ADRs of this repo
+
+An ADR (*Architecture Decision Record*) documents a decision about the product, its
+architecture or the way of working in this repo. Same format as
+`another-project/docs/adr/`.
+
+ADRs 0001–0064 were written by spec 006 (R5) from the decisions recorded in
+`MEMORIA.md` (lines 47–253) and the closed decisions of `AGENTS.md` (line 105) at the
+base commit `4247b06d`. They translate the source's wording and add nothing it does not
+say; their `Sources` section cites the lines.
+
+## Format
+
+Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
+
+```markdown
+# ADR-NNNN · Short title
+
+- **Status:** <one of those below>
+- **Date:** YYYY-MM-DD · **Decides:** owner
+
+## Context
+## Decision
+## Consequences
+## Alternatives discarded
+## Sources
+```
+
+- **Date:** the date of the decision. When the source does not date it, the date of the
+  first commit that recorded it, written `YYYY-MM-DD (first recorded)`.
+- **Decides:** the owner. A decision the agents took and the owner has not validated yet
+  says so (`owner, pending: …`) and is `proposed`; the owner decides it one by one.
+- **Alternatives discarded:** only those the source names; otherwise "Not recorded."
+
+## Possible states
+
+- **proposed** — under discussion, undecided.
+- **accepted** — decided, but its effect is not yet in force. The ADR says when it starts to apply.
+- **in force** — decided and in effect today.
+- **superseded** — replaced by a later ADR, which is referenced.
+
+## Index
+
+| ADR | Title | Status | Date |
+|---|---|---|---|
+| [0001](0001-python-3-14.md) | Python 3.14 | in force | 2026-09-17 |
+| [0002](0002-loopback-by-default-and-authentication-always-on.md) | Loopback by default and authentication always on | in force | 2026-09-17 |
+| [0003](0003-hop-policy-turn-boundary.md) | Hop policy at the turn boundary | in force | 2026-09-17 |
+| [0004](0004-the-answering-model-is-always-stated.md) | The answering model is always stated | in force | 2026-09-17 |
+| [0005](0005-installer-does-not-install-third-party-clis.md) | The installer does not install third-party CLIs | superseded by 0012 | 2026-09-17 |
+| [0006](0006-brain-bands-s-a-b-c.md) | Brain bands S/A/B/C | in force | 2026-09-17 |
+| [0007](0007-no-telemetry.md) | No telemetry | in force | 2026-09-17 |
+| [0008](0008-no-future-annotations-and-no-suppression-comments.md) | No future annotations and no comments that silence errors | in force | 2026-09-17 |
+| [0009](0009-hexagonal-substance-through-r4-r6.md) | Hexagonal substance through layer rules R4–R6 | in force | 2026-09-18 |
+| [0010](0010-three-first-class-brains-through-litellm.md) | Three first-class brains through LiteLLM | in force | 2026-09-21 |
+| [0011](0011-vendored-agent-server-behind-mag.md) | Vendored agent server mounted behind mag | in force | 2026-09-21 |
+| [0012](0012-installer-installs-needed-third-party-clis-asking-first.md) | The installer installs the third-party CLIs the configuration needs, asking first | in force | 2026-09-22 |
+| [0013](0013-nothing-in-the-repo-says-code-is-a-copy.md) | Nothing in the repo says something is a copy of another project | in force | 2026-09-30 |
+| [0015](0015-vendor-keeps-license-notices-without-its-narrative.md) | The vendor keeps its license notices and loses its narrative | in force | 2026-09-30 |
+| [0017](0017-canvas-brand-changes-visible-texts-only.md) | Canvas brand: only the visible texts change | in force | 2026-09-30 |
+| [0021](0021-wire-the-confirmation-controls.md) | Wire the confirmation controls (P-021) | in force | 2026-09-30 |
+| [0022](0022-disable-remote-public-skills.md) | Disable the remote public skills (P-039) | in force | 2026-09-30 |
+| [0023](0023-remove-the-agent-browser-from-the-preset.md) | Remove the agent's browser from the preset (P-028) | in force | 2026-09-30 |
+| [0024](0024-implement-the-simulated-commands.md) | Implement the simulated commands for real (P-031) | in force | 2026-09-30 |
+| [0026](0026-zero-skipped-tests.md) | Zero skipped tests | in force | 2026-09-30 |
+| [0027](0027-original-canvas-lock-verified-by-hash.md) | The original canvas lock, verified by hash | in force | 2026-09-30 |
+| [0028](0028-execution-gate-default-rules.md) | Execution gate default rules (P-021) | proposed | 2026-09-30 |
+| [0029](0029-chat-completions-without-stream-returns-json.md) | Chat completions without stream returns JSON | proposed | 2026-09-30 |
+| [0030](0030-default-limits-for-brain-profiles-body-and-vault.md) | Default limits for brain profiles, request bodies and the vault | proposed | 2026-09-30 |
+| [0031](0031-agent-server-mount-authorize-removed.md) | AgentServerMount.authorize() removed | proposed | 2026-09-30 |
+| [0032](0032-mag-uninstall-without-agent-cleans-mag-state.md) | mag uninstall without an agent cleans mag's state | proposed | 2026-09-30 |
+| [0033](0033-agents-without-a-verifiable-package-left-out-of-the-catalog.md) | Agents without a verifiable package are left out of the catalog (P-062) | proposed | 2026-09-30 |
+| [0034](0034-mag-bench-runs-model-code-only-on-request.md) | mag bench runs the model's code only on request | proposed | 2026-09-30 |
+| [0035](0035-rate-limits-and-discovery-restrictions.md) | Rate limits and discovery restrictions | proposed | 2026-09-30 |
+| [0036](0036-unregistered-tools-ignored-with-a-warning.md) | Tools the server does not register are ignored with a warning | proposed | 2026-09-30 |
+| [0037](0037-agent-surfaces-go-through-the-gate.md) | Agent surfaces go through the gate | proposed | 2026-09-30 |
+| [0038](0038-litellm-exceptions-map-to-failure-kinds.md) | LiteLLM exceptions map to failure kinds | proposed | 2026-09-30 |
+| [0039](0039-own-routes-authenticate-before-validating-the-body.md) | Own routes authenticate before validating the body | proposed | 2026-09-30 |
+| [0040](0040-default-git-rule-allows-read-only-commands.md) | The default git rule waives read-only commands only | proposed | 2026-09-30 |
+| [0041](0041-bypass-mode-asks-nothing.md) | Bypass mode still asks nothing | proposed | 2026-09-30 |
+| [0042](0042-find-delete-tar-chmod-and-git-filters.md) | find -delete, tar, chmod and git filters in the gate | proposed | 2026-09-30 |
+| [0043](0043-read-rules-match-relative-paths-and-directory-contents.md) | Read rules match relative paths and directory contents | proposed | 2026-09-30 |
+| [0044](0044-git-launched-by-mag-and-the-vendor-runs-no-repo-config.md) | The git that mag and the vendor launch runs no repository config | proposed | 2026-09-30 |
+| [0045](0045-conversation-worktrees-under-the-state-folder.md) | Conversation worktrees under the state folder | proposed | 2026-09-30 |
+| [0046](0046-mag-server-is-not-dumpable.md) | mag server is not dumpable | proposed | 2026-09-30 |
+| [0050](0050-canvas-as-the-sixth-ci-gate.md) | Canvas as the sixth CI gate (P-046) | in force | 2026-10-01 |
+| [0051](0051-patch-and-git-apply-ask-when-edit-deny-rules-exist.md) | patch and git apply ask when edit deny rules exist (P-095) | in force | 2026-10-01 |
+| [0052](0052-vendor-server-info-reports-the-product-version.md) | The vendor's /server_info reports the product version (P-073) | in force | 2026-10-01 |
+| [0053](0053-scores-on-a-0-100-scale.md) | A 0–100 scale everywhere (P-068) | in force | 2026-10-01 |
+| [0054](0054-no-dependabot-ci-audits-dependencies.md) | No Dependabot: CI audits the dependencies as the seventh gate | in force | 2026-10-01 |
+| [0055](0055-desktop-window-starts-the-engine-with-a-private-token.md) | The desktop window starts the engine with a private token | proposed | 2026-10-05 |
+| [0056](0056-server-root-and-app-open-static.md) | The server root and --app open /static/ | proposed | 2026-10-05 |
+| [0057](0057-server-works-from-its-state-folder.md) | The server works from its state folder | proposed | 2026-10-05 |
+| [0058](0058-single-product-version-in-the-desktop-app.md) | A single product version in the desktop app (P-037) | proposed | 2026-10-05 |
+| [0059](0059-the-brain-chosen-in-mag-is-the-agent-llm.md) | The brain chosen in mag is the agent's LLM (P-053) | proposed | 2026-10-05 |
+| [0060](0060-no-telemetry-or-third-party-traffic-in-the-canvas.md) | No telemetry or third-party traffic in the canvas | proposed | 2026-10-05 |
+| [0061](0061-secrets-in-the-protected-store.md) | Secrets in the protected store (P-030) | proposed | 2026-10-05 |
+| [0062](0062-installer-ships-the-window-built-and-pins-the-version.md) | The installer ships the window built and pins the version | proposed | 2026-10-05 |
+| [0063](0063-canvas-hides-the-automations.md) | The canvas does not offer automations | proposed | 2026-10-05 |
+| [0064](0064-installer-changes-tested-on-windows-powershell-5-1.md) | Installer changes are tested by running them on Windows PowerShell 5.1 | proposed | 2026-10-05 |

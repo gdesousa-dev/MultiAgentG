@@ -30,7 +30,7 @@ P-079): el propio subproceso se lo pone antes de correr el modelo, con
 `RLIMIT_AS` en POSIX (blando y duro) y un job object con límite de memoria por
 proceso en Windows; pasado el tope, Python da MemoryError. El tiempo de CPU lo
 acota el plazo de pared, que mata el proceso. Un aislamiento fuerte
-(contenedor, namespaces) es otra decisión, y está apuntada en `PROBLEMAS.md`.
+(contenedor, namespaces) es otra decisión, y está apuntada en `PROBLEMS.md`.
 """
 
 import contextlib

@@ -129,3 +129,28 @@ def test_tareas_sin_gh_no_falla(tmp_path, monkeypatch):
     items = tareas.EscanerTareas(str(tmp_path)).pendientes("revisar auth")
     assert any("P-099" in i for i in items)
     assert any("revisar auth" in i for i in items)
+
+
+def test_tasks_read_problems_md_entries(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "PROBLEMS.md").write_text(
+        "# Open problems\n\n## P-101 · Something\n\n## P-102 · Other\n",
+        encoding="utf-8",
+    )
+    items = tareas.EscanerTareas(str(tmp_path)).pendientes("")
+    assert any("P-101" in i for i in items)
+    assert any("P-102" in i for i in items)
+
+
+def test_tasks_read_both_problem_files_and_keep_each_id_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "PROBLEMS.md").write_text(
+        "## P-201 · Shared\n\n## P-202 · Only new\n", encoding="utf-8"
+    )
+    (tmp_path / "PROBLEMAS.md").write_text(
+        "## P-201 · Compartido\n\n## P-203 · Solo viejo\n", encoding="utf-8"
+    )
+    items = tareas.EscanerTareas(str(tmp_path)).pendientes("")
+    assert sum("P-201" in i for i in items) == 1
+    assert any("P-202" in i for i in items)
+    assert any("P-203" in i for i in items)

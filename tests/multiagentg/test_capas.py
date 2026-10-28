@@ -1,6 +1,6 @@
 """La arquitectura por capas, comprobada.
 
-`docs/ARCHITECTURE_LAYERS.md` dice que las dependencias apuntan hacia abajo y que
+`docs/architecture/layers.md` dice que las dependencias apuntan hacia abajo y que
 cada módulo vive en su capa. Esto lo comprueba sobre el AST de cada fichero,
 porque una arquitectura que no se verifica es un dibujo.
 
@@ -118,7 +118,9 @@ def test_the_layer_document_is_not_a_lie():
     Si mañana alguien añade una capa en el código y no en el documento (o al
     revés), esto lo dice.
     """
-    document = (REPO / "docs" / "ARCHITECTURE_LAYERS.md").read_text(encoding="utf-8")
+    document = (REPO / "docs" / "architecture" / "layers.md").read_text(
+        encoding="utf-8"
+    )
     for layer in layers.LAYERS:
         assert layer.name in document, f"la capa {layer.name} no está documentada"
 
@@ -130,7 +132,7 @@ def test_the_layer_document_is_not_a_lie():
     assert esperado in plano, (
         f"el documento no dice la regla de profundidad: {esperado}"
     )
-    assert "apuntan hacia abajo" in plano
+    assert "point downwards" in plano
 
 
 def test_every_module_parses_with_the_project_python():

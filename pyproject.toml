@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.57"
+version = "6.2.60"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -90,7 +90,7 @@ dependencies = [
     # base de zonas horarias del sistema, la trae `tzdata`. NO entran
     # `asyncpg`, `pg8000`, `cloud-sql-python-connector`, `google-cloud-storage`,
     # `slack-sdk` ni `prometheus-client`: son de la nube, de Slack y del almacén
-    # de claves/valores, que el producto no monta (docs/plans/PLAN-AUTOMATIZACIONES.md).
+    # de claves/valores, que el producto no monta (docs/specs/005-automations/tasks-r1.md).
     "sqlalchemy[asyncio]>=2.0.40",
     "aiosqlite>=0.20",
     "alembic>=1.14",

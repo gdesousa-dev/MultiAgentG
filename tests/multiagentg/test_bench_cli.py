@@ -193,7 +193,7 @@ def _add_que_devuelve_cero(prompt: str) -> Respuesta:
 def test_sin_ejecutar_codigo_no_se_lanza_nada_del_modelo(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    """Ejecutar código del modelo tiene impacto en seguridad (AGENTS.md §8): sin
+    """Ejecutar código del modelo tiene impacto en seguridad (CLAUDE.md §6): sin
     `--ejecutar-codigo` no corre nada suyo y `instr-1` mide solo la forma."""
     from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 

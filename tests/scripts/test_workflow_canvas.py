@@ -18,7 +18,13 @@ def _job() -> dict:
 
 
 def _ordenes(job: dict) -> list[str]:
-    return [p["run"].strip() for p in job["steps"] if "run" in p]
+    # Los pasos del candado de CI de la máquina (una CI a la vez, regla del
+    # dueño 2026-10-27) son de infraestructura, no del canvas: no se listan.
+    return [
+        p["run"].strip()
+        for p in job["steps"]
+        if "run" in p and "ci-slot.ps1" not in p["run"]
+    ]
 
 
 def test_el_job_corre_en_el_runner_propio_y_excluye_forks():
@@ -74,16 +80,16 @@ def _doc(nombre: str) -> str:
 
 
 def test_agents_habla_de_siete_puertas_y_nombra_la_del_canvas():
-    texto = _doc("AGENTS.md")
-    assert "cinco puertas" not in texto and "seis puertas" not in texto
-    assert texto.count("siete puertas") >= 4
+    texto = _doc("CLAUDE.md")
+    assert "five gates" not in texto and "six gates" not in texto
+    assert texto.count("seven gates") >= 4
     assert "`canvas`" in texto
     assert "Node 24.14.1" in texto
 
 
 def test_las_docs_de_entorno_y_runner_cuentan_la_puerta_del_canvas():
-    assert "## Las siete puertas" in _doc("docs/ENTORNO-Y-PRUEBAS.md")
-    assert "cinco puertas" not in _doc("docs/ENTORNO-Y-PRUEBAS.md")
-    runner = _doc("docs/RUNNER.md")
+    assert "## The seven gates" in _doc("docs/guides/environment-and-tests.md")
+    assert "five gates" not in _doc("docs/guides/environment-and-tests.md")
+    runner = _doc("docs/guides/runner.md")
     assert "`canvas`" in runner
     assert "24.14.1" in runner

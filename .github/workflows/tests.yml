@@ -1,4 +1,4 @@
-# Siete puertas de calidad. Corren en el runner propio (ver docs/RUNNER.md).
+# Siete puertas de calidad. Corren en el runner propio (ver docs/guides/runner.md).
 #
 # Protección de la rama: exigir cada check que informa este workflow:
 #   Ban suppressions and legacy annotations
@@ -47,6 +47,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
+
       - name: "Fail on type ignores and legacy future annotations"
         run: |
           git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'
@@ -56,6 +60,11 @@ jobs:
           }
           if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
           exit 0
+
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   quality:
     name: ${{ matrix.id }}
@@ -88,6 +97,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
+
       - name: Read Python version
         id: python
         run: |
@@ -112,6 +125,11 @@ jobs:
       - name: Publish pytest failures
         if: failure() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
+
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   canvas:
     name: canvas
@@ -138,6 +156,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
+
       # Node fijado a la version exacta que instala scripts/install-mag.ps1
       # ($MinNodeVersion); engines.node del canvas pide >=24. Accion fijada por
       # el SHA del commit de la etiqueta v4.4.0.
@@ -154,6 +176,11 @@ jobs:
 
       - name: Vitest
         run: npx vitest run
+
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
 
   # Vulnerabilidades conocidas en las dependencias (decisión del dueño,
   # 2026-10-01): pip-audit sobre el lock de Python y npm audit sobre el del
@@ -176,6 +203,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: "CI slot: take this machine's single slot"
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: Read Python version
         id: python
@@ -202,3 +233,8 @@ jobs:
 
       - name: Audit
         run: uv run --locked python scripts/auditar_dependencias.py
+
+      - name: "CI slot: release it"
+        if: ${{ always() }}
+        shell: pwsh
+        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release

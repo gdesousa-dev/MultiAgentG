@@ -15,7 +15,7 @@
   caduca a la hora y solo sirve una vez.
 
   Ejecutalo con un usuario local DEDICADO y sin permisos de administrador, nunca
-  con el perfil donde vive el arbol de trabajo (ver docs/RUNNER.md).
+  con el perfil donde vive el arbol de trabajo (ver docs/guides/runner.md).
 
 .EXAMPLE
   $env:MAG_RUNNER_TOKEN = "<token de registro>"
@@ -39,6 +39,7 @@ param(
     # ZIP del runner ya descargado; se verifica con el mismo sha256 fijado.
     [string] $Zip,
     # Carpeta con `sh`, que la tarea antepone al PATH (los tests lo necesitan).
+    # La de `pwsh` (WindowsApps del usuario) va tambien: ver P-104 en el PATH.
     [string] $GitBin = "C:\Program Files\Git\bin"
 )
 
@@ -182,7 +183,13 @@ if (-not $Servicio) {
     # y aplica `.env` literal (una linea PATH= sustituiria el PATH entero). La
     # ventana va minimizada y no oculta: hay antivirus que deniegan las tareas
     # de inicio de sesion con -WindowStyle Hidden. Cerrarla mata el runner.
-    $orden = "`$env:Path = '$GitBin;' + `$env:Path; & .\run.cmd"
+    # `pwsh` del usuario delante de `powershell` (P-104): la terminal del vendor
+    # prueba los candidatos con 5 s cada uno y `powershell.exe` tarda mas que eso
+    # con la maquina cargada (5,89 s medido el 2026-10-28 al 100% de CPU), asi que
+    # sin `pwsh.exe` en el PATH la sonda agota los cuatro candidatos y falla con
+    # "PowerShell is not available on this system". `pwsh` arranca en ~1,5 s.
+    $pwsh = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    $orden = "`$env:Path = '$GitBin;$pwsh;' + `$env:Path; & .\run.cmd"
     $accion = New-ScheduledTaskAction -Execute "powershell.exe" `
         -Argument "-NoProfile -WindowStyle Minimized -Command `"$orden`"" -WorkingDirectory $Directorio
     $disparador = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME

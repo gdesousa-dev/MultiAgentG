@@ -512,6 +512,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.domain.failures import FailureKind
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
@@ -613,6 +614,19 @@ def _register_brain_v1_routes(app, token, db_path=None):
             # Tras un hop, el que falló en último intento no es el inicial:
             # el router lo deja en last_profile durante el bucle.
             failed = router.last_profile or profile
+            if e.kind is FailureKind.INVALID_REQUEST:
+                # P-080: una petición inválida (400, 422, un modelo que no
+                # existe, un contenido vetado) es culpa de quien la envió, no
+                # del cerebro: 400, no 502. El router tampoco salta con este
+                # fallo (NO_SALTAN en la escalera), así que el perfil que queda
+                # en last_profile es el que rechazó la petición.
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"el perfil {failed.name!r} rechazó la petición "
+                        f"({e.kind}): revisa el model, los mensajes y los parámetros"
+                    ),
+                ) from e
             raise HTTPException(
                 status_code=502,
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",

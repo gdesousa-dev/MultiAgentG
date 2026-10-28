@@ -1,16 +1,16 @@
-# Avisos de terceros
+# Third-party notices
 
-Este proyecto incluye código de terceros bajo sus licencias originales. Este
-fichero reúne los avisos de copyright y las licencias que esas licencias exigen
-conservar. Los ficheros de `src/` con código de terceros modificado llevan en
-sus dos primeras líneas el titular, la licencia y la nota de modificación.
+This project includes third-party code under its original licenses. This
+file gathers the copyright notices and the licenses that those licenses require
+to be kept. The files of `src/` with modified third-party code carry, in
+their first two lines, the holder, the license and the modification note.
 
-## Licencia MIT
+## MIT License
 
-| Titular | Dónde |
+| Holder | Where |
 |---|---|
-| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (con `vendor/openhands/automation/`, el servicio de automatizaciones, que lleva su propio `LICENSE`) y `vendor/agent-canvas/` (cada uno con su `LICENSE` original) y porciones modificadas en `src/multiagentg/` |
-| Ali Khokhar | porciones modificadas en `src/multiagentg/` |
+| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (with `vendor/openhands/automation/`, the automation service, which carries its own `LICENSE`) and `vendor/agent-canvas/` (each with its original `LICENSE`) and modified portions in `src/multiagentg/` |
+| Ali Khokhar | modified portions in `src/multiagentg/` |
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -32,23 +32,23 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Licencia Apache-2.0
+## Apache-2.0 License
 
-| Titular | Dónde |
+| Holder | Where |
 |---|---|
-| Aider-AI | porciones modificadas en `src/multiagentg/application/patching/` y `src/multiagentg/application/repomap/` |
+| Aider-AI | modified portions in `src/multiagentg/application/patching/` and `src/multiagentg/application/repomap/` |
 
-Los ficheros afectados están modificados respecto al original y lo declaran en
-su cabecera. El texto completo de la licencia está en
+The affected files are modified from the original and say so in
+their header. The full text of the license is in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 
-## Definiciones de consulta de tree-sitter
+## tree-sitter query definitions
 
-Los ficheros `.scm` de `src/multiagentg/application/repomap/queries/` proceden
-de repositorios de terceros; su `README.md` indica dónde consultar la licencia
-de cada uno.
+The `.scm` files of `src/multiagentg/application/repomap/queries/` come
+from third-party repositories; their `README.md` says where to look up the license
+of each one.
 
-## Marcas
+## Trademarks
 
-«Claude» y «Claude Code» son marcas de Anthropic. Este proyecto no está
-afiliado ni respaldado por Anthropic.
+"Claude" and "Claude Code" are trademarks of Anthropic. This project is not
+affiliated with or endorsed by Anthropic.

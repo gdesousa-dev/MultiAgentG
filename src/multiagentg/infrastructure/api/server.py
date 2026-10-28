@@ -108,7 +108,7 @@ def create_app(
         ui: quién sirve la interfaz (normalmente `multiagentg.presentation.ui`).
             Si no se pasa, `/` responde 503 con las instrucciones genéricas de
             construcción. La inversión es deliberada: infraestructura **recibe**
-            la presentación, no la importa (ver docs/ARCHITECTURE_LAYERS.md §6).
+            la presentación, no la importa (ver docs/architecture/layers.md §6).
 
     Returns None if FastAPI not available (for testing in minimal env).
     """

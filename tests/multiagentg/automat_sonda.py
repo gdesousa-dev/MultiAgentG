@@ -221,15 +221,28 @@ def _escenario(carpeta: Path, activas: int) -> dict:
         ).status_code
         # Ejecutar a mano: el guion de juguete deja su entorno y llama al servicio.
         run = c.post(f"/api/automation/v1/{auto['id']}/dispatch", headers=cab).json()
+        # La sesión del despacho confirma tras enviar la respuesta, como la de la
+        # creación: se le da el mismo momento antes de leer su historial (P-105).
+        time.sleep(1.0)
         fin = time.monotonic() + 90
         estado = "?"
+        runs: dict = {}
         while time.monotonic() < fin:
             runs = c.get(f"/api/automation/v1/{auto['id']}/runs", headers=cab).json()
+            if not runs.get("runs"):
+                # El despacho todavía no ha confirmado: la lista viene vacía y
+                # leer runs[0] reventaría. Se espera dentro del mismo minuto y
+                # medio, que es para lo que está.
+                time.sleep(1)
+                continue
             estado = runs["runs"][0]["status"]
             if estado in ("COMPLETED", "FAILED", "CANCELLED"):
                 break
             time.sleep(1)
-        r["corrida"] = {"estado": estado, "detalle": runs["runs"][0]["error_detail"]}
+        r["corrida"] = {
+            "estado": estado,
+            "detalle": runs["runs"][0]["error_detail"] if runs.get("runs") else None,
+        }
         carpeta_corrida = (
             carpeta / "automatizaciones" / "espacio" / "automation-runs" / run["id"]
         )
