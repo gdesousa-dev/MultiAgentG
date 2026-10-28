@@ -1266,6 +1266,12 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error ejecutando: {e}\n")
         return 1
     stream.write(resultado.text + "\n")
+    if resultado.band_drop:
+        # Plan §6.3: al bajar de banda se avisa en la sesión, no en un log.
+        stream.write(
+            f"aviso: bajada de banda {resultado.from_band} → {resultado.to_band}; "
+            f"responde {resultado.profile_name} ({resultado.responded_model}).\n"
+        )
     return 0
 
 
