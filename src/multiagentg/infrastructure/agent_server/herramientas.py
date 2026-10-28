@@ -28,9 +28,18 @@ sigue mostrando lo que se pidió; lo que corre es lo registrado.
 
 import functools
 import logging
+import platform
 
 _MARCA = "_mag_tolera_herramientas_no_registradas"
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
+
+#: Herramienta cuya terminal se crea con un shell explicito (P-104).
+_TERMINAL = "terminal"
+#: En Windows, `pwsh` (PowerShell 7): arranca en ~1,5 s con la maquina cargada,
+#: frente a los 5,89 s de `powershell.exe`. El vendor prueba los candidatos con
+#: 5 s cada uno y sin esto la sonda se agota: "PowerShell is not available on
+#: this system". Con el shell fijado la sonda no se ejecuta.
+_SHELL_DE_WINDOWS = "pwsh"
 
 
 def herramientas_registradas() -> set[str]:
@@ -52,10 +61,27 @@ def _tolerante(original):
                 ", ".join(sorted(disponibles)),
             )
             return []
+        _fijar_shell_de_la_terminal(tool_spec)
         return original(tool_spec, conv_state)
 
     setattr(resolve_tool, _MARCA, True)
     return resolve_tool
+
+
+def _fijar_shell_de_la_terminal(tool_spec) -> None:
+    """Fija shell_path en la terminal de Windows para que no haya sonda (P-104).
+
+    El vendor elige el shell probando pwsh.exe, pwsh, powershell.exe y
+    powershell con 5 s cada uno, y con la maquina cargada los agota: la
+    conversacion falla con "PowerShell is not available on this system". Si la
+    herramienta trae el shell explicito, esa sonda no se ejecuta.
+    """
+    if tool_spec.name != _TERMINAL or platform.system() != "Windows":
+        return
+    params = getattr(tool_spec, "params", None)
+    if not isinstance(params, dict) or params.get("shell_path"):
+        return
+    params["shell_path"] = _SHELL_DE_WINDOWS
 
 
 def instalar_tolerancia_de_herramientas() -> None:
