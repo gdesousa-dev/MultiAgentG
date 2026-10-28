@@ -632,6 +632,13 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
+        if result.band_drop:
+            # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
+            # en /v1 la sesión es la respuesta HTTP. La bajada viaja junto al
+            # X-Routed-Via ya publicado, con las bandas (S/A/B/C) que la
+            # decisión publicó, sin tokens ni nombres internos del proveedor
+            # (los mismos datos que el aviso del CLI, spec 001 §6.3).
+            routed_via["X-Band-Drop"] = f"{result.from_band}->{result.to_band}"
         completion = {
             "id": "chatcmpl-" + secrets.token_hex(8),
             "created": int(time.time()),
