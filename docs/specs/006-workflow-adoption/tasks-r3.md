@@ -1,0 +1,71 @@
+# Tasks r3 · Spec 006 · Workflow adoption, the code fixes of the review
+
+- **Status:** open
+- **Spec:** `spec.md`, revision r3; design in `design.md`
+- **Developer:** one (a fresh subagent per task; the tasks touch disjoint files and run in the design's order)
+- **Branch:** `feat/006-workflow-adoption-r3`, base `origin/main` (`9720f52c`, which carries r1 and r2), worktree `.claude/worktrees/006-workflow-adoption-r3`
+
+## Steps
+
+Step 5 of the queue of spec 006: the code fixes the owner decided on 2026-10-26 (ADR-0068), one task per row.
+
+## Tasks
+
+| ID | Task | Files it touches | Requirements | Skills | Status | Commit |
+|---|---|---|---|---|---|---|
+| T1 | PC-07: `command_basename` resolves `./cat` to `cat`, so a path-written command is judged as the system binary: classify the literal path and fail closed, with a test | `src/multiagentg/infrastructure/gate_ejecucion/*` (`views.py`, `classify.py` and their neighbours), `tests/multiagentg/test_gate_ejecucion*` | ADR-0068 (PC-07) | test-driven-development | pending | — |
+| T2 | PC-06, first half: `git clone` without `--` and `/admin/api/files` without confining: fix the arguments, confine the path, with tests | `src/multiagentg/infrastructure/git/cached_repo.py`, `src/multiagentg/infrastructure/api/server.py`, their tests | ADR-0068 (PC-06) | test-driven-development | pending | — |
+| T3 | PC-03: the band-drop warning is computed and discarded: `RouterResult` carries it and the CLI/server shows it, with a test | `src/multiagentg/application/ladder/*`, `src/multiagentg/presentation/cli.py`, their tests | ADR-0068 (PC-03) | test-driven-development | pending | — |
+| T4 | PC-02: `mag reset` does not exist although the plan promises it: either implement it or say in the docs that it does not exist (the owner decided "fix the code": implement it minimally, documented in `mag --help`), with a test | `src/multiagentg/presentation/cli.py`, its tests, `docs/guides/*` where the commands are listed | ADR-0068 (PC-02) | test-driven-development | pending | — |
+| T5 | PC-09: the conversation export: the canvas offers `utils/transcript-export` and the product only has `/api/diagnostico`: expose the export with its test | `vendor/agent-canvas/src/**` (the canvas) plus its tests, or our own surface if the export lives there | ADR-0068 (PC-09) | test-driven-development | pending | — |
+| T6 | The nine gates, with the revision's single patch bump (runtime code changes) | the six version sources | R8 (`CLAUDE.md` §5) | verification-before-completion | pending | — |
+| T7 | Round audit. **The auditor does it** | — | all | — | pending | — |
+
+Skills, with their exact path for the brief: test-driven-development: `C:\Users\user\.config\opencode\skills\test-driven-development\SKILL.md`; verification-before-completion: `C:\Users\user\.config\opencode\skills\verification-before-completion\SKILL.md`.
+
+Order: T1 → T2 → T3 → T4 → T5 → T6 → T7. Each one, test first (red, then green), and one commit.
+
+## Exploration
+
+- The review's rows with their evidence: `docs/architecture/plan-vs-code.md` PC-02, PC-03, PC-06, PC-07, PC-09 (each with its `file:line` at the review base; re-measure at HEAD).
+- The decisions: `docs/adr/0068-*.md` (the six fixes land in r3) and `0069-*.md` (PC-08 goes to spec 003 r2, not here).
+- `PROBLEMS.md` entries that each fix touches: P-096 (git filters), P-090 (vendor git), none for `mag reset`; the plans that promised them: `docs/specs/001-orchestration/spec.md` §6.6 and §7.
+- `CLAUDE.md` §5 (the gates) and §4 (tests red before and green after, no future annotations).
+
+## How it is verified
+
+```
+git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'   # passes on exit 1
+uv run --locked ruff format --check
+uv run --locked ruff check
+uv run --locked ty check --python-platform linux
+uv run --locked mag capas --check
+uv run --locked python -m pytest tests/multiagentg tests/scripts -o addopts="" -q --noconftest -p no:cacheprovider --basetemp C:\Users\user\AppData\Local\Temp\opencode\r3\pt -rfEs
+cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run
+uv run --locked python scripts/auditar_dependencias.py
+uv run --locked python scripts/gate_origenes.py
+```
+
+The suite's baseline in this repo: 6202+ passed, 4 skipped and the 16 errors of P-104 on a workstation without `sh` (on the runner it is green). Run the full suite once, in T6, alone.
+
+## Requirement → tests
+
+| Requirement | Tests |
+|---|---|
+| PC-07 | a `./cat` style command is judged by its path, not by the name, and an unknown path fails closed |
+| PC-06 | `git clone` receives `--` and a path traversal in `/admin/api/files` is answered without serving outside the store |
+| PC-03 | the band drop appears where it is computed (CLI and API) and its test sees it |
+| PC-02 | `mag reset` resets what the plan says and is documented in `--help` |
+| PC-09 | the export returns the conversation transcript and its test uses a conversation fixture |
+
+## Spec problems
+
+None yet.
+
+## Deviations accepted in the audit
+
+None yet.
+
+## Log
+
+- 2026-10-28 · Revision opened on `feat/006-workflow-adoption-r3` from `origin/main` (`9720f52c`, which carries r1 and r2): the code fixes the owner decided on 2026-10-26, one per row.
