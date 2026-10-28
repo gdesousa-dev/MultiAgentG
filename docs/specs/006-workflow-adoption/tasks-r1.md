@@ -12,7 +12,7 @@ The project's pending-work queue (R14), in execution order. The item table (46 i
 | Step | Repo / spec | Tasks | Unblocks | State | PR |
 |---|---|---|---|---|---|
 | 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | closed | PR #32 (merged by the orchestrator, owner's delegation of 2026-10-26) |
-| 2 | 006 r1 · adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | in progress | this PR |
+| 2 | 006 r1 · adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | closed | PR #33 (merged into main by the orchestrator under the owner delegation) |
 | 3 | owner action: decide the `proposed` ADRs, the decisions steps 10–14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (proposed rows) | 9–14 | pending | — |
 | 4 | 006 r2 · architecture profile, plan-vs-code (plan drift, P-034 inventory, unclassified checks) | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | pending | — |
 | 5 | 006 r3 · code fixes from r2 (+ silent `except`, diagnostics zip, `final_validation.sh`, CLI help) | `docs/specs/006-workflow-adoption/spec.md` r3 | — | pending | — |
@@ -115,3 +115,4 @@ None yet.
 - 2026-10-25 · Revision closed with `spec-close` items 1-7. The revision's status is `closed` and the spec stays `in progress`: r2 and r3 are still to be opened. Per the owner's decision there is one PR per revision, so items 8 and 9 run for r1, after the approval.
 - 2026-10-26 · Step 1 closed: PR #32 merged into main (PR #32, the seven gates green) under the owner's delegation to merge green PRs of approved specs. main moves to the merge commit.
 - 2026-10-27 · Step 6 closed: revision r2 of spec 001 done and audited (closes with no findings), PR #35 open and green on the seven gates and merged into this branch by the orchestrator under the owner's delegation.
+- 2026-10-28 · Step 2 closed: revision r1 of spec 006 merged into main as **PR #33** (all seven gates green: the P-105 probe race, the runner PowerShell probe of P-104, the 9 advisories published after the audit plus deepmerge, the Inno BOM and the canvas steps test). main carries docs/specs/, CLAUDE.md, the 64 ADRs, PROBLEMS.md, .claude/handoff.json, the CI slot and version 6.2.60.
