@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
-install-agent, uninstall, bench, ladder, health, capas, loop-post-pr, brain,
-comando, deshacer, formato, env)."""
+install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
+brain, comando, deshacer, formato, env)."""
 
 import argparse
 import asyncio
@@ -208,6 +208,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--purge-expired",
         action="store_true",
         help="Devolver a ok las entradas vencidas del registro de fallos (mag.db).",
+    )
+
+    reset_parser = subparsers.add_parser(
+        "reset",
+        help="Volver al inicio de la escalera: purgar el registro de fallos.",
+        description=(
+            "Un proveedor que estaba en cooling y ya se repone no vuelve a "
+            "mitad de sesión: el registro de fallos de mag.db lo retiene "
+            "hasta la siguiente. `mag reset` purga ahora las entradas ya "
+            "vencidas (pasan a ok), que es el «o con `mag reset`» que el plan "
+            "promete (§6.6). Es la misma purga que `mag health "
+            "--purge-expired`, sola y sin sondear los cerebros. No toca "
+            "brains.toml ni los perfiles."
+        ),
+    )
+    reset_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta con mag.db, el registro de fallos (por defecto la del doctor).",
     )
 
     layers_parser = subparsers.add_parser(
@@ -966,6 +985,43 @@ def _run_health(args: argparse.Namespace, stream) -> int:
     return doctor.exit_code(checks)
 
 
+def _run_reset(args: argparse.Namespace, stream) -> int:
+    """`mag reset`: volver al inicio de la escalera (plan §6.6, PC-02).
+
+    La recuperación sin flapping retiene a un proveedor repuesto hasta la
+    siguiente sesión; el plan permite adelantarlo con `mag reset`. El remedio
+    es purgar el registro de fallos, la misma acción que
+    `mag health --purge-expired` aplica cuando se la pide: aquí va sola, sin
+    sondear cerebros, porque el reinicio solo toca el registro de mag.db.
+    """
+    from multiagentg.infrastructure.store.salud_sqlite import (
+        SaludNoDisponible,
+        SaludSqlite,
+    )
+
+    base = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    db = base / "mag.db"
+    if not db.exists():
+        stream.write("Sin registro de fallos que purgar: no existe mag.db.\n")
+        return 0
+    try:
+        purga = SaludSqlite(db).purgar_expirados()
+    except SaludNoDisponible as exc:
+        stream.write(
+            f"Aviso: no se pudo leer el registro de fallos de mag.db ({exc}); "
+            "no se purgó nada.\n"
+        )
+        return 0
+    stream.write(f"Purgadas {purga.persistidas} entradas expiradas del registro.\n")
+    if purga.sin_persistir:
+        stream.write(
+            f"Aviso: {purga.sin_persistir} entrada(s) expirada(s) no se "
+            f"pudieron guardar en mag.db ({purga.motivo}) y siguen en "
+            "el registro.\n"
+        )
+    return 0
+
+
 def _run_layers(args: argparse.Namespace, stream) -> int:
     from multiagentg.tooling import layers
 
@@ -1403,6 +1459,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ladder(args, sys.stdout)
     if args.command == "health":
         return _run_health(args, sys.stdout)
+    if args.command == "reset":
+        return _run_reset(args, sys.stdout)
     if args.command == "capas":
         return _run_layers(args, sys.stdout)
     if args.command == "loop-post-pr":
