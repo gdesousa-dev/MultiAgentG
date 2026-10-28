@@ -308,3 +308,29 @@ every time infrastructure needs something from above: **it is passed, not import
   rewritten. The earlier tests still pass without changing an assertion.
 - **It does not forbid `tooling` from knowing everything**: on the contrary, that is its job.
   What it forbids is the product depending on the build tools.
+
+---
+
+## 8. What the 2026-10-26 review accepted (spec 006 r2)
+
+Two deviations of the plan-versus-code review (`docs/architecture/plan-vs-code.md`), decided
+by the owner on 2026-10-26 (spec 006 r2, R11), are accepted as they are and are named here so
+that the map and the code say the same thing. Neither changes a rule above.
+
+### `tooling/` is outside the four layers
+
+`src/multiagentg/tooling/` is not a fifth layer and it is not inside one: it is the build
+tooling §3 already names, and this section states it for `tooling` (ADR-0065). The
+architecture profile declares the four layers only, so the checker reports the folder's two
+`location` findings as the accepted deviation they are: they are not silenced in code and they
+do not turn `tooling` into a layer.
+
+### The bridges of `presentation` to `infrastructure`
+
+`presentation/cli.py` imports `infrastructure` (the 32 lines of §2's "Imports from" row) and
+wires two adapters directly, both as the composition root this document names in §3
+(ADR-0071): `cli.py:926`, where `SaludSqlite(db).purgar_expirados()` persists the purge that
+`purge_expired` (`application/ladder/health.py:177`) decides behind the port, and
+`cli.py:569`, where `SqliteStore` is built directly for the `CodeStore` port of §1. Both are
+the accepted bridges of `presentation`, not an unplanned layer crossing: what is checked is
+direction (R2), and nothing here goes up.
