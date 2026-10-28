@@ -172,3 +172,9 @@ The lock above only binds the repos that use it. Before triggering or launching 
 3. gh run list -R <each repo of this PC> --limit 2 filtered by in_progress and queued — a queued run is already waiting for the machine and does not need company.
 
 If none of the three shows anything, the machine is free and the CI may start. If something is running, the new work waits (or is launched as a queued run after it). This check is part of the same rule, not an optional courtesy: the failure it prevents looks like a bug in the code and is not.
+
+## The runner needs pwsh in its PATH (P-104, 2026-10-28)
+ vendored terminal probes pwsh.exe, pwsh, powershell.exe and powershell with a 5-second timeout each, and powershell.exe takes 5.89 s with this machine loaded (measured at 100 % CPU), so if pwsh.exe is not found first the probe exhausts all four candidates and the conversation tests fail with PowerShell is not available on this system. pwsh starts in about 1.5 s under the same load.
+ task starts the runner before the owner profile loads its PATH, so the user WindowsApps folder (where the pwsh alias lives) is not in it. Two things keep pwsh reachable, both in force since 2026-10-28:
+. scripts/instalar-runner.ps1 prepends Git bin AND the WindowsApps folder of the user to the task PATH (its test requires it). This applies to every new install of the runner.
+. The registered task PATH could not be changed without the owner password (schtasks /change asks for it), so the runner .env at D:/ci/runners/mag/.env carries the full PATH with those two folders first. The runner reads .env when it starts, so after changing it the runner has to be restarted (schtasks /end and /run on the task), and a .env PATH line replaces the whole PATH for the jobs: keep it complete.
