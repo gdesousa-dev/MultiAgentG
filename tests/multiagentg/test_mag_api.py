@@ -261,3 +261,131 @@ def test_api_diagnostico_es_zip_con_manifiesto(tmp_path, monkeypatch):
     assert body.headers["content-type"] == "application/zip"
     nombres = zipfile.ZipFile(io.BytesIO(body.content)).namelist()
     assert "manifest.json" in nombres
+
+
+CONVERSACION = "0f4a1c2e-7b3d-4e5f-9a01-2b3c4d5e6f70"
+
+
+def _evento(evento_id: str, texto: str, origen: str, tiempo: str) -> dict:
+    """Un evento como lo persiste el servidor vendido (`MessageEvent`)."""
+    return {
+        "kind": "MessageEvent",
+        "id": evento_id,
+        "timestamp": tiempo,
+        "source": origen,
+        "llm_message": {
+            "role": "user" if origen == "user" else "assistant",
+            "content": [{"type": "text", "text": texto}],
+        },
+        "activated_skills": [],
+        "extended_content": [],
+    }
+
+
+def _conversacion(tmp_path, cid=CONVERSACION) -> None:
+    """Una conversación persistida: `<estado>/conversations/<id>/events/*.json`."""
+    import json
+
+    carpeta = tmp_path / "conversations" / cid / "events"
+    carpeta.mkdir(parents=True)
+    # El id de un evento persistido es hex con guiones: es lo que admite el
+    # nombre del fichero (`event-NNNNN-<id>.json`).
+    eventos = [
+        _evento(
+            "a1b2c3d4-0000-0000-0000-000000000001",
+            "hola",
+            "user",
+            "2026-10-29T10:00:00.000000",
+        ),
+        _evento(
+            "a1b2c3d4-0000-0000-0000-000000000002",
+            "listo",
+            "agent",
+            "2026-10-29T10:00:01.000000",
+        ),
+    ]
+    for indice, evento in enumerate(eventos, start=1):
+        ruta = carpeta / f"event-{indice:05d}-{evento['id']}.json"
+        ruta.write_text(json.dumps(evento), encoding="utf-8")
+    # Lo que NO es un evento, en la misma carpeta: el cerrojo y el marcador de
+    # longitud del log del vendor.
+    (carpeta / ".eventlog.lock").write_text("", encoding="utf-8")
+    (carpeta / ".eventlog-len-2.marker").write_text("", encoding="utf-8")
+
+
+def test_transcripcion_devuelve_la_de_la_conversacion(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _conversacion(tmp_path)
+    body = _client(create_app(auth_token="t")).get(
+        f"/api/conversaciones/{CONVERSACION}/transcripcion", headers=HEADERS
+    )
+    assert body.status_code == 200
+    pagina = body.json()
+    # La página que consume la interfaz: `items` y `next_page_id`.
+    assert pagina["next_page_id"] is None
+    assert [e["id"] for e in pagina["items"]] == [
+        "a1b2c3d4-0000-0000-0000-000000000001",
+        "a1b2c3d4-0000-0000-0000-000000000002",
+    ]
+    assert [e["source"] for e in pagina["items"]] == ["user", "agent"]
+    textos = [e["llm_message"]["content"][0]["text"] for e in pagina["items"]]
+    assert textos == ["hola", "listo"]
+
+
+def test_transcripcion_ordena_los_eventos_por_indice(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    carpeta = tmp_path / "conversations" / CONVERSACION / "events"
+    carpeta.mkdir(parents=True)
+    # El nombre se rellena a 5 dígitos pero no se corta: a partir de 100000 el
+    # orden alfabético ya no es el del log.
+    for indice, texto in ((99999, "antes"), (100000, "después")):
+        ruta = carpeta / f"event-{indice}-{'f' * 12}-{indice:012d}.json"
+        ruta.write_text(
+            json.dumps(_evento(f"{indice:012d}", texto, "user", "t")),
+            encoding="utf-8",
+        )
+    body = _client(create_app(auth_token="t")).get(
+        f"/api/conversaciones/{CONVERSACION}/transcripcion", headers=HEADERS
+    )
+    assert body.status_code == 200
+    assert [e["id"] for e in body.json()["items"]] == ["000000099999", "000000100000"]
+
+
+def test_transcripcion_de_conversacion_desconocida_es_404(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _conversacion(tmp_path)
+    otra = "11111111-2222-3333-4444-555555555555"
+    body = _client(create_app(auth_token="t")).get(
+        f"/api/conversaciones/{otra}/transcripcion", headers=HEADERS
+    )
+    assert body.status_code == 404
+    assert body.json()["detail"]
+
+
+def test_transcripcion_con_id_que_no_es_uuid_es_400(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _conversacion(tmp_path)
+    # Un id que no es un UUID no nombra ninguna conversación: se rechaza antes
+    # de tocar el disco, con el mismo 400 de los demás campos inválidos. Un
+    # `..` disfrazado tampoco es un id.
+    body = _client(create_app(auth_token="t")).get(
+        "/api/conversaciones/%2e%2e/transcripcion", headers=HEADERS
+    )
+    assert body.status_code == 400
+    assert "conversaci" in body.json()["detail"]
+    body = _client(create_app(auth_token="t")).get(
+        "/api/conversaciones/no-es-un-uuid/transcripcion", headers=HEADERS
+    )
+    assert body.status_code == 400
+
+
+def test_transcripcion_exige_el_bearer(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _conversacion(tmp_path)
+    body = _client(create_app(auth_token="t")).get(
+        f"/api/conversaciones/{CONVERSACION}/transcripcion",
+        headers={"host": "127.0.0.1"},
+    )
+    assert body.status_code == 401
