@@ -264,3 +264,71 @@ def test_autorizar_usa_el_cwd_para_las_rutas_relativas(estado):
     assert error.value.status_code == 403
     autorizar_comando("cat ../.env", str(estado.parent / "otro"), confirmaciones)
     autorizar_comando("cat ../.env", "", confirmaciones)
+
+
+# A verb written as a path is the program the caller wrote, not the system binary
+# of that name, so the classification keeps the command as written (PC-07).
+
+
+@pytest.mark.parametrize(
+    "comando",
+    ["./cat /etc/hostname", "../cat /etc/hostname", "/bin/cat /etc/hostname"],
+    ids=["ruta-relativa", "subiendo-un-directorio", "ruta-absoluta"],
+)
+def test_a_verb_written_as_a_path_is_not_the_binary_of_that_name(estado, comando):
+    """PC-07: `./cat` is judged as `./cat`, never as the system `cat`.
+
+    Resolving the verb to its basename made the whole read-only list reach any
+    command the caller wrote as a path, so the gate judged `./cat` as the
+    system binary it may not be. Now the classification keeps the command as
+    written: a path-qualified verb is whatever the caller put at that path, and
+    the risk comes back UNKNOWN — the safe answer, which asks.
+    """
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando(comando, str(estado), _confirmaciones()[0])
+    assert error.value.detalle["riesgo"] == "UNKNOWN"
+    # The same verb written by name is still LOW: only the path form changes.
+    with pytest.raises(EjecucionNoAutorizada) as by_name:
+        autorizar_comando("cat /etc/hostname", str(estado), _confirmaciones()[0])
+    assert by_name.value.detalle["riesgo"] == "LOW"
+
+
+def test_the_plan_mode_does_not_run_a_safe_verb_written_as_a_path(estado):
+    """PC-07: in plan mode the path-written verb is denied, not run.
+
+    `plan` lets through only what can be sworn to be read-only, so the
+    difference is the gate answering 403 instead of letting the caller's own
+    program run with the session's privileges.
+    """
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "plan"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    confirmaciones = _confirmaciones()[0]
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("./cat /etc/hostname", str(estado), confirmaciones)
+    assert error.value.status_code == 403
+    assert "propone, no ejecuta" in error.value.detalle["motivo"]
+    # Written by name it is still read-only, so plan mode still runs it.
+    autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+
+
+def test_a_rule_naming_the_binary_does_not_cover_the_path_written_verb(estado):
+    """PC-07: `bash cat *` allow does not dispense `./cat`.
+
+    A rule names the program of that name. A verb written as a path is not that
+    program, so the rule does not match it and the command asks for
+    confirmation instead of being dispensed by a `cat` the caller never wrote.
+    """
+    (estado / "permisos.toml").write_text(
+        '[[reglas]]\nherramienta = "bash"\npatron = "cat *"\nveredicto = "allow"\n',
+        encoding="utf-8",
+    )
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "automatico"\n', encoding="utf-8"
+    )
+    confirmaciones = _confirmaciones()[0]
+    autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("./cat /etc/hostname", str(estado), confirmaciones)
+    assert error.value.detalle["riesgo"] == "UNKNOWN"
+    assert "bash cat *" not in error.value.detalle["motivo"]

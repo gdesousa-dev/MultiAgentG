@@ -11,9 +11,12 @@ Tres respuestas, ninguna a medias:
 - ``LOW`` solo para el caso estrecho y comprobable por completo: un único
   comando, colgando él solo de la raíz del programa (ni lista, ni tubería,
   ni subshell, ni redirección, que dejarían estructura fuera), con el verbo
-  resuelto y en la lista de solo lectura, sin asignaciones y con todas las
-  palabras legibles — la vista marca como opacas las expansiones, los
-  comodines y las comillas, porque su valor solo se sabe ejecutando.
+  escrito tal cual —sin ruta— y en la lista de solo lectura, sin asignaciones
+  y con todas las palabras legibles — la vista marca como opacas las
+  expansiones, los comodines y las comillas, porque su valor solo se sabe
+  ejecutando. Un verbo escrito como ruta (`./cat`, `/bin/cat`) no es el
+  binario del sistema de ese nombre, sino el programa que el llamador puso en
+  esa ruta: no entra en la lista, así que no es LOW.
 - ``HIGH`` para la forma destructiva clásica, y solo cuando se puede jurar:
   el verbo se resuelve a ``rm`` (por basename, aunque venga con ruta) y el
   borrado recursivo y forzado llega por banderas legibles (``-rf``,
@@ -40,7 +43,9 @@ from multiagentg.domain.risk import SecurityRisk
 __all__ = ["classify_command"]
 
 #: Verbos cuyo único efecto es leer y enseñar: ninguna bandera suya escribe
-#: en disco ni ejecuta operandos (``find``, con ``-exec``, no entra).
+#: en disco ni ejecuta operandos (``find``, con ``-exec``, no entra). Son
+#: nombres, no rutas: se comparan con el verbo tal como lo escribió el
+#: llamador (``command_basename`` resolvería `./cat` a `cat`).
 _SAFE_BASENAMES = frozenset({"cat", "echo", "head", "ls", "pwd", "tail", "wc"})
 
 #: Caracteres de opción corta con los que `rm` borra recursivo y forzado.
@@ -78,6 +83,29 @@ def classify_command(command: str) -> SecurityRisk:
     return _classify_single(program, commands[0])
 
 
+#: Separadores de una ruta escrita en forma POSIX o de Windows. Un verbo que
+#: lleva uno no se escribió como nombre (`./cat`, `/bin/cat`,
+#: `..\..\Windows\System32\cmd.exe`).
+_PATH_SEPARATORS = ("/", "\\")
+
+
+def _verb_as_written(command: ShellCommand) -> str | None:
+    """The verb exactly as the caller wrote it, or None if it cannot be read.
+
+    `command_basename` resolves the name to its last component and, with that,
+    `./cat` becomes `cat`. Nothing is resolved here: the command is judged as
+    written, not as a system binary it may not be.
+    """
+    if command.name is None or command.name.opaque:
+        return None
+    return command.name.text
+
+
+def _is_path_written(verb: str) -> bool:
+    """Whether the verb was written as a path instead of as a name."""
+    return any(separator in verb for separator in _PATH_SEPARATORS)
+
+
 def _classify_single(program: ShellProgram, command: ShellCommand) -> SecurityRisk:
     """LOW cuando el único comando del programa es legible por entero."""
     root_children = program.parse_result.tree.root_node.named_children
@@ -87,13 +115,21 @@ def _classify_single(program: ShellProgram, command: ShellCommand) -> SecurityRi
         return SecurityRisk.UNKNOWN
     if any(word.opaque for word in command.words):
         return SecurityRisk.UNKNOWN
-    if command_basename(command) not in _SAFE_BASENAMES:
+    verb = _verb_as_written(command)
+    if verb is None or _is_path_written(verb) or verb not in _SAFE_BASENAMES:
         return SecurityRisk.UNKNOWN
     return SecurityRisk.LOW
 
 
 def _is_force_delete(command: ShellCommand) -> bool:
-    """HIGH jurado: `rm` resuelto con recursivo y forzado, todo legible."""
+    """HIGH jurado: `rm` resuelto con recursivo y forzado, todo legible.
+
+    Here the basename is kept on purpose (PC-07): a `/bin/cat` written as a path
+    is not the safe verb it looks like, but a `/bin/rm` written as a path is not
+    a non-destructive program either. Collapsing towards the destructive verb
+    only ever asks more; collapsing towards the safe verb is what let a
+    `./cat .env` through as LOW, so only that side stops collapsing.
+    """
     if command.has_error or command_basename(command) != _RM_BASENAME:
         return False
 

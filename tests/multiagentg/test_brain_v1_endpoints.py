@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from multiagentg.application.brain_routing.transport import TransportFailure
+from multiagentg.application.brain_routing.transport import TextChunk, TransportFailure
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
@@ -240,6 +240,37 @@ def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
     assert "remoto" in response.text
 
 
+def test_v1_chat_invalid_request_is_400_without_provider_text(tmp_path, monkeypatch):
+    """P-080: the provider's invalid request is a 400, not a 502.
+
+    An invalid request is the caller's fault, not the brain's: answering 502
+    told the client that the profile broke when its own request was rejected.
+    The /v1 answer is 400 and never echoes the provider's text (it can carry
+    secrets, as the 502 beside it already guarantees). The request is not
+    retried against another brain either: one call, as the router decided.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(responder=lambda prompt: Respuesta(estado=400)) as servidor:
+        _write_toml(
+            tmp_path,
+            'default_profile = "local"\n'
+            '[[profiles]]\nname = "local"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+        )
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        chats = len(servidor.chats())
+    assert response.status_code == 400
+    assert "invalid_request" in response.text
+    assert "local" in response.text
+    assert "fallo simulado" not in response.text
+    assert chats == 1
+
+
 def test_v1_chat_forwards_resolved_api_key(tmp_path, monkeypatch):
     """La clave resuelta del entorno llega a litellm.completion (no al sentinel).
 
@@ -302,6 +333,47 @@ def test_v1_chat_502_names_last_profile_after_hop(tmp_path, monkeypatch):
     )
     assert response.status_code == 502
     assert "el perfil 'dos'" in response.text
+
+
+def test_v1_chat_band_drop_se_publica_en_la_respuesta(tmp_path, monkeypatch):
+    """PC-03: al bajar de banda, /v1 lo dice en la respuesta, no en un log.
+
+    El plan §6.3 pide avisar "en la sesión, no en un log"; en /v1 la sesión es
+    la respuesta HTTP y la información de enrutado ya viaja en una cabecera
+    (X-Routed-Via). local (banda A) cae y el failover salta a remoto (banda B):
+    la respuesta 200 publica esa bajada sin filtrar tokens ni nombres internos.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+
+    def complete(self, profile, messages, api_key):
+        # Solo cae local: fuerza un salto a remoto, que sí responde.
+        if profile.name == "local":
+            raise TransportFailure(FailureKind.UPSTREAM, "cae local")
+        return [TextChunk("hola desde remoto")]
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", complete)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-band-drop"] == "A->B"
+    assert "hola desde remoto" in response.text
+
+
+def test_v1_chat_sin_bajada_no_publica_bajada(tmp_path, monkeypatch):
+    """PC-03: sin salto entre bandas la respuesta no finge una bajada.
+
+    La ruta feliz responde local (banda A, única) sin saltar: no aparece la
+    cabecera de bajada, como tampoco el aviso del CLI.
+    """
+    response = _chat_sin_red(tmp_path, monkeypatch, {})
+    assert response.status_code == 200
+    assert "x-band-drop" not in response.headers
 
 
 def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):

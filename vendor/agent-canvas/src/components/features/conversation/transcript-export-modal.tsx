@@ -16,9 +16,8 @@ import {
   type TranscriptExportFormat,
 } from "#/utils/transcript-export";
 import { useTracking } from "#/hooks/use-tracking";
-import { useEventStore } from "#/stores/use-event-store";
-import EventService from "#/api/event-service/event-service.api";
-import { loadCompleteTranscriptEvents } from "#/utils/transcript-export/load-complete-events";
+import { magLlamada } from "#/routes/mag-api";
+import type { OpenHandsEvent } from "#/types/agent-server/core";
 import { displayErrorToast } from "#/utils/custom-toast-handlers";
 
 const TRANSCRIPT_FORMAT_RADIO_NAME = "transcript-export-format";
@@ -32,10 +31,14 @@ interface TranscriptExportModalProps {
   onClose: () => void;
 }
 
+/** La página de transcripción que devuelve nuestro servidor. */
+interface PaginaDeTranscripcion {
+  items?: OpenHandsEvent[];
+  next_page_id?: string | null;
+}
+
 export function TranscriptExportModal({
   conversationId,
-  conversationUrl,
-  sessionApiKey,
   conversationTitle,
   model,
   onClose,
@@ -71,32 +74,17 @@ export function TranscriptExportModal({
     isExportingRef.current = true;
     setIsExporting(true);
     try {
-      // The count lets us reject silently truncated pagination. Archived cloud
-      // runtimes may no longer expose this endpoint, while their persisted
-      // App API history remains exportable, so treat the check as best-effort.
-      const expectedEventCount = await EventService.getEventCount(
-        conversationId,
-        conversationUrl ?? "",
-        sessionApiKey,
-      ).catch(() => undefined);
-      if (isCancelledRef.current) return;
-
-      const eventStore = useEventStore.getState();
-      const loadedEvents =
-        eventStore.loadedConversationId === conversationId
-          ? eventStore.events
-          : [];
-      const events = await loadCompleteTranscriptEvents(
-        loadedEvents,
-        (searchOptions) =>
-          EventService.searchEvents(
-            conversationId,
-            conversationUrl,
-            sessionApiKey,
-            searchOptions,
-          ),
-        expectedEventCount,
-      );
+      // La transcripción la sirve NUESTRO servidor, con el mismo token de la
+      // sesión que el resto de pantallas propias (`/api/prefs`, `/api/brains`).
+      // Antes se pedía al runtime vendido (`EventService`), que necesita su
+      // clave de sesión: nadie la inyecta cuando la interfaz se abre en un
+      // navegador, así que la exportación se quedaba sin camino. El servidor
+      // devuelve los eventos que ya dejó persistidos, en la página
+      // `{items, next_page_id}` de siempre: el md/zip lo monta esta pantalla.
+      const pagina = (await magLlamada(
+        `/api/conversaciones/${conversationId}/transcripcion`,
+      )) as PaginaDeTranscripcion;
+      const events = pagina.items ?? [];
       if (isCancelledRef.current) return;
 
       const options = {

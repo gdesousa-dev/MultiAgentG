@@ -31,6 +31,7 @@ uv sync
 uv run mag version --verbose
 uv run mag doctor
 uv run mag capas               # layered architecture: map and dependency rule
+uv run mag reset               # back to the ladder's start: purge the failure register
 ```
 
 ## Layer structure

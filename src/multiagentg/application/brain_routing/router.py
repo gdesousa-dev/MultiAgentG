@@ -42,6 +42,14 @@ class RouterResult:
     responded_model: str
     profile_name: str
     hopped: bool
+    # El failover por bandas ya decide si el salto bajó de banda (PC-03); sin
+    # estos campos esa decisión se quedaba en la escalera y el plan §6.3 pedía
+    # avisar "en la sesión, no en un log". `band_drop` es la bandera de la
+    # decisión; las bandas son las que la decisión publicó, o None si no hubo
+    # salto.
+    band_drop: bool = False
+    from_band: Band | None = None
+    to_band: Band | None = None
 
 
 class BrainRouter:
@@ -107,6 +115,7 @@ class BrainRouter:
             raise HookDenegado("pre_message")
         profile = self.resolve(model)
         attempt, hopped = 1, False
+        band_drop, from_band, to_band = False, None, None
         while True:
             self.last_profile = profile
             try:
@@ -116,7 +125,15 @@ class BrainRouter:
                     api_key = self._key_resolver(profile)
                 chunks = list(self.transport.complete(profile, messages, api_key))
                 text = "".join(c.text for c in chunks)
-                return RouterResult(text, profile.model, profile.name, hopped)
+                return RouterResult(
+                    text,
+                    profile.model,
+                    profile.name,
+                    hopped,
+                    band_drop=band_drop,
+                    from_band=from_band,
+                    to_band=to_band,
+                )
             except TransportFailure as e:
                 self._anotar_fallo(profile, e)
                 decision = self.ladder.next_model_after_failure(
@@ -125,6 +142,10 @@ class BrainRouter:
                 if not decision.should_hop or decision.next_model is None:
                     raise
                 hopped = True
+                # La bajada de banda del último salto: es la que explica por
+                # qué contesta este perfil y no el que se pidió.
+                band_drop = decision.is_band_drop
+                from_band, to_band = decision.from_band, decision.to_band
                 profile = self.store.profiles[decision.next_model]
                 attempt += 1
 

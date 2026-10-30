@@ -95,6 +95,9 @@ CANVAS_MODIFICADOS = frozenset(
         "src/components/features/conversation/conversation-tabs/conversation-tab-content/conversation-tab-content.tsx",
         "src/components/features/conversation/conversation-tabs/conversation-tabs-context-menu.tsx",
         "src/components/features/conversation/conversation-tabs/conversation-tabs.tsx",
+        # Exporta la conversacion con la ruta nuestra, no con el EventService del
+        # vendor (PC-09, spec 006 r3).
+        "src/components/features/conversation/transcript-export-modal.tsx",
         "src/contexts/conversation-websocket-context.tsx",
         "src/lib/index.ts",
         "src/mocks/settings-handlers.ts",
@@ -165,6 +168,8 @@ CANVAS_PROPIOS = frozenset(
         "src/api/canvas-ui-client-tool.test.ts",
         "src/components/features/conversation/conversation-tabs/conversation-tabs.test.tsx",
         "src/services/canvas-ui.test.ts",
+        # Test de la exportacion contra nuestra ruta (PC-09, spec 006 r3).
+        "src/components/features/conversation/transcript-export-modal.test.tsx",
         "src/utils/conversation-local-storage.test.ts",
         # Tests de la telemetría apagada.
         "src/components/features/analytics/telemetry-consent-banner.test.tsx",
