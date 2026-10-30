@@ -201,7 +201,7 @@ supports_tools = true
 
 # ============================================================================
 # UNMEASURED — catalog models that I CANNOT classify honestly.
-# They are later than my knowledge. `score = null` + `source = "unknown"`.
+# They are later than my knowledge: no `score` key and `source = "unknown"`.
 # The router EXCLUDES them until `agent bench` gives them a value.
 # ============================================================================
 

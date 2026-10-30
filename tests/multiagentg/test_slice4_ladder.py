@@ -230,5 +230,7 @@ def test_example_ladder_is_valid_toml():
     }
     # The bug this test guards against was `score = null`, invalid in TOML.
     assert all(
-        "score" not in m or isinstance(m["score"], float) for m in datos["model"]
+        "score" not in m
+        or (isinstance(m["score"], (int, float)) and not isinstance(m["score"], bool))
+        for m in datos["model"]
     )
