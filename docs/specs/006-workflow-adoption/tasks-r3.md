@@ -47,7 +47,7 @@ uv run --locked python scripts/auditar_dependencias.py
 uv run --locked python scripts/gate_origenes.py
 ```
 
-The suite's baseline in this repo: 6202+ passed, 4 skipped and the 16 errors of P-104 on a workstation without `sh` (on the runner it is green). Run the full suite once, in T6, alone.
+The suite's baseline in this repo: 6202+ passed, 4 skipped and the 16 errors of P-104 on a workstation without `sh` (on the runner it is green). Run the full suite once, in T6, alone. (Superseded on 2026-10-30 on branch `fix/small-fixes`: `2db87cdc` makes the tests resolve `sh` themselves, so with no `sh` on `PATH` the suite is 6256 passed, 0 skipped and 0 errors.)
 
 ## Requirement → tests
 
