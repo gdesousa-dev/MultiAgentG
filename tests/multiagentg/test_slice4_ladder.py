@@ -1,6 +1,8 @@
 """Slice 4 — Escalera health + failover por bandas."""
 
 import time
+import tomllib
+from pathlib import Path
 
 from multiagentg.application.ladder import (
     Band,
@@ -15,6 +17,9 @@ from multiagentg.application.ladder import (
     success_to_health_update,
 )
 from multiagentg.domain.failures import FailureKind
+
+RAIZ = Path(__file__).resolve().parents[2]
+EJEMPLO_LADDER = RAIZ / "docs" / "ladder.example.toml"
 
 
 def test_health_state_transitions():
@@ -205,3 +210,25 @@ def test_max_attempts_guard():
     )
     assert d.should_hop is False
     assert "max_attempts" in d.reason
+
+
+def test_example_ladder_is_valid_toml():
+    """`docs/ladder.example.toml` is the example ladder and
+    `docs/guides/environment-and-tests.md` cites it as the design, so a copy
+    of it must load. TOML has no null: an unmeasured entry simply has no
+    `score` key, which `application/ladder/ranking.py` reads as "not measured
+    yet" (`score: float | None = None`, sorted as if it were 70.0)."""
+    with EJEMPLO_LADDER.open("rb") as f:
+        datos = tomllib.load(f)
+
+    assert len(datos["model"]) > 0
+    assert {m["source"] for m in datos["model"]} <= {
+        "bench",
+        "vendor",
+        "manual",
+        "unknown",
+    }
+    # The bug this test guards against was `score = null`, invalid in TOML.
+    assert all(
+        "score" not in m or isinstance(m["score"], float) for m in datos["model"]
+    )
