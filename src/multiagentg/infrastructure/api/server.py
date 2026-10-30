@@ -298,8 +298,11 @@ def create_app(
     @app.post("/admin/api/files")
     async def list_files(request: Request, _: None = Depends(require_secure)):
         body = await request.json()
-        folder = body.get("folder", str(Path.cwd()))
-        folder_path = Path(folder)
+        # Como `/admin/api/file` y `/admin/api/instruction`: la carpeta se ciñe al
+        # data_dir (F-06). Sin confinar, un `folder` absoluto o con `..` listaba
+        # cualquier árbol de la máquina, y sin carpeta caía en el directorio del
+        # proceso.
+        folder_path = _confine_to_data_dir(body.get("folder") or str(cfg.data_dir))
 
         if not folder_path.exists():
             return {"files": []}

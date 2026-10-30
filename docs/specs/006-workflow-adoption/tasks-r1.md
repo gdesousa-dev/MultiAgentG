@@ -11,21 +11,21 @@ The project's pending-work queue (R14), in execution order. The item table (46 i
 
 | Step | Repo / spec | Tasks | Unblocks | State | PR |
 |---|---|---|---|---|---|
-| 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | closed | PR #32 (merged by the orchestrator, owner's delegation of 2026-10-26) |
-| 2 | 006 r1 · adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | in progress | this PR |
-| 3 | owner action: decide the `proposed` ADRs, the decisions steps 10–14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (proposed rows) | 9–14 | pending | — |
-| 4 | 006 r2 · architecture profile, plan-vs-code (plan drift, P-034 inventory, unclassified checks) | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | pending | — |
-| 5 | 006 r3 · code fixes from r2 (+ silent `except`, diagnostics zip, `final_validation.sh`, CLI help) | `docs/specs/006-workflow-adoption/spec.md` r3 | — | pending | — |
-| 6 | 001 r2 · P-080 | `docs/specs/001-orchestration/spec.md` r2 | — | closed | PR #35 (merged into the revision branch, green on the seven gates) |
-| 7 | 004 r2 · installer leftovers P-030, P-029 (a), P-084 | `docs/specs/004-first-install/spec.md` r2 | 8 | pending | — |
-| 8 | owner action: clean-Windows run (P-025, P-036, P-103 end to end) | `docs/specs/004-first-install/tasks-r1.md`, `docs/specs/005-automations/tasks-r1.md` | — | pending | — |
-| 9 | 007 r1 · ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | pending | — |
-| 10 | 001 r3 · P-032, P-066, P-065, P-053, P-079 | `docs/specs/001-orchestration/spec.md` r3 | — | pending | — |
-| 11 | 008 r1 · gate-surfaces: P-044, P-040, P-042, P-043, P-059, P-060; 005 r2 (automation hooks and mode) | `docs/specs/008-gate-surfaces/spec.md` r1 | — | pending | — |
-| 12 | 009 auth-token-hardening (P-075, P-092), 010 git-hardening (P-096, P-090), 011 canvas-hygiene (P-050, P-085, P-087), 012 supply-chain (P-029 b, c, P-063), each r1 | `docs/specs/009-*`, `010-*`, `011-*`, `012-*` `spec.md` r1 | — | pending | — |
-| 13 | 013 r1 · dead-code: P-034 | `docs/specs/013-dead-code/spec.md` r1 | 15 | pending | — |
-| 14 | 002 r2 (post-PR phases, CI path) and 003 r2 (parity scope), as far as the owner approves | `docs/specs/002-post-pr-loop/spec.md` r2, `docs/specs/003-product-parity/spec.md` r2 | 15 | pending | — |
-| 15 | 014 r1 · english-identifiers, last | `docs/specs/014-english-identifiers/spec.md` r1 | — | pending | — |
+| 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | closed | PR #32 (merged into main by the orchestrator under the owner delegation) |
+| 2 | 006 r1, the workflow adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | closed | PR #33 (merged into main by the orchestrator under the owner delegation) |
+| 3 | owner action: decide the `proposed` ADRs, the decisions steps 10-14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (rows marked `proposed`) | 9-14 | pending | — |
+| 4 | 006 r2, the architecture profile and the plan-versus-code review | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | closed | PR #36 (merged into main by the orchestrator under the owner delegation) |
+| 5 | 006 r3, the code fixes of the review (PC-02, PC-03, PC-06, PC-07, PC-09; PC-08 goes to spec 003 r2) | `docs/specs/006-workflow-adoption/tasks-r3.md` | — | in progress | this PR |
+| 6 | 001 r2, P-080 (`/v1` answers 400 to an invalid request) | `docs/specs/001-orchestration/spec.md` r2 | — | closed | PR #35 (merged into main with PR #33) |
+| 7 | 004 r2, the installer leftovers (P-030, P-029 a, P-084) | `docs/specs/004-first-install/tasks-r2.md` | 8 | in progress | its own PR |
+| 8 | owner action: the clean-Windows run (P-025, P-036, P-103 end to end) | `docs/specs/004-first-install/tasks-r1.md` and `docs/specs/005-automations/tasks-r1.md` | — | pending | — |
+| 9 | 007 r1, ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | pending | — |
+| 10 | 001 r3: P-032, P-066, P-065, P-053, P-079 | `docs/specs/001-orchestration/spec.md` r3 | — | pending | — |
+| 11 | 008 r1, gate-surfaces: P-044, P-040, P-042, P-043, P-059, P-060; and 005 r2 (hooks and mode of the automations) | `docs/specs/008-gate-surfaces/spec.md` r1 | — | pending | — |
+| 12 | 009 auth-token-hardening (P-075, P-092), 010 git-hardening (P-096, P-090), 011 canvas-hygiene (P-050, P-085, P-087), 012 supply-chain (P-029 b, c, P-063) | the `spec.md` r1 of each | — | pending | — |
+| 13 | 013 r1, dead code: P-034 | `docs/specs/013-dead-code/spec.md` r1 | 15 | pending | — |
+| 14 | 002 r2 (post-PR loop) and 003 r2 (parity), as far as the owner approves | `docs/specs/002-post-pr-loop/spec.md` r2 and `docs/specs/003-product-parity/spec.md` r2 | 15 | pending | — |
+| 15 | 014 r1, the code identifiers in English | `docs/specs/014-english-identifiers/spec.md` r1 | — | pending | — |
 
 ## Tasks
 
@@ -115,3 +115,5 @@ None yet.
 - 2026-10-25 · Revision closed with `spec-close` items 1-7. The revision's status is `closed` and the spec stays `in progress`: r2 and r3 are still to be opened. Per the owner's decision there is one PR per revision, so items 8 and 9 run for r1, after the approval.
 - 2026-10-26 · Step 1 closed: PR #32 merged into main (PR #32, the seven gates green) under the owner's delegation to merge green PRs of approved specs. main moves to the merge commit.
 - 2026-10-27 · Step 6 closed: revision r2 of spec 001 done and audited (closes with no findings), PR #35 open and green on the seven gates and merged into this branch by the orchestrator under the owner's delegation.
+- 2026-10-28 · Step 2 closed: revision r1 of spec 006 merged into main as **PR #33** (all seven gates green: the P-105 probe race, the runner PowerShell probe of P-104, the 9 advisories published after the audit plus deepmerge, the Inno BOM and the canvas steps test). main carries docs/specs/, CLAUDE.md, the 64 ADRs, PROBLEMS.md, .claude/handoff.json, the CI slot and version 6.2.60.
+- 2026-10-29 · Steps 2, 4 and 6 closed (PR #33, #36 and #35, all merged into main by the orchestrator under the owner delegation); step 5 in progress (revision r3: the five code fixes and the nine gates green, the audit's correction round done, pending the audit's second round and its PR); step 7 in progress (spec 004 r2: T1, T2 and T3 part 1 done, its gates green except the dependency audit whose advisories main already fixed).

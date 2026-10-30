@@ -5,6 +5,7 @@ Git real para worktrees, solo dentro de proyectos registrados.
 """
 
 import asyncio
+import json
 import math
 import re
 import subprocess
@@ -391,6 +392,78 @@ def borrar_worktree(proyecto: str, rama: str) -> dict[str, object]:
     return {"branch": rama, "removed": True}
 
 
+class ConversacionInexistente(Exception):
+    """La conversación pedida no está en este servidor (404)."""
+
+
+# El nombre de cada evento persistido: `event-NNNNN-<id>.json`. Se rellena a 5
+# dígitos como mínimo y no se corta, así que el orden es el del número, no el
+# alfabético (`openhands.sdk.conversation.persistence_const.EVENT_NAME_RE`).
+_EVENTO = re.compile(r"^event-(?P<indice>\d{5,})-[0-9a-fA-F-]{8,}\.json$")
+# Los ids de conversación del vendor son UUID: lo demás no nombra ninguna
+# conversación, así que se rechaza antes de tocar el disco.
+_CONVERSACION = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+# Carpeta de los eventos dentro de la carpeta de la conversación
+# (`openhands.sdk.conversation.persistence_const.EVENTS_DIR`). El cerrojo y el
+# marcador de longitud del log viven ahí también y no son eventos.
+_CARPETA_EVENTOS = "events"
+
+
+def _raiz_conversaciones(request) -> Path:
+    """Dónde guarda ESTE servidor sus conversaciones.
+
+    La config del servidor vendido lo dice (es lo que `mag server` le pasa al
+    montarlo); sin ella —la rama sin vendor— se cae en la carpeta de estado,
+    que es donde las pone el arranque normal.
+    """
+    raiz = getattr(
+        getattr(request.app.state, "config", None), "conversations_path", None
+    )
+    return raiz if isinstance(raiz, Path) else _base() / "conversations"
+
+
+def leer_transcripcion(raiz: Path, conversacion_id: str) -> list[dict]:
+    """Los eventos persistidos de una conversación, en el orden del log.
+
+    Lee lo que el servidor vendido ya dejó en disco: cada fichero es el evento
+    serializado (`EventLog.append`), tal cual, sin abrir el agente ni llamar al
+    modelo. Un fichero que no se entiende se salta: exportar una conversación
+    larga no debe fallar por un evento corrupto (la interfaz se salta también
+    los que no puede leer).
+
+    Lanza `MagApiError` si el id no es un UUID de conversación o se sale de la
+    carpeta, y `ConversacionInexistente` si no hay tal conversación.
+    """
+    if not _CONVERSACION.fullmatch(conversacion_id or ""):
+        raise MagApiError(f"conversación no válida: {conversacion_id!r}")
+    base = raiz.resolve()
+    carpeta = (base / conversacion_id / _CARPETA_EVENTOS).resolve()
+    try:
+        carpeta.relative_to(base)
+    except ValueError:
+        raise MagApiError("conversación fuera del directorio de datos") from None
+    if not carpeta.is_dir():
+        raise ConversacionInexistente(f"conversación {conversacion_id} no encontrada")
+    eventos = []
+    for ruta in carpeta.glob("*.json"):
+        coincidencia = _EVENTO.fullmatch(ruta.name)
+        if coincidencia is None:
+            continue
+        eventos.append((int(coincidencia["indice"]), ruta))
+    salida = []
+    for _, ruta in sorted(eventos):
+        try:
+            evento = json.loads(ruta.read_text(encoding="utf-8-sig"))
+        except OSError, ValueError:
+            continue
+        # Un evento es un objeto: cualquier otra cosa no es un evento.
+        if isinstance(evento, dict):
+            salida.append(evento)
+    return salida
+
+
 def register_mag_api(app, token) -> None:
     """Rutas /api/prefs|hooks|projects|worktrees con Bearer nuestro."""
     from fastapi import HTTPException, Request
@@ -708,6 +781,31 @@ def register_mag_api(app, token) -> None:
         if not runs:
             return {"tail": ""}
         return {"tail": bitacora.cola(runs[-1], lineas=200)}
+
+    @app.get("/api/conversaciones/{conversation_id}/transcripcion")
+    async def transcripcion_get(conversation_id: str, request: Request):
+        """La transcripción de una conversación, en la página que lee la interfaz.
+
+        La interfaz exporta a md/zip con su propio exportador
+        (`vendor/agent-canvas/src/utils/transcript-export`) y le pide los
+        eventos a una página `{items, next_page_id}`. Las del servidor vendido
+        van con su clave de sesión, que nadie inyecta cuando la interfaz se abre
+        en un navegador: la exportación se quedaba sin camino. Aquí van con
+        nuestro Bearer y con lo que el servidor vendido ya dejó persistido, sin
+        abrir el agente ni llamar al modelo.
+        """
+        _check_bearer_or_401(request, token)
+        try:
+            eventos = await asyncio.to_thread(
+                leer_transcripcion,
+                _raiz_conversaciones(request),
+                conversation_id,
+            )
+        except MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except ConversacionInexistente as e:
+            raise HTTPException(status_code=404, detail=str(e)) from None
+        return {"items": eventos, "next_page_id": None}
 
     @app.get("/api/diagnostico")
     async def diagnostico_get(request: Request):

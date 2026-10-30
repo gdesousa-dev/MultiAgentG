@@ -527,3 +527,101 @@ def test_purge_expired_sin_registro_no_inventa_nada(tmp_path, capsys) -> None:
 def test_health_timeout_no_positivo_es_error_de_uso(tmp_path, capsys) -> None:
     assert _health(tmp_path, "--timeout", "0") == 2
     assert "--timeout" in capsys.readouterr().out
+
+
+# --- `mag reset`: el retorno al inicio que promete el plan (§6.6, PC-02) ---
+#
+# «Cuando un proveedor en cooling se repone, no se vuelve a él a mitad de
+# sesión. Se vuelve al inicio de la siguiente sesión, o con `mag reset`.»
+# El registro de fallos de mag.db retiene al proveedor recuperado hasta la
+# siguiente sesión; `mag reset` lo purga ahora. Los tests de aquí no escriben
+# brains.toml a propósito: el reinicio solo toca el registro de fallos.
+
+
+def _reset(estado: Path) -> int:
+    return cli.main(["reset", "--state-dir", str(estado)])
+
+
+def test_reset_aparece_en_la_ayuda_de_mag(capsys) -> None:
+    with pytest.raises(SystemExit) as salida:
+        cli.main(["--help"])
+    assert salida.value.code == 0
+    texto = " ".join(capsys.readouterr().out.split())
+    assert "reset" in texto
+    assert "purgar el registro de fallos" in texto
+
+
+def test_reset_devuelve_los_recuperados_y_deja_los_demas(tmp_path, capsys) -> None:
+    salud = SaludSqlite(tmp_path / "mag.db")
+    salud.guardar(
+        ProviderHealth("caducado", "m", HealthState.COOLING, reset_at=1, fails=3)
+    )
+    salud.guardar(
+        ProviderHealth(
+            "vigente", "m", HealthState.EXHAUSTED, reset_at=_ahora_ms() + 3_600_000
+        )
+    )
+    salud.guardar(ProviderHealth("muerto", "m", HealthState.AUTH_DEAD))
+    codigo = _reset(tmp_path)
+    out = capsys.readouterr().out
+    assert codigo == 0
+    assert "Purgadas 1 entradas expiradas" in out
+    assert "Sin registro" not in out
+    conexion = sqlite3.connect(tmp_path / "mag.db")
+    try:
+        estados = dict(
+            conexion.execute("SELECT provider_id, state FROM provider_health")
+        )
+    finally:
+        conexion.close()
+    assert estados == {"caducado": "ok", "vigente": "exhausted", "muerto": "auth_dead"}
+
+
+def test_reset_no_necesita_brains_toml_ni_sondear_nada(tmp_path, capsys) -> None:
+    """Es un comando del registro de fallos, no de los cerebros configurados."""
+    SaludSqlite(tmp_path / "mag.db").guardar(
+        ProviderHealth("caducado", "m", HealthState.COOLING, reset_at=1)
+    )
+    codigo = _reset(tmp_path)
+    out = capsys.readouterr().out
+    assert codigo == 0
+    assert "Purgadas 1 entradas expiradas" in out
+    assert not (tmp_path / "brains.toml").exists()
+
+
+def test_reset_sin_registro_no_inventa_nada(tmp_path, capsys) -> None:
+    codigo = _reset(tmp_path)
+    out = capsys.readouterr().out
+    assert codigo == 0
+    assert "no existe mag.db" in out
+    assert not (tmp_path / "mag.db").exists()
+
+
+def test_reset_con_bd_ilegible_no_dice_purgadas(tmp_path, capsys) -> None:
+    escribir_basura(tmp_path / "mag.db")
+    codigo = _reset(tmp_path)
+    out = capsys.readouterr().out
+    assert codigo == 0
+    assert "Purgadas" not in out
+    assert "no se pudo leer" in out
+
+
+def test_reset_con_bd_de_solo_lectura_informa_cero_y_avisa(tmp_path, capsys) -> None:
+    """P-069: sin poder escribir, «Purgadas N» no puede decir N > 0."""
+    db = tmp_path / "mag.db"
+    SaludSqlite(db).guardar(
+        ProviderHealth("caducado", "m", HealthState.COOLING, reset_at=1, fails=3)
+    )
+    bloquear_escrituras(db)
+    _reset(tmp_path)
+    out = capsys.readouterr().out
+    assert "Purgadas 0 entradas expiradas" in out
+    assert "Aviso" in out and "1 entrada" in out and "readonly" in out
+    conexion = sqlite3.connect(db)
+    try:
+        estados = dict(
+            conexion.execute("SELECT provider_id, state FROM provider_health")
+        )
+    finally:
+        conexion.close()
+    assert estados == {"caducado": "cooling"}

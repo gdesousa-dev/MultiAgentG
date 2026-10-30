@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from multiagentg.application.brain_routing.transport import TransportFailure
+from multiagentg.application.brain_routing.transport import TextChunk, TransportFailure
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
@@ -333,6 +333,47 @@ def test_v1_chat_502_names_last_profile_after_hop(tmp_path, monkeypatch):
     )
     assert response.status_code == 502
     assert "el perfil 'dos'" in response.text
+
+
+def test_v1_chat_band_drop_se_publica_en_la_respuesta(tmp_path, monkeypatch):
+    """PC-03: al bajar de banda, /v1 lo dice en la respuesta, no en un log.
+
+    El plan §6.3 pide avisar "en la sesión, no en un log"; en /v1 la sesión es
+    la respuesta HTTP y la información de enrutado ya viaja en una cabecera
+    (X-Routed-Via). local (banda A) cae y el failover salta a remoto (banda B):
+    la respuesta 200 publica esa bajada sin filtrar tokens ni nombres internos.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    _write_toml(tmp_path, _two_profiles_toml())
+
+    def complete(self, profile, messages, api_key):
+        # Solo cae local: fuerza un salto a remoto, que sí responde.
+        if profile.name == "local":
+            raise TransportFailure(FailureKind.UPSTREAM, "cae local")
+        return [TextChunk("hola desde remoto")]
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", complete)
+    app = create_app(auth_token="t")
+    client = _client(app)
+    response = client.post(
+        "/v1/chat/completions",
+        headers=HEADERS,
+        json={"model": "local", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 200
+    assert response.headers["x-band-drop"] == "A->B"
+    assert "hola desde remoto" in response.text
+
+
+def test_v1_chat_sin_bajada_no_publica_bajada(tmp_path, monkeypatch):
+    """PC-03: sin salto entre bandas la respuesta no finge una bajada.
+
+    La ruta feliz responde local (banda A, única) sin saltar: no aparece la
+    cabecera de bajada, como tampoco el aviso del CLI.
+    """
+    response = _chat_sin_red(tmp_path, monkeypatch, {})
+    assert response.status_code == 200
+    assert "x-band-drop" not in response.headers
 
 
 def test_v1_routes_keep_our_auth(tmp_path, monkeypatch):
