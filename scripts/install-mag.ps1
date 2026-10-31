@@ -23,6 +23,7 @@ $ProgressPreference = "SilentlyContinue"
 # las URLs + sha256 las consumen las fases F1-F2 al descargar (verifican el hash
 # ANTES de usar el artefacto; espejo caido o hash distinto = siguiente URL).
 # No editar a mano: bump por PR junto con installer/third_party.toml.
+# Regla (P-029 a): cada url lleva la version pineada y ninguna apunta a "latest".
 $MinGitVersion = "2.47.1"
 $MinPythonVersion = "3.14.0"
 $MinUvVersion = "0.12.13"
@@ -37,10 +38,10 @@ $GitInstallerUrls = @(
 $GitInstallerSha256 = "25527923debc06515b3016f2d6bca0820656e8281a23be2f43bfb658bd5dda70"
 
 $UvInstallerUrls = @(
-    "https://astral.sh/uv/install.ps1",
-    "https://releases.astral.sh/installers/uv/latest/uv-installer.ps1"
+    "https://github.com/astral-sh/uv/releases/download/0.12.13/uv-installer.ps1",
+    "https://astral.sh/uv/0.12.13/install.ps1"
 )
-$UvInstallerSha256 = "f44cf87798d181653f4c160ee28df6353ccf0ac4efea16c9a32abff694c8f45b"
+$UvInstallerSha256 = "6a749fe05b2617ede62127832d6f4c37e7b406740c7bc0dc62fe77f5e5ebdb20"
 
 # Pins espejados para las fases siguientes (los consume Task 4; F2 resuelve Python
 # via `uv python install`, el exe queda como pin espejado fijado por el test).
@@ -57,8 +58,7 @@ $NodeInstallerUrls = @(
 $NodeInstallerSha256 = "fd8ba3e8262738959cad50e6f6e71d689eab7dd09fc7231b51d78abe7852d4ec"
 
 $OllamaInstallerUrls = @(
-    "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe",
-    "https://ollama.com/download/OllamaSetup.exe"
+    "https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe"
 )
 $OllamaInstallerSha256 = "4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f"
 
@@ -290,6 +290,45 @@ function Remove-AnswersFile {
         return
     }
     Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+}
+
+function Remove-LegacyBrainSecrets {
+    # P-030: las instalaciones anteriores (antes de que la clave fuera al almacen
+    # protegido con `mag secreto guardar`) la dejaban en dos sitios que el
+    # instalador gestionaba y que ya no se usan: el `.env` en claro de la carpeta
+    # de estado, y las variables MAG_BRAIN_* fijadas con setx en el entorno de
+    # usuario (sobrevivian hasta a la desinstalacion). La clave nueva vive en el
+    # almacen protegido, asi que estos restos se quitan. Solo lo del instalador:
+    # variables de USUARIO que empiecen por MAG_BRAIN_, nunca las de maquina ni
+    # las de proceso, y nunca una variable ajena. Solo se llama con la clave
+    # nueva ya guardada: si F6 falla antes, la clave vieja puede ser la unica
+    # copia que queda y no se toca (ver Invoke-BrainWizard).
+    if ($DryRun) {
+        Write-Host "+ quitar el .env en claro y las variables MAG_BRAIN_* de usuario de instalaciones anteriores (la clave vive protegida)"
+        return
+    }
+    $carpetas = @($script:StateDir)
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        # Instalaciones de antes del 2026-09-30: el estado caia en LOCALAPPDATA.
+        $carpetas += (Join-Path $env:LOCALAPPDATA "MultiAgentG")
+    }
+    foreach ($carpeta in $carpetas) {
+        $envPath = Join-Path $carpeta ".env"
+        if (Test-Path -LiteralPath $envPath) {
+            Remove-Item -LiteralPath $envPath -Force
+            Write-Host "Quitado el .env en claro de $(Format-Argument $envPath): la clave vive en el almacen protegido."
+        }
+    }
+    if ($env:OS -ne "Windows_NT") {
+        return
+    }
+    $deUsuario = [Environment]::GetEnvironmentVariables("User")
+    $nombres = @($deUsuario.Keys | Where-Object { $_ -like "MAG_BRAIN_*" })
+    foreach ($nombre in $nombres) {
+        # $null como valor borra la variable del usuario.
+        [Environment]::SetEnvironmentVariable($nombre, $null, "User")
+        Write-Host "Quitada la variable de usuario ${nombre}: la clave vive en el almacen protegido."
+    }
 }
 
 function Test-Interactivo {
@@ -1037,6 +1076,7 @@ function Invoke-BrainWizard {
         Write-Host "+ mag secreto guardar MAG_BRAIN_<proveedor>_API_KEY (la clave por la entrada estandar; protegida por Windows en $(Format-Argument (Join-Path $script:StateDir 'secretos')))"
         Write-Host "+ pegada POST /v1/chat/completions con timeout 120s"
         Write-Host "+ escribe $(Format-Argument (Join-Path $script:StateDir 'brains.toml'))"
+        Write-Host "+ quitar el .env en claro y las variables MAG_BRAIN_* de usuario de instalaciones anteriores (la clave vive protegida)"
     }
     else {
         $choice = $script:BrainChoice
@@ -1148,6 +1188,12 @@ function Invoke-BrainWizard {
         else {
             $script:DefaultChatModel = $remoteModel
         }
+        # P-030: la clave nueva ya esta en el almacen protegido y brains.toml
+        # escrito. Los sitios en claro que dejaban las instalaciones anteriores
+        # (el `.env` del estado y las variables MAG_BRAIN_* de usuario) ya no se
+        # usan y se quitan aqui, no en el camino del fallo: si algo de lo de
+        # arriba fallo, la clave vieja puede ser la unica copia que queda.
+        Remove-LegacyBrainSecrets
         Write-Host "Listo: cerebro '$choice' configurado."
     }
     Write-InstallMark -Phase "f6-wizard"
