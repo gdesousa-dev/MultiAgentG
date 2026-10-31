@@ -10,7 +10,7 @@
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-10-05 | from the current branch to the first installation test: the desktop window (A), the installer (B), end-to-end features (C), the open problems that weigh on the test (D) and the automation service (E) | `tasks-r1.md` | open |
-| r2 | — | installer leftovers: P-030 (the provider key in plaintext in `{tmp}\mag-answers.txt` until F6; the `MAG_BRAIN_*` variables and `.env` left by earlier installs), P-029 part a (the sha256 of uv, Ollama and Git pinned to fixed versions instead of "latest"), P-084 (the owner's interactive `pwsh` sends telemetry, as the owner decides at step 3) | `tasks-r2.md` | not opened |
+| r2 | — | installer leftovers: P-030 (the provider key in plaintext in `{tmp}\mag-answers.txt` until F6; the `MAG_BRAIN_*` variables and `.env` left by earlier installs), P-029 part a (the sha256 of uv, Ollama and Git pinned to fixed versions instead of "latest"), P-084 (the owner's interactive `pwsh` sends telemetry, as the owner decides at step 3) | `tasks-r2.md` | open |
 | r3 | — | the owner's clean-Windows run: P-025 (first full install, with the A leftovers: the error screen in the window and the Ollama conversation with the final `.exe`), P-036 (reinstall, update and uninstall on a clean machine) | `tasks-r3.md` | not opened |
 
 ## Why

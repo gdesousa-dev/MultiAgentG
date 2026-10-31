@@ -1,6 +1,9 @@
+import contextlib
+import http.server
 import os
 import shutil
 import subprocess
+import threading
 import tomllib
 from pathlib import Path
 
@@ -30,11 +33,53 @@ def test_manifest_exists_with_all_tools():
 def test_every_tool_has_pinned_version_two_urls_and_hash():
     for name, spec in _manifest()["tool"].items():
         assert spec["version"], f"{name} sin version"
-        assert len(spec["urls"]) >= 2, f"{name} sin espejo"
+        # Espejo: dos origenes como minimo, salvo que el proveedor publique uno
+        # solo y el manifiesto lo declare con su comprobacion de integridad
+        # documentada (ollama: un origen en GitHub releases; ollama.com/download
+        # es un 307 a releases/latest/download, o sea que flota a "latest").
+        if spec.get("single_origin"):
+            assert len(spec["urls"]) == 1, f"{name}: single_origin con mas de un origen"
+            assert str(spec.get("checksum_url", "")).startswith("https://"), (
+                f"{name}: origen unico sin checksum_url documentada"
+            )
+        else:
+            assert len(spec["urls"]) >= 2, f"{name} sin espejo"
         assert all(u.startswith("https://") for u in spec["urls"]), (
             f"{name} con URL no https"
         )
         assert len(spec["sha256"]) == 64, f"{name} sin sha256"
+
+
+def test_ninguna_pieza_de_terceros_flota_a_latest(repo_root):
+    """P-029 a: los origenes apuntaban a «latest»: uv con
+    `releases.astral.sh/installers/uv/latest/uv-installer.ps1` y
+    `astral.sh/uv/install.ps1`, y Ollama con `ollama.com/download/OllamaSetup.exe`
+    (comprobado el 2026-10-27: es un 307 a `releases/latest/download`). Con el
+    sha256 pineado eso no se rompe en silencio: en cuanto el proveedor publica
+    una version, el hash deja de cuadrar y la instalacion falla, asi que el
+    «bump por PR» se volvia obligatorio cada pocos dias. Cada origen debe llevar
+    la version pineada y ninguno puede nombrar «latest». El espejo del
+    instalador (lo que descargan F1-F2 de verdad) tampoco."""
+    manifest = _manifest()
+    for name, spec in manifest["tool"].items():
+        version = str(spec["version"]).lower()
+        sha256 = str(spec["sha256"]).lower()
+        assert version, f"{name}: sin version pineada"
+        assert len(sha256) == 64, f"{name}: sin sha256"
+        assert all(c in "0123456789abcdef" for c in sha256), f"{name}: sha256 no hex"
+        for url in spec["urls"]:
+            low = url.lower()
+            assert "latest" not in low, f"{name}: el origen flota a 'latest': {url}"
+            assert version in low, (
+                f"{name}: el origen no lleva la version {version} pineada: {url}"
+            )
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    flotantes = [
+        linea.strip()
+        for linea in texto.splitlines()
+        if "http" in linea.lower() and "latest" in linea.lower()
+    ]
+    assert flotantes == [], "install-mag.ps1 apunta a latest: " + str(flotantes)
 
 
 def test_brain_defaults_have_review_date():
@@ -1049,3 +1094,250 @@ def test_el_ultimo_paso_del_setup_no_dice_que_construye_nada(repo_root):
     iss = _iss(repo_root)
     assert "construyendo la aplicación" not in iss
     assert 'StatusMsg: "Paso 8 de 8: dejando la aplicación lista…"' in iss
+
+
+def _crear_variable_de_usuario(nombre: str, valor: str) -> None:
+    """Una variable en HKCU\\Environment, como las que dejaba `setx`."""
+    if os.name != "nt":
+        return
+    import winreg
+
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE
+    ) as clave:
+        winreg.SetValueEx(clave, nombre, 0, winreg.REG_SZ, valor)
+
+
+def _leer_variable_de_usuario(nombre: str) -> str | None:
+    if os.name != "nt":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_QUERY_VALUE
+        ) as clave:
+            valor, _ = winreg.QueryValueEx(clave, nombre)
+            return valor
+    except FileNotFoundError:
+        return None
+
+
+def _borrar_variable_de_usuario(nombre: str) -> None:
+    if os.name != "nt":
+        return
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE
+        ) as clave:
+            winreg.DeleteValue(clave, nombre)
+    except FileNotFoundError:
+        pass
+
+
+@contextlib.contextmanager
+def _ollama_local_de_mentira():
+    """127.0.0.1:11434 contesta como Ollama a la pegada de F6 con cerebro
+    local (ese es el puerto que usa el instalador), sin salir a la red."""
+
+    class Manejador(http.server.BaseHTTPRequestHandler):
+        # HTTP/1.1 con Content-Length: si se contesta y se cierra en
+        # HTTP/1.0 sin leer el cuerpo de la petición, el cierre manda RST y
+        # `Invoke-RestMethod` falla con «connection aborted».
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            longitud = int(self.headers.get("Content-Length", 0) or 0)
+            if longitud:
+                self.rfile.read(longitud)
+            cuerpo = b'{"choices":[{"message":{"content":"HOLA"}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    try:
+        servidor = http.server.HTTPServer(("127.0.0.1", 11434), Manejador)
+    except OSError as error:
+        pytest.fail(f"el puerto 11434 no se pudo abrir para el Ollama falso: {error}")
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        yield
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+        hilo.join(timeout=10)
+
+
+def test_f6_con_exito_tambien_borra_el_fichero_de_claves(repo_root, tmp_path):
+    """P-030: el fichero de respuestas del asistente lleva la clave del
+    proveedor en claro desde que se contesta el asistente. F6 es su último
+    consumidor, así que al terminar BIEN tampoco puede quedar en `{tmp}` (ni
+    copias). Se ejecuta F6 de verdad con cerebro local: `ollama` falso que
+    responde y la pegada contra el Ollama de mentira del puerto 11434."""
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    _programa_falso(tmp_path / "bin", "ollama", "exit /b 0", "exit 0")
+    respuestas = tmp_path / "respuestas.txt"
+    respuestas.write_text("brain=local\nkey=CLAVE-DE-PRUEBA-123\n", encoding="ascii")
+    with _ollama_local_de_mentira():
+        resultado = _ejecutar_fase(
+            repo_root,
+            perfil,
+            "F6",
+            {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"},
+            "-AnswersFile",
+            str(respuestas),
+        )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert (perfil / ".multiagentg" / ".mag-install" / "f6-wizard.ok").is_file(), (
+        "F6 no dejó su marca: no es un F6 exitoso"
+    )
+    assert not respuestas.exists(), "la clave se quedó en el fichero de respuestas"
+    assert not list(tmp_path.glob("respuestas*")), "quedan copias del fichero de claves"
+    salida = resultado.stdout + resultado.stderr
+    assert "CLAVE-DE-PRUEBA-123" not in salida
+    log = perfil / ".multiagentg" / "install.log"
+    if log.exists():
+        assert "CLAVE-DE-PRUEBA-123" not in log.read_text(errors="replace")
+
+
+def test_los_restos_de_claves_viejas_se_quitan_sin_tocar_lo_demas(repo_root, tmp_path):
+    """P-030: las instalaciones anteriores (antes de `0aad02a2`) dejaban la clave
+    en el `.env` en claro de la carpeta de estado y en variables MAG_BRAIN_* del
+    usuario fijadas con `setx`. Con la clave nueva ya en el almacén protegido,
+    el instalador quita esos restos y solo esos: variables de usuario que
+    empiecen por MAG_BRAIN_, ni el entorno de máquina, ni el de proceso, ni
+    variables ajenas."""
+    perfil = tmp_path / "perfil"
+    estado = perfil / ".multiagentg"
+    estado.mkdir(parents=True)
+    (estado / ".env").write_text(
+        "MAG_BRAIN_OPENROUTER_API_KEY=CLAVE-VIEJA-456\n", encoding="utf-8"
+    )
+    localappdata = tmp_path / "localappdata"
+    (localappdata / "MultiAgentG").mkdir(parents=True)
+    (localappdata / "MultiAgentG" / ".env").write_text(
+        "MAG_BRAIN_GEMINI_API_KEY=CLAVE-VIEJA-456\n", encoding="utf-8"
+    )
+    if os.name == "nt":
+        _crear_variable_de_usuario("MAG_BRAIN_PRUEBA_R2", "CLAVE-VIEJA-456")
+        _crear_variable_de_usuario("MAG_PRUEBA_AJENA", "no es del instalador")
+    try:
+        resultado = _ejecutar_funciones_del_instalador(
+            repo_root,
+            tmp_path,
+            ("Remove-LegacyBrainSecrets", "Format-Argument"),
+            "$DryRun = $false\n"
+            f"$script:StateDir = '{estado}'\n"
+            f"$env:LOCALAPPDATA = '{localappdata}'\n"
+            "$env:MAG_BRAIN_PROCESO_R2 = 'intacta'\n"
+            "Remove-LegacyBrainSecrets\n"
+            "Write-Output ('PROCESO=' + $(if ($env:MAG_BRAIN_PROCESO_R2 -eq 'intacta')"
+            " { 'intacta' } else { 'borrada' }))\n",
+        )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+        assert not (estado / ".env").exists(), "el .env en claro sigue en el estado"
+        assert not (localappdata / "MultiAgentG" / ".env").exists(), (
+            "el .env en claro de instalaciones antiguas sigue en LOCALAPPDATA"
+        )
+        assert "PROCESO=intacta" in resultado.stdout, (
+            "la variable de proceso no es del instalador: no se toca"
+        )
+        salida = resultado.stdout + resultado.stderr
+        assert "CLAVE-VIEJA-456" not in salida
+        if os.name == "nt":
+            assert _leer_variable_de_usuario("MAG_BRAIN_PRUEBA_R2") is None, (
+                "la variable MAG_BRAIN_* de usuario sigue en el registro"
+            )
+            assert (
+                _leer_variable_de_usuario("MAG_PRUEBA_AJENA") == "no es del instalador"
+            )
+    finally:
+        if os.name == "nt":
+            _borrar_variable_de_usuario("MAG_BRAIN_PRUEBA_R2")
+            _borrar_variable_de_usuario("MAG_PRUEBA_AJENA")
+
+
+def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
+    repo_root, tmp_path
+):
+    """Requisito de la revisión (P-030): tras una instalación simulada (F6 con
+    cerebro local), `reg query HKCU\\Environment` no tiene MAG_BRAIN_*, el
+    `.env` en claro que dejaron instalaciones anteriores está quitado y el
+    fichero de respuestas del asistente, borrado."""
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    estado = perfil / ".multiagentg"
+    estado.mkdir(parents=True)
+    (estado / ".env").write_text(
+        "MAG_BRAIN_NVIDIA_API_KEY=CLAVE-VIEJA-789\n", encoding="utf-8"
+    )
+    localappdata = tmp_path / "localappdata"
+    (localappdata / "MultiAgentG").mkdir(parents=True)
+    (localappdata / "MultiAgentG" / ".env").write_text(
+        "MAG_BRAIN_OPENAI_API_KEY=CLAVE-VIEJA-789\n", encoding="utf-8"
+    )
+    _programa_falso(tmp_path / "bin", "ollama", "exit /b 0", "exit 0")
+    respuestas = tmp_path / "respuestas.txt"
+    respuestas.write_text("brain=local\n", encoding="ascii")
+    if os.name == "nt":
+        _crear_variable_de_usuario("MAG_BRAIN_PRUEBA_R2", "CLAVE-VIEJA-789")
+    try:
+        with _ollama_local_de_mentira():
+            resultado = _ejecutar_fase(
+                repo_root,
+                perfil,
+                "F6",
+                {
+                    "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                    "LOCALAPPDATA": str(localappdata),
+                },
+                "-AnswersFile",
+                str(respuestas),
+            )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+        assert not respuestas.exists(), "el fichero de respuestas sigue en claro"
+        assert not (estado / ".env").exists(), "el .env en claro sigue en el estado"
+        assert not (localappdata / "MultiAgentG" / ".env").exists()
+        salida = resultado.stdout + resultado.stderr
+        assert "CLAVE-VIEJA-789" not in salida
+        if os.name == "nt":
+            assert _leer_variable_de_usuario("MAG_BRAIN_PRUEBA_R2") is None, (
+                "reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*"
+            )
+    finally:
+        if os.name == "nt":
+            _borrar_variable_de_usuario("MAG_BRAIN_PRUEBA_R2")
+
+
+def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):
+    """P-030: los restos en claro (`.env` y variables MAG_BRAIN_* de usuario) se
+    quitan cuando la clave nueva ya está en el almacén protegido, dentro del
+    wizard: si F6 falla antes, la clave vieja puede ser la única copia que
+    queda, así que no se borran en el camino del fallo."""
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    wizard = _braced_body(texto, "function Invoke-BrainWizard")
+    assert "Remove-LegacyBrainSecrets" in wizard, "el wizard no limpia los restos"
+    assert wizard.index("secreto guardar") < wizard.index("Remove-LegacyBrainSecrets")
+    fase = _braced_body(texto, "function Invoke-Fase")
+    assert "Remove-LegacyBrainSecrets" not in fase, (
+        "los restos se limpian tras guardar la clave, no en el camino del fallo"
+    )
+
+
+def test_el_setup_tambien_quita_el_fichero_de_claves_al_salir(repo_root):
+    """P-030: F6 borra `{tmp}\\mag-answers.txt` al consumirlo, pero si la
+    instalación aborta antes de F6 (o el proceso muere) la clave del asistente
+    se quedaría en claro; el setup la borra también al salir."""
+    iss = _iss(repo_root)
+    assert "procedure DeinitializeSetup" in iss, "el setup no limpia al salir"
+    salida = iss[iss.index("procedure DeinitializeSetup") :]
+    assert r"DeleteFile(ExpandConstant('{tmp}\mag-answers.txt'))" in salida

@@ -1,4 +1,4 @@
-﻿; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
+﻿﻿; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
 ;
 ; Instalador único del producto (mismo AppId siempre). Lleva dentro la ventana de
 ; la aplicación (MultiAgentG.exe, ya compilada) y el motor de instalación
@@ -15,7 +15,7 @@
 ;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
 ; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
-#define AppVersion "6.2.74"
+#define AppVersion "6.2.75"
 
 ; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
 ; desarrollo sigue la rama principal.
@@ -195,6 +195,16 @@ begin
     if Desinstalador <> '' then
       Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART /UPGRADE=1', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
   end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  // P-030: el asistente guarda la clave del proveedor en {tmp}\mag-answers.txt
+  // desde que se contesta hasta que F6 la consume; F6 (el motor) borra el
+  // fichero al terminar, bien o mal. Si la instalación aborta antes de F6 o el
+  // proceso muere, la clave no puede quedarse en claro: se borra también al
+  // salir del setup.
+  DeleteFile(ExpandConstant('{tmp}\mag-answers.txt'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
