@@ -69,7 +69,6 @@ upstream_cooldown_s = 300
 [[model]]
 ref = "anthropic/claude-opus-4"
 band = "S"
-score = null            # still to be measured
 source = "manual"
 context_window = 200_000
 supports_tools = true
@@ -78,7 +77,6 @@ notes = "Referencia de tool calling agentic. Verificar ID vigente."
 [[model]]
 ref = "anthropic/claude-sonnet-4-5"
 band = "S"
-score = null
 source = "manual"
 context_window = 200_000
 supports_tools = true
@@ -87,7 +85,6 @@ notes = "Mejor relación calidad/precio de la banda S."
 [[model]]
 ref = "openai/gpt-5"
 band = "S"
-score = null
 source = "manual"
 context_window = 272_000
 supports_tools = true
@@ -96,7 +93,6 @@ notes = "Verificar disponibilidad vía API estándar o solo ChatGPT."
 [[model]]
 ref = "google/gemini-2.5-pro"
 band = "S"
-score = null
 source = "manual"
 context_window = 1_000_000
 supports_tools = true
@@ -110,7 +106,6 @@ notes = "Contexto enorme. Útil como destino de CONTEXT_OVERFLOW, no solo de fai
 [[model]]
 ref = "deepseek/deepseek-chat"
 band = "A"
-score = null
 source = "manual"
 context_window = 64_000
 supports_tools = true
@@ -119,7 +114,6 @@ notes = "Proveedor de primera parte, tarifa publicada. Muy sólido en código."
 [[model]]
 ref = "xai/grok-4"
 band = "A"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -128,7 +122,6 @@ notes = "Verificar ID vigente en api.x.ai."
 [[model]]
 ref = "kimi/kimi-k2"
 band = "A"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -137,7 +130,6 @@ notes = "Buen tool calling declarado; hay que confirmarlo con el bench."
 [[model]]
 ref = "huggingface/Qwen/Qwen3-Coder-480B-A35B-Instruct"
 band = "A"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -146,7 +138,6 @@ notes = "Especializado en código. Pesado: comprobar latencia real."
 [[model]]
 ref = "minimax/MiniMax-M2"
 band = "A"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -159,7 +150,6 @@ supports_tools = true
 [[model]]
 ref = "groq/llama-3.3-70b-versatile"
 band = "B"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -168,7 +158,6 @@ notes = "Rapidísimo. Tool calling correcto pero menos robusto en cadenas largas
 [[model]]
 ref = "together/meta-llama/Llama-3.3-70B-Instruct"
 band = "B"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -176,7 +165,6 @@ supports_tools = true
 [[model]]
 ref = "cerebras/gpt-oss-120b"
 band = "B"
-score = null
 source = "manual"
 context_window = 128_000
 supports_tools = true
@@ -184,7 +172,6 @@ supports_tools = true
 [[model]]
 ref = "siliconflow/Qwen/Qwen3-32B"
 band = "B"
-score = null
 source = "manual"
 context_window = 32_000
 supports_tools = true
@@ -199,7 +186,6 @@ notes = "Contexto corto: no usar como destino de CONTEXT_OVERFLOW."
 [[model]]
 ref = "ollama/qwen2.5-coder:7b"
 band = "C"
-score = null
 source = "manual"
 context_window = 32_000
 supports_tools = true
@@ -208,7 +194,6 @@ notes = "Local, gratis, privado. Tool calling frágil: solo emergencias."
 [[model]]
 ref = "lmstudio/qwen2.5-coder-14b"
 band = "C"
-score = null
 source = "manual"
 context_window = 32_000
 supports_tools = true
@@ -216,71 +201,61 @@ supports_tools = true
 
 # ============================================================================
 # UNMEASURED — catalog models that I CANNOT classify honestly.
-# They are later than my knowledge. `score = null` + `source = "unknown"`.
+# They are later than my knowledge: no `score` key and `source = "unknown"`.
 # The router EXCLUDES them until `agent bench` gives them a value.
 # ============================================================================
 
 [[model]]
 ref = "nvidia_nim/nvidia/nemotron-3-super-120b-a12b"
 band = "unmeasured"
-score = null
 source = "unknown"
 notes = "Modelo por defecto del catálogo. Además el proveedor está descartado (ver B.3)."
 
 [[model]]
 ref = "zai/glm-5.2"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "deepseek/deepseek-v4-pro"
 band = "unmeasured"
-score = null
 source = "unknown"
 notes = "El proveedor sí está incluido; el modelo concreto hay que medirlo."
 
 [[model]]
 ref = "kimi/kimi-k3"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "google/gemini-3.5-pro"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "vercel/openai/gpt-5.5"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "anthropic/claude-fable-5"
 band = "unmeasured"
-score = null
 source = "unknown"
 notes = "Aparece como alias de cliente en el catálogo."
 
 [[model]]
 ref = "poolside/poolside/laguna-s-2.1"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "minimax/MiniMax-M3"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 [[model]]
 ref = "mistral/devstral-small-latest"
 band = "unmeasured"
-score = null
 source = "unknown"
 
 

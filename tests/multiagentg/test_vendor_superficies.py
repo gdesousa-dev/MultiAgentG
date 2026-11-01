@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.sh_de_git import sh_del_sistema
+
 RAIZ = Path(__file__).resolve().parents[2]
 
 SONDA = r"""
@@ -30,6 +32,15 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server import agent_server as a
+
+# The vendored MCP router spawns MCP stdio servers with `sh -c`: on a
+# workstation whose `PATH` has no `sh` (Git for Windows ships it outside
+# `PATH`) the fixture hands us its directory in `MAG_TEST_SH`, so the router
+# finds the very same `sh` instead of failing with `WinError 2`.
+_sh_de_la_prueba = os.environ.get("MAG_TEST_SH")
+if _sh_de_la_prueba:
+    _directorio_sh = str(Path(_sh_de_la_prueba).parent)
+    os.environ["PATH"] = os.pathsep.join([_directorio_sh, os.environ.get("PATH", "")])
 
 datos = Path(sys.argv[1])
 trabajo = datos / "trabajo"
@@ -284,6 +295,14 @@ def resultado(tmp_path_factory):
     home = tmp / "home"
     home.mkdir()
     entorno = dict(os.environ)
+    sh = sh_del_sistema()
+    if sh is None:
+        pytest.fail(
+            "no `sh` on `PATH` nor in Git for Windows: this workstation needs a "
+            "`sh` on `PATH`, as docs/guides/runner.md asks for the runner."
+        )
+    entorno["PATH"] = os.pathsep.join([str(Path(sh).parent), entorno["PATH"]])
+    entorno["MAG_TEST_SH"] = sh
     entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
     entorno["MULTIAGENTG_HOME"] = str(home)
     entorno["HOME"] = str(home)

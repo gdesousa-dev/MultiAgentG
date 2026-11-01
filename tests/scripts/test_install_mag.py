@@ -1147,6 +1147,10 @@ def _ollama_local_de_mentira():
         # HTTP/1.0 sin leer el cuerpo de la petición, el cierre manda RST y
         # `Invoke-RestMethod` falla con «connection aborted».
         protocol_version = "HTTP/1.1"
+        # Una conexión que el instalador ya no espera no debe quedarse
+        # colgada leyendo para siempre: el tiempo de espera por lectura
+        # corta y la excepción se descarta más abajo.
+        timeout = 30
 
         def do_POST(self):
             longitud = int(self.headers.get("Content-Length", 0) or 0)
@@ -1162,8 +1166,27 @@ def _ollama_local_de_mentira():
         def log_message(self, format: str, *args: object) -> None:
             pass
 
+        def handle_one_request(self) -> None:
+            # El cierre del instalador llega como OSError/TimeoutError: si no
+            # se atiende aquí, el hilo muere con traza y el servidor puede
+            # quedarse sin responder la siguiente conexión. Un hilo por conexión lo
+            # quita de en medio.
+            try:
+                super().handle_one_request()
+            except TimeoutError, OSError:
+                self.close_connection = True
+
+    # `ThreadingHTTPServer`: con el `HTTPServer` de un solo hilo, la conexión
+    # que el instalador deja abierta en keep-alive ocupaba el único hilo y la
+    # siguiente pegada se quedaba sin respuesta, con «the underlying
+    # connection was closed», que es como falló la suite en la CI de `main`
+    # del merge de PR #38. Un hilo por conexión loQuita de en medio.
+    class Servidor(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
     try:
-        servidor = http.server.HTTPServer(("127.0.0.1", 11434), Manejador)
+        servidor = Servidor(("127.0.0.1", 11434), Manejador)
     except OSError as error:
         pytest.fail(f"el puerto 11434 no se pudo abrir para el Ollama falso: {error}")
     hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
