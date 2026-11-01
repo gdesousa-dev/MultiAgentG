@@ -1123,6 +1123,22 @@ def _leer_variable_de_usuario(nombre: str) -> str | None:
         return None
 
 
+def _nombre_de_prueba(base: str) -> str:
+    """Nombre único para una variable de usuario de prueba: `base` más el pid
+    del worker que la crea.
+
+    La CI corre la suite con `pytest -n`, y varios tests escriben variables en
+    el HKCU\\Environment real de la máquina: si dos comparten nombre, uno puede
+    escribir la variable que el otro acaba de borrar y su aserción ve un resto
+    que no es suyo. Es lo que rompió la CI de `main` el 2026-11-01 (1 failed,
+    6261 passed: «reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*»).
+    El pid da un nombre distinto a cada proceso y la `base` a cada test, así
+    ningún par se pisa. Quien llama pone el prefijo: `MAG_BRAIN_` es lo que el
+    instalador limpia, `MAG_` sin más es la variable ajena que debe sobrevivir.
+    """
+    return f"{base}_{os.getpid()}"
+
+
 def _borrar_variable_de_usuario(nombre: str) -> None:
     if os.name != "nt":
         return
@@ -1251,8 +1267,10 @@ def test_los_restos_de_claves_viejas_se_quitan_sin_tocar_lo_demas(repo_root, tmp
         "MAG_BRAIN_GEMINI_API_KEY=CLAVE-VIEJA-456\n", encoding="utf-8"
     )
     if os.name == "nt":
-        _crear_variable_de_usuario("MAG_BRAIN_PRUEBA_R2", "CLAVE-VIEJA-456")
-        _crear_variable_de_usuario("MAG_PRUEBA_AJENA", "no es del instalador")
+        resto = _nombre_de_prueba("MAG_BRAIN_PRUEBA_RESTOS")
+        ajena = _nombre_de_prueba("MAG_PRUEBA_AJENA")
+        _crear_variable_de_usuario(resto, "CLAVE-VIEJA-456")
+        _crear_variable_de_usuario(ajena, "no es del instalador")
     try:
         resultado = _ejecutar_funciones_del_instalador(
             repo_root,
@@ -1277,16 +1295,14 @@ def test_los_restos_de_claves_viejas_se_quitan_sin_tocar_lo_demas(repo_root, tmp
         salida = resultado.stdout + resultado.stderr
         assert "CLAVE-VIEJA-456" not in salida
         if os.name == "nt":
-            assert _leer_variable_de_usuario("MAG_BRAIN_PRUEBA_R2") is None, (
+            assert _leer_variable_de_usuario(resto) is None, (
                 "la variable MAG_BRAIN_* de usuario sigue en el registro"
             )
-            assert (
-                _leer_variable_de_usuario("MAG_PRUEBA_AJENA") == "no es del instalador"
-            )
+            assert _leer_variable_de_usuario(ajena) == "no es del instalador"
     finally:
         if os.name == "nt":
-            _borrar_variable_de_usuario("MAG_BRAIN_PRUEBA_R2")
-            _borrar_variable_de_usuario("MAG_PRUEBA_AJENA")
+            _borrar_variable_de_usuario(resto)
+            _borrar_variable_de_usuario(ajena)
 
 
 def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
@@ -1312,7 +1328,8 @@ def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
     respuestas = tmp_path / "respuestas.txt"
     respuestas.write_text("brain=local\n", encoding="ascii")
     if os.name == "nt":
-        _crear_variable_de_usuario("MAG_BRAIN_PRUEBA_R2", "CLAVE-VIEJA-789")
+        resto = _nombre_de_prueba("MAG_BRAIN_PRUEBA_INSTALACION")
+        _crear_variable_de_usuario(resto, "CLAVE-VIEJA-789")
     try:
         with _ollama_local_de_mentira():
             resultado = _ejecutar_fase(
@@ -1333,12 +1350,12 @@ def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
         salida = resultado.stdout + resultado.stderr
         assert "CLAVE-VIEJA-789" not in salida
         if os.name == "nt":
-            assert _leer_variable_de_usuario("MAG_BRAIN_PRUEBA_R2") is None, (
+            assert _leer_variable_de_usuario(resto) is None, (
                 "reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*"
             )
     finally:
         if os.name == "nt":
-            _borrar_variable_de_usuario("MAG_BRAIN_PRUEBA_R2")
+            _borrar_variable_de_usuario(resto)
 
 
 def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):
