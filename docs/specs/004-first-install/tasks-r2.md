@@ -3,7 +3,7 @@
 - **Status:** open
 - **Spec:** `spec.md`, revision r2; the installer's contract is the spec's body.
 - **Developer:** one (a fresh subagent).
-- **Branch:** `feat/004-first-install-r2`, base `059ac5df` (the head of `feat/006-workflow-adoption`), worktree `.claude/worktrees/004-first-install-r2`
+- **Branch:** `feat/004-install-r2` (the name PR #38 merged; opened as `feat/004-first-install-r2`), base `059ac5df` (the head of `feat/006-workflow-adoption`), worktree `.claude/worktrees/004-first-install-r2`
 
 ## Steps
 
@@ -61,7 +61,7 @@ None yet.
 
 ## Log
 
-- 2026-10-26 · Revision opened on `feat/004-first-install-r2` from `059ac5df`, worktree `.claude/worktrees/004-first-install-r2`: step 7 of spec 006's queue, P-030's leftover and part a of P-029.
+- 2026-10-26 · Revision opened on `feat/004-first-install-r2` from `059ac5df`, worktree `.claude/worktrees/004-first-install-r2`: step 7 of spec 006's queue, P-030's leftover and part a of P-029. That branch was merged into `main` by PR #38 under the name `feat/004-install-r2`.
 - 2026-10-28 · T3 part 1 done (`2acdf52e`): the version moves to 6.2.61 in its six sources because T2 changed the installer and its packaging; it goes one above the adoption branch (6.2.60) so merging this revision is an increment. `test_version_unica.py` and the installer's file: 72 passed. What remains of T3: the full suite, the canvas and the rest of the gates, run when this machine's CI is free (one CI at a time).
 - 2026-10-30 · T1's row corrected to `done` with `5a189ce4`: it had been left `pending` by `d24e3ee0` although the commit was already on the branch.
 - 2026-10-30 · T3 done: `main` at 6.2.74 merged into the revision (`0f75c492`), with its seven version sources resolved to **6.2.75**, one above main, so this revision's bump stays an increment when it merges; `uv lock --locked` clean and the merged env repaired with `uv sync --locked` (authlib 1.9.1, dnspython 2.9.0 and litellm 1.103.0, which this branch lacked). The nine gates on the merge's head: `ruff format` 418 files, `ruff check`, `ty`, `mag capas` R1..R6 and the origin gate green; the suite **6241 passed, 4 skipped, 16 errors and 0 failed** (the 16 are the documented P-104 baseline, all in `test_vendor_superficies.py`: no `sh` on this workstation); the dependency audit 4 advisories, 4 accepted with a reason and **0 pending** (it was 12 pending before the merge, which main's own fixes closed); the suppressions gate and the canvas, 73 files and 866 tests.
