@@ -1,7 +1,9 @@
 """La clave de los secretos del vendor se guarda protegida y se reutiliza (P-030)."""
 
+import functools
 import stat
 import sys
+import types
 
 import pytest
 
@@ -12,6 +14,60 @@ from multiagentg.infrastructure.clave_secretos import (
     clave_de_secretos,
     desproteger,
     proteger,
+)
+
+_DPAPI_PROBE = b"p105-dpapi-probe"
+
+
+@functools.lru_cache(maxsize=1)
+def dpapi_available() -> bool:
+    """P-105: does DPAPI encrypt and decrypt on this machine?
+
+    It is measured with `clave_secretos` itself (one in-memory
+    `proteger`/`desproteger` round trip, no disk), not by re-implementing the
+    `CryptProtectData` call: the state of the user profile can make DPAPI answer
+    `[WinError 5] Access is denied`, which is what turned three green push runs
+    of `main` red. It is measured once per process, before any test writes its
+    key.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return desproteger(proteger(_DPAPI_PROBE)) == _DPAPI_PROBE
+    except ClaveSecretosError:
+        return False
+
+
+def secret_backend(monkeypatch) -> str:
+    """The backend this test stores the key with: DPAPI, or the one without it.
+
+    P-105: with DPAPI working, the system's. Without it, the one `clave_secretos`
+    has for the platforms without DPAPI (0600 file with the key in base 64), so
+    the tests that assert *behaviour* - the key is created, reused, the vendor
+    receives it, the secrets are not left in clear - do not fail because of the
+    profile's state. The one that asserts the DPAPI path skips (see
+    `requires_dpapi`).
+    """
+    if dpapi_available():
+        return "dpapi"
+    # `clave_secretos` picks the backend with `sys.platform`; only its own
+    # reference changes, not the process's, which other modules do read.
+    monkeypatch.setattr(clave_secretos, "sys", types.SimpleNamespace(platform="linux"))
+    return "sin-sistema"
+
+
+@pytest.fixture(autouse=True)
+def _a_working_backend(monkeypatch):
+    """P-105: every test runs against a backend that works on this machine."""
+    secret_backend(monkeypatch)
+    yield
+
+
+requires_dpapi = pytest.mark.skipif(
+    sys.platform == "win32" and not dpapi_available(),
+    reason="P-105: DPAPI answers Access is denied on this machine "
+    "([WinError 5] with the user profile), the DPAPI path cannot be "
+    "asserted here",
 )
 
 
@@ -43,6 +99,7 @@ def test_proteger_y_desproteger_son_inversas():
     assert desproteger(guardado) == secreto
 
 
+@requires_dpapi
 def test_la_proteccion_del_fichero_es_la_de_cada_plataforma(tmp_path):
     clave_de_secretos(tmp_path)
     if sys.platform == "win32":
@@ -96,7 +153,7 @@ def test_no_deja_ficheros_temporales(tmp_path):
 
 
 def test_una_clave_de_proveedor_se_guarda_protegida_y_se_carga(tmp_path):
-    valor = "REDACTED"
+    valor = "sk-or-v1-clave-de-prueba-0123456789"
     clave_secretos.guardar_clave(tmp_path, "MAG_BRAIN_OPENROUTER_API_KEY", valor)
     ruta = (
         tmp_path
@@ -176,3 +233,37 @@ def test_guardar_una_clave_de_nuevo_la_sustituye(tmp_path):
 def test_sin_carpeta_de_claves_no_hay_nada_que_cargar(tmp_path):
     assert clave_secretos.nombres_de_claves(tmp_path) == []
     assert clave_secretos.cargar_claves(tmp_path, {}) == []
+
+
+def test_con_dpapi_caido_el_comportamiento_no_depende_del_perfil(tmp_path, monkeypatch):
+    """P-105: with DPAPI answering `[WinError 5] Access is denied` - the profile
+    state that broke `main`'s `pytest` on 2026-11-01 with a green tree - the
+    tests that assert behaviour still pass against `clave_secretos`' backend
+    without a system.
+
+    It is demonstrated by failing `_dpapi` on purpose. Without this change, that
+    `ClaveSecretosError` comes out of `clave_de_secretos` and the key is not even
+    created.
+    """
+
+    def _dpapi_down(datos, *, proteger):
+        raise ClaveSecretosError("DPAPI falló: [WinError 5] Access is denied")
+
+    # The real `sys` of `clave_secretos`, not the stub the module fixture may
+    # have put there: the probe must measure the machine's DPAPI, not the
+    # backend this test is about to force.
+    monkeypatch.setattr(clave_secretos, "sys", sys)
+    monkeypatch.setattr(clave_secretos, "_dpapi", _dpapi_down)
+    dpapi_available.cache_clear()
+    try:
+        assert dpapi_available() is False
+        assert secret_backend(monkeypatch) == "sin-sistema"
+        clave = clave_de_secretos(tmp_path)
+        assert clave_de_secretos(tmp_path) == clave, "la clave no se reutiliza"
+        assert clave.encode("ascii") not in _fichero(tmp_path).read_bytes()
+        entorno: dict[str, str] = {}
+        assert asegurar_en_entorno(tmp_path, entorno) is True
+        assert entorno[clave_secretos.VARIABLE] == clave
+    finally:
+        # The next test measures the probe again, with the real DPAPI.
+        dpapi_available.cache_clear()

@@ -186,6 +186,8 @@ jobs:
   # 2026-10-01): pip-audit sobre el lock de Python y npm audit sobre el del
   # canvas. Falla si queda un aviso sin aceptar con motivo en
   # scripts/auditoria_excepciones.toml. Sustituye a Dependabot: avisa la CI.
+  # El lock de Rust de la app de escritorio también se audita (P-035), contra
+  # RustSec y sin compilar nada.
   dependencias:
     name: dependencias
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -233,6 +235,149 @@ jobs:
 
       - name: Audit
         run: uv run --locked python scripts/auditar_dependencias.py
+
+      # El árbol Rust de la app de escritorio no se compila en este job, así que
+      # aquí no hay `cargo` ni `cargo audit`: los prerrequisitos del runner son
+      # git, pwsh y `sh` (docs/guides/runner.md, "Installation";
+      # scripts/instalar-runner.ps1 avisa solo de esos tres), y `uv` y Python los
+      # instala el propio workflow. En su lugar el lock se lee y se audita contra
+      # los avisos que OSV sirve de la base de RustSec, por HTTP y sin construir
+      # nada: `desktop-tauri/Cargo.lock` lo genera Cargo, es determinista y cada
+      # entrada es una caja de registro con su checksum. `querybatch` solo
+      # devuelve el id y la fecha de cada aviso, así que el registro completo
+      # (con sus alias y su resumen) se pide aparte por cada aviso encontrado:
+      # un alias aceptado en `scripts/auditoria_excepciones.toml` cubre el aviso.
+      # Como las dos mitades de arriba, falla si queda un aviso sin aceptar con
+      # motivo en scripts/auditoria_excepciones.toml.
+      # Medido el 2026-11-06 contra el lock de la rama: 417 cajas y, tras subir
+      # tokio a 1.53.3 (RUSTSEC-2026-0386), 3 avisos pendientes, de los cuales
+      # dos quedan aceptados con motivo (glib y proc-macro-error).
+      - name: "Audit Rust lock"
+        shell: pwsh
+        run: |
+          $auditoria = @'
+          import json
+          import sys
+          import tomllib
+          import urllib.request
+          from pathlib import Path
+
+          RAIZ = Path.cwd()
+          EXCEPCIONES = RAIZ / "scripts" / "auditoria_excepciones.toml"
+          CANDADO = RAIZ / "desktop-tauri" / "Cargo.lock"
+          CONSULTA = "https://api.osv.dev/v1/querybatch"
+          REGISTRO = "https://api.osv.dev/v1/vulns"
+          LOTE = 500
+
+          def cajas(ruta):
+              # Every crate of the lock: (name, version).
+              datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
+              return [(p["name"], p["version"]) for p in datos["package"]]
+
+          def aceptados(ruta):
+              # The ids the exceptions TOML accepts, each with its reason.
+              if not ruta.exists():
+                  return set()
+              datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
+              return {
+                  str(entrada["id"])
+                  for entrada in datos.get("excepcion", [])
+                  if str(entrada.get("motivo", "")).strip()
+              }
+
+          def consultar(carga):
+              solicitud = urllib.request.Request(
+                  CONSULTA,
+                  data=json.dumps(carga).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(solicitud, timeout=120) as respuesta:
+                  return json.loads(respuesta.read().decode("utf-8"))
+
+          def avisos(cajas_lock):
+              # One entry per RustSec advisory that hits a locked crate.
+              encontrados = []
+              for inicio in range(0, len(cajas_lock), LOTE):
+                  lote = cajas_lock[inicio : inicio + LOTE]
+                  informe = consultar(
+                      {
+                          "queries": [
+                              {
+                                  "package": {
+                                      "name": nombre,
+                                      "ecosystem": "crates.io",
+                                  },
+                                  "version": version,
+                              }
+                              for nombre, version in lote
+                          ]
+                      }
+                  )
+                  for (nombre, version), resultado in zip(
+                      lote, informe["results"], strict=True
+                  ):
+                      for advisory in resultado.get("vulns", []):
+                          encontrados.append((nombre, version, advisory))
+              return encontrados
+
+          def completar(encontrados):
+              # querybatch answers only with the id and the date, so each
+              # advisory's full record (its aliases and its summary) is asked
+              # for separately. Without it an id with an alias is reported twice
+              # and the accepted alias does not cover it.
+              extra = {}
+              for identificador in sorted({aviso[2]["id"] for aviso in encontrados}):
+                  try:
+                      with urllib.request.urlopen(
+                          f"{REGISTRO}/{identificador}", timeout=120
+                      ) as respuesta:
+                          registro = json.loads(respuesta.read().decode("utf-8"))
+                  except (OSError, ValueError):
+                      continue
+                  extra[identificador] = {
+                      "aliases": registro.get("aliases", []),
+                      "summary": registro.get("summary", ""),
+                  }
+              for aviso in encontrados:
+                  aviso[2].update(extra.get(aviso[2]["id"], {}))
+              return encontrados
+
+          def main():
+              aceptadas = aceptados(EXCEPCIONES)
+              encontrados = completar(avisos(cajas(CANDADO)))
+              pendientes = [
+                  aviso
+                  for aviso in encontrados
+                  if not {aviso[2]["id"], *aviso[2].get("aliases", [])} & aceptadas
+              ]
+              for nombre, version, advisory in pendientes:
+                  ids = ", ".join([advisory["id"], *advisory.get("aliases", [])])
+                  print(
+                      f"::error::rust {nombre} {version}: {ids} "
+                      f"{advisory.get('summary', '')}"
+                  )
+              print(
+                  f"auditoría rust: {len(cajas(CANDADO))} cajas, "
+                  f"{len(encontrados)} avisos, "
+                  f"{len(encontrados) - len(pendientes)} aceptados con motivo, "
+                  f"{len(pendientes)} pendientes"
+              )
+              return 1 if pendientes else 0
+
+          sys.exit(main())
+          '@
+          $ruta = Join-Path $env:RUNNER_TEMP "auditar_cargo_lock.py"
+          [System.IO.Directory]::CreateDirectory((Split-Path $ruta)) | Out-Null
+          [System.IO.File]::WriteAllText(
+              $ruta,
+              $auditoria,
+              (New-Object System.Text.UTF8Encoding($false))
+          )
+          uv run --locked python $ruta
+          # Un comando nativo que sale con 1 no cambia el código de salida del
+          # script: sin este exit el job seguiría verde con avisos pendientes.
+          exit $LASTEXITCODE
 
       - name: "CI slot: release it"
         if: ${{ always() }}

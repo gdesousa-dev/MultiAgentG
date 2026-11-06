@@ -3,8 +3,10 @@ import http.server
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import tomllib
+import uuid
 from pathlib import Path
 
 import pytest
@@ -1102,13 +1104,22 @@ def _crear_variable_de_usuario(nombre: str, valor: str) -> None:
         return
     import winreg
 
+    _set_user_variable(nombre, winreg.REG_SZ, valor)
+
+
+def _set_user_variable(nombre: str, tipo: int, valor: str) -> None:
+    if os.name != "nt":
+        return
+    import winreg
+
     with winreg.OpenKey(
         winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE
     ) as clave:
-        winreg.SetValueEx(clave, nombre, 0, winreg.REG_SZ, valor)
+        winreg.SetValueEx(clave, nombre, 0, tipo, valor)
 
 
-def _leer_variable_de_usuario(nombre: str) -> str | None:
+def _read_value_and_type(nombre: str) -> tuple[int, str] | None:
+    """The value and its registry type, or `None` when the name is free."""
     if os.name != "nt":
         return None
     import winreg
@@ -1117,26 +1128,31 @@ def _leer_variable_de_usuario(nombre: str) -> str | None:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_QUERY_VALUE
         ) as clave:
-            valor, _ = winreg.QueryValueEx(clave, nombre)
-            return valor
+            valor, tipo = winreg.QueryValueEx(clave, nombre)
+            return tipo, valor
     except FileNotFoundError:
         return None
 
 
-def _nombre_de_prueba(base: str) -> str:
-    """Nombre único para una variable de usuario de prueba: `base` más el pid
-    del worker que la crea.
+def _leer_variable_de_usuario(nombre: str) -> str | None:
+    guardado = _read_value_and_type(nombre)
+    return None if guardado is None else guardado[1]
 
-    La CI corre la suite con `pytest -n`, y varios tests escriben variables en
-    el HKCU\\Environment real de la máquina: si dos comparten nombre, uno puede
-    escribir la variable que el otro acaba de borrar y su aserción ve un resto
-    que no es suyo. Es lo que rompió la CI de `main` el 2026-11-01 (1 failed,
-    6261 passed: «reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*»).
-    El pid da un nombre distinto a cada proceso y la `base` a cada test, así
-    ningún par se pisa. Quien llama pone el prefijo: `MAG_BRAIN_` es lo que el
-    instalador limpia, `MAG_` sin más es la variable ajena que debe sobrevivir.
+
+def _nombre_de_prueba(base: str) -> str:
+    """A unique name for a test user variable (P-105).
+
+    The CI runs the suite with `pytest -n auto` and these tests write variables
+    into the machine's real HKCU\\Environment. The name carries the xdist worker
+    (`PYTEST_XDIST_WORKER`, absent outside `pytest -n`), the process pid and a
+    random suffix per call: two workers never share a name, and neither do two
+    runs, even when Windows recycles the pid - that is the leftover of a dead
+    run able to poison the next one's assertion (P-105, the red run of
+    2026-11-01). The caller sets the prefix: `MAG_BRAIN_` is what the installer
+    cleans, plain `MAG_` is the foreign variable that must survive.
     """
-    return f"{base}_{os.getpid()}"
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    return f"{base}_{worker}_{os.getpid()}_{uuid.uuid4().hex[:8]}"
 
 
 def _borrar_variable_de_usuario(nombre: str) -> None:
@@ -1151,6 +1167,36 @@ def _borrar_variable_de_usuario(nombre: str) -> None:
             winreg.DeleteValue(clave, nombre)
     except FileNotFoundError:
         pass
+
+
+@contextlib.contextmanager
+def _user_variables(**pares: str):
+    """Test user variables, unique and self-cleaning (P-105).
+
+    It gives one name per `base` (see `_nombre_de_prueba`), first deletes
+    whatever had that same name - so the assertion only sees what this test
+    wrote, never a leftover - and keeps it to give it back at the end. The
+    `finally` deletes everything written and restores what was there: if the
+    test or the installer fails halfway, the machine stays as it was.
+    """
+    nombres: dict[str, str] = {}
+    previos: dict[str, tuple[int, str]] = {}
+    for base in pares:
+        nombre = _nombre_de_prueba(base)
+        nombres[base] = nombre
+        guardado = _read_value_and_type(nombre)
+        if guardado is not None:
+            previos[nombre] = guardado
+        _borrar_variable_de_usuario(nombre)
+    try:
+        for base, valor in pares.items():
+            _crear_variable_de_usuario(nombres[base], valor)
+        yield nombres
+    finally:
+        for nombre in nombres.values():
+            _borrar_variable_de_usuario(nombre)
+        for nombre, (tipo, valor) in previos.items():
+            _set_user_variable(nombre, tipo, valor)
 
 
 @contextlib.contextmanager
@@ -1266,12 +1312,10 @@ def test_los_restos_de_claves_viejas_se_quitan_sin_tocar_lo_demas(repo_root, tmp
     (localappdata / "MultiAgentG" / ".env").write_text(
         "MAG_BRAIN_GEMINI_API_KEY=CLAVE-VIEJA-456\n", encoding="utf-8"
     )
-    if os.name == "nt":
-        resto = _nombre_de_prueba("MAG_BRAIN_PRUEBA_RESTOS")
-        ajena = _nombre_de_prueba("MAG_PRUEBA_AJENA")
-        _crear_variable_de_usuario(resto, "CLAVE-VIEJA-456")
-        _crear_variable_de_usuario(ajena, "no es del instalador")
-    try:
+    with _user_variables(
+        MAG_BRAIN_PRUEBA_RESTOS="CLAVE-VIEJA-456",
+        MAG_PRUEBA_AJENA="no es del instalador",
+    ) as variables:
         resultado = _ejecutar_funciones_del_instalador(
             repo_root,
             tmp_path,
@@ -1295,14 +1339,12 @@ def test_los_restos_de_claves_viejas_se_quitan_sin_tocar_lo_demas(repo_root, tmp
         salida = resultado.stdout + resultado.stderr
         assert "CLAVE-VIEJA-456" not in salida
         if os.name == "nt":
-            assert _leer_variable_de_usuario(resto) is None, (
-                "la variable MAG_BRAIN_* de usuario sigue en el registro"
+            assert (
+                _leer_variable_de_usuario(variables["MAG_BRAIN_PRUEBA_RESTOS"]) is None
+            ), "la variable MAG_BRAIN_* de usuario sigue en el registro"
+            assert _leer_variable_de_usuario(variables["MAG_PRUEBA_AJENA"]) == (
+                "no es del instalador"
             )
-            assert _leer_variable_de_usuario(ajena) == "no es del instalador"
-    finally:
-        if os.name == "nt":
-            _borrar_variable_de_usuario(resto)
-            _borrar_variable_de_usuario(ajena)
 
 
 def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
@@ -1327,10 +1369,7 @@ def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
     _programa_falso(tmp_path / "bin", "ollama", "exit /b 0", "exit 0")
     respuestas = tmp_path / "respuestas.txt"
     respuestas.write_text("brain=local\n", encoding="ascii")
-    if os.name == "nt":
-        resto = _nombre_de_prueba("MAG_BRAIN_PRUEBA_INSTALACION")
-        _crear_variable_de_usuario(resto, "CLAVE-VIEJA-789")
-    try:
+    with _user_variables(MAG_BRAIN_PRUEBA_INSTALACION="CLAVE-VIEJA-789") as variables:
         with _ollama_local_de_mentira():
             resultado = _ejecutar_fase(
                 repo_root,
@@ -1350,12 +1389,59 @@ def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
         salida = resultado.stdout + resultado.stderr
         assert "CLAVE-VIEJA-789" not in salida
         if os.name == "nt":
-            assert _leer_variable_de_usuario(resto) is None, (
-                "reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*"
+            assert (
+                _leer_variable_de_usuario(variables["MAG_BRAIN_PRUEBA_INSTALACION"])
+                is None
+            ), "reg query HKCU\\Environment sigue teniendo MAG_BRAIN_*"
+
+
+def test_las_variables_de_usuario_de_prueba_no_dejan_resto():
+    """P-105: every name is unique per worker, pid and call, and what the test
+    writes is deleted when it ends.
+
+    On `main` the name was the `base` plus the pid and nothing else: with
+    Windows recycling the pid, a leftover of a dead run could be named like the
+    variable the next one reads. Here neither that collision nor a missing
+    cleanup can happen, because the name and the deletion belong to the manager
+    itself.
+    """
+    if os.name != "nt":
+        pytest.skip("solo Windows escribe HKCU\\Environment")
+    with _user_variables(MAG_PRUEBA_CICLO="valor-de-la-prueba") as variables:
+        nombre = variables["MAG_PRUEBA_CICLO"]
+        assert _leer_variable_de_usuario(nombre) == "valor-de-la-prueba"
+        assert str(os.getpid()) in nombre
+        assert os.environ.get("PYTEST_XDIST_WORKER", "main") in nombre
+    assert _leer_variable_de_usuario(nombre) is None, "la variable sobrevivió al test"
+
+
+def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
+    """P-105: the assertion only sees what the test wrote, and whatever was
+    there before under that name is given back to the registry at the end.
+
+    It is demonstrated with a fixed name, injected into `_nombre_de_prueba`:
+    without the change, the previous value is lost and the assertion can read a
+    leftover that is not the test's.
+    """
+    if os.name != "nt":
+        pytest.skip("solo Windows escribe HKCU\\Environment")
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_nombre_de_prueba",
+        lambda base: "MAG_PRUEBA_FIJO_P105",
+    )
+    _crear_variable_de_usuario("MAG_PRUEBA_FIJO_P105", "valor-previo")
+    try:
+        with _user_variables(MAG_PRUEBA_FIJO="valor-de-la-prueba") as variables:
+            nombre = variables["MAG_PRUEBA_FIJO"]
+            assert _leer_variable_de_usuario(nombre) == "valor-de-la-prueba", (
+                "la aserción vio un resto anterior, no lo que escribió el test"
             )
+        assert _leer_variable_de_usuario(nombre) == "valor-previo", (
+            "el valor que había antes no se devolvió al registro"
+        )
     finally:
-        if os.name == "nt":
-            _borrar_variable_de_usuario(resto)
+        _borrar_variable_de_usuario("MAG_PRUEBA_FIJO_P105")
 
 
 def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):
