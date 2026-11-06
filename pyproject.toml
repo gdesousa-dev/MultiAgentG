@@ -9,23 +9,27 @@ description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
 dependencies = [
-    "anyio>=4.15.1",
-    "filelock>=3.19.0",
-    "fastapi[standard]>=0.141.1",
-    "uvicorn>=0.52.1",
-    "httpx[socks]>=0.28.1",
-    "pydantic>=2.13.5",
-    "python-dotenv>=1.2.2",
+    # Every range carries its ceiling: `<next major>` of the version the lock
+    # resolves (P-035), so a new major arrives as a decision instead of a
+    # silent upgrade and `uv lock --check` stays clean. The `voice` and
+    # `voice_local` extras and the `dev` group follow the same rule.
+    "anyio>=4.15.1,<5.0.0",
+    "filelock>=3.19.0,<5.0.0",
+    "fastapi[standard]>=0.141.1,<1.0.0",
+    "uvicorn>=0.52.1,<1.0.0",
+    "httpx[socks]>=0.28.1,<1.0.0",
+    "pydantic>=2.13.5,<3.0.0",
+    "python-dotenv>=1.2.2,<2.0.0",
     # Acotado a <3 porque litellm>=1.93.0 y el SDK vendido exigen
     # `openai>=2.20.0,<3.0.0`; medido el 2026-09-21 resolviendo el lock en CI
     # («No solution found»). La API que se usa existe en la 2.33.0 (verificado
     # símbolo a símbolo: las 7 excepciones, AsyncOpenAI, types, responses y
     # chat.completions).
     "openai>=2.33.0,<3",
-    "aiohttp>=3.14.3",
-    "jsonschema>=4.25.0",
-    "tomlkit>=0.13.3",
-    "Pillow>=12.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
+    "aiohttp>=3.14.3,<4.0.0",
+    "jsonschema>=4.25.0,<5.0.0",
+    "tomlkit>=0.13.3,<1.0.0",
+    "Pillow>=12.0.0,<14.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
     # Mapa del repo: símbolos por tree-sitter + PageRank bajo presupuesto de
     # tokens. El pin exacto del paquete de gramáticas no es manía: a partir de
     # 1.x descarga las gramáticas en runtime desde GitHub (medido el
@@ -33,18 +37,18 @@ dependencies = [
     # exige que el mapa se haga sin red y de forma determinista. La 0.13.0 las
     # trae dentro del wheel y es `cp310-abi3`, así que sirve también para el
     # 3.14 de CI.
-    "grep-ast>=0.9.0",
-    "tree-sitter>=0.26.0",
+    "grep-ast>=0.9.0,<1.0.0",
+    "tree-sitter>=0.26.0,<1.0.0",
     "tree-sitter-language-pack==0.13.0",
-    "networkx>=3.6.1",
+    "networkx>=3.6.1,<4.0.0",
     # El PageRank de `networkx` no tiene camino puro en Python: importa
     # `numpy` y `scipy` (medido el 2026-09-20 con 3.4.2 y con 3.6.1). aider
     # los declara por lo mismo: «the one networkx dependency that we need».
     # Los dos estaban ya en el lock por el extra `voice_local`, así que el
     # delta son los bordes; el coste real es de instalación (~158 MB).
-    "numpy>=2.3.5",
-    "scipy>=1.17.0",
-    "pygments>=2.21.0",
+    "numpy>=2.3.5,<3.0.0",
+    "scipy>=1.17.0,<2.0.0",
+    "pygments>=2.21.0,<3.0.0",
     # Servidor de agentes vendido detrás de mag: lo que el árbol vendido
     # importa de verdad (medido el 2026-09-21: cierre de imports de `api.py`,
     # 25 paquetes externos; de ellos estos 12 no estaban declarados). Los
@@ -56,17 +60,19 @@ dependencies = [
     # «cualquier LLM OpenAI-compatible o local» (base_url / ollama /
     # litellm_proxy, medido en `sdk/llm/llm.py`); el server expone /v1/*.
     "agent-client-protocol>=0.10.1,<0.11.0",
-    "Authlib>=1.3.0",
-    "deprecation>=2.1.0",
-    "joserfc>=1.6.8",
-    "libtmux>=0.53.0",
-    "litellm>=1.93.0",
-    "Pillow>=12.3.0",
-    "python-frontmatter>=1.1.0",
-    "python-json-logger>=3.3.0",
-    "tenacity>=9.1.2",
-    "tree-sitter-bash>=0.25",
-    "websockets>=12",
+    "Authlib>=1.3.0,<2.0.0",
+    "deprecation>=2.1.0,<3.0.0",
+    "joserfc>=1.6.8,<2.0.0",
+    "libtmux>=0.53.0,<1.0.0",
+    "litellm>=1.93.0,<2.0.0",
+    "Pillow>=12.3.0,<14.0.0",
+    "python-frontmatter>=1.1.0,<2.0.0",
+    # The ceiling is 5.0.0 and not 4.0.0: the lock resolves 4.2.0, so
+    # major 4 has to stay inside the range.
+    "python-json-logger>=3.3.0,<5.0.0",
+    "tenacity>=9.1.2,<10.0.0",
+    "tree-sitter-bash>=0.25,<1.0.0",
+    "websockets>=12,<16.0.0",
     # Subárbol MCP del servidor vendido (P-017): sin estos tres, `uv sync
     # --frozen` deja `VENDOR_AVAILABLE=False`. `fastmcp==4.0.8` es un
     # metapaquete vacío (RECORD sin código): por eso los pines exactos. La
@@ -81,7 +87,7 @@ dependencies = [
     "binaryornot==0.4.4",
     # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
     # como transitiva; se declara directa para usarla en producto.
-    "cryptography>=50.0.0",
+    "cryptography>=50.0.0,<51.0.0",
     # Servicio de automatizaciones vendido (`vendor/openhands/automation`), en
     # modo local: lo que su camino local importa de verdad (medido el
     # 2026-10-05 con el cierre de imports de sus routers, del planificador, del
@@ -91,17 +97,18 @@ dependencies = [
     # `asyncpg`, `pg8000`, `cloud-sql-python-connector`, `google-cloud-storage`,
     # `slack-sdk` ni `prometheus-client`: son de la nube, de Slack y del almacén
     # de claves/valores, que el producto no monta (docs/specs/005-automations/tasks-r1.md).
-    "sqlalchemy[asyncio]>=2.0.40",
-    "aiosqlite>=0.20",
-    "alembic>=1.14",
-    "croniter>=2",
-    "tzdata>=2024.1",
+    "sqlalchemy[asyncio]>=2.0.40,<3.0.0",
+    "aiosqlite>=0.20,<1.0.0",
+    "alembic>=1.14,<2.0.0",
+    "croniter>=2,<7.0.0",
+    # tzdata is calendar-versioned: the ceiling is the next year.
+    "tzdata>=2024.1,<2027.0.0",
     # Ya en el lock como transitivas; se declaran porque el servicio las importa.
-    "pydantic-settings>=2.14.2",
-    "pyjwt>=2.13.0",
-    "jmespath>=1.0",
-    "cachetools>=7.0.5",
-    "pyyaml>=6",
+    "pydantic-settings>=2.14.2,<3.0.0",
+    "pyjwt>=2.13.0,<3.0.0",
+    "jmespath>=1.0,<2.0.0",
+    "cachetools>=7.0.5,<8.0.0",
+    "pyyaml>=6,<7.0.0",
 ]
 
 [project.scripts]
@@ -109,15 +116,15 @@ mag = "multiagentg.presentation.cli:main"
 
 [project.optional-dependencies]
 voice = [
-    "grpcio>=1.83.1",
-    "grpcio-tools>=1.81.1",
-    "nvidia-riva-client>=2.26.0",
+    "grpcio>=1.83.1,<2.0.0",
+    "grpcio-tools>=1.81.1,<2.0.0",
+    "nvidia-riva-client>=2.26.0,<3.0.0",
 ]
 voice_local = [
-    "torch>=2.14.0",
-    "transformers>=5.17.0",
-    "accelerate>=1.15.0",
-    "librosa>=1.0.0",
+    "torch>=2.14.0,<3.0.0",
+    "transformers>=5.17.0,<6.0.0",
+    "accelerate>=1.15.0,<2.0.0",
+    "librosa>=1.0.0,<2.0.0",
 ]
 
 [project.urls]
@@ -140,14 +147,16 @@ explicit = true
 
 [dependency-groups]
 dev = [
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "pytest-cov>=7.1.0",
-    "ty>=0.0.80",
-    "ruff>=0.16.7",
-    "pytest-xdist>=3.8.0",
-    "pytest-playwright>=0.9.0",
-    "httpx2>=2.0.0",
+    # Same rule as `dependencies`: ceiling at the next major of the
+    # resolved version (P-035).
+    "pytest>=9.1.1,<10.0.0",
+    "pytest-asyncio>=1.4.0,<2.0.0",
+    "pytest-cov>=7.1.0,<8.0.0",
+    "ty>=0.0.80,<1.0.0",
+    "ruff>=0.16.7,<1.0.0",
+    "pytest-xdist>=3.8.0,<4.0.0",
+    "pytest-playwright>=0.9.0,<1.0.0",
+    "httpx2>=2.0.0,<3.0.0",
 ]
 
 [tool.ruff]
