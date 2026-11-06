@@ -36,3 +36,16 @@ id = "GHSA-9jhj-wvmw-cfx5"
 paquete = "i18next-http-backend"
 motivo = "La misma version, el mismo motivo y la misma medicion que GHSA-3cmx-xjww-583x, en la misma excepcion: 4.0.4 rompe la puerta canvas. Los dos avisos son de severidad baja y el canvas solo traduce su propia interfaz (los locales van en public/locales, no por HTTP)."
 expira = "2027-01-27"
+
+[[excepcion]]
+id = "GHSA-wrw7-89jp-8q8g"
+paquete = "glib"
+motivo = "Transitive of the whole gtk-rs stack that tauri 2.12.0 pulls in (gtk, gdk, gio, webkit2gtk, soup3, pango); the desktop app's own code (desktop-tauri/src/main.rs, motor.rs, trabajo.rs and instancia.rs) imports neither `glib` nor `gio`, and the advisory is an unsoundness in the `Iterator` and `DoubleEndedIterator` impls of `glib::VariantStrIter`, which nothing here iterates. The fixed version, glib 0.20.0, cannot be pinned: measured on 2026-11-06, `cargo update -p glib --precise 0.20.0` fails because `gtk 0.18.2` (required by `tauri 2.12.0`, which pins `gtk = \"^0.18\"`) demands `glib = \"^0.18\"`, the latest gtk-rs release is 0.19.0 and `cargo update -p gtk --precise 0.19.0` fails the same way, while `cargo update -p tauri --precise 2.12.5 --dry-run` (the newest 2.x) moves neither gtk nor glib: only the tauri 3.x migration of the desktop app can close it, so the bump is deferred to that unit."
+expira = "2027-01-27"
+
+
+[[excepcion]]
+id = "RUSTSEC-2024-0370"
+paquete = "proc-macro-error"
+motivo = "Unmaintained with no fixed version: the advisory range covers every published release, so there is nothing to bump to. It is a build-time helper of `glib-macros 0.18.5` and `gtk3-macros 0.18.2` of the gtk-rs stack, so it only runs while the stack compiles and ships no code in the product binary, and the warning is about the crate no longer being maintained, not about an exploitable path that MultiAgentG reaches. It leaves with the same glib 0.20.0 bump that GHSA-wrw7-89jp-8q8g waits for, and `cargo build --release --locked` still compiles the app with it."
+expira = "2027-01-27"
