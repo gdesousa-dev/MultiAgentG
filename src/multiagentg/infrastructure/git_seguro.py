@@ -81,13 +81,44 @@ lectura falla (código que no es 0 ni 1, o no se puede lanzar), el `git` real
 fallará igual al leer la misma config y sigue sin anular; si se cuelga, se
 rechaza.
 
+La carrera entre la lectura y el arranque (P-096): un driver que la config gane
+en esos milisegundos no lo anulan esos `-c`, porque su nombre no salió de la
+lectura. Para que no corra, su nombre tiene que salir de un sitio que el agente
+no pueda reescribir en el hueco: los ficheros de atributos que git va a
+consultar, que este proceso lee él mismo (`gitattributes` de la raíz del árbol y
+`$GIT_DIR/info/attributes`, con las rutas de `-C`, `--work-tree` o `--git-dir`
+del lanzamiento). No se leen con un `git` más: un proceso del agente que esté
+reescribiendo `.git/config` en ese hueco hace fallar cualquier `git` que abra la
+config (git aborta, y la lectura se quedaría sin nombres), mientras que estos
+ficheros los lee Python. Los nombres que salen se fijan inertes en un fichero de
+config controlado (`clean`, `smudge` y `process` vacíos con `required=false`),
+incluido con `-c include.path=<fichero>`: un include se lee después de
+`.git/config`, así que lo que la config del repo gane entre la lectura y el
+arranque pierde contra él. El fichero se nombra por el hash de los nombres (uno
+por conjunto de nombres, no crece con los lanzamientos, y dos lanzamientos con
+los mismos nombres comparten fichero y ruta), se escribe con rename atómico y se
+deja de sólo lectura; si no se puede escribir, el lanzamiento sigue con los `-c`
+de siempre y esa vuelta se queda con la carrera de antes.
+
 Coste medido (git 2.43, repo pequeño, mediana de 200): `git status` pasa de
 2,9 ms a 4,7 ms por el `git config` extra (2,0 ms la lectura sola). Los comandos
 que nunca pasan contenido por un filtro (`COMANDOS_SIN_FILTROS`: `rev-parse`,
 `remote`, `log`…) no la pagan. La config la puede cambiar el agente entre dos
-llamadas, así que no se cachea nada entre llamadas. Límite que queda: entre la
-lectura y el arranque de git pasan unos milisegundos, y un proceso del agente que
-reescriba la config en ese hueco puede colar un driver nuevo.
+llamadas, así que no se cachea nada entre llamadas. Los ficheros de atributos se
+leen sin lanzar ningún `git` más (dos `open` de este proceso): medido en el
+mismo repo, 0,2 ms la lectura de los dos, y `endurecer` entero se queda en los
+~35 ms que ya costaba el `git config` de la config (git 2.49, Windows, mediana
+de 200).
+
+Límites que quedan: un proceso del agente que reescriba EN EL HUECO un fichero
+de atributos sigue pudiendo seleccionar un driver que la config gane en el mismo
+hueco (la carrera de antes, ahora hacen falta dos escrituras en vez de una); un
+`gitattributes` borrado del árbol pero vivo en el índice git lo lee del índice y
+estas lecturas no lo ven; un `.gitattributes` en una subcarpeta no se recoge;
+el fichero controlado vive en el temporal del sistema, donde el mismo usuario
+podría tocarlo en el hueco; `lfs` se deja pasar a propósito, y un nombre con `"`
+o `\\` no se puede fijar en un fichero de config, así que se queda con los `-c`
+de siempre (como antes de este cambio).
 
 Lo que NO se apaga, porque no hay una clave estática que lo haga sin romper un
 uso legítimo o porque el `-c` no llega hasta el proceso que ejecuta (siguen
@@ -103,8 +134,10 @@ abiertos):
 """
 
 import functools
+import hashlib
 import os
 import subprocess
+import tempfile
 import types
 from collections.abc import Sequence
 
@@ -183,6 +216,18 @@ COMANDOS_SIN_FILTROS = frozenset(
 _VARIABLES_DE_FILTRO = ("clean", "smudge", "process")
 _PLAZO_LECTURA_SEG = 15
 
+#: Carpeta, dentro del temporal del sistema, de los ficheros de config
+#: controlados que fijan los filtros de los ficheros de atributos (P-096).
+_CARPETA_CONTROLADA = "mag-git-seguro"
+
+#: Versión del contenido del fichero controlado: va en el hash del nombre, para
+#: que un cambio de formato no se pelee con los ficheros ya escritos.
+_VERSION_CONTROLADA = "v1"
+
+#: Caracteres que un nombre de driver no puede llevar para poder escribirse en
+#: una sección `[filter "<nombre>"]` (git rechaza `"` y lee `\` como escape).
+_NOMBRE_NO_FIJABLE = '"\n\0\\'
+
 
 class ConfigGitInsegura(OSError):
     """La config del repo define un filtro que un `-c` no puede apagar."""
@@ -234,16 +279,34 @@ def _es_de_lfs(nombre: str, ordenes: list[str]) -> bool:
     return nombre == CONTROLADOR_LFS and all(o in LFS_ORDENES for o in ordenes)
 
 
-def drivers_de_filtro_a_anular(argv: Sequence, posicion: int, cwd=None, env=None):
-    """Los drivers de filtro de la config efectiva que hay que anular, ordenados."""
+def _lfs_de_verdad(nombre: str, ordenes: list[str] | None) -> bool:
+    """`lfs` con cada orden suya en `LFS_ORDENES`.
+
+    Sin órdenes no hay nada que dejar pasar: con el nombre a secas el agente
+    escribiría `filter.lfs.clean=<script>` y volvería a ejecutarlo.
+    """
+    return (
+        nombre == CONTROLADOR_LFS
+        and bool(ordenes)
+        and all(o in LFS_ORDENES for o in ordenes)
+    )
+
+
+def _leer(argv, posicion, argumentos, cwd=None, env=None):
+    """La salida de un `git` de lectura, o None si no se pudo leer.
+
+    Los `git` de lectura llevan las claves apagadas y las opciones de ubicación
+    del lanzamiento (`-C`, `--git-dir`, `--work-tree`), así que leen donde va a
+    leer el `git` real. Si se cuelga, se rechaza el lanzamiento; si no se puede
+    ejecutar o su código no es 0 ni 1, el `git` real fallará igual al leer la
+    misma config y se devuelve None (nada que leer).
+    """
     lectura = [
         str(argv[0]),
         "--no-pager",
+        *prefijo_seguro(),
         *_opciones_de_ubicacion(argv, posicion),
-        "config",
-        "-z",
-        "--get-regexp",
-        r"^filter\.",
+        *argumentos,
     ]
     try:
         salida = subprocess.run(
@@ -258,23 +321,173 @@ def drivers_de_filtro_a_anular(argv: Sequence, posicion: int, cwd=None, env=None
         )
     except subprocess.TimeoutExpired as error:
         raise ConfigGitInsegura(
-            "git no leyó la config de filtros en " + str(_PLAZO_LECTURA_SEG) + " s"
+            "git no leyó "
+            + " ".join(argumentos)
+            + " en "
+            + str(_PLAZO_LECTURA_SEG)
+            + " s"
         ) from error
     except OSError:
-        return []
+        return None
     if salida.returncode not in (0, 1):
-        return []
-    anular = []
-    for nombre, ordenes in sorted(_drivers_de_la_config(salida.stdout).items()):
-        if _es_de_lfs(nombre, ordenes):
-            continue
+        return None
+    return salida.stdout
+
+
+def conductores_de_la_config(argv, posicion, cwd=None, env=None):
+    """{driver: órdenes} de la config efectiva del repo.
+
+    Rechaza con `ConfigGitInsegura` un driver cuyo nombre no se puede apagar con
+    un `-c` (git parte `clave=valor` por el primer `=`: medido,
+    `-c 'filter.a=b.clean='` no apaga `[filter "a=b"]`, que con `* filter=a=b` se
+    ejecuta).
+    """
+    salida = _leer(
+        argv, posicion, ["config", "-z", "--get-regexp", r"^filter\."], cwd, env
+    )
+    if salida is None:
+        return {}
+    conductores = _drivers_de_la_config(salida)
+    for nombre in conductores:
         if any(c in nombre for c in "=\n\0"):
             raise ConfigGitInsegura(
                 "el filtro " + repr(nombre) + " no se puede apagar con -c; "
                 "renómbralo en la config del repositorio"
             )
-        anular.append(nombre)
-    return anular
+    return conductores
+
+
+def drivers_de_filtro_a_anular(argv: Sequence, posicion: int, cwd=None, env=None):
+    """Los drivers de filtro de la config efectiva que hay que anular, ordenados."""
+    return [
+        nombre
+        for nombre, ordenes in sorted(
+            conductores_de_la_config(argv, posicion, cwd, env).items()
+        )
+        if not _es_de_lfs(nombre, ordenes)
+    ]
+
+
+def _raiz_del_arbol(argv, posicion, cwd) -> str | None:
+    """La raíz del árbol de trabajo del lanzamiento, o None si no se puede saber.
+
+    Sale de las opciones de ubicación (`--work-tree`, `-C`) o del `cwd`, que es
+    lo que usa git cuando no las lleva.
+    """
+    opciones = _opciones_de_ubicacion(argv, posicion)
+    for i, token in enumerate(opciones):
+        if token == "--work-tree":
+            return opciones[i + 1]
+        if token.startswith("--work-tree="):
+            return token.split("=", 1)[1]
+        if token == "-C":
+            return opciones[i + 1]
+    if cwd is None:
+        # Sin `cwd` ni opciones de ubicación no se sabe de qué árbol se trata
+        # (un `git clone`, por ejemplo, todavía no tiene ninguno).
+        return None
+    return str(cwd)
+
+
+def _ficheros_de_atributos(argv, posicion, cwd) -> list[str]:
+    """Los ficheros de atributos del repo que se leen sin lanzar ningún `git`.
+
+    El `.gitattributes` de la raíz del árbol y `$GIT_DIR/info/attributes`, que
+    es donde están en la práctica todos. Un `.gitattributes` en una subcarpeta
+    no se recoge: habría que recorrer el árbol en cada lanzamiento.
+    """
+    raiz = _raiz_del_arbol(argv, posicion, cwd)
+    if raiz is None:
+        return []
+    rutas = [os.path.join(raiz, ".gitattributes")]
+    opciones = _opciones_de_ubicacion(argv, posicion)
+    for i, token in enumerate(opciones):
+        if token == "--git-dir":
+            rutas.append(os.path.join(opciones[i + 1], "info", "attributes"))
+        elif token.startswith("--git-dir="):
+            rutas.append(os.path.join(token.split("=", 1)[1], "info", "attributes"))
+    git_dir = os.path.join(raiz, ".git")
+    if os.path.isdir(git_dir):
+        rutas.append(os.path.join(git_dir, "info", "attributes"))
+    return rutas
+
+
+def nombres_en_los_atributos(argv, posicion, cwd=None, env=None) -> list[str]:
+    """Los drivers que seleccionan los ficheros de atributos del repo, ordenados.
+
+    El nombre de un driver que la config gane en la ventana entre la lectura y el
+    arranque no sale de la lectura de la config (P-096): sale de aquí, de los
+    ficheros de atributos que git va a consultar. Se leen con Python, no con un
+    `git` más: un proceso del agente que esté reescribiendo `.git/config` en ese
+    hueco haría fallar la lectura de cualquier `git` (git aborta cuando no puede
+    abrir la config, y la lectura se quedaría sin nombres), mientras que estos
+    ficheros los lee este proceso.
+
+    Los nombres con `"` o `\\` no se pueden fijar en un fichero de config (git
+    rechaza la sección o lee el escape), así que se quedan fuera: esos se siguen
+    llevando con los `-c` de siempre.
+    """
+    nombres: set[str] = set()
+    for ruta in _ficheros_de_atributos(argv, posicion, cwd):
+        try:
+            with open(ruta, encoding="utf-8", errors="replace") as fichero:
+                contenido = fichero.read()
+        except OSError:
+            continue
+        for palabra in contenido.split():
+            if not palabra.startswith("filter="):
+                continue
+            nombre = palabra[len("filter=") :]
+            if nombre and not any(c in nombre for c in _NOMBRE_NO_FIJABLE):
+                nombres.add(nombre)
+    return sorted(nombres)
+
+
+def config_controlada(nombres: Sequence[str]) -> str | None:
+    """La ruta del fichero que fija esos drivers inertes, o None si no se pudo.
+
+    `clean`, `smudge` y `process` vacíos con `required=false`: ningún script
+    corre, git sale con 0 y el contenido pasa sin transformar (valores medidos
+    en el propio módulo). El include se lee después de `.git/config`, así que
+    manda sobre lo que la config del repo tenga en el arranque.
+
+    El nombre del fichero es el hash de los nombres: uno por conjunto de
+    nombres, no crece con los lanzamientos, y dos lanzamientos con los mismos
+    nombres comparten fichero (y ruta, para que `endurecer` siga siendo
+    idempotente). La ruta va con `/`: git lee `\\` en los valores de config como
+    escape. Si no se puede escribir, se devuelve None y el lanzamiento se queda
+    con los `-c` de siempre.
+    """
+    if not nombres:
+        return None
+    firma = hashlib.blake2b(
+        ("\0".join(nombres) + "\0" + _VERSION_CONTROLADA).encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+    cuerpo = "".join(
+        '[filter "' + nombre + '"]\n\tclean =\n\tsmudge =\n\tprocess =\n'
+        "\trequired = false\n"
+        for nombre in nombres
+    )
+    carpeta = os.path.join(tempfile.gettempdir(), _CARPETA_CONTROLADA)
+    ruta = os.path.join(carpeta, firma + ".cfg")
+    try:
+        os.makedirs(carpeta, exist_ok=True)
+        if os.path.exists(ruta):
+            with open(ruta, encoding="utf-8") as fichero:
+                if fichero.read() == cuerpo:
+                    return ruta.replace("\\", "/")
+            # El nuestro de antes se dejó de sólo lectura: sin esto el rename de
+            # abajo falla en Windows con acceso denegado.
+            os.chmod(ruta, 0o644)
+        tmp = ruta + "." + str(os.getpid()) + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fichero:
+            fichero.write(cuerpo)
+        os.replace(tmp, ruta)
+        os.chmod(ruta, 0o444)
+    except OSError:
+        return None
+    return ruta.replace("\\", "/")
 
 
 def prefijo_de_filtros(drivers: Sequence[str]) -> list[str]:
@@ -319,6 +532,11 @@ def endurecer(argv, cwd=None, env=None):
     Lo que no es una lista de git se devuelve tal cual. La lista que llega no se
     modifica. `cwd` y `env` son los del lanzamiento: la lectura de los filtros del
     repo se hace donde se hará el `git` (con `-C` en la lista basta).
+
+    Los `-c` de filtro salen de la config efectiva leída; los nombres que
+    seleccionan los ficheros de atributos del árbol se fijan además en un fichero
+    de config controlado incluido con `-c include.path`, para que un driver que
+    la config gane entre la lectura y el arranque no corra (P-096).
     """
     if not es_git(argv):
         return argv
@@ -334,8 +552,22 @@ def endurecer(argv, cwd=None, env=None):
         and posicion is not None
         and str(lista[posicion]) not in COMANDOS_SIN_FILTROS
     ):
-        drivers = drivers_de_filtro_a_anular(lista, posicion, cwd, env)
-        prefijo += prefijo_de_filtros(drivers)
+        definidos = conductores_de_la_config(lista, posicion, cwd, env)
+        prefijo += prefijo_de_filtros(
+            [
+                nombre
+                for nombre, ordenes in sorted(definidos.items())
+                if not _es_de_lfs(nombre, ordenes)
+            ]
+        )
+        fijar = [
+            nombre
+            for nombre in nombres_en_los_atributos(lista, posicion, cwd, env)
+            if not _lfs_de_verdad(nombre, definidos.get(nombre))
+        ]
+        controlada = config_controlada(fijar)
+        if controlada is not None:
+            prefijo += ["-c", "include.path=" + controlada]
     return [lista[0], *prefijo, *lista[1:]]
 
 
