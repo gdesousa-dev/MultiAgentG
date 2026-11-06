@@ -6,6 +6,8 @@ import re
 import stat
 from pathlib import Path
 
+import pytest
+
 from multiagentg.domain import agents
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.installer import detect_agents
@@ -156,3 +158,57 @@ def test_la_version_no_tiene_valor_por_defecto():
     campo = next(c for c in dataclasses.fields(agents.AgentSpec) if c.name == "version")
     assert campo.default is dataclasses.MISSING
     assert campo.default_factory is dataclasses.MISSING
+
+
+# Hash fijado por agente (P-063)
+
+#: npm publica el `dist.integrity` del tarball como SRI: `sha512-` + base64.
+_SRI = re.compile(r"sha(?:256|384|512)-[A-Za-z0-9+/]+=*")
+#: PyPI publica el sha256 del archivo en hexadecimal minúscula.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def test_el_hash_no_tiene_valor_por_defecto():
+    """Un agente nuevo sin hash no se puede declarar: falla al construirlo."""
+    campo = next(c for c in dataclasses.fields(agents.AgentSpec) if c.name == "hash")
+    assert campo.default is dataclasses.MISSING
+    assert campo.default_factory is dataclasses.MISSING
+    with pytest.raises(TypeError):
+        agents.AgentSpec("nuevo", "nuevo", agents.NPM, "paquete", "1.0.0")
+
+
+def test_todo_agente_lleva_el_hash_decidido_con_la_forma_de_su_registro():
+    for agente in agents.AGENTS:
+        patron = _SRI if agente.gestor == agents.NPM else _SHA256
+        assert patron.fullmatch(agente.hash), (agente.nombre, agente.hash)
+
+
+def test_cada_agente_tiene_su_propio_hash():
+    """Ni uno sobrel de al lado: el hash es del artefacto de ese agente."""
+    hashes = [agente.hash for agente in agents.AGENTS]
+    assert len(hashes) == len(set(hashes))
+
+
+def test_npm_pregunta_al_registro_el_integrity_de_la_version_fijada():
+    for agente in agents.AGENTS:
+        if agente.gestor != agents.NPM:
+            continue
+        consulta = agents.comando_integridad(agente, "npm")
+        assert consulta == (
+            "npm",
+            "view",
+            agents.especificacion(agente),
+            "dist.integrad",
+        )
+        # El hash fijado no viaja dentro del comando que instala.
+        assert agente.hash not in " ".join(agents.comando_instalar(agente, "npm"))
+
+
+def test_uv_no_puede_pedir_el_hash_al_gestor():
+    """`uv tool install` no tiene `--hash` (su `--help`, uv 0.12.15): en su caso
+    el digest se lee de PyPI antes de instalar."""
+    for agente in agents.AGENTS:
+        if agente.gestor != agents.UV:
+            continue
+        assert agents.comando_integridad(agente, "uv") is None
+        assert agente.hash not in " ".join(agents.comando_instalar(agente, "uv"))

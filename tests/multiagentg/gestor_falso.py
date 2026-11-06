@@ -23,6 +23,20 @@ _GESTOR = """
 import json, os, sys
 
 nombre, args = sys.argv[1], sys.argv[2:]
+if args and args[0] == "view":
+    # La consulta de integridad (`npm view <paquete>@<versión> dist.integridad`)
+    # no es una instalación: no pasa por el registro de `FAKE_LOG`.
+    registro = json.loads(os.environ.get("FAKE_REGISTRO", "{}"))
+    clave = args[1] if len(args) > 1 else ""
+    if clave not in registro:
+        sys.stderr.write("ERR! 404 Not Found: %s\\n" % clave)
+        sys.exit(1)
+    sys.stdout.write(registro[clave] + "\\n")
+    consultas = os.environ.get("FAKE_CONSULTAS")
+    if consultas:
+        with open(consultas, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"gestor": nombre, "argv": args}) + "\\n")
+    sys.exit(0)
 log = os.environ.get("FAKE_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as fichero:
@@ -76,12 +90,20 @@ sys.stdout.write("fake-agent 1.2.3\\n")
 class GestoresFalsos:
     bin: Path
     log: Path
+    consultas: Path
 
     def llamadas(self) -> list[dict[str, object]]:
         if not self.log.exists():
             return []
         lineas = self.log.read_text(encoding="utf-8").splitlines()
         return [json.loads(linea) for linea in lineas]
+
+    def consultadas(self) -> list[dict[str, object]]:
+        """Las consultas de integridad hechas al registro, que no instalan nada."""
+        if not self.consultas.exists():
+            return []
+        lineas = self.consultas.read_text(encoding="utf-8").splitlines()
+        return [json.loads(linea) for linea in lineas if linea.strip()]
 
     def presentes(self) -> list[str]:
         sufijo = ".cmd" if os.name == "nt" else ""
@@ -106,8 +128,17 @@ class GestoresFalsos:
             destino.chmod(0o755)
 
 
-def montar(tmp_path: Path, monkeypatch) -> GestoresFalsos:
-    """`npm` y `uv` falsos como único contenido del PATH de este test."""
+def montar(
+    tmp_path: Path,
+    monkeypatch,
+    registro: dict[str, str] | None = None,
+) -> GestoresFalsos:
+    """`npm` y `uv` falsos como único contenido del PATH de este test.
+
+    `registro` es lo que el registro publica para cada `paquete@versión` de npm
+    (su `dist.integrity`). Por defecto, los hashes reales del catálogo; un test
+    puede pasar uno con un hash cambiado para ver cómo reacciona el instalador.
+    """
     raiz = tmp_path / "falsos"
     carpeta = raiz / "bin"
     carpeta.mkdir(parents=True)
@@ -128,10 +159,19 @@ def montar(tmp_path: Path, monkeypatch) -> GestoresFalsos:
     mapa = {agente.paquete: agente.ejecutable for agente in agents.AGENTS} | {
         agents.especificacion(agente): agente.ejecutable for agente in agents.AGENTS
     }
+    if registro is None:
+        registro = {
+            agents.especificacion(agente): agente.hash
+            for agente in agents.AGENTS
+            if agente.gestor == agents.NPM
+        }
     log = raiz / "llamadas.jsonl"
+    consultas = raiz / "consultas.jsonl"
     monkeypatch.setenv("PATH", str(carpeta))
     monkeypatch.setenv("FAKE_BIN", str(carpeta))
     monkeypatch.setenv("FAKE_LOG", str(log))
+    monkeypatch.setenv("FAKE_CONSULTAS", str(consultas))
+    monkeypatch.setenv("FAKE_REGISTRO", json.dumps(registro))
     monkeypatch.setenv("FAKE_MAPA", json.dumps(mapa))
     monkeypatch.setenv("FAKE_AGENTE_PY", str(raiz / "agente_falso.py"))
-    return GestoresFalsos(bin=carpeta, log=log)
+    return GestoresFalsos(bin=carpeta, log=log, consultas=consultas)

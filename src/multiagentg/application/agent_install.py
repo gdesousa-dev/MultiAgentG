@@ -7,10 +7,13 @@ borde (`EntornoAgentes`, cuyo adaptador vive en `infrastructure/installer`) y la
 pregunta es de quien presenta (`Confirmar`): aquí no se importa ni `subprocess`
 ni se lee el teclado.
 
-Integridad: no se añade firma ni suma propia. Lo que verifica el gestor es lo
-suyo (npm comprueba el `integrity` que el registro publica para cada tarball) y
-lo que verifica este caso de uso es que, tras instalar, el ejecutable existe en el
-PATH y responde a su comando de comprobación.
+Integridad: cada agente lleva en el catálogo su versión y su hash exactos, y antes
+de instalar se comparan con lo que el registro publica hoy (ADR-0073): si no
+coinciden, o si el registro no se puede leer, la instalación se rechaza y no se
+ejecuta el gestor. Además de eso, lo que verifica el gestor es lo suyo (npm
+comprueba el `integrity` que el registro publica para cada tarball) y lo que
+verifica este caso de uso es que, tras instalar, el ejecutable existe en el PATH y
+responde a su comando de comprobación.
 """
 
 from collections.abc import Callable, Sequence
@@ -24,12 +27,17 @@ from multiagentg.domain.agents import (
     buscar,
     comando_desinstalar,
     comando_instalar,
+    comando_integridad,
+    especificacion,
+    hash_publicado,
     mostrar_comando,
 )
 
 #: Instalar descarga paquetes de cientos de MB: margen de sobra.
 TIMEOUT_GESTOR_SEG = 900
 TIMEOUT_VERIFICAR_SEG = 30
+#: La consulta del hash solo pide un dato al registro: 60 s de margen.
+TIMEOUT_CONSULTA_SEG = 60
 
 #: De la salida de un gestor que falló se enseñan las últimas líneas.
 _LINEAS_DE_SALIDA = 8
@@ -66,6 +74,14 @@ class EntornoAgentes(Protocol):
     def localizar(self, ejecutable: str) -> str | None: ...
 
     def ejecutar(self, comando: Sequence[str], timeout_seg: int) -> Salida: ...
+
+    def integridad_publicada(self, paquete: str, version: str) -> Salida:
+        """Lo que el registro publica del hash de esa versión (ADR-0073).
+
+        npm lo contesta con su propia consulta, así que su implementación real no
+        se usa; para uv, que no tiene consulta equivalente, es el JSON de PyPI.
+        """
+        ...
 
 
 #: Quien presenta decide si se sigue; recibe el plan con el comando exacto.
@@ -111,6 +127,38 @@ def localizar_gestor(
     )
 
 
+def _integridad_publicada(
+    agente: AgentSpec, entorno: EntornoAgentes, gestor: str
+) -> str | InstallResult:
+    """El hash que el registro publica hoy de la versión fijada (ADR-0073).
+
+    npm se lo puede preguntar al gestor (`npm view … dist.integridad`); uv no
+    tiene consulta equivalente, así que su digest se lee del registro de PyPI.
+    Si el registro no responde o no publica hash, se devuelve el rechazo: nada
+    se instala sin poder comprobar el artefacto.
+    """
+    espec = especificacion(agente)
+    consulta = comando_integridad(agente, gestor)
+    if consulta is None:
+        salida = entorno.integridad_publicada(agente.paquete, agente.version)
+    else:
+        salida = entorno.ejecutar(consulta, TIMEOUT_CONSULTA_SEG)
+    if salida.codigo != 0:
+        return InstallResult(
+            success=False,
+            message=f"No se pudo comprobar la integridad de {espec} en el registro.",
+            hint=cola_de_salida(salida.texto) or "El registro no respondió.",
+        )
+    publicado = hash_publicado(agente, salida.texto)
+    if not publicado:
+        return InstallResult(
+            success=False,
+            message=f"El registro no publica el hash de {espec}.",
+            hint="Sin hash publicado no se instala: el catálogo lo fija y no se puede comprobar.",
+        )
+    return publicado
+
+
 def instalar_agente(
     nombre: str,
     entorno: EntornoAgentes,
@@ -143,6 +191,17 @@ def instalar_agente(
             message=f"[dry-run] Ejecutaría: {texto_comando}",
             hint="Ejecuta sin --dry-run para instalar.",
         )
+
+    publicado = _integridad_publicada(agente, entorno, gestor)
+    if isinstance(publicado, InstallResult):
+        return publicado
+    if publicado != agente.hash:
+        return InstallResult(
+            success=False,
+            message=f"La integridad de {especificacion(agente)} no coincide con la fijada.",
+            hint=f"Fijada: {agente.hash[:16]}… · Registro: {publicado[:16]}…",
+        )
+
     if confirmar is None or not confirmar(plan):
         return InstallResult(
             success=False,
