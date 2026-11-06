@@ -1,18 +1,62 @@
 """Tests for the ``mag`` command-line interface."""
 
+import functools
 import os
 import socket
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from multiagentg import __version__
-from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure import clave_secretos, doctor
 from multiagentg.presentation import cli
 
 REPO = Path(__file__).resolve().parents[2]
+
+_DPAPI_PROBE = b"p105-dpapi-probe"
+
+
+@functools.lru_cache(maxsize=1)
+def _dpapi_available() -> bool:
+    """P-105: does DPAPI encrypt and decrypt on this machine?
+
+    Measured with `clave_secretos` itself (one in-memory
+    `proteger`/`desproteger` round trip), not by re-implementing the
+    `CryptProtectData` call: with the user profile in the state that turned
+    `main`'s `pytest` red on 2026-11-01 (`[WinError 5] Access is denied`), the
+    `test_persistencia_vendor_*` group and the `mag secreto` ones died while
+    writing the key, on a green tree.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return (
+            clave_secretos.desproteger(clave_secretos.proteger(_DPAPI_PROBE))
+            == _DPAPI_PROBE
+        )
+    except clave_secretos.ClaveSecretosError:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _a_working_backend(monkeypatch):
+    """P-105: without a usable DPAPI, `clave_secretos`' backend without a system.
+
+    These tests assert behaviour (the key is set, the vendor receives it, `mag
+    secreto` stores and removes), not the DPAPI path: when it does not answer,
+    they run against the backend without a system instead of failing because of
+    the profile's state.
+    """
+    if _dpapi_available():
+        yield
+        return
+    # `clave_secretos` picks the backend with `sys.platform`; only its own
+    # reference changes, not the process's, which other modules do read.
+    monkeypatch.setattr(clave_secretos, "sys", types.SimpleNamespace(platform="linux"))
+    yield
 
 
 def _correr_el_modulo(*args: str) -> subprocess.CompletedProcess[str]:

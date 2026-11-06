@@ -13,16 +13,18 @@ Criterios:
 """
 
 import ast
+import functools
 import os
 import socket
 import sys
+import types
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
-from multiagentg.infrastructure import proceso_privado
+from multiagentg.infrastructure import clave_secretos, proceso_privado
 from multiagentg.infrastructure.agent_server import (
     LOOPBACK_HOST,
     AgentServerMount,
@@ -36,6 +38,48 @@ from multiagentg.presentation.cli import main
 
 REPO = Path(__file__).resolve().parents[2]
 MOUNT = REPO / "src" / "multiagentg" / "infrastructure" / "agent_server"
+
+_DPAPI_PROBE = b"p105-dpapi-probe"
+
+
+@functools.lru_cache(maxsize=1)
+def _dpapi_available() -> bool:
+    """P-105: does DPAPI encrypt and decrypt on this machine?
+
+    Measured with `clave_secretos` itself (one in-memory
+    `proteger`/`desproteger` round trip), not by re-implementing the
+    `CryptProtectData` call. With the user profile in the state that turned
+    `main`'s `pytest` red on 2026-11-01 (`ClaveSecretosError: DPAPI falló:
+    [WinError 5] Access is denied` on a green tree), every server mount wrote
+    its key with DPAPI and died: `_main_aislado` puts the environment back, so
+    there is no first time that spares the rest.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        return (
+            clave_secretos.desproteger(clave_secretos.proteger(_DPAPI_PROBE))
+            == _DPAPI_PROBE
+        )
+    except clave_secretos.ClaveSecretosError:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _a_working_backend(monkeypatch):
+    """P-105: the mount stores its key with the backend that works here.
+
+    These tests assert the mount (bind, auth, token, state), not where the key
+    lives: when DPAPI does not answer, they run against `clave_secretos`'
+    backend without a system instead of dying with `[WinError 5]`.
+    """
+    if _dpapi_available():
+        yield
+        return
+    # `clave_secretos` picks the backend with `sys.platform`; only its own
+    # reference changes, not the process's, which other modules do read.
+    monkeypatch.setattr(clave_secretos, "sys", types.SimpleNamespace(platform="linux"))
+    yield
 
 
 def test_bind_always_loopback_even_when_auth_on():
