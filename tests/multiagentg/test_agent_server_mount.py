@@ -382,7 +382,6 @@ def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> Non
     desde.mkdir()
     monkeypatch.chdir(desde)
     estado = tmp_path / "estado"
-def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     _run_server_capture_app(["server"], estado, monkeypatch)
     assert Path.cwd().resolve() == estado.resolve()
@@ -499,9 +498,7 @@ def test_si_no_se_puede_marcar_no_volcable_avisa_en_linux_y_arranca(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(
-        ["server"], tmp_path, monkeypatch, no_volcable=False
-    )
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch, no_volcable=False)
     assert app.state.auth_token == "secreto-env"
     salida = capsys.readouterr().out
     assert ("prctl" in salida) is sys.platform.startswith("linux")
