@@ -243,11 +243,15 @@ jobs:
       # instala el propio workflow. En su lugar el lock se lee y se audita contra
       # los avisos que OSV sirve de la base de RustSec, por HTTP y sin construir
       # nada: `desktop-tauri/Cargo.lock` lo genera Cargo, es determinista y cada
-      # entrada es una caja de registro con su checksum. Como las dos mitades de
-      # arriba, falla si queda un aviso sin aceptar con motivo en
-      # scripts/auditoria_excepciones.toml.
-      # Medido el 2026-11-06 contra el lock de la rama: 417 cajas y 4 avisos de
-      # RustSec sin aceptar (glib 0.18.5, proc-macro-error 1.0.4 y tokio 1.53.1).
+      # entrada es una caja de registro con su checksum. `querybatch` solo
+      # devuelve el id y la fecha de cada aviso, así que el registro completo
+      # (con sus alias y su resumen) se pide aparte por cada aviso encontrado:
+      # un alias aceptado en `scripts/auditoria_excepciones.toml` cubre el aviso.
+      # Como las dos mitades de arriba, falla si queda un aviso sin aceptar con
+      # motivo en scripts/auditoria_excepciones.toml.
+      # Medido el 2026-11-06 contra el lock de la rama: 417 cajas y, tras subir
+      # tokio a 1.53.3 (RUSTSEC-2026-0386), 3 avisos pendientes, de los cuales
+      # dos quedan aceptados con motivo (glib y proc-macro-error).
       - name: "Audit Rust lock"
         shell: pwsh
         run: |
@@ -261,7 +265,8 @@ jobs:
           RAIZ = Path.cwd()
           EXCEPCIONES = RAIZ / "scripts" / "auditoria_excepciones.toml"
           CANDADO = RAIZ / "desktop-tauri" / "Cargo.lock"
-          OSV = "https://api.osv.dev/v1/querybatch"
+          CONSULTA = "https://api.osv.dev/v1/querybatch"
+          REGISTRO = "https://api.osv.dev/v1/vulns"
           LOTE = 500
 
           def cajas(ruta):
@@ -282,7 +287,7 @@ jobs:
 
           def consultar(carga):
               solicitud = urllib.request.Request(
-                  OSV,
+                  CONSULTA,
                   data=json.dumps(carga).encode("utf-8"),
                   headers={"Content-Type": "application/json"},
                   method="POST",
@@ -316,9 +321,31 @@ jobs:
                           encontrados.append((nombre, version, advisory))
               return encontrados
 
+          def completar(encontrados):
+              # querybatch answers only with the id and the date, so each
+              # advisory's full record (its aliases and its summary) is asked
+              # for separately. Without it an id with an alias is reported twice
+              # and the accepted alias does not cover it.
+              extra = {}
+              for identificador in sorted({aviso[2]["id"] for aviso in encontrados}):
+                  try:
+                      with urllib.request.urlopen(
+                          f"{REGISTRO}/{identificador}", timeout=120
+                      ) as respuesta:
+                          registro = json.loads(respuesta.read().decode("utf-8"))
+                  except (OSError, ValueError):
+                      continue
+                  extra[identificador] = {
+                      "aliases": registro.get("aliases", []),
+                      "summary": registro.get("summary", ""),
+                  }
+              for aviso in encontrados:
+                  aviso[2].update(extra.get(aviso[2]["id"], {}))
+              return encontrados
+
           def main():
               aceptadas = aceptados(EXCEPCIONES)
-              encontrados = avisos(cajas(CANDADO))
+              encontrados = completar(avisos(cajas(CANDADO)))
               pendientes = [
                   aviso
                   for aviso in encontrados
@@ -341,7 +368,7 @@ jobs:
           sys.exit(main())
           '@
           $ruta = Join-Path $env:RUNNER_TEMP "auditar_cargo_lock.py"
-          New-Item -ItemType Directory -Force -Path (Split-Path $ruta) | Out-Null
+          [System.IO.Directory]::CreateDirectory((Split-Path $ruta)) | Out-Null
           [System.IO.File]::WriteAllText(
               $ruta,
               $auditoria,
