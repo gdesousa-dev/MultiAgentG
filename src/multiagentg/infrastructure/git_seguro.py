@@ -146,9 +146,15 @@ _MARCA = "_mag_git_sin_config_ejecutable"
 #: Claves que ejecutan un comando o un fichero del repositorio, con el valor que
 #: las apaga. `core.hooksPath` apunta a un sitio sin hooks (`os.devnull`, que git
 #: no encuentra como directorio), así que tampoco corren los de `.git/hooks`.
+#: Las de transporte (`core.sshCommand`, `credential.helper`, `core.askPass` y
+#: `core.gitProxy`) apuntan a un programa: vacías no ejecutan ninguno (P-090).
 CLAVES_SIN_EFECTO: tuple[tuple[str, str], ...] = (
     ("core.fsmonitor", "false"),
     ("core.hooksPath", os.devnull),
+    ("core.sshCommand", ""),
+    ("credential.helper", ""),
+    ("core.askPass", ""),
+    ("core.gitProxy", ""),
     ("protocol.ext.allow", "never"),
     ("protocol.git.allow", "never"),
 )
@@ -575,7 +581,10 @@ class _SubprocessSeguro(types.ModuleType):
     """El módulo `subprocess` de un módulo del vendor, con sus `git` endurecidos.
 
     Delega todo en `subprocess` (las excepciones, `PIPE`…) menos `run`, que pasa la
-    lista de argumentos por `endurecer`.
+    lista de argumentos por `endurecer` y le da al `git` un entorno sin
+    configuración de sistema ni global (P-090): la que escribe el usuario en
+    `~/.gitconfig` o `/etc/gitconfig` es justo la que coló los ayudantes y el
+    `uploadpack.packObjectsHook` que esta entrada mide.
     """
 
     def __init__(self, real: types.ModuleType) -> None:
@@ -586,8 +595,49 @@ class _SubprocessSeguro(types.ModuleType):
         return getattr(self._real, name)
 
     def run(self, argumentos, *args, **kwargs):
-        endurecida = endurecer(argumentos, kwargs.get("cwd"), kwargs.get("env"))
+        entorno = _aislar_config(kwargs.get("env"))
+        if entorno is not None:
+            kwargs["env"] = entorno
+        endurecida = endurecer(argumentos, kwargs.get("cwd"), entorno)
         return self._real.run(endurecida, *args, **kwargs)
+
+
+#: Fichero de configuracion global vacio, escrito una vez: git exige uno que
+#: exista, y un fichero vacio no aporta ninguna clave. Va en el temporal del
+#: sistema porque este modulo no importa nada del proyecto (su docstring lo
+#: dice) y porque la ruta tiene que ser escribible por el servicio.
+_CONFIG_GLOBAL_VACIA = os.path.join(tempfile.gettempdir(), "mag-gitconfig-vacio")
+
+
+def _config_global_vacia() -> str:
+    """La ruta del fichero de configuracion global vacio, creandolo si falta."""
+    try:
+        if not os.path.exists(_CONFIG_GLOBAL_VACIA):
+            with open(_CONFIG_GLOBAL_VACIA, "w", encoding="utf-8") as fichero:
+                fichero.write("")
+    except OSError:
+        return os.devnull
+    return _CONFIG_GLOBAL_VACIA
+
+
+def _aislar_config(env=None):
+    """El entorno del lanzamiento sin la configuracion global ni de sistema.
+
+    Se conservan el resto de variables (el `PATH`, las del proyecto) y el
+    entorno que ya trajera el lanzamiento; si no trae ninguno, no hay nada
+    que tocar y se devuelve `None`. Es lo que apaga el
+    `uploadpack.packObjectsHook` y los ayudantes que viven en `~/.gitconfig`,
+    que ninguna `-c` alcanza porque los lee el `upload-pack` que lanza el
+    transporte (P-090).
+    """
+    if env is None:
+        return None
+    base = dict(env)
+    base["GIT_CONFIG_NOSYSTEM"] = "1"
+    base["GIT_CONFIG_GLOBAL"] = _config_global_vacia()
+    base.pop("GIT_CONFIG_PARAMETERS", None)
+    base.pop("GIT_CONFIG_COUNT", None)
+    return base
 
 
 def _envolver_ejecucion(modulo) -> None:
@@ -598,7 +648,8 @@ def _envolver_ejecucion(modulo) -> None:
 
     @functools.wraps(original)
     def _run_git_subprocess(args, cwd, timeout):
-        return original(endurecer(args, cwd), cwd, timeout)
+        entorno = _aislar_config(os.environ.copy())
+        return original(endurecer(args, cwd, entorno), cwd, timeout)
 
     setattr(_run_git_subprocess, _MARCA, True)
     modulo._run_git_subprocess = _run_git_subprocess
