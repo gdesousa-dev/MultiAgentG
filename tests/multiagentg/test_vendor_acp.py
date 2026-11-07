@@ -9,9 +9,10 @@ corrida sin nadie delante no lanzan nada. El único punto donde el vendor arranc
 el subproceso ACP (`ACPAgent._start_acp_server`) se sustituye por un gancho que
 escribe un fichero: así «no lanzó» es un hecho, no una ausencia.
 
-El catálogo de agentes (`domain/agents.py`) aún no lleva el hash del artefacto en
-esta rama: lo fija P-063. La sonda pone uno para medir el camino admitido, igual
-que `test_acp_permitidos.py` mide el camino sin hash.
+The agent catalogue (`domain/agents.py`) fixes each agent's version and its
+artifact hash (P-063). The probe does not read it: it builds the case it wants to
+measure, so what the real catalogue decides today cannot decide a test about the
+rule itself.
 """
 
 import json
@@ -38,18 +39,27 @@ from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server import agent_server as a
 
-# El catálogo fija la versión y el hash de cada agente (P-063). En esta rama aún
-# no lo lleva: se pone uno para medir el camino en que sí lo tiene.
+# The catalogue fixes the version and the artifact hash of each agent (P-063).
+# The probe fakes its entries instead of reading the real one, so the measured
+# path does not depend on what is merged: `BUSCAR_CON_HASH` measures the approved
+# path and `BUSCAR_SIN_HASH` the one with no hash, as `test_acp_permitidos.py`
+# already does for the pure decision.
 import multiagentg.domain.agents as agents
 
-BUSCAR_REAL = agents.buscar
-agents.buscar = lambda nombre: (
-    SimpleNamespace(
-        nombre=nombre, ejecutable=nombre, version="2.1.289", hash="sha512-falsa"
+
+def catalogo(hash):
+    return lambda nombre: (
+        SimpleNamespace(
+            nombre=nombre, ejecutable=nombre, version="2.1.289", hash=hash
+        )
+        if nombre in ("claude", "codex", "opencode")
+        else None
     )
-    if nombre in ("claude", "codex", "opencode")
-    else None
-)
+
+
+BUSCAR_CON_HASH = catalogo("sha512-falsa")
+BUSCAR_SIN_HASH = catalogo("")
+agents.buscar = BUSCAR_CON_HASH
 
 # El vendor solo arranca el subproceso ACP en _start_acp_server: se sustituye por
 # un gancho que deja constancia. Nada más lanza el CLI del agente.
@@ -250,10 +260,11 @@ with TestClient(
     salida["sin_supervision_lanzado"] = existe()
     politica.retirar_raiz_de_corridas(raiz)
 
-    # 7. El catálogo de esta rama aún no lleva el hash del artefacto (lo fija
-    # P-063, sin fusionar). Con el catálogo real, el mismo comando admitido del
-    # manifiesto NO se aprueba: se deniega con su motivo en vez de romper.
-    agents.buscar = BUSCAR_REAL
+    # 7. The same command of the manifest, but the catalogue entry carries no
+    # artifact hash: with the artifact not approved by P-063 the entry does not
+    # admit the command, so the conversation goes through the gate and is denied
+    # with its reason instead of launching or breaking.
+    agents.buscar = BUSCAR_SIN_HASH
     marca = marca_de("sin_hash")
     estado, cuerpo = arrancar(c)
     detalle = cuerpo.get("detail", {})
@@ -261,13 +272,6 @@ with TestClient(
     salida["sin_hash_error"] = detalle.get("error")
     salida["sin_hash_acp"] = detalle.get("acp", {})
     salida["sin_hash_lanzado"] = existe()
-    agents.buscar = lambda nombre: (
-        SimpleNamespace(
-            nombre=nombre, ejecutable=nombre, version="2.1.289", hash="sha512-falsa"
-        )
-        if nombre in ("claude", "codex", "opencode")
-        else None
-    )
 
     print("RESULTADO " + json.dumps(salida), flush=True)
     os._exit(0)
@@ -351,10 +355,12 @@ def test_sin_nadie_que_confirme_ask_nunca_se_permite(resultado):
 
 
 def test_sin_hash_en_el_catalogo_el_mismo_comando_no_se_aprueba(resultado):
-    """Mientras P-063 no esté fusionado, el manifiesto no aprueba nada (P-063).
+    """An entry of the closed list approves nothing without the artifact hash.
 
-    Se lee el hash del catálogo; si el agente no lo tiene, la entrada no admite su
-    comando y la conversación pasa por la puerta. Negar, no romper.
+    P-063 makes the hash a mandatory field of the catalogue, so a catalogue entry
+    with no hash is built here instead of read: the same command of the manifest
+    is not approved, it goes through the gate and it is denied with its reason
+    (409 with `requiere_confirmacion`), never launched and never a 5xx.
     """
     assert resultado["sin_hash_estado"] == 409
     assert resultado["sin_hash_error"] == "requiere_confirmacion"
