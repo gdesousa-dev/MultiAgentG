@@ -343,7 +343,10 @@ def test_las_herramientas_del_agente_pasan_por_v1_y_vuelven_como_llamadas(
             },
         },
     }
-    llamada = {
+    # `dict[str, object]`, la forma de `Respuesta.tool_calls` (ver
+    # `tests/multiagentg/test_brain_routing.py`): sin la anotación, el tipo
+    # inferido de este literal es `dict[str, str | dict[str, str]]`.
+    llamada: dict[str, object] = {
         "id": "call-1",
         "type": "function",
         "function": {
