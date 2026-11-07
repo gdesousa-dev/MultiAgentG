@@ -158,7 +158,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Ejecutar la función que escribe el modelo para puntuar lo que hace, "
             "en un subproceso aislado (intérprete aparte, entorno vacío, "
-            "directorio temporal, sin red ni procesos hijos, plazo de 10 s). "
+            "directorio temporal, sin red ni procesos hijos, con tope de memoria "
+            "y plazo de 10 s, y sin poder leer ficheros fuera de su directorio). "
             "Reduce riesgos pero no es un sandbox: por eso no se hace sin pedirlo."
         ),
     )
