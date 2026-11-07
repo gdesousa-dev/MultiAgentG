@@ -4,9 +4,10 @@ import os
 import re
 import shutil
 import subprocess
+import urllib.request
 from collections.abc import Sequence
 
-from multiagentg.application.agent_install import Salida
+from multiagentg.application.agent_install import TIMEOUT_CONSULTA_SEG, Salida
 
 #: Variables de las que no se imprime el valor aunque el gestor lo repita.
 _NOMBRE_SENSIBLE = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.I)
@@ -60,3 +61,16 @@ class EntornoLocal:
             proceso.returncode,
             redactar((proceso.stdout or "") + (proceso.stderr or "")),
         )
+
+    def integridad_publicada(self, paquete: str, version: str) -> Salida:
+        """El JSON que PyPI publica de esa versión, de donde sale el sha256.
+
+        `uv tool install` no tiene `--hash` ni suborden que enseñe el hash de una
+        versión, así que el digest se lee de aquí antes de instalar (ADR-0073).
+        """
+        url = f"https://pypi.org/pypi/{paquete}/{version}/json"
+        try:
+            with urllib.request.urlopen(url, timeout=TIMEOUT_CONSULTA_SEG) as respuesta:
+                return Salida(0, respuesta.read().decode("utf-8", "replace"))
+        except Exception as exc:  # red, 404, DNS, tiempo: nada se instala
+            return Salida(1, f"no se pudo leer PyPI para {paquete}: {exc}")
