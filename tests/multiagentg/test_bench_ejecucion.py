@@ -115,6 +115,25 @@ def test_la_comprobacion_de_la_suite_lleva_un_plazo_acotado() -> None:
     assert 0 < comportamiento.plazo_s <= 10
 
 
+def test_ejecutar_sigue_siendo_explicito_y_el_aislado_devuelve_su_salida() -> None:
+    """P-079: strong isolation does not replace explicit consent. Without an
+    executor (`--ejecutar-codigo` absent) the suite executes nothing; with it, the
+    isolated executor runs the program and returns what it prints."""
+    for tarea in get_suite(None):
+        assert not any(
+            isinstance(c, FuncionSeComporta | EdicionAnadeFuncion) and c.ejecutor
+            for c in tarea.checks
+        ), tarea.id
+    cuenta = _CuentaEjecuciones()
+    con = next(t for t in get_suite(cuenta) if t.id == "instr-1")
+    assert isinstance(con.checks[1], FuncionSeComporta)
+    assert con.verify(con.reference) != []
+    assert len(cuenta.programas) == 1
+    # Y con el ejecutor de verdad, aislado: la referencia corre y pasa.
+    real = next(t for t in get_suite(EJECUTOR) if t.id == "instr-1")
+    assert real.verify(real.reference) == []
+
+
 def test_sin_ejecutor_no_se_da_por_buena_una_funcion_que_no_ha_corrido() -> None:
     sin = FuncionSeComporta("add", (((1, 2), 3),))
     motivo = sin.revisar(_add("return sum((a, b))"))

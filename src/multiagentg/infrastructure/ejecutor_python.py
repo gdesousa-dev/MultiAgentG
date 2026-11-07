@@ -15,6 +15,10 @@ que corre así:
   `agotado`; y con tope de salida: lo que escribe por stdout/stderr se lee con
   un máximo y, si lo pasa, se corta (un `while True: print(...)` no llena la
   memoria);
+- Read isolation (P-079): the program reads only its own directory and the
+  interpreter it runs on, never the state's `.env` nor any other file of the
+  user, and even less what the execution gate protects (the state folder, its
+  `.env`, `/proc/*/environ`…, every `*.env`);
 - sin red, sin procesos hijos y sin escribir fuera de su directorio, vigilado
   por un gancho de auditoría de Python (PEP 578) que se instala antes de que
   corra ni una línea del modelo: `socket`, `subprocess`, `os.system`, `exec*`,
@@ -22,15 +26,18 @@ que corre así:
   levantan PermissionError.
 
 NO es un sandbox. El gancho frena el código que un modelo escribe sin mala
-intención (abrir un socket, `rm -rf`, lanzar un proceso), no a uno que busque
-escaparse: quedan fuera el acceso de lectura a cualquier fichero que el usuario
-pueda leer, las operaciones con descriptores de directorio ya abiertos y todo
-lo que se haga por código nativo. La memoria tiene tope (`TOPE_MEMORIA_BYTES`,
-P-079): el propio subproceso se lo pone antes de correr el modelo, con
-`RLIMIT_AS` en POSIX (blando y duro) y un job object con límite de memoria por
-proceso en Windows; pasado el tope, Python da MemoryError. El tiempo de CPU lo
-acota el plazo de pared, que mata el proceso. Un aislamiento fuerte
-(contenedor, namespaces) es otra decisión, y está apuntada en `PROBLEMS.md`.
+intención (abrir un socket, `rm -rf`, lanzar un proceso, leer el `.env` del
+estado), no a uno que busque escaparse: quedan fuera las operaciones con
+descriptores de directorio ya abiertos y todo lo que se haga por código nativo
+(el gancho es de Python). Lo que sí cierra el gancho, con la verificación de
+P-079, es la lectura: el código del modelo solo lee su directorio y la
+biblioteca del intérprete, así que `~/.multiagentg/.env` no se lee. La memoria
+tiene tope (`TOPE_MEMORIA_BYTES`, P-079): el propio subproceso se lo pone antes
+de correr el modelo, con `RLIMIT_AS` en POSIX (blando y duro) y un job object
+con límite de memoria por proceso en Windows; pasado el tope, Python da
+MemoryError. El tiempo de CPU lo acota el plazo de pared, que mata el proceso.
+Un aislamiento de verdad contra código nativo (contenedor, namespaces o token
+restringido) es otra decisión, y queda apuntada en `PROBLEMS.md`.
 """
 
 import contextlib
@@ -61,6 +68,8 @@ _ARRANQUE = r"""
 def _aislar():
     import os
     import sys
+    import sysconfig
+    from fnmatch import fnmatchcase
 
     realpath = os.path.realpath
     normcase = os.path.normcase
@@ -92,6 +101,16 @@ def _aislar():
         "shutil.rmtree": (0,), "shutil.copyfile": (1,), "shutil.copymode": (1,),
         "shutil.copystat": (1,), "shutil.copytree": (1,), "shutil.move": (0, 1),
     }
+    # What may be READ (P-079): the task's directory and the interpreter it runs
+    # on (its stdlib and its packages). Nothing else: not the state's `.env`, not
+    # any file of the user's. Symlinks are resolved, so a link created inside the
+    # directory does not open what lies outside either.
+    raices = [raiz, nulo]
+    for base in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix):
+        raices.append(normcase(realpath(base)))
+    for ruta in sysconfig.get_paths().values():
+        raices.append(normcase(realpath(ruta)))
+    raices = list(dict.fromkeys(raices))
 
     def dentro(ruta):
         if isinstance(ruta, int):
@@ -108,12 +127,61 @@ def _aislar():
         except ValueError:
             return False
 
+    def _bajo(ruta, bases):
+        # True if `ruta`, resolved, falls under one of `bases`; if it cannot be
+        # resolved nothing is read: here the default is closed, as it is not
+        # when writing.
+        if isinstance(ruta, int):
+            return True
+        try:
+            real = normcase(realpath(fsdecode(ruta)))
+        except (TypeError, ValueError, OSError):
+            return False
+        for base in bases:
+            try:
+                if commonpath([base, real]) == base:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    def _negada(ruta):
+        # True if `ruta` is one of the paths the execution gate protects.
+        try:
+            real = normcase(realpath(fsdecode(ruta)))
+        except (TypeError, ValueError, OSError):
+            return False
+        for patron in __NEGADAS__:
+            if "*" in patron:
+                if fnmatchcase(real, normcase(patron)):
+                    return True
+                continue
+            buscado = normcase(patron).rstrip("/")
+            if real == buscado or real.startswith(buscado + "/"):
+                return True
+        return False
+
+    def _puede_leer(ruta):
+        return _bajo(ruta, raices) and not _negada(ruta)
+
     def gancho(evento, args):
         if evento in prohibidos:
             raise PermissionError(13, "bloqueado en el bench: " + evento)
         if evento == "open":
-            if isinstance(args[2], int) and args[2] & escribe and not dentro(args[0]):
-                raise PermissionError(13, "bloqueado en el bench: escribir fuera de su directorio")
+            if not args or isinstance(args[0], int):
+                return
+            # The open flags are the third argument (mode 'r'/'w' plus flags on
+            # the `io` path, flags alone on the `os.open` one).
+            banderas = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+            if banderas & escribe:
+                if not dentro(args[0]):
+                    raise PermissionError(13, "bloqueado en el bench: escribir fuera de su directorio")
+            elif not _puede_leer(args[0]):
+                raise PermissionError(13, "bloqueado en el bench: leer fuera de su directorio")
+            return
+        if evento in ("os.listdir", "os.scandir", "os.walk", "os.fwalk"):
+            if not (args and _puede_leer(args[0])):
+                raise PermissionError(13, "bloqueado en el bench: listar fuera de su directorio")
             return
         posiciones = mutaciones.get(evento)
         if posiciones is not None:
@@ -216,6 +284,34 @@ def _entorno(directorio: str) -> dict[str, str]:
     return entorno
 
 
+def _rutas_negadas() -> tuple[str, ...]:
+    """The paths the model's code may neither read nor list (P-079).
+
+    It is the SAME list the execution gate protects, not a parallel one: the
+    state folder and its `.env` (which carries the session token, per
+    `doctor.default_state_dir()`), what gives away the server process
+    (`RUTAS_DE_PROCESO`, P-075) and every `*.env`, which the default `read`
+    rules already deny. It does not depend on `permisos.toml`: dropping that
+    rule to read a project's `.env` does not open the state's.
+
+    Reads are already closed by the subprocess whitelist (its directory and the
+    interpreter); this is the second layer, so that what the gate protects stays
+    protected if what can be read is ever widened.
+    """
+    from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
+    from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
+    from multiagentg.infrastructure import doctor
+
+    estado = doctor.default_state_dir()
+    negadas: list[str] = [str(estado), str(estado / ".env"), *RUTAS_DE_PROCESO]
+    negadas.extend(
+        regla.patron
+        for regla in REGLAS_DEFECTO
+        if regla.herramienta == "read" and regla.veredicto == "deny"
+    )
+    return tuple(dict.fromkeys(negadas))
+
+
 def _drenar(tubo, destino: bytearray, tope: int, desborde: threading.Event) -> None:
     """Lee el tubo hasta su fin guardando `tope` bytes; avisa si hubo más."""
     with contextlib.suppress(OSError, ValueError):
@@ -257,10 +353,9 @@ class EjecutorPythonLocal:
             (raiz / "programa.py").write_text(
                 programa, encoding="utf-8", errors="replace"
             )
-            (raiz / "arranque.py").write_text(
-                _ARRANQUE.replace("__TOPE_MEMORIA__", str(TOPE_MEMORIA_BYTES)),
-                encoding="utf-8",
-            )
+            arranque = _ARRANQUE.replace("__TOPE_MEMORIA__", str(TOPE_MEMORIA_BYTES))
+            arranque = arranque.replace("__NEGADAS__", repr(_rutas_negadas()))
+            (raiz / "arranque.py").write_text(arranque, encoding="utf-8")
             proceso = subprocess.Popen(
                 [sys.executable, "-I", "-B", "-X", "utf8", "arranque.py"],
                 cwd=directorio,

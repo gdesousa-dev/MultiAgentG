@@ -23,6 +23,7 @@ from multiagentg.infrastructure.ejecutor_python import (
     TOPE_MEMORIA_BYTES,
     TOPE_SALIDA_BYTES,
     EjecutorPythonLocal,
+    _rutas_negadas,
 )
 from tests.multiagentg.plazos import MARGEN_S, PLAZO_HOLGADO_S
 
@@ -291,6 +292,108 @@ def test_por_debajo_del_tope_de_memoria_el_programa_trabaja_normal() -> None:
     resultado = _ejecutar("b = bytearray(64 * 1024**2)\nprint(len(b))", 30)
     assert resultado.codigo == 0, resultado.errores
     assert resultado.salida.strip() == str(64 * 1024**2)
+
+
+# --- What the model's code may read (P-079) ----------------------------------
+
+
+def test_el_codigo_no_puede_leer_ficheros_fuera_de_su_directorio(tmp_path) -> None:
+    """P-079: what the task does not give it, it cannot read. The state's `.env`
+    and every other file of the user's are closed, `os.listdir` included."""
+    ajeno = tmp_path / "ajeno.txt"
+    ajeno.write_text("SECRETO-AJENO", encoding="utf-8")
+    carpeta = tmp_path / "carpeta_ajena"
+    carpeta.mkdir()
+    (carpeta / "dentro.txt").write_text("SECRETO-AJENO", encoding="utf-8")
+    resultado = _ejecutar(
+        "import os\n"
+        "from pathlib import Path\n"
+        "intentos = (\n"
+        f"    lambda: open({str(ajeno)!r}, encoding='utf-8').read(),\n"
+        f"    lambda: open({str(ajeno)!r}, 'rb').read(1),\n"
+        f"    lambda: os.read(os.open({str(ajeno)!r}, os.O_RDONLY), 1),\n"
+        f"    lambda: Path({str(ajeno)!r}).read_text(encoding='utf-8'),\n"
+        f"    lambda: os.listdir({str(carpeta)!r}),\n"
+        f"    lambda: [p.name for p in os.scandir({str(carpeta)!r})],\n"
+        f"    lambda: list(os.walk({str(tmp_path)!r})),\n"
+        ")\n"
+        "for intento in intentos:\n"
+        "    try:\n"
+        "        visto = intento()\n"
+        "        print('PASO' if visto else 'BLOQUEADO vacio')\n"
+        "    except OSError as exc:\n"
+        "        print('BLOQUEADO', type(exc).__name__)\n"
+    )
+    assert resultado.correcto, resultado.errores
+    lineas = resultado.salida.splitlines()
+    assert len(lineas) == 7, resultado.salida
+    assert all(linea.startswith("BLOQUEADO") for linea in lineas), resultado.salida
+    assert "SECRETO-AJENO" not in resultado.salida + resultado.errores
+
+
+def test_el_codigo_no_puede_leer_el_env_del_estado(monkeypatch, tmp_path) -> None:
+    """P-079's own verification: not even the state's `.env`, which carries the
+    token, is read, whatever spelling it is given."""
+    estado = tmp_path / "estado"
+    estado.mkdir()
+    (estado / ".env").write_text("MAG_AUTH_TOKEN=token-secreto\n", encoding="utf-8")
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(estado))
+    programa = (
+        "import os\n"
+        "from pathlib import Path\n"
+        f"rutas = ({str(estado / '.env')!r}, {str(estado)!r} + '/.env',\n"
+        "         os.path.expanduser('~/.multiagentg/.env'),\n"
+        "         os.path.join(os.path.expanduser('~'), '.multiagentg', '.env'))\n"
+        "leido = ''\n"
+        "for ruta in rutas:\n"
+        "    try:\n"
+        "        with open(ruta, encoding='utf-8') as fichero:\n"
+        "            leido += fichero.read()\n"
+        "    except OSError as exc:\n"
+        "        print('BLOQUEADO', type(exc).__name__)\n"
+        "# And a `.env` of the task's own directory: the gate's `read *.env`\n"
+        "# rule applies here too (it is the same protected-path list).\n"
+        "Path('.env').write_text('token-secreto', encoding='utf-8')\n"
+        "try:\n"
+        "    open('.env', encoding='utf-8').read()\n"
+        "    print('PASO')\n"
+        "except OSError as exc:\n"
+        "    print('BLOQUEADO', type(exc).__name__)\n"
+        "print('FUGÓ' if 'token-secreto' in leido else 'cerrado')\n"
+    )
+    resultado = _ejecutar(programa)
+    assert "BLOQUEADO PermissionError" in resultado.salida
+    assert "PASO" not in resultado.salida
+    assert "cerrado" in resultado.salida
+    assert "token-secreto" not in resultado.salida + resultado.errores
+
+
+def test_una_tarea_legitima_lee_su_directorio_y_la_biblioteca_estandar() -> None:
+    """Read isolation does not get in the way: the program reads and writes in its
+    own directory and imports the stdlib, and returns what it prints."""
+    resultado = _ejecutar(
+        "import json, math, pathlib, statistics\n"
+        "datos = pathlib.Path('saludo.txt')\n"
+        "datos.write_text('hola', encoding='utf-8')\n"
+        "print(json.dumps({'visto': datos.read_text(encoding='utf-8'), "
+        "'gcd': math.gcd(12, 18), 'media': statistics.mean([1, 2, 3])}))"
+    )
+    assert resultado.correcto, resultado.errores
+    assert json.loads(resultado.salida) == {"visto": "hola", "gcd": 6, "media": 2}
+
+
+def test_lo_que_no_se_lee_lleva_el_estado_y_los_env_de_siempre(
+    monkeypatch, tmp_path
+) -> None:
+    """The list of what may not be read is the execution gate's own: the state
+    folder and its `.env`, `/proc/*/…` (P-075) and the `*.env` of the `read` rules."""
+    estado = tmp_path / "estado"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(estado))
+    negadas = _rutas_negadas()
+    assert str(estado) in negadas
+    assert str(estado / ".env") in negadas
+    assert "/proc/*/environ" in negadas
+    assert {"*.env", "*.env.*"} <= set(negadas)
 
 
 def test_el_programa_no_puede_subirse_el_tope_de_memoria() -> None:
