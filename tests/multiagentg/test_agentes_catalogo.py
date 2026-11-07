@@ -6,8 +6,6 @@ import re
 import stat
 from pathlib import Path
 
-import pytest
-
 from multiagentg.domain import agents
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.installer import detect_agents
@@ -169,16 +167,22 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def test_el_hash_no_tiene_valor_por_defecto():
-    """Un agente nuevo sin hash no se puede declarar: falla al construirlo."""
-    campo = next(c for c in dataclasses.fields(agents.AgentSpec) if c.name == "hash")
-    assert campo.default is dataclasses.MISSING
-    assert campo.default_factory is dataclasses.MISSING
-    # Sin hash revienta: la llamada va incompleta a proposito, y el comprobador
-    # de tipos lo marca, asi que se le dice en esa linea que es esperado.
-    sin_hash = ("nuevo", "nuevo", agents.NPM, "paquete", "1.0.0")
-    with pytest.raises(TypeError):
-        # ty: ignore[missing-argument]
-        agents.AgentSpec(*sin_hash)
+    """Un agente nuevo sin hash no se puede declarar: el campo es obligatorio.
+
+    Se comprueba por la firma, no con una llamada a proposito incompleta: la
+    puerta de supresiones prohibe escribir una excepcion para el comprobador de
+    tipos, y aqui no hace falta ninguna.
+    """
+    import inspect
+
+    parametros = inspect.signature(agents.AgentSpec).parameters
+    assert parametros["hash"].default is inspect.Parameter.empty
+    assert parametros["hash"].kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    # Y el catalogo real lo cumple: ninguno se declara sin hash.
+    assert all(ag.hash for ag in agents.AGENTS)
 
 
 def test_todo_agente_lleva_el_hash_decidido_con_la_forma_de_su_registro():
