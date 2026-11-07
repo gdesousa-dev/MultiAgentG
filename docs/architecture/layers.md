@@ -148,7 +148,7 @@ looked at instead of being forbidden:
 uv run mag capas --grafo    # each component, whom it talks to and who uses it
 ```
 
-Today there are **30 crossings within the same layer** (those that
+Today there are **34 crossings within the same layer** (those that
 `mag capas --grafo` prints), and none forms a cycle:
 
 | Crossing | What it is |
@@ -157,7 +157,7 @@ Today there are **30 crossings within the same layer** (those that
 | `domain.models` → `domain.json_types` | a shared type |
 | `domain.commands` → `domain.risk` | classifying a command uses the scale; the arrow goes one way |
 | `application.brain_routing` → `application.ladder` | the brain router uses the ranking and the failover by bands |
-| `application.bench` → `application.brain_routing`, `application.patching` | the bench sends the tasks through the same `LLMTransport` port the router uses, and scores the edits with the same patch engine as the agent |
+| `application.bench` → `application.brain_routing`, `application.ladder`, `application.patching` | the bench sends the tasks through the same `LLMTransport` port the router uses, scores the edits with the same patch engine as the agent, and files its measurement through `ladder.vigencia` (`fila_de_bench`), the one place that decides what a row of `model_rankings` means (P-065); the arrow goes one way: `ladder` does not know the bench |
 | `infrastructure.agent_server` → `infrastructure.automatizaciones` | the agent-server mount also mounts the automation service (routes, lifecycle) and the execution gate asks `automatizaciones` which folders belong to unattended runs; the arrow goes one way: `automatizaciones` does not import `agent_server` (authentication is passed to it) |
 | `infrastructure.agent_server` → `infrastructure.api`, `store`, `doctor`, `boveda`, `brain_profiles`, `brain_discovery`, `github`, `logs`, `ops_historial`, `web`, `actualizar` | the agent-server mount assembles the infrastructure pieces it needs (it asks for our auth, it does not open another HTTP stack) |
 | `infrastructure.brain_discovery` → `infrastructure.brain_health` | `vivo` (a brain's model list) has no path of its own: it is the `mag health` probe with the output reduced to the ids, and it inherits its limits (only http/https, no redirects, byte cap, wall-clock deadline and the two destination protections of `brain_health.destinos`, which `discovery` re-exports for the connection routes); the arrow goes one way |
