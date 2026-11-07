@@ -54,7 +54,11 @@ def test_el_lanzamiento_del_vendor_no_ve_la_config_global(tmp_path):
             return types.SimpleNamespace(returncode=0)
 
     falso = Falso()
-    modulo = git_seguro._SubprocessSeguro(types.SimpleNamespace(run=falso.run))
+    # El tipo del puerto es un módulo: `ty` lo comprueba, así que la prueba
+    # usa uno de verdad en vez de un `SimpleNamespace`.
+    modulo_real = types.ModuleType("subprocess_falso")
+    modulo_real.run = falso.run
+    modulo = git_seguro._SubprocessSeguro(modulo_real)
     entorno = {"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_GLOBAL": "/tmp/usuario"}
     modulo.run(["git", "status"], env=entorno)
 
