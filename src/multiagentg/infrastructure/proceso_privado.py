@@ -10,8 +10,9 @@ En Linux, `prctl(PR_SET_DUMPABLE, 0)` marca el proceso como no volcable: sus fic
 de `/proc/<pid>/` (`environ`, `mem`, `maps`, `fd`…) pasan a ser del superusuario y
 otro proceso del mismo usuario, sin `CAP_SYS_PTRACE`, ya no los abre. También
 impide adjuntar un depurador y los volcados de memoria. NO cubre `cmdline`, que es
-legible por todos siempre (`ps -o args=`): por eso un token por `--auth-token` sigue
-visible en la línea de órdenes y hay que darlo por `MAG_AUTH_TOKEN`; ni los procesos
+legible por todos siempre (`ps -o args=`): por eso el token no se da por la línea
+de órdenes (su flag se retiró, P-092) y solo entra por
+`MAG_AUTH_TOKEN` o por el fichero protegido del estado; ni los procesos
 que el servidor lanza (al ejecutar otro programa el indicador vuelve a su valor
 normal, y esos no llevan el token: el bash del agente no hereda `MAG_*`).
 

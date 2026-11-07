@@ -60,16 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
-    server_parser.add_argument(
-        "--auth-token",
-        default=None,
-        help=(
-            "Token Bearer para /v1 y /api (precede a MAG_AUTH_TOKEN; "
-            "sin ninguno se genera uno por arranque que no se muestra). "
-            "Ojo: el flag queda visible en la lista de procesos; "
-            "prefiere MAG_AUTH_TOKEN."
-        ),
-    )
+    # P-092: sin flag de token. El token de sesión solo entra por la variable de
+    # entorno MAG_AUTH_TOKEN o por el fichero protegido del estado
+    # (`mag secreto guardar MAG_AUTH_TOKEN`): por la línea de órdenes queda a la
+    # vista de `ps -o args=` y de `/proc/<pid>/cmdline`.
     server_parser.add_argument(
         "--app",
         action="store_true",
@@ -491,19 +485,24 @@ def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     return False
 
 
-def _token_de_arranque(
-    args: argparse.Namespace, entorno: MutableMapping[str, str]
-) -> str | None:
-    """El token pedido (flag > entorno), quitando `MAG_AUTH_TOKEN` del entorno (P-075).
+def _token_de_arranque(entorno: MutableMapping[str, str]) -> str | None:
+    """El token pedido, solo del entorno o del fichero protegido (P-092).
 
-    Se lee una vez y nadie más lo necesita en el proceso (el vendor, el sidecar y la
-    puerta reciben el token ya leído): lo que el servidor lance después, servidores
-    MCP, hooks o la terminal del agente, heredaría el entorno entero y con él el
-    token. No borra el bloque inicial del entorno que muestra `/proc/<pid>/environ`:
-    de eso se encarga `proceso_privado.no_volcable`. Vacío cuenta como ausente.
+    El flag `--auth-token` se retiró: un token por la línea de órdenes queda
+    visible en `ps -o args=` y en `/proc/<pid>/cmdline`, que `prctl` no cubre.
+    Las dos fuentes que quedan las prepara `_persistencia_vendor`, que corre
+    antes: la variable de entorno de quien lanza el servidor y las claves
+    guardadas en el estado (`<estado>/secretos/claves/MAG_AUTH_TOKEN.bin`), que
+    `cargar_claves` pone en el entorno.
+
+    Se lee una vez y nadie más lo necesita en el proceso (el vendor, el sidecar y
+    la puerta reciben el token ya leído): lo que el servidor lance después,
+    servidores MCP, hooks o la terminal del agente, heredaría el entorno entero
+    y con él el token. No borra el bloque inicial del entorno que muestra
+    `/proc/<pid>/environ`: de eso se encarga `proceso_privado.no_volcable`.
+    Vacío cuenta como ausente.
     """
-    del_entorno = entorno.pop("MAG_AUTH_TOKEN", None)
-    return args.auth_token or del_entorno or None
+    return entorno.pop("MAG_AUTH_TOKEN", None) or None
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
@@ -539,9 +538,18 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     from multiagentg.infrastructure.api.server import ServerConfig as LegacyConfig
 
-    # Flag > entorno > generado (el generado no se muestra: sin flag ni env,
-    # /v1 queda inusable — P-016). Vacío cuenta como ausente, nunca como token.
-    auth_token = _token_de_arranque(args, os.environ)
+    # P-092: entorno o fichero protegido, nunca la línea de órdenes. Sin token en
+    # ningún sitio no se arranca con uno generado en silencio (que dejaría /v1
+    # inusable, P-016): se dice dónde ponerlo.
+    auth_token = _token_de_arranque(os.environ)
+    if not auth_token:
+        stream.write(
+            "Error: sin token de sesión. Da uno por la variable de entorno "
+            "MAG_AUTH_TOKEN (export MAG_AUTH_TOKEN=...; nunca por la línea de "
+            "órdenes) o guárdalo protegido en el estado con "
+            "`mag secreto guardar MAG_AUTH_TOKEN` (P-092).\n"
+        )
+        return 1
     try:
         legacy_cfg = LegacyConfig(
             host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
@@ -1440,7 +1448,18 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra and getattr(args, "command", "") == "server":
+        # P-092: el token dejó de admitirse por la línea de órdenes. Se contesta
+        # dónde va el secreto en lugar de un "unrecognized arguments" pelado.
+        sys.stdout.write(
+            f"Error: {extra[0]!r} no se admite: el token de sesión viaja solo por "
+            "la variable de entorno MAG_AUTH_TOKEN o por el fichero protegido "
+            "del estado (`mag secreto guardar MAG_AUTH_TOKEN`).\n"
+        )
+        return 2
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
 
     if args.command == "version":
         _print_version(args.verbose, sys.stdout)

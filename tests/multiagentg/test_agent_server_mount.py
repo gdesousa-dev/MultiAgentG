@@ -382,6 +382,7 @@ def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> Non
     desde.mkdir()
     monkeypatch.chdir(desde)
     estado = tmp_path / "estado"
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     _run_server_capture_app(["server"], estado, monkeypatch)
     assert Path.cwd().resolve() == estado.resolve()
 
@@ -390,16 +391,10 @@ def test_el_estado_relativo_se_resuelve_antes_de_cambiar_de_directorio(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     app = _run_server_capture_app(["server"], Path("datos-relativos"), monkeypatch)
     assert Path.cwd().resolve() == (tmp_path / "datos-relativos").resolve()
     assert app.state.mag_mount is not None
-
-
-def test_cli_auth_token_flag_reaches_app(tmp_path: Path, monkeypatch) -> None:
-    app = _run_server_capture_app(
-        ["server", "--auth-token", "secreto-x"], tmp_path, monkeypatch
-    )
-    assert app.state.auth_token == "secreto-x"
 
 
 def test_cli_auth_token_env_reaches_app(tmp_path: Path, monkeypatch) -> None:
@@ -408,12 +403,85 @@ def test_cli_auth_token_env_reaches_app(tmp_path: Path, monkeypatch) -> None:
     assert app.state.auth_token == "secreto-env"
 
 
-def test_cli_auth_token_flag_wins_over_env(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(
-        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
+def test_cli_auth_token_from_protected_file_reaches_app(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # P-092: con el flag retirado, la única fuente además del entorno es el
+    # fichero protegido del estado (`mag secreto guardar MAG_AUTH_TOKEN`).
+    monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
+    clave_secretos.guardar_clave(tmp_path, "MAG_AUTH_TOKEN", "secreto-fichero")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-fichero"
+
+
+def test_el_flag_retirado_falla_señalando_la_variable(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    # P-092: pedir el token por la línea de órdenes falla con un mensaje que
+    # dice dónde va el secreto, no con un "unrecognized arguments" pelado.
+    import uvicorn
+
+    codigo = _main_aislado(
+        ["server", "--auth-token", "secreto-x", "--data-dir", str(tmp_path)],
+        monkeypatch,
     )
-    assert app.state.auth_token == "secreto-flag"
+    # En rojo el flag sigue declarado y el arranque llega a uvicorn: se fija
+    # para que el fallo sea el del código de salida, no un servidor colgado.
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+    codigo = _main_aislado(
+        ["server", "--auth-token", "secreto-x", "--data-dir", str(tmp_path)],
+        monkeypatch,
+    )
+    assert codigo == 2
+    salida = capsys.readouterr().out
+    assert "--auth-token" in salida
+    assert "MAG_AUTH_TOKEN" in salida
+
+
+def test_el_token_no_viaja_en_la_linea_de_ordenes(tmp_path: Path, monkeypatch) -> None:
+    # P-092, verificación de la entrada: `ps -o args=` y `/proc/<pid>/cmdline`
+    # de cualquier proceso lanzado por el arranque no llevan el token.
+    import subprocess
+
+    token = "secreto-nunca-en-argv"
+    monkeypatch.setenv("MAG_AUTH_TOKEN", token)
+    vistas: list[list[str]] = []
+    vivos: list = []
+
+    real_popen = subprocess.Popen
+
+    def popen_registrado(args, *resto, **kwargs):
+        vistas.append([str(pedazo) for pedazo in args])
+        vivo = real_popen(args, *resto, **kwargs)
+        vivos.append(vivo)
+        return vivo
+
+    monkeypatch.setattr(subprocess, "Popen", popen_registrado)
+    monkeypatch.setattr(os, "system", lambda cmd: vistas.append([str(cmd)]) or 0)
+
+    # Control: el registro ve el token si alguien lo pasa por argv.
+    popen_registrado([sys.executable, "-c", "print(1)", token]).wait()
+    assert any(token in " ".join(vistos) for vistos in vistas)
+
+    vistas.clear()
+    _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert all(token not in " ".join(vistos) for vistos in vistas)
+    assert token not in " ".join(sys.argv)
+
+
+def test_sin_token_en_ningun_sitio_arranque_con_mensaje_claro(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import uvicorn
+
+    monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+    codigo = _main_aislado(
+        ["server", "--port", "18101", "--data-dir", str(tmp_path)], monkeypatch
+    )
+    assert codigo == 1
+    salida = capsys.readouterr().out
+    assert "MAG_AUTH_TOKEN" in salida
 
 
 def test_el_servidor_se_marca_no_volcable_al_arrancar(
@@ -421,17 +489,17 @@ def test_el_servidor_se_marca_no_volcable_al_arrancar(
 ) -> None:
     # P-075: otro proceso del mismo usuario (el bash del agente) no debe poder leer
     # /proc/<pid>/environ del servidor, que lleva el token.
-    _run_server_capture_app(["server", "--auth-token", "t"], tmp_path, monkeypatch)
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    _run_server_capture_app(["server"], tmp_path, monkeypatch)
     assert _NO_VOLCABLE == [True]
 
 
 def test_si_no_se_puede_marcar_no_volcable_avisa_en_linux_y_arranca(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    app = _run_server_capture_app(
-        ["server", "--auth-token", "t"], tmp_path, monkeypatch, no_volcable=False
-    )
-    assert app.state.auth_token == "t"
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch, no_volcable=False)
+    assert app.state.auth_token == "secreto-env"
     salida = capsys.readouterr().out
     assert ("prctl" in salida) is sys.platform.startswith("linux")
 
@@ -446,14 +514,12 @@ def test_el_servidor_saca_el_token_del_entorno_tras_leerlo(
     assert "MAG_AUTH_TOKEN" not in os.environ
 
 
-def test_el_token_del_entorno_tambien_se_quita_si_gana_el_flag(
+def test_el_token_del_entorno_tambien_se_quita_tras_leerlo(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(
-        ["server", "--auth-token", "secreto-flag"], tmp_path, monkeypatch
-    )
-    assert app.state.auth_token == "secreto-flag"
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    assert app.state.auth_token == "secreto-env"
     assert "MAG_AUTH_TOKEN" not in os.environ
 
 

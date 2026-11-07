@@ -39,7 +39,8 @@ __all__ = [
 Variables = tuple[tuple[str, str], ...]
 
 #: Lo que en Linux delata al servidor: su entorno (`MAG_AUTH_TOKEN`), su línea de
-#: órdenes (`--auth-token`) y su memoria, y la raíz y el directorio de otro proceso,
+#: órdenes (donde el token ya no viaja: su flag se retiró, P-092) y su memoria, y la
+#: raíz y el directorio de otro proceso,
 #: que dan el `.env` del estado por otro camino. El `*` vale por el pid, `self` y
 #: `task/<tid>`. Se protegen igual que el `.env` del estado (P-075).
 RUTAS_DE_PROCESO: tuple[str, ...] = (
