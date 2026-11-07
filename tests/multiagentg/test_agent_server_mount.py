@@ -532,6 +532,8 @@ def test_un_hijo_del_servidor_no_hereda_el_token(tmp_path: Path, monkeypatch) ->
         [sys.executable, "-c", "import os; print(os.environ.get('MAG_AUTH_TOKEN'))"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     assert salida.stdout.strip() == "None"

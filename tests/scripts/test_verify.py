@@ -46,6 +46,8 @@ def test_lista_las_comprobaciones_sin_ejecutarlas():
         [sys.executable, str(SCRIPT), "--listar"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert salido.returncode == 0, salido.stderr

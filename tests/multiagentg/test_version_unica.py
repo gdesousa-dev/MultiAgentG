@@ -175,6 +175,8 @@ def _sondear_con_vendor(tmp_path: Path) -> dict:
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
     )
     lineas = [

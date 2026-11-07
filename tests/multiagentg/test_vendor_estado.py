@@ -55,6 +55,8 @@ def test_conversaciones_y_bash_en_el_directorio_configurado(tmp_path):
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
     )
     lineas = dict(

@@ -34,6 +34,8 @@ def retiene_el_candado(candado: Path) -> Iterator[None]:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     try:
         assert otra.stdout is not None

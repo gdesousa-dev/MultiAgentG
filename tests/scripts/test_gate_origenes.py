@@ -31,6 +31,8 @@ def _gate(raiz: Path) -> subprocess.CompletedProcess[str]:
         [sys.executable, str(SCRIPT), str(raiz)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 

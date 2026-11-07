@@ -434,6 +434,8 @@ def test_our_v1_routes_win_over_vendor(tmp_path):
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
     )
     salida = resultado.stdout.strip().splitlines()

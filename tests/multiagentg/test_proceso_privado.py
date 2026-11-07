@@ -92,6 +92,8 @@ def _lanzar_servidor() -> subprocess.Popen[str]:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=_entorno(),
     )
 
@@ -101,6 +103,8 @@ def _leer_entorno_desde_otro_proceso(pid: int) -> str:
         [sys.executable, "-c", _LECTOR, str(pid)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
         check=True,
         env=_entorno(),

@@ -38,6 +38,7 @@ def _proceso_vivo(pid: int) -> bool:
             ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         ).stdout
         return str(pid) in listado.split()

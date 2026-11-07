@@ -105,6 +105,21 @@ def test_diff_of_a_deleted_file_is_the_deletion(taller: Path):
         get_git_diff(taller / "otra.txt", ref="HEAD~1")
 
 
+def test_the_output_of_git_comes_back_as_utf8(taller: Path):
+    """`git` escribe UTF-8: el lector no puede usar la página de códigos local.
+
+    Sin `encoding="utf-8"`, el `subprocess` de `_run_git_subprocess`
+    decodificaba con la de la máquina (cp1252 en Windows): un autor con
+    acentos volvía mojibake y un byte que cp1252 no tiene, como el de un
+    emoji de variación, mataba el hilo lector con `UnicodeDecodeError`.
+    """
+    autor = "camión — prueba"
+    _git(taller, "config", "user.name", autor)
+    _git(taller, "commit", "--allow-empty", "-qm", "tercero: vacío")
+
+    assert _git(taller, "log", "--format=%an", "-1") == autor
+
+
 def test_commits_list_newest_first_with_pagination(taller: Path):
     page = get_git_commits(taller)
     assert [c.subject for c in page.commits] == [
@@ -250,6 +265,8 @@ def test_importing_the_package_does_not_touch_the_vendor():
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
         cwd=str(REPO),
         env={
