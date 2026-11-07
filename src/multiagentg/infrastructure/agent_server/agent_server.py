@@ -567,6 +567,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
     from multiagentg.domain.failures import FailureKind
     from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
+    from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1, tope_del_entorno
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -574,6 +575,12 @@ def _register_brain_v1_routes(app, token, db_path=None):
         BrainProfilesError,
         load_brain_profiles,
     )
+
+    # La contabilidad y el tope de `/v1` (P-053): uno por aplicación, como el
+    # límite de la bóveda, y escrito al registrar las rutas para que un tope mal
+    # escrito se vea al arrancar y no en la primera conversación.
+    uso = UsoV1(tope_del_entorno())
+    app.state.uso_v1 = uso
 
     class ChatCompletionRequest(BaseModel):
         model: str | None = None
@@ -606,6 +613,17 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 for name, profile in store.profiles.items()
             ],
         }
+
+    @app.get("/api/uso/v1")
+    async def uso_de_v1(request: Request):
+        """Lo que cada perfil ha contestado por `/v1` y el tope que lo acota.
+
+        Es la contabilidad que la decisión del owner pide centralizar: con
+        `/v1` como puerta única, lo que el agente gasta se lee aquí. Sin tope
+        escrito, `tope` es null y ninguna llamada se frena.
+        """
+        _require_bearer(request)
+        return {"tope": uso.maximo, "perfiles": uso.resumen()}
 
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
@@ -658,6 +676,8 @@ def _register_brain_v1_routes(app, token, db_path=None):
                     + " no está definida"
                 ),
             )
+        # El tope se mira antes de llamar a ningún cerebro (P-053).
+        uso.exigir_cupo(profile.name)
         try:
             # La llamada al LLM es síncrona y puede durar minutos: fuera del
             # bucle, o el servidor entero se queda parado mientras tanto, y en
@@ -703,6 +723,9 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 status_code=502,
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
+        # Contestada: se cuenta en el perfil que respondió, que tras un salto
+        # de failover no es el que se pidió (P-053).
+        uso.contar(result.profile_name, result.responded_model)
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
         if result.band_drop:
             # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
@@ -978,13 +1001,32 @@ def _es_el_predeterminado(nombre: str) -> bool:
         return False
 
 
+def _destino_llm(app_state) -> tuple[int, str] | None:
+    """`(puerto, token)` por los que el agente llegará a `/v1`, o None.
+
+    Solo `mag server` lo sabe: `create_app_for_mag` fija el puerto y el token del
+    montaje. Sin ellos (una app creada a mano) el LLM del agente es el perfil
+    directo de siempre.
+    """
+    puerto = getattr(app_state, "puerto_propio", None)
+    token = getattr(app_state, "auth_token", None)
+    if not puerto or not token:
+        return None
+    return int(puerto), token
+
+
 def _sincronizar_llm_del_agente(request, perfil: str, modelo: str) -> str:
     """El cerebro elegido pasa a ser el LLM del agente (P-053); solo con vendor."""
     if not getattr(request.app.state, "vendor_available", False):
         return "sin servidor de agentes"
     from multiagentg.infrastructure.agent_server import llm_agente
 
-    return llm_agente.sincronizar(request.app.state.config, perfil, modelo)
+    return llm_agente.sincronizar(
+        request.app.state.config,
+        perfil,
+        modelo,
+        destino=_destino_llm(request.app.state),
+    )
 
 
 def _ui_construida(static_files_path: Path | None) -> bool:
@@ -1157,11 +1199,17 @@ def create_app(
     config: object | None = None,
     static_files_path: Path | None = None,
     automatizaciones: ConfigAutomatizaciones | None = None,
+    puerto_propio: int | None = None,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag.
 
     `automatizaciones` monta además el servicio de automatizaciones (rutas bajo
     `/api/automation` y sus bucles); sin ello no hay nada de eso.
+
+    `puerto_propio` es el puerto por el que esta app se sirve, cuando se sabe
+    (`mag server` lo pasa). Con él, el LLM del agente apunta a `/v1` de mag y
+    sus llamadas se enrutan, se cuentan y se topan ahí (P-053); sin él, el LLM
+    es el perfil directo del cerebro de siempre.
     """
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
@@ -1189,6 +1237,7 @@ def create_app(
 
         app.state.__dict__["auth_token"] = token
         app.state.__dict__["vendor_available"] = False
+        app.state.__dict__["puerto_propio"] = puerto_propio
         return app
 
     from fastapi import FastAPI
@@ -1225,7 +1274,9 @@ def create_app(
     _fijar_config_vendor(vendor_config)
     from multiagentg.infrastructure.agent_server import llm_agente
 
-    llm_agente.sembrar_si_vacio(vendor_config)
+    llm_agente.sembrar_si_vacio(
+        vendor_config, destino=(puerto_propio, token) if puerto_propio else None
+    )
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
@@ -1285,6 +1336,7 @@ def create_app(
 
     app.state.__dict__["auth_token"] = token
     app.state.__dict__["vendor_available"] = True
+    app.state.__dict__["puerto_propio"] = puerto_propio
 
     return app
 
@@ -1332,6 +1384,7 @@ def create_app_for_mag(
         workspace_path=workspace_path,
         static_files_path=static_files_path,
         automatizaciones=_config_de_automatizaciones(mount, conversations_path),
+        puerto_propio=mount.port,
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount

@@ -4,6 +4,11 @@ La traducción perfil → LLM se prueba sin el vendor. La escritura en los ajust
 del vendor y las rutas `/api/brains/*` se prueban en un proceso aparte con
 `vendor/` en la ruta (la suite no lo pone; patrón de `test_vendor_estado.py`),
 con HOME y el directorio de persistencia vacíos.
+
+Desde la decisión del owner, el perfil que se siembra apunta a `/v1` de mag: la
+sonda arranca la app con su puerto propio, como hace `mag server`, y lo que se
+comprueba es el LLM enrutado (el directo, sin puerto, se prueba en
+`test_enrutador_agente_por_v1.py`).
 """
 
 import json
@@ -77,6 +82,7 @@ def test_un_perfil_sin_direccion_no_lleva_base_url():
 SONDA = r"""
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -118,15 +124,22 @@ def llm_actual():
         "api_key": clave,
         "max_output_tokens": llm.max_output_tokens,
         "timeout": llm.timeout,
+        # Los reintentos son del router, no del cliente (P-053).
+        "num_retries": llm.num_retries,
         "activo": ajustes.active_profile,
         "perfiles": sorted(n.removesuffix(".json") for n in get_llm_profile_store().list()),
     }
 
 
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    PUERTO = s.getsockname()[1]
+
 app = a.create_app(
     auth_token="t" * 32,
     conversations_path=datos / "conversations",
     workspace_path=datos / "workspace",
+    puerto_propio=PUERTO,
 )
 salida["tras_arrancar"] = llm_actual()
 
@@ -147,6 +160,7 @@ a_mano = get_settings_store().update(
 )
 salida["resultado_sembrar"] = llm_agente.sembrar_si_vacio(app.state.config)
 salida["tras_resembrar"] = llm_actual()
+salida["puerto"] = PUERTO
 print("SONDA " + json.dumps(salida))
 """
 
@@ -179,12 +193,18 @@ def sonda(tmp_path_factory):
 
 
 def test_al_arrancar_el_cerebro_predeterminado_es_el_llm_del_agente(sonda):
+    """Enrutado: el LLM del agente nombra a su cerebro y apunta a `/v1` de mag.
+
+    El perfil del vendor deja de hablar con el cerebro: quien encamina, vuelca
+    de banda, cuenta y topa es `/v1` (decisión del owner, P-053).
+    """
     assert sonda["tras_arrancar"] == {
-        "model": "openai/qwen3:8b",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "api_key": "ollama",
+        "model": "openai/ollama",
+        "base_url": f"http://127.0.0.1:{sonda['puerto']}/v1",
+        "api_key": "t" * 32,
         "max_output_tokens": 2048,
         "timeout": 120,
+        "num_retries": 0,
         "activo": "ollama",
         "perfiles": ["ollama"],
     }
@@ -195,11 +215,12 @@ def test_elegir_otro_cerebro_cambia_el_llm_del_agente(sonda):
     assert estado == 200
     assert cuerpo["agente_llm"] == "sincronizado"
     assert sonda["tras_use"] == {
-        "model": "openai/m-grande",
-        "base_url": "http://127.0.0.1:9/v1",
-        "api_key": "clave-de-otro",
+        "model": "openai/otro",
+        "base_url": f"http://127.0.0.1:{sonda['puerto']}/v1",
+        "api_key": "t" * 32,
         "max_output_tokens": 4096,
         "timeout": 300,
+        "num_retries": 0,
         "activo": "otro",
         "perfiles": ["ollama", "otro"],
     }

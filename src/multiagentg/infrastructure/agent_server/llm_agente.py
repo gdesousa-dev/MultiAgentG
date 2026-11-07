@@ -20,6 +20,12 @@ La traducción perfil → LLM es la misma que usa el transporte de mag
 proveedor, la dirección es la del perfil y, sin clave, vale la convención inerte
 `NO_KEY_SENTINEL` (Ollama y los compatibles sin clave la ignoran).
 
+Desde la decisión del owner (P-053) el perfil que se siembra apunta a `/v1` de
+mag cuando el servidor tiene puerto propio (lo tiene con `mag server`): el
+agente nombra a su cerebro y quien encamina, vuelca de banda, cuenta y topa es
+`/v1`, una sola vez para todos los clientes. Sin puerto conocido se siembra el
+perfil directo de siempre.
+
 El vendor se importa de forma perezosa: el módulo se carga y se prueba sin él.
 """
 
@@ -43,6 +49,11 @@ SINCRONIZADO = "sincronizado"
 YA_CONFIGURADO = "ya configurado"
 SIN_CEREBROS = "sin cerebros"
 
+#: Donde escucha `/v1` de mag: el propio servidor de agentes. La dirección es
+#: de loopback siempre (el bind se comprueba al arrancar y `/v1` autentica con
+#: el token de sesión), así que el perfil enrutado no abre ningún camino nuevo.
+LOOPBACK = "127.0.0.1"
+
 
 def llm_del_perfil(
     perfil: BrainProfile, modelo: str | None = None
@@ -52,6 +63,11 @@ def llm_del_perfil(
     Además del modelo, la dirección y la clave lleva los topes del perfil: lo
     que el perfil limita en `/v1` (`max_tokens`, `timeout_s`) limita también al
     agente.
+
+    Es el perfil *directo*: el agente habla con el cerebro, sin `/v1` por medio.
+    Es lo que se siembra cuando el servidor no tiene puerto propio conocido (una
+    app creada a mano, sin `mag server`), y lo que había antes de la decisión
+    del owner de enrutar al agente (P-053).
     """
     nombre = modelo or perfil.model
     llm: dict[str, str | int] = {
@@ -63,6 +79,57 @@ def llm_del_perfil(
     if perfil.base_url:
         llm["base_url"] = perfil.base_url
     return llm
+
+
+def llm_enrutado(
+    perfil: BrainProfile,
+    puerto: int,
+    token: str,
+    modelo: str | None = None,
+) -> dict[str, str | int]:
+    """Los campos de `agent_settings.llm` que apuntan al cerebro por `/v1`.
+
+    Decisión del owner (P-053): «Todas las llamadas del agente deben pasar por
+    /v1, centralizando encaminamiento, failover, contabilidad y limites
+    presupuestarios». El perfil del vendor deja de nombrar a un cerebro y
+    nombra a `/v1` de mag:
+
+    - `model` es `openai/<perfil>` (LiteLLM exige proveedor, y el nombre es el
+      del perfil: quien decide el cerebro de cada llamada es el router). Si se
+      eligió un modelo concreto del perfil, viaja como
+      `openai/<perfil>/<modelo>`, para que elegirlo no se pierda al enrutar;
+    - `base_url` es `/v1` del propio servidor, en loopback;
+    - `api_key` es el token de sesión: `/v1` autentica con el mismo token que
+      el resto de rutas propias, y el canvas da por configurado el LLM solo si
+      el perfil activo tiene clave;
+    - los topes del cerebro siguen limitando al agente (`max_output_tokens`,
+      `timeout`);
+    - `num_retries` a cero: los reintentos son del router. Los cinco que trae el
+      cliente del vendor multiplicaban cada fallo por capas sin que el router ni
+      el ledger de salud lo supieran, que es lo que P-053 anotó.
+    """
+    nombre = modelo if modelo and modelo != perfil.model else None
+    return {
+        "model": f"openai/{perfil.name}" + (f"/{nombre}" if nombre else ""),
+        "api_key": token,
+        "base_url": f"http://{LOOPBACK}:{puerto}/v1",
+        "max_output_tokens": perfil.max_tokens,
+        "timeout": max(1, round(perfil.timeout_s)),
+        "num_retries": 0,
+    }
+
+
+def _llm(perfil: BrainProfile, destino, modelo: str | None = None):
+    """El LLM de un cerebro: enrutado por `/v1` si se sabe el puerto, directo si no.
+
+    `destino` es `(puerto, token)` del servidor propio, o None cuando la app no
+    lo tiene (una app creada a mano): sin puerto al que apuntar, el perfil
+    directo de siempre es la única respuesta honesta.
+    """
+    if destino is None:
+        return llm_del_perfil(perfil, modelo)
+    puerto, token = destino
+    return llm_enrutado(perfil, puerto, token, modelo)
 
 
 def _aplicar(
@@ -105,7 +172,7 @@ def _aplicar(
     return escrito
 
 
-def sembrar_si_vacio(config, state_dir: Path | None = None) -> str:
+def sembrar_si_vacio(config, state_dir: Path | None = None, destino=None) -> str:
     """Al arrancar: el cerebro predeterminado pasa a ser el LLM del agente si el
     vendor aún no tiene ninguna clave. No lanza: un fallo aquí no debe impedir
     arrancar el servidor."""
@@ -117,7 +184,7 @@ def sembrar_si_vacio(config, state_dir: Path | None = None) -> str:
     try:
         return (
             SEMBRADO
-            if _aplicar(config, perfil.name, llm_del_perfil(perfil), solo_sin_llm=True)
+            if _aplicar(config, perfil.name, _llm(perfil, destino), solo_sin_llm=True)
             else YA_CONFIGURADO
         )
     except Exception as exc:
@@ -126,7 +193,11 @@ def sembrar_si_vacio(config, state_dir: Path | None = None) -> str:
 
 
 def sincronizar(
-    config, perfil: str, modelo: str | None = None, state_dir: Path | None = None
+    config,
+    perfil: str,
+    modelo: str | None = None,
+    state_dir: Path | None = None,
+    destino=None,
 ) -> str:
     """Tras elegir un cerebro: su LLM pasa a ser el del agente. No lanza."""
     try:
@@ -135,7 +206,10 @@ def sincronizar(
         if elegido is None:
             return SIN_CEREBROS
         _aplicar(
-            config, elegido.name, llm_del_perfil(elegido, modelo), solo_sin_llm=False
+            config,
+            elegido.name,
+            _llm(elegido, destino, modelo),
+            solo_sin_llm=False,
         )
     except Exception as exc:
         log.warning("el LLM del agente no se pudo sincronizar: %s", type(exc).__name__)

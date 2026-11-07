@@ -1,7 +1,7 @@
 """Puerto de transporte LLM + router por perfiles con failover por bandas."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from multiagentg.application.brain_routing.hooks import HookGate
 from multiagentg.application.brain_routing.transport import (
@@ -78,6 +78,28 @@ class RouterResult:
     tool_calls: tuple[ToolCall, ...] = ()
 
 
+#: El prefijo con que un cliente LiteLLM nombra al perfil que apunta a este
+#: servidor (`openai/<perfil>`). El agente llega así, y el router tiene que
+#: quitarlo o el nombre no resuelve ningún cerebro.
+PREFIJO_LITELLM = "openai/"
+
+
+def partir_modelo(model: str | None) -> tuple[str | None, str | None]:
+    """(`<perfil>`, `<modelo>` o None) del nombre con el que se pide un cerebro.
+
+    Acepta las tres formas que llegan a `/v1`: el perfil solo (`uno`), con el
+    prefijo del cliente (`openai/uno`, lo que manda el agente) y con el modelo
+    elegido dentro del perfil (`openai/uno/llama3.2:3b`). Nada (o espacios)
+    significa «el perfil predeterminado».
+    """
+    crudo = (model or "").strip()
+    if not crudo:
+        return None, None
+    nombre = crudo.removeprefix(PREFIJO_LITELLM)
+    perfil, _, modelo = nombre.partition("/")
+    return perfil, (modelo or None)
+
+
 class BrainRouter:
     """Elige perfil por model/defecto y vuelca al siguiente de la banda si falla.
 
@@ -126,7 +148,9 @@ class BrainRouter:
         self.ladder = ladder
 
     def resolve(self, model):
-        name = model if model else self.store.default_profile
+        name, _model = partir_modelo(model)
+        if name is None:
+            name = self.store.default_profile
         try:
             perfil = self.store.profiles[name]
         except KeyError as e:
@@ -178,6 +202,9 @@ class BrainRouter:
             # 404 de un modelo desconocido ni del 500 de una clave que falta.
             self.comprobar_pre_message(messages, model)
         profile = self.resolve(model)
+        _nombre, modelo = partir_modelo(model)
+        if modelo is not None:
+            profile = replace(profile, model=modelo)
         attempt, hopped = 1, False
         band_drop, from_band, to_band = False, None, None
         while True:
