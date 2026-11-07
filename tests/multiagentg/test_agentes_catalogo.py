@@ -173,8 +173,12 @@ def test_el_hash_no_tiene_valor_por_defecto():
     campo = next(c for c in dataclasses.fields(agents.AgentSpec) if c.name == "hash")
     assert campo.default is dataclasses.MISSING
     assert campo.default_factory is dataclasses.MISSING
+    # Sin hash revienta: la llamada va incompleta a proposito, y el comprobador
+    # de tipos lo marca, asi que se le dice en esa linea que es esperado.
+    sin_hash = ("nuevo", "nuevo", agents.NPM, "paquete", "1.0.0")
     with pytest.raises(TypeError):
-        agents.AgentSpec("nuevo", "nuevo", agents.NPM, "paquete", "1.0.0")
+        # ty: ignore[missing-argument]
+        agents.AgentSpec(*sin_hash)
 
 
 def test_todo_agente_lleva_el_hash_decidido_con_la_forma_de_su_registro():
@@ -184,7 +188,7 @@ def test_todo_agente_lleva_el_hash_decidido_con_la_forma_de_su_registro():
 
 
 def test_cada_agente_tiene_su_propio_hash():
-    """Ni uno sobrel de al lado: el hash es del artefacto de ese agente."""
+    """Cada hash es el de su propio artefacto, no el del agente de al lado."""
     hashes = [agente.hash for agente in agents.AGENTS]
     assert len(hashes) == len(set(hashes))
 
