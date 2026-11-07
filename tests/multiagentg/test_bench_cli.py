@@ -13,6 +13,7 @@ import pytest
 
 from multiagentg.application.bench import get_suite
 from multiagentg.presentation import cli
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S
 from tests.multiagentg.servidor_falso import (
     Respuesta,
     ServidorFalso,
@@ -60,6 +61,28 @@ def _bench(estado: Path, salida: Path, *extra: str) -> int:
     return cli.main(
         ["bench", "--state-dir", str(estado), "--output", str(salida), *extra]
     )
+
+
+def _plazo_holgado(monkeypatch) -> None:
+    """El ejecutor de verdad con un suelo en el plazo (P-102, `plazos.py`).
+
+    Las comprobaciones de la suite llevan su plazo de producto (10 s,
+    `checks.py`), y arrancar el intérprete aislado puede gastarlo entero en un
+    equipo cargado: el programa correcto se da por colgado. Medido en CI (run
+    42362066288): `edit-1`, cuya respuesta es la referencia, falló con «el código
+    no terminó en 10 s» y el conteo dio 28 tareas aprobadas en vez de 29. Lo que
+    se mide aquí es QUÉ devuelve el código, no que el plazo lo corte: los tests
+    que miden el corte usan `EjecutorPythonLocal` tal cual
+    (`test_bench_ejecucion.py`, con `CORTA`).
+    """
+    from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+
+    acotado = EjecutorPythonLocal.ejecutar
+
+    def holgado(self, programa: str, plazo_s: float):
+        return acotado(self, programa, max(plazo_s, PLAZO_HOLGADO_S))
+
+    monkeypatch.setattr(EjecutorPythonLocal, "ejecutar", holgado)
 
 
 def test_modelo_que_contesta_basura_no_saca_banda_s(
@@ -216,7 +239,10 @@ def test_sin_ejecutar_codigo_no_se_lanza_nada_del_modelo(
     assert fila["passed"] == 30
 
 
-def test_con_ejecutar_codigo_se_comprueba_lo_que_hace(tmp_path, capsys) -> None:
+def test_con_ejecutar_codigo_se_comprueba_lo_que_hace(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    _plazo_holgado(monkeypatch)
     with ServidorFalso(responder=_add_que_devuelve_cero) as srv:
         _brains(tmp_path, srv.url)
         salida = tmp_path / "bench.json"
@@ -262,6 +288,10 @@ def test_una_edicion_con_aritmetica_pasa_y_con_otro_valor_falla(
             raise AssertionError("se ejecutó código del modelo sin --ejecutar-codigo")
 
         monkeypatch.setattr(EjecutorPythonLocal, "ejecutar", prohibido)
+    else:
+        # El plazo de producto (10 s) no debe decidir aquí: se mide lo que
+        # devuelve `foo()`, no que el plazo corte (P-102).
+        _plazo_holgado(monkeypatch)
     extra = ("--ejecutar-codigo",) if ejecutar else ()
     for expresion, fallidas in (("1 + 2", []), ("4", ["edit-3"])):
         with ServidorFalso(responder=_edit3_que_devuelve(expresion)) as srv:
