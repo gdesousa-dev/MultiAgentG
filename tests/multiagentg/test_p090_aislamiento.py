@@ -54,9 +54,20 @@ def test_el_lanzamiento_del_vendor_no_ve_la_config_global(tmp_path):
             return types.SimpleNamespace(returncode=0)
 
     falso = Falso()
+
+    class ModuloConRun(types.ModuleType):
+        """Un módulo real que declara `run`: el tipo del puerto es `ModuleType`.
+
+        `ty` no resuelve un atributo que el tipo no declara, y es justo lo que
+        esta prueba quiere que se siga comprobando: que el envoltorio recibe un
+        módulo de verdad y no un `SimpleNamespace` con lo que le hace falta.
+        """
+
+        run: object
+
     # El tipo del puerto es un módulo: `ty` lo comprueba, así que la prueba
     # usa uno de verdad en vez de un `SimpleNamespace`.
-    modulo_real = types.ModuleType("subprocess_falso")
+    modulo_real = ModuloConRun("subprocess_falso")
     modulo_real.run = falso.run
     modulo = git_seguro._SubprocessSeguro(modulo_real)
     entorno = {"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_GLOBAL": "/tmp/usuario"}
