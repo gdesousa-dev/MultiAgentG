@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure.agent_server import agent_server as a
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
 
 RAIZ = Path(__file__).resolve().parents[2]
 VARIABLE = "POWERSHELL_TELEMETRY_OPTOUT"
@@ -64,33 +65,48 @@ a.create_app(
 )
 from openhands.sdk.utils import sanitized_env
 from openhands.tools.terminal.env import build_terminal_env
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 entorno = build_terminal_env()
 print("terminal", entorno.get("POWERSHELL_TELEMETRY_OPTOUT"))
 print("bash", sanitized_env().get("POWERSHELL_TELEMETRY_OPTOUT"))
 for nombre in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
     entorno[nombre] = str(casa)
-subprocess.run(
-    [pwsh, "-NoProfile", "-NonInteractive", "-Command", "1"],
-    env=entorno,
-    check=True,
-    capture_output=True,
-    timeout=60,
-)
-print("uuid", sorted(p.name for p in casa.rglob("telemetry*")))
+try:
+    subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", "1"],
+        env=entorno,
+        check=True,
+        capture_output=True,
+        timeout=PLAZO_PROCESO_S,
+    )
+except subprocess.TimeoutExpired:
+    # Sin esta línea, un corte por tiempo se lee como un `uuid` que falta.
+    print("uuid", "TIMEOUT")
+else:
+    print("uuid", sorted(p.name for p in casa.rglob("telemetry*")))
 """
 
 
 def test_la_terminal_y_el_bash_del_vendor_heredan_el_opt_out(tmp_path):
     """Con el vendor real, el entorno de su terminal lleva el opt-out y un `pwsh`
-    lanzado con él no deja `telemetry.uuid` en un HOME vacío."""
+    lanzado con él no deja `telemetry.uuid` en un HOME vacío.
+
+    Los plazos salen de `plazos.py`, no son números sueltos: el `pwsh` de dentro y
+    el proceso que lo lanza deben acabar solos (`PLAZO_PROCESO_S`), y el plazo del
+    padre es el del hijo más `MARGEN_S`. En el runner cargado el `pwsh` del alias de
+    la Microsoft Store pasó de 60 s y el test fallaba con un `uuid` ausente, no con
+    lo que era: un corte por tiempo (P-102).
+    """
     pwsh = shutil.which("pwsh")
     assert pwsh, "el entorno debe traer PowerShell 7 (pwsh) para ejecutar este test"
     datos, casa = tmp_path / "datos", tmp_path / "casa"
     datos.mkdir()
     casa.mkdir()
     entorno = {k: v for k, v in os.environ.items() if k != VARIABLE}
-    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
+    entorno["PYTHONPATH"] = os.pathsep.join(
+        [str(RAIZ), str(RAIZ / "src"), str(RAIZ / "vendor")]
+    )
     entorno["HOME"] = str(casa)
     entorno["USERPROFILE"] = str(casa)
     for nombre in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
@@ -101,7 +117,7 @@ def test_la_terminal_y_el_bash_del_vendor_heredan_el_opt_out(tmp_path):
         env=entorno,
         capture_output=True,
         text=True,
-        timeout=300,
+        timeout=PLAZO_PROCESO_S + MARGEN_S,
     )
     lineas = dict(
         linea.split(" ", 1)
