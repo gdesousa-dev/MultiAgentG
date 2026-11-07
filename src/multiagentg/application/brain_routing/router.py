@@ -8,6 +8,11 @@ from multiagentg.application.brain_routing.transport import (
     ToolCall,
     TransportFailure,
 )
+from multiagentg.application.hooks import (
+    Efecto,
+    huella_de_operacion,
+    sentido_de_hook,
+)
 from multiagentg.application.ladder.failover import (
     HopPolicy,
     Ladder,
@@ -37,6 +42,21 @@ class HookDenegado(TransportFailure):
     def __init__(self, hook: str) -> None:
         super().__init__(FailureKind.PERMISSION, f"hook {hook} en deny")
         self.hook = hook
+
+
+class HookPideConfirmacion(TransportFailure):
+    """Un hook del usuario está en `ask` y la operación no está aprobada.
+
+    No es un fallo del cerebro: nadie recibió nada. Lleva la huella de la
+    operación para que quien contesta (la ruta HTTP, o el CLI) sepa qué hay que
+    confirmar, y el mensaje se envía solo cuando la aprobación de ESA operación
+    esté vigente.
+    """
+
+    def __init__(self, hook: str, operacion: str, motivo: str = "") -> None:
+        super().__init__(FailureKind.PERMISSION, motivo or f"hook {hook} en ask")
+        self.hook = hook
+        self.operacion = operacion
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,12 +95,17 @@ class BrainRouter:
         key_resolver=None,
         hook_gate=None,
         salud=None,
+        confirmaciones=None,
     ):
         self.store = store
         self.transport = transport
         self._key_resolver: Callable[[BrainProfile], str | None] | None = key_resolver
         self._hook_gate: HookGate | None = hook_gate
         self._salud = salud
+        #: Las confirmaciones de `pre_message` en `ask`. Sin ellas —la CLI, una
+        #: corrida— `ask` es un freno: no hay a quién preguntar, y dejar pasar
+        #: sería dar por buena una autorización que nadie dio.
+        self._confirmaciones = confirmaciones
         self.last_profile: BrainProfile | None = None
         if ladder is None:
             salud_previa = dict(salud.cargar()) if salud is not None else {}
@@ -113,13 +138,45 @@ class BrainRouter:
             raise UnknownProfileError(f"perfil {name!r} sin modelos activos")
         return perfil
 
-    def chat(self, messages, model=None, *, tools=None):
-        """Un turno del modelo. `tools` son las herramientas que puede llamar."""
-        if (
-            self._hook_gate is not None
-            and self._hook_gate.modo("pre_message") == "deny"
-        ):
+    def _modo_de_hook(self, hook: str) -> str:
+        return self._hook_gate.modo(hook) if self._hook_gate is not None else "allow"
+
+    def comprobar_pre_message(self, messages, model=None) -> None:
+        """El hook `pre_message` sobre estos mensajes, antes de tocar un cerebro.
+
+        Devuelve `None` si el mensaje puede salir. Si no, lanza sin haber
+        enviado nada: `HookDenegado` (403) cuando el hook está en `deny`, o
+        `HookPideConfirmacion` (409 con su decisión) cuando está en `ask` y la
+        operación no está aprobada. La aprobación se gasta aquí y vale para esa
+        operación una sola vez.
+        """
+        sentido = sentido_de_hook("pre_message", self._modo_de_hook("pre_message"))
+        if sentido.efecto is Efecto.PERMITIR:
+            return
+        if sentido.efecto is Efecto.DETENER:
             raise HookDenegado("pre_message")
+        operacion = huella_de_operacion(
+            "pre_message", messages, model or self.store.default_profile
+        )
+        if self._confirmaciones is not None and self._confirmaciones.consumir_operacion(
+            operacion
+        ):
+            return
+        raise HookPideConfirmacion("pre_message", operacion, sentido.motivo)
+
+    def chat(
+        self,
+        messages,
+        model=None,
+        *,
+        tools=None,
+        pre_message_comprobado=False,
+    ):
+        """Un turno del modelo. `tools` son las herramientas que puede llamar."""
+        if not pre_message_comprobado:
+            # El hook manda antes que el perfil: su 403/409 no sale después del
+            # 404 de un modelo desconocido ni del 500 de una clave que falta.
+            self.comprobar_pre_message(messages, model)
         profile = self.resolve(model)
         attempt, hopped = 1, False
         band_drop, from_band, to_band = False, None, None

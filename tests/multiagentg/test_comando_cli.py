@@ -91,6 +91,42 @@ def test_run_con_pre_message_en_deny_no_llama_al_cerebro(capsys, tmp_path):
     assert chats == 0
 
 
+def test_run_con_pre_message_en_ask_frena_sin_interfaz(capsys, tmp_path):
+    """P-043: sin nadie delante que confirme, `ask` es un freno, nunca un pase.
+
+    La CLI no tiene dónde aprobar una confirmación: el mensaje no sale y la
+    orden acaba con error, en vez de dar por buena una autorización que nadie dio.
+    """
+    (tmp_path / "comandos").mkdir()
+    (tmp_path / "comandos" / "eco.md").write_text("Repite: $1", encoding="utf-8")
+    (tmp_path / "hooks.toml").write_text('pre_message = "ask"\n', encoding="utf-8")
+    with ServidorFalso() as servidor:
+        (tmp_path / "brains.toml").write_text(
+            'default_profile = "l"\n[[profiles]]\nname = "l"\nkind = "local"\n'
+            f'base_url = "{servidor.url}"\nmodel = "m"\n'
+            'band = "A"\napi_key_env = ""\n',
+            encoding="utf-8",
+        )
+        rc = cli.main(
+            [
+                "comando",
+                "--state-dir",
+                str(tmp_path),
+                "run",
+                "eco",
+                "hola",
+                "--repo",
+                str(tmp_path),
+            ]
+        )
+        chats = len(servidor.chats())
+    assert rc == 1
+    salida = capsys.readouterr().out
+    assert "pre_message" in salida
+    assert "ask" in salida
+    assert chats == 0
+
+
 def test_help_menciona_comando(capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["comando", "--help"])
