@@ -181,6 +181,7 @@ def _zip_del_runner(tmp_path: Path, contenido: bytes) -> subprocess.CompletedPro
         | {"PRUEBA_ZIP": str(zip_local), "POWERSHELL_TELEMETRY_OPTOUT": "1"},
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=60,
         check=False,
     )

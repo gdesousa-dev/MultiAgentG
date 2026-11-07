@@ -140,6 +140,7 @@ def _ejecutar_el_paso(repo: Path, entradas: dict[str, str]):
         env=entorno,
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
         timeout=180,
     )

@@ -172,6 +172,8 @@ def test_el_registro_de_capas_lo_acepta() -> None:
         [sys.executable, "-m", "multiagentg.presentation.cli", "capas", "--check"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         cwd=str(REPO),
         env={**os.environ, "PYTHONPATH": str(REPO / "src")},

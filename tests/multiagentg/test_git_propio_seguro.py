@@ -165,6 +165,8 @@ def test_apagar_los_filtros_no_altera_el_contenido(tmp_path):
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).stdout
     assert indice == "2\n"
     ops_historial._git(repo, "commit", "-q", "-m", "dos")

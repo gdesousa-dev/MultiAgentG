@@ -73,6 +73,8 @@ def _repo_con_carrera(tmp_path, entorno):
             env=entorno,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=check,
             timeout=PLAZO_GIT_S,
         )
@@ -127,6 +129,8 @@ def test_un_driver_que_se_cuela_entre_la_lectura_y_el_lanzamiento_no_corre(tmp_p
                 env=entorno,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
                 timeout=PLAZO_GIT_S,
             )
@@ -167,6 +171,8 @@ def _repo_con_atributos(tmp_path, entorno, attrs, driver=None, variables=("clean
             env=entorno,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=check,
             timeout=PLAZO_GIT_S,
         )
@@ -384,6 +390,8 @@ def test_el_include_no_cambia_el_contenido_del_indice_ni_del_arbol(tmp_path):
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=PLAZO_GIT_S,
     ).stdout
     endurecido("commit", "-q", "-m", "dos")

@@ -391,6 +391,8 @@ def test_el_mapa_sale_igual_en_otro_proceso(repo_pequeno: Path) -> None:
             [sys.executable, str(sonda), str(repo_pequeno)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             cwd=str(REPO),
             env={
@@ -561,6 +563,8 @@ def test_la_puerta_reexporta_lo_que_dice() -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
         cwd=str(REPO),
         env={

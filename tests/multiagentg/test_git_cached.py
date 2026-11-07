@@ -163,6 +163,8 @@ def test_dos_procesos_a_la_vez_no_se_pisan(origen: Path, tmp_path: Path):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=str(REPO),
             env=entorno,
         )

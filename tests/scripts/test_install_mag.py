@@ -549,6 +549,7 @@ def test_f1_con_fuente_local_copia_el_arbol_entero_y_lo_marca_como_suyo(
         },
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=120,
         check=False,
     )
@@ -593,6 +594,7 @@ def _ejecutar_funciones_del_instalador(
         ],
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=120,
         check=False,
     )
@@ -683,6 +685,7 @@ def _ejecutar_f3_con_uv_falso(
         },
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=120,
         check=False,
     )
@@ -763,6 +766,7 @@ def _ejecutar_fase(
         env=os.environ | {"USERPROFILE": str(perfil)} | entorno,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=120,
         check=False,
     )
@@ -887,6 +891,8 @@ def _repositorio_de_origen(tmp_path: Path) -> tuple[Path, str, str]:
             check=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         ).stdout.strip()
 
     origen = tmp_path / "origen"
@@ -910,6 +916,8 @@ def _cabeza(carpeta: Path) -> str:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).stdout.strip()
 
 

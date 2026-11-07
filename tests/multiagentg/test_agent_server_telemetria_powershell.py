@@ -101,6 +101,8 @@ def test_la_terminal_y_el_bash_del_vendor_heredan_el_opt_out(tmp_path):
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
     )
     lineas = dict(
