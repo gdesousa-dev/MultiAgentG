@@ -13,10 +13,15 @@ ADRs 0065–0072 are the owner's decisions of 2026-10-26 on the rows of the plan
 review (`docs/architecture/plan-vs-code.md`, spec 006 r2, R11): one ADR per group of rows
 decided the same way, and each row of the report cites the ADR it became.
 
+ADR-0073 records P-063 (each agent pins its version and its hash): a decision whose code
+reached `main` on 2026-11-07 through PR #48 (`d0e23f58`) without its ADR ever being
+written, while four comments in the code already cited it. It fills that gap.
+
 ADRs 0074–0077 are the replacements the owner ordered on 2026-11-07 for ADR-0036, ADR-0041,
-ADR-0063 and the token transport of ADR-0055 (record: `docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`,
-Part 1); each one declares which ADR it replaces, and the replaced ADR is kept with
-`superseded` for traceability instead of being deleted.
+ADR-0063 and the token transport of ADR-0055 (record:
+`docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`, Part 1); each one declares
+which ADR it replaces, and the replaced ADR is kept with `superseded` for traceability
+instead of being deleted.
 
 The same record settles the 29 ADRs that spec 006 left `proposed`: 25 become `accepted`
 (five of them with a condition that travels with the acceptance and changes their text),
@@ -116,6 +121,7 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0066](0066-the-installer-ships-one-unsigned-windows-channel.md) | The installer ships one channel, the Windows setup, unsigned (PC-04) | in force | 2026-10-26 |
 | [0070](0070-the-purge-of-expired-reset-at-runs-on-request.md) | The purge of expired reset_at runs on request, the recovery at read time (PC-10) | in force | 2026-10-26 |
 | [0071](0071-presentations-bridges-to-infrastructure-are-accepted.md) | Presentation's bridges to infrastructure are accepted (PC-11) | in force | 2026-10-26 |
+| [0073](0073-each-agent-pins-its-version-and-hash.md) | Each agent pins its version and its hash (P-063) | accepted | 2026-11-07 |
 | [0074](0074-a-tool-the-server-does-not-register-degrades-explicitly.md) | A tool the server does not register degrades explicitly (replaces 0036) | accepted | 2026-11-07 |
 | [0075](0075-bypass-drops-the-confirmations-not-the-barriers.md) | bypass drops the confirmations, not the barriers (replaces 0041) | accepted | 2026-11-07 |
 | [0076](0076-local-automations-are-official-functionality.md) | Local automations are official functionality (replaces 0063) | accepted | 2026-11-07 |
