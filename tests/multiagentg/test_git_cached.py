@@ -31,7 +31,7 @@ from multiagentg.infrastructure.git.cached_repo import (
     GitHelper,
     try_cached_clone_or_update,
 )
-from tests.multiagentg.plazos import PLAZO_PROCESO_S
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
 
 REPO = Path(__file__).resolve().parents[2]
 GIT_PACKAGE = REPO / "src" / "multiagentg" / "infrastructure" / "git"
@@ -144,14 +144,26 @@ def test_el_lock_impide_pisar_una_cache_ocupada(origen: Path, tmp_path: Path):
 
 
 def test_dos_procesos_a_la_vez_no_se_pisan(origen: Path, tmp_path: Path):
-    """Tres procesos pidiendo la misma caché al mismo tiempo: los tres salen bien."""
+    """Tres procesos pidiendo la misma caché al mismo tiempo: los tres salen bien.
+
+    El que espera pide el lock con el plazo de su propio proceso
+    (`PLAZO_PROCESO_S`), no con el de por defecto del producto (30 s): en el runner
+    cargado el clon que se hace bajo el lock pasó de esa holgura y los otros dos se
+    retiraban («nada») con la caché libre. El plazo del proceso sigue siendo la red
+    de seguridad: si el clon se colgase, `communicate` lo corta igual.
+
+    La espera del padre es ese plazo más `MARGEN_S`: el hijo pide el lock durante
+    `PLAZO_PROCESO_S` antes de clonar, así que el padre que esperase solo ese plazo
+    cortaría por tiempo a un hijo que aún estaba dentro del suyo.
+    """
     cache = tmp_path / "cache" / "pieza"
     guion = (
         "import sys; from pathlib import Path; "
         "from multiagentg.infrastructure.git.cached_repo import "
         "try_cached_clone_or_update as trae; "
         "destino = Path(sys.argv[1]); "
-        "print('ok' if trae(Path(sys.argv[2]).as_uri(), destino) == destino else 'nada')"
+        f"print('ok' if trae(Path(sys.argv[2]).as_uri(), destino, "
+        f"lock_timeout={PLAZO_PROCESO_S!r}) == destino else 'nada')"
     )
     entorno = {
         **os.environ,
@@ -168,10 +180,12 @@ def test_dos_procesos_a_la_vez_no_se_pisan(origen: Path, tmp_path: Path):
         )
         for _ in range(3)
     ]
-    salidas = [proceso.communicate(timeout=PLAZO_PROCESO_S) for proceso in procesos]
+    salidas = [
+        proceso.communicate(timeout=PLAZO_PROCESO_S + MARGEN_S) for proceso in procesos
+    ]
 
     assert [proceso.returncode for proceso in procesos] == [0, 0, 0], salidas
-    assert [salida[0].strip() for salida in salidas] == ["ok"] * 3
+    assert [salida[0].strip() for salida in salidas] == ["ok"] * 3, salidas
     assert _head(cache) == _head(origen)
     assert (cache / "pieza.txt").read_text(encoding="utf-8") == "entera\n"
 
