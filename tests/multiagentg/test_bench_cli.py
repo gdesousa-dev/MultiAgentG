@@ -13,7 +13,13 @@ import pytest
 
 from multiagentg.application.bench import get_suite
 from multiagentg.presentation import cli
-from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
+from tests.multiagentg.servidor_falso import (
+    Respuesta,
+    ServidorFalso,
+    ok,
+    puerto_libre,
+    segun_tarea,
+)
 
 BASURA = "No lo sé."
 
@@ -45,7 +51,7 @@ def _selectivo(buena):
 
     def responder(prompt: str) -> Respuesta:
         tarea = por_prompt[prompt]
-        return ok(tarea.reference if buena(tarea) else BASURA)
+        return segun_tarea(tarea) if buena(tarea) else ok(BASURA)
 
     return responder
 
@@ -187,7 +193,7 @@ def _add_que_devuelve_cero(prompt: str) -> Respuesta:
     tarea = {t.prompt: t for t in get_suite()}[prompt]
     if tarea.id == "instr-1":
         return ok("def add(a, b):\n    return 0")
-    return ok(tarea.reference)
+    return segun_tarea(tarea)
 
 
 def test_sin_ejecutar_codigo_no_se_lanza_nada_del_modelo(
@@ -232,7 +238,7 @@ def _edit3_que_devuelve(expresion: str):
             return ok(
                 tarea.reference.replace("    return 3\n", f"    return {expresion}\n")
             )
-        return ok(tarea.reference)
+        return segun_tarea(tarea)
 
     return responder
 

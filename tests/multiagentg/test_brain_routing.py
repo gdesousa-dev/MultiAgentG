@@ -30,7 +30,7 @@ _HERRAMIENTA_HORA = {
         },
     },
 }
-_LLAMADA_HORA = {
+_LLAMADA_HORA: dict[str, object] = {
     "id": "call-1",
     "type": "function",
     "function": {

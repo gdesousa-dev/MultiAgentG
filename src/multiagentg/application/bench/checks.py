@@ -62,12 +62,22 @@ def _igual_json(a: object, b: object) -> bool:
     return a == b
 
 
+def _texto(respuesta: object) -> str:
+    """La parte de texto de una respuesta; vacía si son llamadas nativas.
+
+    Las comprobaciones que leen texto reciben la respuesta en cualquiera de sus
+    dos formas (P-066) y se quedan con el texto: unas llamadas nativas no son
+    texto y dan cadena vacía, que es lo que esas comprobaciones deben ver.
+    """
+    return respuesta if isinstance(respuesta, str) else ""
+
+
 @dataclass(frozen=True, slots=True)
 class Contiene:
     texto: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if self.texto in respuesta:
+    def revisar(self, respuesta: object) -> str | None:
+        if self.texto in _texto(respuesta):
             return None
         return f"falta {self.texto!r}"
 
@@ -76,8 +86,8 @@ class Contiene:
 class NoContiene:
     texto: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if self.texto not in respuesta:
+    def revisar(self, respuesta: object) -> str | None:
+        if self.texto not in _texto(respuesta):
             return None
         return f"no debía aparecer {self.texto!r}"
 
@@ -88,8 +98,8 @@ class ExactamenteIgual:
 
     esperado: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if respuesta.strip() == self.esperado:
+    def revisar(self, respuesta: object) -> str | None:
+        if _texto(respuesta).strip() == self.esperado:
             return None
         return f"se esperaba exactamente {self.esperado!r}"
 
@@ -100,9 +110,9 @@ class SoloJson:
 
     esperado: object
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            datos = json.loads(respuesta.strip())
+            datos = json.loads(_texto(respuesta).strip())
         except ValueError:
             return "no es solo JSON válido"
         if _igual_json(datos, self.esperado):
@@ -204,8 +214,8 @@ class RespuestaFinal:
     def _normalizar(valor: str) -> str:
         return valor.strip(" \t*_`.").upper()
 
-    def revisar(self, respuesta: str) -> str | None:
-        lineas = _LINEA_RESPUESTA.findall(respuesta)
+    def revisar(self, respuesta: object) -> str | None:
+        lineas = _LINEA_RESPUESTA.findall(_texto(respuesta))
         if not lineas:
             return "no termina con una línea «ANSWER: …»"
         dada = self._normalizar(lineas[-1])
@@ -225,9 +235,9 @@ class FuncionSinSuma:
     nombre: str
     parametros: int
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            arbol = ast.parse(_codigo(respuesta))
+            arbol = ast.parse(_codigo(_texto(respuesta)))
         except SyntaxError:
             return "el código no es Python válido"
         funcion = next(
@@ -378,11 +388,15 @@ class FuncionSeComporta:
     ejecutor: EjecutorPython | None = None
     plazo_s: float = 10.0
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         if self.ejecutor is None:
             return "sin ejecutor: no se ejecutó el código para comprobarlo"
         return _comprobar_ejecutando(
-            self.ejecutor, _codigo(respuesta), self.nombre, self.casos, self.plazo_s
+            self.ejecutor,
+            _codigo(_texto(respuesta)),
+            self.nombre,
+            self.casos,
+            self.plazo_s,
         )
 
 
@@ -502,9 +516,9 @@ class EdicionAnadeFuncion:
     ejecutor: EjecutorPython | None = None
     plazo_s: float = 10.0
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            bloques = _bloques_de_edicion(respuesta, self.archivo)
+            bloques = _bloques_de_edicion(_texto(respuesta), self.archivo)
         except ValueError as exc:
             primera = str(exc).strip().splitlines()[-1]
             return f"bloques SEARCH/REPLACE mal formados ({primera})"

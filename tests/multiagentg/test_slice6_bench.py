@@ -34,9 +34,9 @@ from tests.multiagentg.plazos import RETENCION_S, EjecutorHolgado
 from tests.multiagentg.servidor_falso import (
     Respuesta,
     ServidorFalso,
-    como_nativa,
     ok,
     puerto_libre,
+    segun_tarea,
 )
 
 PERFIL = BrainProfile("p", "openai_compatible", "http://x.example/v1", "m-1", "B", "")
@@ -287,17 +287,6 @@ def test_max_tokens_de_la_suite_es_el_de_la_tarea_mas_larga() -> None:
     assert max_tokens_suite() == max(t.max_tokens for t in get_suite()) >= 1000
 
 
-def _responder_segun_tarea(tarea) -> Respuesta:
-    """Lo que un servidor contesta a una tarea del bench.
-
-    Una tarea con herramientas se responde con su `reference` nativa (P-066);
-    las demás, con el texto de siempre.
-    """
-    if getattr(tarea, "tools", ()):
-        return como_nativa(tarea.reference)
-    return ok(tarea.reference)
-
-
 def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() -> None:
     """Servidor con cinco comportamientos: bien, mal, 500, colgado y caído."""
     tareas = get_suite()[:5]
@@ -322,7 +311,7 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
             # equivocado (P-066); el texto de antes ni siquiera era una respuesta.
             tarea = por_prompt[prompt]
             if getattr(tarea, "tools", ()):
-                falsa = [
+                falsa: list[dict[str, object]] = [
                     {
                         "index": 0,
                         "id": "otra",
@@ -335,7 +324,7 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
                 ]
                 return Respuesta(tool_calls=tuple(falsa))
             return ok("respuesta equivocada")
-        return _responder_segun_tarea(por_prompt[prompt])
+        return segun_tarea(por_prompt[prompt])
 
     with ServidorFalso(responder=responder) as srv:
         perfil = BrainProfile("p", "openai_compatible", srv.url, "modelo-a", "B", "")

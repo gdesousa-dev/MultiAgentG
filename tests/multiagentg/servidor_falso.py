@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self
 
+from multiagentg.application.bench.suite import BenchTask
+
 
 def calentar_litellm() -> None:
     """Construye ya el esquema pydantic de litellm, con sus avisos silenciados.
@@ -71,6 +73,40 @@ def como_nativa(reference: str) -> Respuesta:
     sobre las llamadas, no sobre el texto.
     """
     return Respuesta(tool_calls=tuple(json.loads(reference)))
+
+
+def segun_tarea(tarea: BenchTask) -> Respuesta:
+    """Lo que un servidor falso contesta a una tarea del bench (P-066).
+
+    Una tarea con herramientas se contesta con su `reference` nativa; las demás,
+    con el texto de siempre. Es la respuesta "correcta" de cualquier tarea.
+    """
+    if tarea.tools:
+        return como_nativa(tarea.reference)
+    return ok(tarea.reference)
+
+
+def mensajes_de(peticion: Peticion) -> list[dict[str, object]]:
+    """Los `messages` del cuerpo de una petición anotada; vacío si no los trae."""
+    crudo = peticion.cuerpo.get("messages")
+    if not isinstance(crudo, list):
+        return []
+    return [m for m in crudo if isinstance(m, dict)]
+
+
+def prompt_de(peticion: Peticion) -> str:
+    """El contenido del último mensaje de una petición anotada: su prompt."""
+    mensajes = mensajes_de(peticion)
+    contenido = mensajes[-1].get("content") if mensajes else None
+    return contenido if isinstance(contenido, str) else ""
+
+
+def tools_de(peticion: Peticion) -> list[dict[str, object]]:
+    """Las `tools` del cuerpo de una petición anotada; vacío si no las trae."""
+    herramientas = peticion.cuerpo.get("tools")
+    if not isinstance(herramientas, list):
+        return []
+    return [h for h in herramientas if isinstance(h, dict)]
 
 
 def puerto_libre() -> int:

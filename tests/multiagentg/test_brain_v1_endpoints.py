@@ -36,7 +36,7 @@ _TOOL_HORA = {
         },
     },
 }
-_TOOL_CALL_HORA = {
+_TOOL_CALL_HORA: dict[str, object] = {
     "id": "call-1",
     "type": "function",
     "function": {

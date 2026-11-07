@@ -168,7 +168,13 @@ def test_las_tareas_nativas_mandan_tools_y_validan_la_estructura() -> None:
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
-    from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok
+    from tests.multiagentg.servidor_falso import (
+        Respuesta,
+        ServidorFalso,
+        ok,
+        prompt_de,
+        tools_de,
+    )
 
     tareas = [t for t in get_suite() if t.category is TaskCategory.TOOL_CALLING]
     assert len(tareas) == 10
@@ -186,10 +192,10 @@ def test_las_tareas_nativas_mandan_tools_y_validan_la_estructura() -> None:
         chats = servidor.chats()
     assert bueno.total_score == 1.0 and bueno.passed == 10
     for chat in chats:
-        tarea = por_prompt[chat.cuerpo["messages"][-1]["content"]]
+        tarea = por_prompt[prompt_de(chat)]
         # La petición lleva las herramientas de SU tarea, no unas fijas: la
         # única de la mayoría, las dos de `tool-7` y las tres de `tool-8`.
-        assert chat.cuerpo["tools"] == list(tarea.tools)
+        assert tools_de(chat) == list(tarea.tools)
         assert tarea.tools[0]["type"] == "function"
 
     with ServidorFalso(responder=lambda prompt: ok("No lo sé.")) as servidor:
