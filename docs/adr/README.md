@@ -13,6 +13,21 @@ ADRs 0065–0072 are the owner's decisions of 2026-10-26 on the rows of the plan
 review (`docs/architecture/plan-vs-code.md`, spec 006 r2, R11): one ADR per group of rows
 decided the same way, and each row of the report cites the ADR it became.
 
+ADR-0073 records P-063 (each agent pins its version and its hash): a decision whose code
+reached `main` on 2026-11-07 through PR #48 (`d0e23f58`) without its ADR ever being
+written, while four comments in the code already cited it. It fills that gap.
+
+ADRs 0074–0077 are the replacements the owner ordered on 2026-11-07 for ADR-0036, ADR-0041,
+ADR-0063 and the token transport of ADR-0055 (record:
+`docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`, Part 1); each one declares
+which ADR it replaces, and the replaced ADR is kept with `superseded` for traceability
+instead of being deleted.
+
+The same record settles the 29 ADRs that spec 006 left `proposed`: 25 become `accepted`
+(five of them with a condition that travels with the acceptance and changes their text),
+three are rejected and replaced, and ADR-0033 stays `proposed` until the hermes/dsh/grok
+investigation exists (Part 4 of the same record).
+
 ## Format
 
 Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
@@ -68,41 +83,46 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0024](0024-implement-the-simulated-commands.md) | Implement the simulated commands for real (P-031) | in force | 2026-09-30 |
 | [0026](0026-zero-skipped-tests.md) | Zero skipped tests | in force | 2026-09-30 |
 | [0027](0027-original-canvas-lock-verified-by-hash.md) | The original canvas lock, verified by hash | in force | 2026-09-30 |
-| [0028](0028-execution-gate-default-rules.md) | Execution gate default rules (P-021) | proposed | 2026-09-30 |
-| [0029](0029-chat-completions-without-stream-returns-json.md) | Chat completions without stream returns JSON | proposed | 2026-09-30 |
-| [0030](0030-default-limits-for-brain-profiles-body-and-vault.md) | Default limits for brain profiles, request bodies and the vault | proposed | 2026-09-30 |
-| [0031](0031-agent-server-mount-authorize-removed.md) | AgentServerMount.authorize() removed | proposed | 2026-09-30 |
-| [0032](0032-mag-uninstall-without-agent-cleans-mag-state.md) | mag uninstall without an agent cleans mag's state | proposed | 2026-09-30 |
+| [0028](0028-execution-gate-default-rules.md) | Execution gate default rules (P-021) | accepted | 2026-11-07 |
+| [0029](0029-chat-completions-without-stream-returns-json.md) | Chat completions without stream returns JSON | accepted | 2026-11-07 |
+| [0030](0030-default-limits-for-brain-profiles-body-and-vault.md) | Default limits for brain profiles, request bodies and the vault | accepted | 2026-11-07 |
+| [0031](0031-agent-server-mount-authorize-removed.md) | AgentServerMount.authorize() removed | accepted | 2026-11-07 |
+| [0032](0032-mag-uninstall-without-agent-cleans-mag-state.md) | mag uninstall without an agent cleans mag's state | accepted | 2026-11-07 |
 | [0033](0033-agents-without-a-verifiable-package-left-out-of-the-catalog.md) | Agents without a verifiable package are left out of the catalog (P-062) | proposed | 2026-09-30 |
-| [0034](0034-mag-bench-runs-model-code-only-on-request.md) | mag bench runs the model's code only on request | proposed | 2026-09-30 |
-| [0035](0035-rate-limits-and-discovery-restrictions.md) | Rate limits and discovery restrictions | proposed | 2026-09-30 |
-| [0036](0036-unregistered-tools-ignored-with-a-warning.md) | Tools the server does not register are ignored with a warning | proposed | 2026-09-30 |
-| [0037](0037-agent-surfaces-go-through-the-gate.md) | Agent surfaces go through the gate | proposed | 2026-09-30 |
-| [0038](0038-litellm-exceptions-map-to-failure-kinds.md) | LiteLLM exceptions map to failure kinds | proposed | 2026-09-30 |
-| [0039](0039-own-routes-authenticate-before-validating-the-body.md) | Own routes authenticate before validating the body | proposed | 2026-09-30 |
-| [0040](0040-default-git-rule-allows-read-only-commands.md) | The default git rule waives read-only commands only | proposed | 2026-09-30 |
-| [0041](0041-bypass-mode-asks-nothing.md) | Bypass mode still asks nothing | proposed | 2026-09-30 |
-| [0042](0042-find-delete-tar-chmod-and-git-filters.md) | find -delete, tar, chmod and git filters in the gate | proposed | 2026-09-30 |
-| [0043](0043-read-rules-match-relative-paths-and-directory-contents.md) | Read rules match relative paths and directory contents | proposed | 2026-09-30 |
-| [0044](0044-git-launched-by-mag-and-the-vendor-runs-no-repo-config.md) | The git that mag and the vendor launch runs no repository config | proposed | 2026-09-30 |
-| [0045](0045-conversation-worktrees-under-the-state-folder.md) | Conversation worktrees under the state folder | proposed | 2026-09-30 |
-| [0046](0046-mag-server-is-not-dumpable.md) | mag server is not dumpable | proposed | 2026-09-30 |
+| [0034](0034-mag-bench-runs-model-code-only-on-request.md) | mag bench runs the model's code only on request | accepted | 2026-11-07 |
+| [0035](0035-rate-limits-and-discovery-restrictions.md) | Rate limits and discovery restrictions | accepted | 2026-11-07 |
+| [0036](0036-unregistered-tools-ignored-with-a-warning.md) | Tools the server does not register are ignored with a warning | superseded by 0074 | 2026-11-07 |
+| [0037](0037-agent-surfaces-go-through-the-gate.md) | Agent surfaces go through the gate | accepted | 2026-11-07 |
+| [0038](0038-litellm-exceptions-map-to-failure-kinds.md) | LiteLLM exceptions map to failure kinds | accepted | 2026-11-07 |
+| [0039](0039-own-routes-authenticate-before-validating-the-body.md) | Own routes authenticate before validating the body | accepted | 2026-11-07 |
+| [0040](0040-default-git-rule-allows-read-only-commands.md) | The default git rule waives read-only commands only | accepted | 2026-11-07 |
+| [0041](0041-bypass-mode-asks-nothing.md) | Bypass mode still asks nothing | superseded by 0075 | 2026-11-07 |
+| [0042](0042-find-delete-tar-chmod-and-git-filters.md) | find -delete, tar, chmod and git filters in the gate | accepted | 2026-11-07 |
+| [0043](0043-read-rules-match-relative-paths-and-directory-contents.md) | Read rules match relative paths and directory contents | accepted | 2026-11-07 |
+| [0044](0044-git-launched-by-mag-and-the-vendor-runs-no-repo-config.md) | The git that mag and the vendor launch runs no repository config | accepted | 2026-11-07 |
+| [0045](0045-conversation-worktrees-under-the-state-folder.md) | Conversation worktrees under the state folder | accepted | 2026-11-07 |
+| [0046](0046-mag-server-is-not-dumpable.md) | mag server is not dumpable | accepted | 2026-11-07 |
 | [0050](0050-canvas-as-the-sixth-ci-gate.md) | Canvas as the sixth CI gate (P-046) | in force | 2026-10-01 |
 | [0051](0051-patch-and-git-apply-ask-when-edit-deny-rules-exist.md) | patch and git apply ask when edit deny rules exist (P-095) | in force | 2026-10-01 |
 | [0052](0052-vendor-server-info-reports-the-product-version.md) | The vendor's /server_info reports the product version (P-073) | in force | 2026-10-01 |
 | [0053](0053-scores-on-a-0-100-scale.md) | A 0–100 scale everywhere (P-068) | in force | 2026-10-01 |
 | [0054](0054-no-dependabot-ci-audits-dependencies.md) | No Dependabot: CI audits the dependencies as the seventh gate | in force | 2026-10-01 |
-| [0055](0055-desktop-window-starts-the-engine-with-a-private-token.md) | The desktop window starts the engine with a private token | proposed | 2026-10-05 |
-| [0056](0056-server-root-and-app-open-static.md) | The server root and --app open /static/ | proposed | 2026-10-05 |
-| [0057](0057-server-works-from-its-state-folder.md) | The server works from its state folder | proposed | 2026-10-05 |
-| [0058](0058-single-product-version-in-the-desktop-app.md) | A single product version in the desktop app (P-037) | proposed | 2026-10-05 |
-| [0059](0059-the-brain-chosen-in-mag-is-the-agent-llm.md) | The brain chosen in mag is the agent's LLM (P-053) | proposed | 2026-10-05 |
-| [0060](0060-no-telemetry-or-third-party-traffic-in-the-canvas.md) | No telemetry or third-party traffic in the canvas | proposed | 2026-10-05 |
-| [0061](0061-secrets-in-the-protected-store.md) | Secrets in the protected store (P-030) | proposed | 2026-10-05 |
-| [0062](0062-installer-ships-the-window-built-and-pins-the-version.md) | The installer ships the window built and pins the version | proposed | 2026-10-05 |
-| [0063](0063-canvas-hides-the-automations.md) | The canvas does not offer automations | proposed | 2026-10-05 |
-| [0064](0064-installer-changes-tested-on-windows-powershell-5-1.md) | Installer changes are tested by running them on Windows PowerShell 5.1 | proposed | 2026-10-05 |
+| [0055](0055-desktop-window-starts-the-engine-with-a-private-token.md) | The desktop window starts the engine with a private token | accepted (transport replaced by 0077) | 2026-11-07 |
+| [0056](0056-server-root-and-app-open-static.md) | The server root and --app open /static/ | accepted | 2026-11-07 |
+| [0057](0057-server-works-from-its-state-folder.md) | The server works from its state folder | accepted | 2026-11-07 |
+| [0058](0058-single-product-version-in-the-desktop-app.md) | A single product version in the desktop app (P-037) | accepted | 2026-11-07 |
+| [0059](0059-the-brain-chosen-in-mag-is-the-agent-llm.md) | The brain chosen in mag is the agent's LLM (P-053) | accepted | 2026-11-07 |
+| [0060](0060-no-telemetry-or-third-party-traffic-in-the-canvas.md) | No telemetry or third-party traffic in the canvas | accepted | 2026-11-07 |
+| [0061](0061-secrets-in-the-protected-store.md) | Secrets in the protected store (P-030) | accepted | 2026-11-07 |
+| [0062](0062-installer-ships-the-window-built-and-pins-the-version.md) | The installer ships the window built and pins the version | accepted | 2026-11-07 |
+| [0063](0063-canvas-hides-the-automations.md) | The canvas does not offer automations | superseded by 0076 | 2026-11-07 |
+| [0064](0064-installer-changes-tested-on-windows-powershell-5-1.md) | Installer changes are tested by running them on Windows PowerShell 5.1 | accepted | 2026-11-07 |
 | [0065](0065-tooling-stays-outside-the-four-layers.md) | tooling stays outside the four layers (PC-01) | in force | 2026-10-26 |
 | [0066](0066-the-installer-ships-one-unsigned-windows-channel.md) | The installer ships one channel, the Windows setup, unsigned (PC-04) | in force | 2026-10-26 |
 | [0070](0070-the-purge-of-expired-reset-at-runs-on-request.md) | The purge of expired reset_at runs on request, the recovery at read time (PC-10) | in force | 2026-10-26 |
 | [0071](0071-presentations-bridges-to-infrastructure-are-accepted.md) | Presentation's bridges to infrastructure are accepted (PC-11) | in force | 2026-10-26 |
+| [0073](0073-each-agent-pins-its-version-and-hash.md) | Each agent pins its version and its hash (P-063) | accepted | 2026-11-07 |
+| [0074](0074-a-tool-the-server-does-not-register-degrades-explicitly.md) | A tool the server does not register degrades explicitly (replaces 0036) | accepted | 2026-11-07 |
+| [0075](0075-bypass-drops-the-confirmations-not-the-barriers.md) | bypass drops the confirmations, not the barriers (replaces 0041) | accepted | 2026-11-07 |
+| [0076](0076-local-automations-are-official-functionality.md) | Local automations are official functionality (replaces 0063) | accepted | 2026-11-07 |
+| [0077](0077-the-session-token-travels-through-a-private-ephemeral-channel.md) | The session token travels through a private ephemeral channel (replaces 0055's transport) | accepted | 2026-11-07 |
