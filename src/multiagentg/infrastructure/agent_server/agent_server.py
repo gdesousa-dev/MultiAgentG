@@ -489,6 +489,40 @@ def _tool_calls_v1(tool_calls) -> list[dict[str, object]]:
     ]
 
 
+def _respuesta_de_hook(error):
+    """El 403 o el 409 con que contesta un hook de mensaje que frena (P-043).
+
+    Ningún cerebro recibió el mensaje, así que no es un fallo de perfil. El 409
+    de `pre_message` en `ask` lleva una confirmación con su id y su ruta, la
+    misma maquinaria que la ruta bash; aprobada la operación, la petición
+    repetida pasa.
+    """
+    from fastapi import HTTPException
+
+    from multiagentg.application.brain_routing.router import HookPideConfirmacion
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+        CONFIRMACIONES,
+        EjecucionNoAutorizada,
+    )
+
+    if isinstance(error, HookPideConfirmacion):
+        clave = CONFIRMACIONES.pedir_operacion(error.operacion)
+        return EjecucionNoAutorizada(
+            409,
+            {
+                "error": "requiere_confirmacion",
+                "hook": error.hook,
+                "confirmacion": clave,
+                "motivo": str(error),
+                "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
+            },
+        )
+    return HTTPException(
+        status_code=403,
+        detail=f"{error}: el mensaje no se envió a ningún cerebro",
+    )
+
+
 def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
     """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
@@ -526,10 +560,12 @@ def _register_brain_v1_routes(app, token, db_path=None):
     from multiagentg.application.brain_routing.router import (
         BrainRouter,
         HookDenegado,
+        HookPideConfirmacion,
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
     from multiagentg.domain.failures import FailureKind
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
@@ -595,7 +631,18 @@ def _register_brain_v1_routes(app, token, db_path=None):
             key_resolver=_clave,
             hook_gate=TomlHookGate(),
             salud=salud,
+            confirmaciones=gate_ejecucion.CONFIRMACIONES,
         )
+        # P-043: el hook de mensaje manda antes que el perfil. Su 403/409 no
+        # puede salir después del 404 de un modelo desconocido ni del 500 de
+        # una clave que falta: el mensaje no se envía a ningún cerebro.
+        try:
+            router.comprobar_pre_message(body.messages, model=body.model)
+        except MagApiError as e:
+            # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        except (HookDenegado, HookPideConfirmacion) as e:
+            raise _respuesta_de_hook(e) from e
         try:
             profile = router.resolve(body.model)
         except UnknownProfileError as e:
@@ -615,18 +662,21 @@ def _register_brain_v1_routes(app, token, db_path=None):
             # La llamada al LLM es síncrona y puede durar minutos: fuera del
             # bucle, o el servidor entero se queda parado mientras tanto, y en
             # su propio pool, o deja sin hilos a las demás rutas (P-057).
+            # `pre_message_comprobado`: el hook ya se aplicó antes de resolver
+            # el perfil, y su aprobación es de un solo uso.
             result = await _en_hilo_llm(
-                router.chat, body.messages, model=body.model, tools=body.tools
+                router.chat,
+                body.messages,
+                model=body.model,
+                tools=body.tools,
+                pre_message_comprobado=True,
             )
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
-        except HookDenegado as e:
+        except (HookDenegado, HookPideConfirmacion) as e:
             # Lo frena un hook del usuario (hooks.toml): ningún cerebro recibió
-            # el mensaje, así que no es un fallo de perfil (502) sino un 403.
-            raise HTTPException(
-                status_code=403,
-                detail=f"{e}: el mensaje no se envió a ningún cerebro",
-            ) from e
+            # el mensaje, así que no es un fallo de perfil (502).
+            raise _respuesta_de_hook(e) from e
         except MagApiError as e:
             # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
             raise HTTPException(status_code=500, detail=str(e)) from e

@@ -5,6 +5,7 @@ import pytest
 from multiagentg.application.brain_routing.router import (
     BrainRouter,
     HookDenegado,
+    HookPideConfirmacion,
     UnknownProfileError,
 )
 from multiagentg.application.brain_routing.transport import (
@@ -157,6 +158,83 @@ def test_hook_allow_deja_pasar(store_two_profiles):
         hook_gate=PuertaAllow(),
     )
     assert router.chat([{"role": "user", "content": "hi"}]).text == "hola"
+
+
+def test_hook_ask_en_pre_message_es_un_freno_sin_interfaz(store_two_profiles):
+    """P-043: sin nadie que confirme (la CLI, una corrida), `ask` frena de verdad.
+
+    No es un pase: el mensaje no llega a ningún cerebro y quien llama recibe un
+    fallo de transporte de clase PERMISSION, como con `deny`.
+    """
+
+    class PuertaAsk:
+        def modo(self, nombre):
+            assert nombre == "pre_message"
+            return "ask"
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaAsk(),
+    )
+    with pytest.raises(TransportFailure) as exc:
+        router.chat([{"role": "user", "content": "hi"}])
+    assert exc.value.kind == FailureKind.PERMISSION
+    assert router.transport.calls == []
+    assert isinstance(exc.value, HookPideConfirmacion)
+
+
+def test_hook_ask_con_aprobacion_de_la_misma_operacion_deja_pasar(
+    store_two_profiles,
+):
+    """La aprobación es de la operación que se aprobó, y de una sola vez."""
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import Confirmaciones
+
+    class PuertaAsk:
+        def modo(self, nombre):
+            return "ask"
+
+    confirmaciones = Confirmaciones()
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaAsk(),
+        confirmaciones=confirmaciones,
+    )
+    with pytest.raises(HookPideConfirmacion) as exc:
+        router.chat([{"role": "user", "content": "hi"}])
+    assert router.transport.calls == []
+    confirmaciones.aprobar(confirmaciones.pedir_operacion(exc.value.operacion))
+    assert router.chat([{"role": "user", "content": "hi"}]).text == "hola"
+    assert router.transport.calls == ["local"]
+    with pytest.raises(HookPideConfirmacion):
+        router.chat([{"role": "user", "content": "hi"}])
+    assert router.transport.calls == ["local"]
+
+
+def test_hook_ask_con_otros_argumentos_no_gasta_la_aprobacion(store_two_profiles):
+    """Cambiar los argumentos cambia la operación: la aprobación no les vale."""
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import Confirmaciones
+
+    class PuertaAsk:
+        def modo(self, nombre):
+            return "ask"
+
+    confirmaciones = Confirmaciones()
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({"local": ("ok", "hola")}),
+        hook_gate=PuertaAsk(),
+        confirmaciones=confirmaciones,
+    )
+    with pytest.raises(HookPideConfirmacion) as exc:
+        router.chat([{"role": "user", "content": "hi"}])
+    confirmaciones.aprobar(confirmaciones.pedir_operacion(exc.value.operacion))
+    otros = [{"role": "user", "content": "otra cosa"}]
+    with pytest.raises(HookPideConfirmacion) as segundo:
+        router.chat(otros)
+    assert segundo.value.operacion != exc.value.operacion
+    assert router.transport.calls == []
 
 
 def test_fallo_queda_anotado_con_retry_after(store_two_profiles):

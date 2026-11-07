@@ -148,6 +148,13 @@ PORTS: dict[str, str] = {
     "multiagentg.application.bench.ejecutor:EjecutorPython": (
         "multiagentg.infrastructure.ejecutor_python:EjecutorPythonLocal"
     ),
+    # Una confirmación no sobrevive al proceso que la pidió, así que `application`
+    # no la guarda (R4): pide el registro de pendientes y el adaptador lo tiene en
+    # memoria, con reloj y caducidad. El mismo registro sirve a la ruta bash y a
+    # los hooks de mensaje (P-043).
+    "multiagentg.application.hooks:Aprobaciones": (
+        "multiagentg.infrastructure.agent_server.gate_ejecucion:Confirmaciones"
+    ),
 }
 
 

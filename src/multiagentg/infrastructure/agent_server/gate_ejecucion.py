@@ -41,7 +41,9 @@ cuatro vías se confirman igual.
 
 Los demás sitios donde el servidor vendido lanza un comando por orden de un
 cliente (servidores MCP stdio, hooks de comando) se cortan en `gate_superficies`,
-con esta misma decisión y estas mismas confirmaciones.
+con esta misma decisión y estas mismas confirmaciones. Los mensajes de las
+conversaciones van por `gate_mensajes`: `pre_message` antes de que salgan hacia
+el agente y `post_message` cuando la respuesta ya llegó (P-043).
 
 Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
@@ -69,6 +71,7 @@ from multiagentg.application.command_gate import (
     decidir_recursos,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
+from multiagentg.application.hooks import HOOKS_ANTERIORES
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
     AgentMode,
@@ -110,10 +113,7 @@ def leer_contexto() -> ContextoDePuerta:
         reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
     except mag_api.MagApiError, TypeError:
         reglas = REGLAS_DEFECTO
-    try:
-        pre_tool = str(mag_api.modo_hook("pre_tool"))
-    except mag_api.MagApiError:
-        pre_tool = "ask"
+    pre_tool = modo_de_hook("pre_tool")
     protegidas, variables = _rutas_y_variables()
     return ContextoDePuerta(
         agente=agente,
@@ -123,6 +123,19 @@ def leer_contexto() -> ContextoDePuerta:
         rutas_protegidas=protegidas,
         variables=variables,
     )
+
+
+def modo_de_hook(nombre: str) -> str:
+    """El modo de un hook de `hooks.toml`, leído en cada decisión.
+
+    Si el fichero no se puede leer no se acierta: el hook anterior cae en `ask`
+    (se pregunta) y el posterior en `deny` (se detiene), que es el lado que
+    frena en los dos casos.
+    """
+    try:
+        return str(mag_api.modo_hook(nombre))
+    except mag_api.MagApiError:
+        return "ask" if nombre in HOOKS_ANTERIORES else "deny"
 
 
 def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
@@ -193,6 +206,16 @@ class Confirmaciones:
         )
         return clave
 
+    def pedir_operacion(self, operacion: str) -> str:
+        """El id de la confirmación pendiente de esta operación (la crea si falta).
+
+        Una operación no es un comando: es la huella de lo que se va a aprobar
+        (herramienta, argumentos y contexto, ver `application.hooks`). La
+        maquinaria es la misma —id que no se adivina, un solo uso, cinco
+        minutos— porque una confirmación no depende de qué es lo que se confirma.
+        """
+        return self.pedir(operacion, "")
+
     def aprobar(self, clave: str) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó."""
         self._podar()
@@ -214,6 +237,14 @@ class Confirmaciones:
                 del self._pendientes[clave]
                 return True
         return False
+
+    def consumir_operacion(self, operacion: str) -> bool:
+        """Gasta una aprobación vigente de esta operación, si hay.
+
+        La comparación es exacta: otra operación —aunque sea la misma con otros
+        argumentos— no gasta esta aprobación.
+        """
+        return self.consumir(operacion, "")
 
 
 CONFIRMACIONES = Confirmaciones()
@@ -589,8 +620,12 @@ def instalar_gate_ejecucion(app, token: str) -> None:
     _envolver_conversaciones(ConversationService)
     _registrar_rutas(app, token)
 
+    from multiagentg.infrastructure.agent_server.gate_mensajes import (
+        instalar_gate_mensajes,
+    )
     from multiagentg.infrastructure.agent_server.gate_superficies import (
         instalar_gate_superficies,
     )
 
+    instalar_gate_mensajes()
     instalar_gate_superficies()
