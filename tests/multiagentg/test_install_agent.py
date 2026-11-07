@@ -6,12 +6,14 @@ que un instalador que devolviera instrucciones, o que no ejecutara nada, falla.
 """
 
 import io
+import json
 import os
 import shutil
 import sys
 
 import pytest
 
+from multiagentg.application.agent_install import Salida
 from multiagentg.domain import agents
 from multiagentg.infrastructure.installer import (
     EntornoLocal,
@@ -32,6 +34,158 @@ def _espec(nombre: str) -> str:
 
 def _si(plan):
     return True
+
+
+# ---- El hash fijado por agente (P-063) --------------------------------------
+# El instalador compara el hash del catálogo con el que el registro publica para
+# la versión fijada y rechaza la instalación si no coincide: sin gestor ejecutado
+# no queda nada instalado.
+
+
+def _hash_falso(nombre: str) -> str:
+    agente = agents.buscar(nombre)
+    assert agente is not None
+    if agente.gestor == agents.NPM:
+        return "sha512-" + "A" * 86
+    return "f" * 64
+
+
+def _json_pypi(digest: str, version: str = "0.86.2") -> str:
+    """Lo que PyPI publica para la versión, con su sha256 por archivo."""
+    return json.dumps(
+        {
+            "urls": [
+                {
+                    "filename": f"aider_chat-{version}-py3-none-any.whl",
+                    "digests": {"sha256": digest},
+                },
+                {
+                    "filename": f"aider_chat-{version}.tar.gz",
+                    "digests": {"sha256": "e" * 64},
+                },
+            ]
+        }
+    )
+
+
+class _EntornoConPyPI:
+    """`EntornoLocal`, pero PyPI contesta lo que el test decide.
+
+    `uv tool install` no admite hash, así que el digest se lee antes de instalar:
+    quien presenta el entorno es también quien puede responder por el registro.
+    """
+
+    def __init__(self, codigo: int = 0, digest: str = "") -> None:
+        self._real = EntornoLocal()
+        self._codigo = codigo
+        self._digest = digest
+
+    def localizar(self, ejecutable: str) -> str | None:
+        return self._real.localizar(ejecutable)
+
+    def ejecutar(self, comando, timeout_seg: int) -> Salida:
+        return self._real.ejecutar(comando, timeout_seg)
+
+    def integridad_publicada(self, paquete: str, version: str) -> Salida:
+        if self._codigo != 0:
+            return Salida(self._codigo, "no se pudo leer el registro de " + paquete)
+        return Salida(0, _json_pypi(self._digest, version))
+
+
+def test_con_el_hash_fijado_instala_y_pregunta_al_registro(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is True, resultado
+    assert [(c["gestor"], c["argv"]) for c in falsos.consultadas()] == [
+        ("npm", ["view", _espec("claude"), "dist.integrad"])
+    ]
+    assert falsos.presentes() == ["claude"]
+
+
+def test_si_el_hash_publicado_no_coincide_no_se_instala_nada(tmp_path, monkeypatch):
+    agente = agents.buscar("claude")
+    assert agente is not None
+    falsos = gestor_falso.montar(
+        tmp_path, monkeypatch, registro={_espec("claude"): _hash_falso("claude")}
+    )
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert "integridad" in resultado.message.lower()
+    assert _espec("claude") in resultado.message
+    assert agente.hash[:16] in resultado.hint
+    assert falsos.presentes() == [], "el gestor llegó a instalar"
+    assert falsos.llamadas() == []
+
+
+def test_si_el_registro_no_publica_el_hash_no_se_instala_nada(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch, registro={_espec("claude"): ""})
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is False
+    assert falsos.presentes() == []
+    assert falsos.llamadas() == []
+
+
+def test_si_el_registro_no_responde_no_se_instala_nada(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_REGISTRO", json.dumps({}))
+    resultado = install_agent("codex", confirmar=_si)
+    assert resultado.success is False
+    assert "no se pudo comprobar" in resultado.message.lower()
+    assert falsos.presentes() == []
+    assert falsos.llamadas() == []
+
+
+def test_uv_instala_cuando_el_digest_de_pypi_coincide(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    agente = agents.buscar("aider")
+    assert agente is not None
+    entorno = _EntornoConPyPI(digest=agente.hash)
+    resultado = install_agent("aider", confirmar=_si, entorno=entorno)
+    assert resultado.success is True, resultado
+    assert falsos.presentes() == ["aider"]
+    assert [(c["gestor"], c["argv"]) for c in falsos.llamadas()] == [
+        ("uv", ["tool", "install", "--python", "3.12", _espec("aider")])
+    ]
+
+
+def test_uv_no_instala_si_el_digest_de_pypi_no_coincide(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    entorno = _EntornoConPyPI(digest=_hash_falso("aider"))
+    resultado = install_agent("aider", confirmar=_si, entorno=entorno)
+    assert resultado.success is False
+    assert "integridad" in resultado.message.lower()
+    assert _espec("aider") in resultado.message
+    assert falsos.presentes() == [], "uv llegó a instalar"
+    assert falsos.llamadas() == []
+
+
+def test_uv_no_instala_si_no_se_puede_leer_el_digest(tmp_path, monkeypatch):
+    """Un pin que no se comprueba no es un pin: sin respuesta, no se instala."""
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    entorno = _EntornoConPyPI(codigo=1)
+    resultado = install_agent("aider", confirmar=_si, entorno=entorno)
+    assert resultado.success is False
+    assert "no se pudo comprobar" in resultado.message.lower()
+    assert falsos.presentes() == []
+    assert falsos.llamadas() == []
+
+
+def test_ya_instalado_no_consulta_el_registro(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    falsos.poner_agente("claude")
+    resultado = install_agent("claude", confirmar=_si)
+    assert resultado.success is True
+    assert "ya está instalado" in resultado.message
+    assert falsos.consultadas() == []
+    assert falsos.llamadas() == []
+
+
+def test_dry_run_no_consulta_el_registro(tmp_path, monkeypatch):
+    falsos = gestor_falso.montar(tmp_path, monkeypatch)
+    resultado = install_agent("claude", dry_run=True, confirmar=_si)
+    assert resultado.success is True
+    assert falsos.consultadas() == []
+    assert falsos.llamadas() == []
 
 
 def test_instala_de_verdad_y_verifica_que_responde(tmp_path, monkeypatch):

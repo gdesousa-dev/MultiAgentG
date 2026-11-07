@@ -104,6 +104,8 @@ def test_maestra_incorrecta_se_rechaza_tambien_con_optimizacion(tmp_path):
         [sys.executable, "-O", "-c", codigo, str(tmp_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=120,
     )

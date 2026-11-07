@@ -153,6 +153,8 @@ def test_script_suelto_delega_en_el_cli():
         [sys.executable, str(REPO / "scripts" / "loop_post_pr.py"), "--help"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         cwd=str(REPO),
         env={**os.environ, "PYTHONPATH": os.pathsep.join(ya_este)},

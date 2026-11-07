@@ -8,10 +8,16 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "pytest_annotations.p
 
 
 def _run(report: Path) -> subprocess.CompletedProcess[str]:
+    # El hijo es Python nuestro, pero su codificacion de salida depende de la
+    # maquina: con `PYTHONIOENCODING` escribe UTF-8 y sin ella, la pagina de
+    # codigos de la consola (cp1252). `-X utf8` la fija, y asi la lectura de
+    # abajo acierta siempre en vez de mojibake o `U+FFFD` segu'n la caja.
     return subprocess.run(
-        [sys.executable, str(SCRIPT), str(report)],
+        [sys.executable, "-X", "utf8", str(SCRIPT), str(report)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 

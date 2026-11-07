@@ -205,6 +205,8 @@ def sonda(tmp_path_factory: pytest.TempPathFactory) -> dict:
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=900,
     )
     salida = proceso.stdout + proceso.stderr

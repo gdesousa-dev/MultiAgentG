@@ -28,6 +28,8 @@ def test_el_vendor_importa_con_el_lock():
         env=entorno,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=300,
     )
     ultima = (

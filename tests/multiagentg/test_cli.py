@@ -71,6 +71,8 @@ def _correr_el_modulo(*args: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-m", "multiagentg.presentation.cli", *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         cwd=str(REPO),
         env={**os.environ, "PYTHONPATH": pythonpath},

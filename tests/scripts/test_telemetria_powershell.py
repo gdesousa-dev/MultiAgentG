@@ -76,6 +76,7 @@ def _pwsh_dice(orden: str, entorno: dict[str, str]) -> str:
         check=True,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=60,
     )
     return salida.stdout.strip()
@@ -124,6 +125,7 @@ def _escribir_env_del_runner(carpeta: Path, previo: str | None) -> str:
         env=os.environ | {VARIABLE: "1", "PRUEBA_DIRECTORIO": str(carpeta)},
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
         timeout=60,
     )
@@ -188,6 +190,8 @@ def test_las_pruebas_que_lanzan_pwsh_no_dejan_telemetria(tmp_path):
         env=_entorno_aislado(tmp_path) | {"PYTHONPATH": str(RAIZ / "src")},
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=300,
     )
