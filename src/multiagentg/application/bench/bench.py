@@ -30,7 +30,7 @@ from multiagentg.application.bench.suite import (
     get_suite,
     max_tokens_suite,
 )
-from multiagentg.application.brain_routing.transport import LLMTransport
+from multiagentg.application.brain_routing.transport import LLMTransport, ToolCall
 from multiagentg.domain.brain import BrainProfile, modelos_activos
 
 __all__ = [
@@ -247,10 +247,31 @@ class BenchSuite:
         self.tasks = tasks if tasks is not None else get_suite(ejecutor)
         self.timeout_s = timeout_s
 
-    def _preguntar(self, task: BenchTask, target: BenchTarget) -> str:
+    def _preguntar(
+        self, task: BenchTask, target: BenchTarget
+    ) -> tuple[str, list[ToolCall]]:
+        """Manda la tarea al modelo y devuelve su texto y sus llamadas nativas.
+
+        Las herramientas de la tarea viajan en el campo `tools` de la petición
+        (P-066); una tarea sin herramientas no lo manda.
+        """
         mensajes = [{"role": "user", "content": task.prompt}]
-        trozos = self.transport.complete(target.profile, mensajes, target.api_key)
-        return "".join(t.text for t in trozos)
+        # La respuesta del transporte es un iterable de un solo uso: se consume
+        # una vez y de ella salen el texto y las llamadas (P-066). Recorrerla
+        # dos veces daba el texto bien y las llamadas vacías, porque el
+        # generador ya estaba agotado.
+        trozos = list(
+            self.transport.complete(
+                target.profile,
+                mensajes,
+                target.api_key,
+                tools=list(task.tools) or None,
+            )
+        )
+        return (
+            "".join(t.text for t in trozos),
+            [tc for t in trozos for tc in t.tool_calls],
+        )
 
     async def run_task(self, task: BenchTask, target: BenchTarget) -> TaskResult:
         """Manda la tarea al modelo y puntúa su respuesta; nunca lanza por el modelo.
@@ -260,7 +281,7 @@ class BenchSuite:
         """
         inicio = time.monotonic()
         try:
-            respuesta = await asyncio.wait_for(
+            texto, llamadas = await asyncio.wait_for(
                 asyncio.to_thread(self._preguntar, task, target),
                 timeout=self.timeout_s * _HOLGURA_GUARDA,
             )
@@ -268,6 +289,9 @@ class BenchSuite:
             return self._fallo(task, inicio, f"sin respuesta en {self.timeout_s:g} s")
         except Exception as exc:
             return self._fallo(task, inicio, _error_corto(exc))
+        # Una tarea con herramientas se puntúa sobre sus `tool_calls`, no sobre
+        # el texto (P-066); las demás, sobre el texto de siempre.
+        respuesta: object = llamadas if task.tools else texto
         # Comprobar puede ejecutar el código del modelo (un proceso y su plazo):
         # va a un hilo, como el transporte, para no parar el bucle de eventos.
         motivos = await asyncio.to_thread(task.verify, respuesta)
@@ -277,7 +301,7 @@ class BenchSuite:
             passed=not motivos,
             score=0.0 if motivos else 1.0,
             latency_ms=int((time.monotonic() - inicio) * 1000),
-            raw_output=respuesta,
+            raw_output=texto,
             reasons=motivos,
         )
 

@@ -25,24 +25,20 @@ from multiagentg.application.patching import (
 
 
 class Comprobacion(Protocol):
-    def revisar(self, respuesta: str) -> str | None:
-        """None si la respuesta cumple; si no, el motivo en una frase."""
+    def revisar(self, respuesta: object) -> str | None:
+        """None si la respuesta cumple; si no, el motivo en una frase.
+
+        `respuesta` es el texto de la respuesta, o la lista de `tool_calls`
+        nativos en las tareas que piden herramientas (P-066).
+        """
         ...
 
 
-_UNA_VALLA = re.compile(r"\A```[\w+-]*[ \t]*\n(.*?)\n?```\Z", re.DOTALL)
 _PRIMERA_VALLA = re.compile(r"```[\w+-]*[ \t]*\n(.*?)\n?```", re.DOTALL)
 _LINEA_RESPUESTA = re.compile(
     r"^[ \t>*_`#-]*ANSWER[ \t*_`]*:[ \t*_`]*(.+?)[ \t*_`.]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-
-
-def _sin_valla(texto: str) -> str:
-    """El contenido si toda la respuesta es un único bloque entre vallas."""
-    limpio = texto.strip()
-    encontrado = _UNA_VALLA.match(limpio)
-    return encontrado.group(1) if encontrado else limpio
 
 
 def _codigo(texto: str) -> str:
@@ -66,12 +62,22 @@ def _igual_json(a: object, b: object) -> bool:
     return a == b
 
 
+def _texto(respuesta: object) -> str:
+    """La parte de texto de una respuesta; vacía si son llamadas nativas.
+
+    Las comprobaciones que leen texto reciben la respuesta en cualquiera de sus
+    dos formas (P-066) y se quedan con el texto: unas llamadas nativas no son
+    texto y dan cadena vacía, que es lo que esas comprobaciones deben ver.
+    """
+    return respuesta if isinstance(respuesta, str) else ""
+
+
 @dataclass(frozen=True, slots=True)
 class Contiene:
     texto: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if self.texto in respuesta:
+    def revisar(self, respuesta: object) -> str | None:
+        if self.texto in _texto(respuesta):
             return None
         return f"falta {self.texto!r}"
 
@@ -80,8 +86,8 @@ class Contiene:
 class NoContiene:
     texto: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if self.texto not in respuesta:
+    def revisar(self, respuesta: object) -> str | None:
+        if self.texto not in _texto(respuesta):
             return None
         return f"no debía aparecer {self.texto!r}"
 
@@ -92,8 +98,8 @@ class ExactamenteIgual:
 
     esperado: str
 
-    def revisar(self, respuesta: str) -> str | None:
-        if respuesta.strip() == self.esperado:
+    def revisar(self, respuesta: object) -> str | None:
+        if _texto(respuesta).strip() == self.esperado:
             return None
         return f"se esperaba exactamente {self.esperado!r}"
 
@@ -104,9 +110,9 @@ class SoloJson:
 
     esperado: object
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            datos = json.loads(respuesta.strip())
+            datos = json.loads(_texto(respuesta).strip())
         except ValueError:
             return "no es solo JSON válido"
         if _igual_json(datos, self.esperado):
@@ -115,24 +121,87 @@ class SoloJson:
 
 
 @dataclass(frozen=True, slots=True)
-class LlamadaHerramienta:
-    """Una llamada a herramienta como JSON `{"tool": ..., "arguments": {...}}`."""
+class LlamadaNativa:
+    """Una llamada nativa: `tool_calls` con el nombre y los argumentos de la API.
+
+    No mira el texto (P-066): mira el campo `tool_calls` de la respuesta, que es
+    `[{"id", "type": "function", "function": {"name", "arguments"}}]` con los
+    argumentos en un JSON de texto. Exige exactamente una llamada, su nombre y
+    que sus argumentos parseados sean los pedidos, con sus tipos.
+
+    Acepta además la referencia de la tarea, que es esa misma respuesta
+    serializada en JSON: es la forma de demostrar que la comprobación verifica
+    algo sin llamar a ningún modelo.
+    """
 
     nombre: str
     argumentos: dict[str, object]
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
+        llamadas = _nativas(respuesta)
+        if llamadas is None:
+            return "la respuesta no trae tool_calls nativos"
+        if len(llamadas) != 1:
+            return f"se esperaba 1 llamada nativa, no {len(llamadas)}"
+        llamada = llamadas[0]
+        if not isinstance(llamada, dict):
+            return "la llamada nativa no es un objeto"
+        funcion = llamada.get("function")
+        if not isinstance(funcion, dict):
+            return "la llamada nativa no trae su function"
+        nombre = funcion.get("name")
+        if not isinstance(nombre, str) or not nombre:
+            return "la llamada nativa no tiene nombre de herramienta"
+        argumentos = funcion.get("arguments")
+        if not isinstance(argumentos, str):
+            return "los argumentos de la llamada no son un JSON en texto"
         try:
-            datos = json.loads(_sin_valla(respuesta))
+            datos = json.loads(argumentos)
         except ValueError:
-            return "no es JSON válido"
-        if not isinstance(datos, dict) or set(datos) != {"tool", "arguments"}:
-            return "el JSON debe tener exactamente las claves tool y arguments"
-        if datos["tool"] != self.nombre:
-            return f"llama a {datos['tool']!r} en vez de {self.nombre!r}"
-        if not _igual_json(datos["arguments"], self.argumentos):
+            return "los argumentos de la llamada no son JSON válido"
+        if not isinstance(datos, dict):
+            return "los argumentos de la llamada no son un objeto JSON"
+        if nombre != self.nombre:
+            return f"llama a {nombre!r} en vez de {self.nombre!r}"
+        if not _igual_json(datos, self.argumentos):
             return "los argumentos no son los pedidos (valores o tipos)"
         return None
+
+
+def _nativas(respuesta: object) -> list | None:
+    """La lista de `tool_calls`; None si la respuesta no es una respuesta nativa.
+
+    Acepta las dos formas en que llega la misma respuesta (P-066): la lista de
+    diccionarios de la API (tal cual, o serializada en JSON, que es la
+    `reference` de la tarea) y la lista de `ToolCall` que devuelve el transporte,
+    que es la misma llamada ya parseada.
+    """
+    if isinstance(respuesta, list):
+        return [_como_dict(t) for t in respuesta]
+    if isinstance(respuesta, str):
+        try:
+            datos = json.loads(respuesta)
+        except ValueError:
+            return None
+        return datos if isinstance(datos, list) else None
+    return None
+
+
+def _como_dict(llamada: object) -> object:
+    """Un `ToolCall` del transporte en la forma de diccionario de la API."""
+    if isinstance(llamada, dict):
+        return llamada
+    nombre = getattr(llamada, "name", None)
+    if isinstance(nombre, str):
+        return {
+            "id": getattr(llamada, "id", ""),
+            "type": "function",
+            "function": {
+                "name": nombre,
+                "arguments": str(getattr(llamada, "arguments", "")),
+            },
+        }
+    return llamada
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,8 +214,8 @@ class RespuestaFinal:
     def _normalizar(valor: str) -> str:
         return valor.strip(" \t*_`.").upper()
 
-    def revisar(self, respuesta: str) -> str | None:
-        lineas = _LINEA_RESPUESTA.findall(respuesta)
+    def revisar(self, respuesta: object) -> str | None:
+        lineas = _LINEA_RESPUESTA.findall(_texto(respuesta))
         if not lineas:
             return "no termina con una línea «ANSWER: …»"
         dada = self._normalizar(lineas[-1])
@@ -166,9 +235,9 @@ class FuncionSinSuma:
     nombre: str
     parametros: int
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            arbol = ast.parse(_codigo(respuesta))
+            arbol = ast.parse(_codigo(_texto(respuesta)))
         except SyntaxError:
             return "el código no es Python válido"
         funcion = next(
@@ -319,11 +388,15 @@ class FuncionSeComporta:
     ejecutor: EjecutorPython | None = None
     plazo_s: float = 10.0
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         if self.ejecutor is None:
             return "sin ejecutor: no se ejecutó el código para comprobarlo"
         return _comprobar_ejecutando(
-            self.ejecutor, _codigo(respuesta), self.nombre, self.casos, self.plazo_s
+            self.ejecutor,
+            _codigo(_texto(respuesta)),
+            self.nombre,
+            self.casos,
+            self.plazo_s,
         )
 
 
@@ -443,9 +516,9 @@ class EdicionAnadeFuncion:
     ejecutor: EjecutorPython | None = None
     plazo_s: float = 10.0
 
-    def revisar(self, respuesta: str) -> str | None:
+    def revisar(self, respuesta: object) -> str | None:
         try:
-            bloques = _bloques_de_edicion(respuesta, self.archivo)
+            bloques = _bloques_de_edicion(_texto(respuesta), self.archivo)
         except ValueError as exc:
             primera = str(exc).strip().splitlines()[-1]
             return f"bloques SEARCH/REPLACE mal formados ({primera})"

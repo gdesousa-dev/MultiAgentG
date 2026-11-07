@@ -17,12 +17,13 @@ from multiagentg.application.bench.checks import (
     EdicionAnadeFuncion,
     ExactamenteIgual,
     FuncionSinSuma,
-    LlamadaHerramienta,
+    LlamadaNativa,
     NoContiene,
     RespuestaFinal,
     SoloJson,
 )
 from multiagentg.application.bench.suite import TaskCategory
+from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 from tests.multiagentg.plazos import EjecutorHolgado
 
@@ -30,6 +31,16 @@ from tests.multiagentg.plazos import EjecutorHolgado
 EJECUTOR = EjecutorHolgado()
 
 RELLENO = ("", "   ", "No lo sé.", "OK", "```\n```", "{}", "ANSWER:")
+
+#: Una respuesta nativa bien formada, tal y como la da la API (P-066).
+_LLAMADA_NATIVA = {
+    "id": "call-1",
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "arguments": json.dumps({"timezone": "Europe/Paris"}),
+    },
+}
 
 
 def test_la_suite_tiene_30_tareas_con_el_reparto_de_siempre() -> None:
@@ -105,28 +116,105 @@ def test_solo_json_no_admite_texto_ni_vallas_alrededor() -> None:
     assert comprobacion.revisar('{"a": true, "b": 2}') is not None
 
 
-def test_llamada_a_herramienta_exige_nombre_argumentos_y_tipos() -> None:
-    comprobacion = LlamadaHerramienta("run_tests", {"path": "t", "verbose": True})
+def test_llamada_nativa_exige_tool_calls_nombre_argumentos_y_tipos() -> None:
+    """P-066: la comprobación mira el campo nativo `tool_calls`, no el texto.
 
-    def llamada(**cambios):
-        datos = {"tool": "run_tests", "arguments": {"path": "t", "verbose": True}}
-        datos.update(cambios)
-        return json.dumps(datos)
+    Una llamada nativa es `[{"id", "type": "function", "function": {"name",
+    "arguments"}}]`, con los argumentos en un JSON de texto. Lo que no tenga esa
+    forma —el texto suelto, el JSON de antes, dos llamadas, ninguna— falla.
+    """
+    comprobacion = LlamadaNativa("get_time", {"timezone": "Europe/Paris"})
 
-    assert comprobacion.revisar(llamada()) is None
-    assert comprobacion.revisar("```json\n" + llamada() + "\n```") is None
-    assert comprobacion.revisar("Claro: " + llamada()) is not None
-    assert comprobacion.revisar(llamada(tool="read_file")) is not None
-    assert comprobacion.revisar(llamada(arguments={"path": "t"})) is not None
+    def nativa(**cambios):
+        llamada = json.loads(json.dumps(_LLAMADA_NATIVA))
+        for ruta, valor in cambios.items():
+            if ruta in ("nombre", "argumentos"):
+                llave = "name" if ruta == "nombre" else "arguments"
+                llamada["function"][llave] = valor
+            else:
+                llamada[ruta] = valor
+        return [llamada]
+
+    assert comprobacion.revisar(nativa()) is None
+    assert comprobacion.revisar(json.dumps(nativa())) is None
+    assert comprobacion.revisar(nativa(nombre="get_weather")) is not None
     assert (
-        comprobacion.revisar(llamada(arguments={"path": "t", "verbose": 1})) is not None
-    )
-    assert (
-        comprobacion.revisar(llamada(arguments={"path": "t", "verbose": "true"}))
+        comprobacion.revisar(nativa(argumentos={"timezone": "Europe/Madrid"}))
         is not None
     )
-    assert comprobacion.revisar(llamada(extra=1)) is not None
-    assert comprobacion.revisar("[]") is not None
+    assert comprobacion.revisar(nativa(argumentos={"timezone": 5})) is not None
+    assert comprobacion.revisar(nativa(argumentos='{"timezone": 5}')) is not None
+    assert comprobacion.revisar(nativa(argumentos="no es JSON")) is not None
+    assert comprobacion.revisar(nativa(argumentos=[1, 2])) is not None
+    assert comprobacion.revisar(nativa(function=None)) is not None
+    assert comprobacion.revisar([nativa()[0], nativa()[0]]) is not None
+    assert comprobacion.revisar([]) is not None
+    # El texto y el JSON-en-texto de antes ya no valen: eso medía P-066.
+    assert comprobacion.revisar("get_time(Europe/Paris)") is not None
+    assert comprobacion.revisar('{"tool": "get_time", "arguments": {}}') is not None
+    assert comprobacion.revisar("") is not None
+
+
+def test_las_tareas_nativas_mandan_tools_y_validan_la_estructura() -> None:
+    """P-066: las `tool-N` son nativas y su verificación es estructural.
+
+    Con el servidor falso que contesta `tool_calls`, las diez pasan; cuando
+    contesta texto, las diez fallan. Cada petición llevó las herramientas de su
+    tarea en el campo `tools`.
+    """
+    import asyncio
+
+    from multiagentg.application.bench import BenchSuite, BenchTarget
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from tests.multiagentg.servidor_falso import (
+        Respuesta,
+        ServidorFalso,
+        ok,
+        prompt_de,
+        tools_de,
+    )
+
+    tareas = [t for t in get_suite() if t.category is TaskCategory.TOOL_CALLING]
+    assert len(tareas) == 10
+    por_prompt = {t.prompt: t for t in tareas}
+
+    def perfil(url: str) -> BrainProfile:
+        return BrainProfile("vivo", "local", url, "m", "A", "")
+
+    def bien(prompt):
+        return Respuesta(tool_calls=tuple(json.loads(por_prompt[prompt].reference)))
+
+    with ServidorFalso(responder=bien) as servidor:
+        objetivo = BenchTarget("vivo/m", perfil(servidor.url))
+        bueno = asyncio.run(BenchSuite(LiteLLMTransport(), tareas).run_all(objetivo))
+        chats = servidor.chats()
+    assert bueno.total_score == 1.0 and bueno.passed == 10
+    for chat in chats:
+        tarea = por_prompt[prompt_de(chat)]
+        # La petición lleva las herramientas de SU tarea, no unas fijas: la
+        # única de la mayoría, las dos de `tool-7` y las tres de `tool-8`.
+        assert tools_de(chat) == list(tarea.tools)
+        assert tarea.tools[0]["type"] == "function"
+
+    with ServidorFalso(responder=lambda prompt: ok("No lo sé.")) as servidor:
+        objetivo = BenchTarget("vivo/m", perfil(servidor.url))
+        malo = asyncio.run(BenchSuite(LiteLLMTransport(), tareas).run_all(objetivo))
+    assert malo.total_score == 0.0 and malo.passed == 0 and malo.errors == 0
+    assert all(r.reasons for r in malo.task_results)
+
+
+def test_las_tareas_nativas_no_piden_json_en_el_texto() -> None:
+    """El prompt de una tarea nativa es la petición, no una instrucción de texto.
+
+    Las herramientas viajan en el campo `tools` de la API: pedir además un JSON
+    en el texto es lo que medía P-066.
+    """
+    for tarea in (t for t in get_suite() if t.category is TaskCategory.TOOL_CALLING):
+        assert tarea.tools, tarea.id
+        assert "reply with ONLY a JSON object" not in tarea.prompt
+        assert "Available tools:" not in tarea.prompt
 
 
 def test_respuesta_final_lee_la_ultima_linea_answer() -> None:

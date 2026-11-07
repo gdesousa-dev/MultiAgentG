@@ -31,7 +31,13 @@ from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
     transporte_acotado,
 )
 from tests.multiagentg.plazos import RETENCION_S, EjecutorHolgado
-from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok, puerto_libre
+from tests.multiagentg.servidor_falso import (
+    Respuesta,
+    ServidorFalso,
+    ok,
+    puerto_libre,
+    segun_tarea,
+)
 
 PERFIL = BrainProfile("p", "openai_compatible", "http://x.example/v1", "m-1", "B", "")
 OBJETIVO = BenchTarget("p/m-1", PERFIL)
@@ -47,9 +53,21 @@ class Transporte:
         self.responder = responder
         self.llamadas: list[tuple[str, str | None, str]] = []
 
-    def complete(self, profile, messages, api_key):
-        self.llamadas.append((profile.model, api_key, messages[-1]["content"]))
-        return [TextChunk(self.responder(messages[-1]["content"]))]
+    def complete(self, profile, messages, api_key, *, tools=None):
+        prompt = messages[-1]["content"]
+        self.llamadas.append((profile.model, api_key, prompt))
+        texto = self.responder(prompt)
+        if tools:
+            # La `reference` de una tarea con herramientas es ya la forma exacta
+            # de `tool_calls` (P-066). Una respuesta que no es ese JSON se
+            # devuelve como texto: es un fallo de la tarea, no un error.
+            try:
+                nativas = json.loads(texto)
+            except ValueError:
+                return [TextChunk(texto)]
+            if isinstance(nativas, list):
+                return [TextChunk(texto, tool_calls=tuple(nativas))]
+        return [TextChunk(texto)]
 
 
 def _referencias():
@@ -277,15 +295,36 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
 
     def responder(prompt: str) -> Respuesta:
         posicion = orden.index(por_prompt[prompt].prompt)
-        if posicion == 0:
-            return ok(por_prompt[prompt].reference)
-        if posicion == 1:
-            return ok("respuesta equivocada")
         if posicion == 2:
             return Respuesta(estado=500)
         if posicion == 3:
-            return Respuesta(texto=por_prompt[prompt].reference, retraso_s=RETENCION_S)
-        return ok(por_prompt[prompt].reference)
+            # El retardo se aplica a la respuesta que la tarea espera, nativa o
+            # de texto (P-066), nunca a un cuerpo vacío.
+            tarea = por_prompt[prompt]
+            if getattr(tarea, "tools", ()):
+                return Respuesta(
+                    tool_calls=tuple(json.loads(tarea.reference)), retraso_s=RETENCION_S
+                )
+            return Respuesta(texto=tarea.reference, retraso_s=RETENCION_S)
+        if posicion == 1:
+            # El "mal" de una tarea nativa es otra llamada nativa, con el nombre
+            # equivocado (P-066); el texto de antes ni siquiera era una respuesta.
+            tarea = por_prompt[prompt]
+            if getattr(tarea, "tools", ()):
+                falsa: list[dict[str, object]] = [
+                    {
+                        "index": 0,
+                        "id": "otra",
+                        "type": "function",
+                        "function": {
+                            "name": "herramienta_que_no_es",
+                            "arguments": "{}",
+                        },
+                    }
+                ]
+                return Respuesta(tool_calls=tuple(falsa))
+            return ok("respuesta equivocada")
+        return segun_tarea(por_prompt[prompt])
 
     with ServidorFalso(responder=responder) as srv:
         perfil = BrainProfile("p", "openai_compatible", srv.url, "modelo-a", "B", "")

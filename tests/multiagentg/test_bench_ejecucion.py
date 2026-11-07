@@ -307,7 +307,7 @@ class _Responde:
     def __init__(self, responder):
         self.responder = responder
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         return [TextChunk(self.responder(messages[-1]["content"]))]
 
 

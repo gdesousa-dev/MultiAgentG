@@ -1,11 +1,14 @@
 """Adaptador LiteLLM del puerto LLMTransport (infrastructure)."""
 
+import json
+
 import litellm
 import openai
 
 from multiagentg.application.brain_routing.transport import (
     LLMTransport,
     TextChunk,
+    ToolCall,
     TransportFailure,
 )
 from multiagentg.domain.failures import FailureKind
@@ -52,7 +55,7 @@ class LiteLLMTransport(LLMTransport):
     def __init__(self, complete_fn=None):
         self.complete_fn = complete_fn or litellm.completion
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         try:
             model_ref = (
                 profile.model if "/" in profile.model else f"openai/{profile.model}"
@@ -67,10 +70,17 @@ class LiteLLMTransport(LLMTransport):
             }
             if profile.base_url:
                 kwargs["api_base"] = profile.base_url
+            if tools:
+                # Sin herramientas no se manda el campo: un `tools: []` es un
+                # error en varias APIs, y la petición de siempre no cambia.
+                kwargs["tools"] = tools
             response = self.complete_fn(**kwargs)
         except openai.APIError as e:
             raise _fallo_de(e) from e
-        return (TextChunk(_text_of(choice)) for choice in _choices_of(response))
+        return (
+            TextChunk(_text_of(choice), _tool_calls_of(choice))
+            for choice in _choices_of(response)
+        )
 
 
 def _fallo_de(exc: openai.APIError) -> TransportFailure:
@@ -116,3 +126,49 @@ def _text_of(choice):
     if isinstance(message, dict):
         return message.get("content") or ""
     return getattr(message, "content", None) or ""
+
+
+def _tool_calls_of(choice):
+    """Las llamadas nativas (`message.tool_calls`) de una elección (P-066).
+
+    Vacío si no hay: una respuesta de texto es el caso normal. Cada entrada trae
+    su `function.name` y sus `function.arguments` (un JSON en texto); los
+    proveedores que ya lo entregan parseado se serializan de vuelta, para que
+    `ToolCall.arguments` sea siempre texto.
+    """
+    message = (
+        choice.get("message")
+        if isinstance(choice, dict)
+        else getattr(choice, "message", None)
+    )
+    llamadas = (
+        message.get("tool_calls")
+        if isinstance(message, dict)
+        else getattr(message, "tool_calls", None)
+    ) or []
+    return tuple(_tool_call_de(entrada) for entrada in llamadas if entrada is not None)
+
+
+def _tool_call_de(entrada) -> ToolCall:
+    if isinstance(entrada, dict):
+        ident, funcion = entrada.get("id"), entrada.get("function")
+    else:
+        ident, funcion = (
+            getattr(entrada, "id", None),
+            getattr(entrada, "function", None),
+        )
+    if isinstance(funcion, dict):
+        nombre, argumentos = funcion.get("name"), funcion.get("arguments")
+    else:
+        nombre = getattr(funcion, "name", None)
+        argumentos = getattr(funcion, "arguments", None)
+    return ToolCall(str(ident or ""), str(nombre or ""), _argumentos_de(argumentos))
+
+
+def _argumentos_de(valor) -> str:
+    """Los argumentos de una llamada como texto, que es como los da la API."""
+    if isinstance(valor, str):
+        return valor
+    if isinstance(valor, dict | list):
+        return json.dumps(valor, ensure_ascii=False)
+    return ""

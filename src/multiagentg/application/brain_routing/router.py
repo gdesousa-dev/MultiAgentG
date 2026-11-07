@@ -4,7 +4,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from multiagentg.application.brain_routing.hooks import HookGate
-from multiagentg.application.brain_routing.transport import TransportFailure
+from multiagentg.application.brain_routing.transport import (
+    ToolCall,
+    TransportFailure,
+)
 from multiagentg.application.ladder.failover import (
     HopPolicy,
     Ladder,
@@ -50,6 +53,9 @@ class RouterResult:
     band_drop: bool = False
     from_band: Band | None = None
     to_band: Band | None = None
+    #: Las llamadas a herramienta nativas de la respuesta (P-066). Vacío si el
+    #: modelo contestó con texto, que es lo de siempre.
+    tool_calls: tuple[ToolCall, ...] = ()
 
 
 class BrainRouter:
@@ -107,7 +113,8 @@ class BrainRouter:
             raise UnknownProfileError(f"perfil {name!r} sin modelos activos")
         return perfil
 
-    def chat(self, messages, model=None):
+    def chat(self, messages, model=None, *, tools=None):
+        """Un turno del modelo. `tools` son las herramientas que puede llamar."""
         if (
             self._hook_gate is not None
             and self._hook_gate.modo("pre_message") == "deny"
@@ -123,8 +130,11 @@ class BrainRouter:
                     api_key = None
                 else:
                     api_key = self._key_resolver(profile)
-                chunks = list(self.transport.complete(profile, messages, api_key))
+                chunks = list(
+                    self.transport.complete(profile, messages, api_key, tools=tools)
+                )
                 text = "".join(c.text for c in chunks)
+                llamadas = tuple(tc for c in chunks for tc in c.tool_calls)
                 return RouterResult(
                     text,
                     profile.model,
@@ -133,6 +143,7 @@ class BrainRouter:
                     band_drop=band_drop,
                     from_band=from_band,
                     to_band=to_band,
+                    tool_calls=llamadas,
                 )
             except TransportFailure as e:
                 self._anotar_fallo(profile, e)

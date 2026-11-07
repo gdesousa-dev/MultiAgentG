@@ -472,6 +472,23 @@ class _AuthAntesDelCuerpo:
         await self.app(scope, receive, send)
 
 
+def _tool_calls_v1(tool_calls) -> list[dict[str, object]]:
+    """Las llamadas nativas en la forma de la API OpenAI (P-066).
+
+    El transporte entrega `ToolCall(id, name, arguments)`; el cliente de /v1
+    espera `{"id", "type": "function", "function": {"name", "arguments"}}`, con
+    los argumentos todavía en texto. Unas llamadas vacías dan lista vacía.
+    """
+    return [
+        {
+            "id": llamada.id,
+            "type": "function",
+            "function": {"name": llamada.name, "arguments": llamada.arguments},
+        }
+        for llamada in tool_calls
+    ]
+
+
 def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
     """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
@@ -529,6 +546,9 @@ def _register_brain_v1_routes(app, token, db_path=None):
         messages: list[dict[str, object]]
         # Como en la API OpenAI: solo `true` pide SSE; falta o null es false.
         stream: bool | None = None
+        # Herramientas que el modelo puede llamar, en el esquema de OpenAI
+        # (P-066). Sin ellas la petición es la de siempre.
+        tools: list[dict[str, object]] | None = None
 
     def _require_bearer(request: Request) -> None:
         _check_bearer_or_401(request, token)
@@ -595,7 +615,9 @@ def _register_brain_v1_routes(app, token, db_path=None):
             # La llamada al LLM es síncrona y puede durar minutos: fuera del
             # bucle, o el servidor entero se queda parado mientras tanto, y en
             # su propio pool, o deja sin hilos a las demás rutas (P-057).
-            result = await _en_hilo_llm(router.chat, body.messages, model=body.model)
+            result = await _en_hilo_llm(
+                router.chat, body.messages, model=body.model, tools=body.tools
+            )
         except UnknownProfileError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
         except HookDenegado as e:
@@ -644,6 +666,12 @@ def _register_brain_v1_routes(app, token, db_path=None):
             "created": int(time.time()),
             "model": result.responded_model,
         }
+        # Las llamadas nativas viajan en `message.tool_calls`, como en la API
+        # OpenAI (P-066): no como texto dentro de `content`.
+        llamadas = _tool_calls_v1(result.tool_calls)
+        mensaje = {"role": "assistant", "content": result.text}
+        if llamadas:
+            mensaje["tool_calls"] = llamadas
         if not body.stream:
             return JSONResponse(
                 {
@@ -652,21 +680,24 @@ def _register_brain_v1_routes(app, token, db_path=None):
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": result.text},
-                            "finish_reason": "stop",
+                            "message": mensaje,
+                            "finish_reason": "tool_calls" if llamadas else "stop",
                         }
                     ],
                 },
                 headers=routed_via,
             )
+        delta = {"role": "assistant", "content": result.text}
+        if llamadas:
+            delta["tool_calls"] = llamadas
         chunk = {
             **completion,
             "object": "chat.completion.chunk",
             "choices": [
                 {
                     "index": 0,
-                    "delta": {"role": "assistant", "content": result.text},
-                    "finish_reason": "stop",
+                    "delta": delta,
+                    "finish_reason": "tool_calls" if llamadas else "stop",
                 }
             ],
         }

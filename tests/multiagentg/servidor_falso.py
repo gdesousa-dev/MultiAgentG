@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Self
 
+from multiagentg.application.bench.suite import BenchTask
+
 
 def calentar_litellm() -> None:
     """Construye ya el esquema pydantic de litellm, con sus avisos silenciados.
@@ -37,11 +39,18 @@ calentar_litellm()
 
 @dataclass(frozen=True, slots=True)
 class Respuesta:
-    """Qué contesta el servidor a un chat: texto con estado 200, o un error."""
+    """Qué contesta el servidor a un chat: texto con estado 200, o un error.
+
+    `tool_calls` es la respuesta nativa de la API (P-066): una lista de
+    `{"id", "type": "function", "function": {"name", "arguments"}}`, con los
+    argumentos todavía en texto. Viaja en `message.tool_calls`; sin ella el
+    modelo contesta solo texto.
+    """
 
     texto: str = ""
     estado: int = 200
     retraso_s: float = 0.0
+    tool_calls: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(slots=True)
@@ -54,6 +63,50 @@ class Peticion:
 
 def ok(texto: str) -> Respuesta:
     return Respuesta(texto=texto)
+
+
+def como_nativa(reference: str) -> Respuesta:
+    """La respuesta de una tarea con herramientas (P-066).
+
+    La `reference` de una tarea nativa es ya la forma exacta en que la API
+    entrega `message.tool_calls`, así que se contesta con ella y el bench puntua
+    sobre las llamadas, no sobre el texto.
+    """
+    return Respuesta(tool_calls=tuple(json.loads(reference)))
+
+
+def segun_tarea(tarea: BenchTask) -> Respuesta:
+    """Lo que un servidor falso contesta a una tarea del bench (P-066).
+
+    Una tarea con herramientas se contesta con su `reference` nativa; las demás,
+    con el texto de siempre. Es la respuesta "correcta" de cualquier tarea.
+    """
+    if tarea.tools:
+        return como_nativa(tarea.reference)
+    return ok(tarea.reference)
+
+
+def mensajes_de(peticion: Peticion) -> list[dict[str, object]]:
+    """Los `messages` del cuerpo de una petición anotada; vacío si no los trae."""
+    crudo = peticion.cuerpo.get("messages")
+    if not isinstance(crudo, list):
+        return []
+    return [m for m in crudo if isinstance(m, dict)]
+
+
+def prompt_de(peticion: Peticion) -> str:
+    """El contenido del último mensaje de una petición anotada: su prompt."""
+    mensajes = mensajes_de(peticion)
+    contenido = mensajes[-1].get("content") if mensajes else None
+    return contenido if isinstance(contenido, str) else ""
+
+
+def tools_de(peticion: Peticion) -> list[dict[str, object]]:
+    """Las `tools` del cuerpo de una petición anotada; vacío si no las trae."""
+    herramientas = peticion.cuerpo.get("tools")
+    if not isinstance(herramientas, list):
+        return []
+    return [h for h in herramientas if isinstance(h, dict)]
 
 
 def puerto_libre() -> int:
@@ -175,8 +228,15 @@ class ServidorFalso:
                             "message": {
                                 "role": "assistant",
                                 "content": respuesta.texto,
+                                **(
+                                    {"tool_calls": list(respuesta.tool_calls)}
+                                    if respuesta.tool_calls
+                                    else {}
+                                ),
                             },
-                            "finish_reason": "stop",
+                            "finish_reason": (
+                                "tool_calls" if respuesta.tool_calls else "stop"
+                            ),
                         }
                     ],
                     "usage": {

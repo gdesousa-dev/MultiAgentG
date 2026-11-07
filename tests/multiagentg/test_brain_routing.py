@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from multiagentg.application.brain_routing.router import (
@@ -7,11 +9,35 @@ from multiagentg.application.brain_routing.router import (
 )
 from multiagentg.application.brain_routing.transport import (
     TextChunk,
+    ToolCall,
     TransportFailure,
 )
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
+
+#: Una herramienta real, en el esquema de la API OpenAI, y la respuesta nativa
+#: que le corresponde (P-066).
+_HERRAMIENTA_HORA = {
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "description": "Current time of a timezone (an IANA name).",
+        "parameters": {
+            "type": "object",
+            "properties": {"timezone": {"type": "string"}},
+            "required": ["timezone"],
+        },
+    },
+}
+_LLAMADA_HORA: dict[str, object] = {
+    "id": "call-1",
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "arguments": json.dumps({"timezone": "Europe/Paris"}),
+    },
+}
 
 
 @pytest.fixture
@@ -42,7 +68,7 @@ class FakeTransport:
         self.script = script
         self.calls = []
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         self.calls.append(profile.name)
         kind, payload = self.script[profile.name]
         if kind == "ok":
@@ -137,7 +163,7 @@ def test_fallo_queda_anotado_con_retry_after(store_two_profiles):
     from multiagentg.application.ladder.health import HealthState
 
     class Falla429:
-        def complete(self, profile, messages, api_key):
+        def complete(self, profile, messages, api_key, *, tools=None):
             raise TransportFailure(
                 FailureKind.RATE_LIMIT, "limite", retry_after_ms=90_000
             )
@@ -219,7 +245,7 @@ def test_api_key_resolved_per_attempt_including_hops(monkeypatch):
     seen = []
 
     class RecordingTransport:
-        def complete(self, profile, messages, api_key):
+        def complete(self, profile, messages, api_key, *, tools=None):
             seen.append((profile.name, api_key))
             if profile.name == "a":
                 raise TransportFailure(FailureKind.UPSTREAM, "cae a")
@@ -239,7 +265,7 @@ def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
     seen = []
 
     class RecordingTransport:
-        def complete(self, profile, messages, api_key):
+        def complete(self, profile, messages, api_key, *, tools=None):
             seen.append(api_key)
             return [TextChunk("hola")]
 
@@ -301,3 +327,122 @@ def test_servidor_que_responde_503_salta_de_cerebro_por_socket_real():
     assert resultado.profile_name == "vivo"
     assert resultado.hopped is True
     assert resultado.text == "respuesta del vivo"
+
+
+def test_transport_pasa_las_herramientas_y_devuelve_tool_calls(store_two_profiles):
+    """P-066: el puerto lleva `tools` y la respuesta nativa llega como tool_calls."""
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+
+    vistos = {}
+
+    def completion(**kwargs):
+        vistos.update(kwargs)
+        return {
+            "choices": [{"message": {"content": "", "tool_calls": [_LLAMADA_HORA]}}]
+        }
+
+    transporte = LiteLLMTransport(complete_fn=completion)
+    trozos = list(
+        transporte.complete(
+            store_two_profiles.profiles["local"],
+            [{"role": "user", "content": "hora en Paris"}],
+            None,
+            tools=[_HERRAMIENTA_HORA],
+        )
+    )
+    assert vistos["tools"] == [_HERRAMIENTA_HORA]
+    (llamada,) = trozos[0].tool_calls
+    assert llamada.id == "call-1"
+    assert llamada.name == "get_time"
+    assert json.loads(llamada.arguments) == {"timezone": "Europe/Paris"}
+
+
+def test_sin_herramientas_el_transporte_no_inventa_el_campo(store_two_profiles):
+    """Sin herramientas la petición es la de siempre: el campo no aparece."""
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+
+    vistos = {}
+
+    def completion(**kwargs):
+        vistos.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    trozos = list(
+        LiteLLMTransport(complete_fn=completion).complete(
+            store_two_profiles.profiles["local"],
+            [{"role": "user", "content": "hi"}],
+            None,
+        )
+    )
+    assert "tools" not in vistos
+    assert "".join(c.text for c in trozos) == "hola"
+
+
+def test_router_lleva_las_herramientas_y_devuelve_las_llamadas(store_two_profiles):
+    """P-066: `chat(tools=...)` llega al transporte y las llamadas al resultado."""
+    vistas = []
+
+    class Transporte:
+        def complete(self, profile, messages, api_key, *, tools=None):
+            vistas.append(tools)
+            return [
+                TextChunk("", (ToolCall("call-1", "get_time", '{"timezone": "x"}'),))
+            ]
+
+    resultado = BrainRouter(store_two_profiles, Transporte()).chat(
+        [{"role": "user", "content": "hora"}], tools=[_HERRAMIENTA_HORA]
+    )
+    assert vistas == [[_HERRAMIENTA_HORA]]
+    (llamada,) = resultado.tool_calls
+    assert (llamada.id, llamada.name) == ("call-1", "get_time")
+    assert resultado.text == ""
+
+
+def test_router_sin_herramientas_no_manda_ninguna(store_two_profiles):
+    vistas = []
+
+    class Transporte:
+        def complete(self, profile, messages, api_key, *, tools=None):
+            vistas.append(tools)
+            return [TextChunk("hola")]
+
+    resultado = BrainRouter(store_two_profiles, Transporte()).chat(
+        [{"role": "user", "content": "hi"}]
+    )
+    assert vistas == [None]
+    assert resultado.tool_calls == ()
+    assert resultado.text == "hola"
+
+
+def test_servidor_falso_que_contesta_tool_calls_las_entrega():
+    """P-066, su verificación: un servidor por socket que contesta `tool_calls`.
+
+    El transporte real (LiteLLM) contra el servidor falso: las herramientas
+    viajan en la petición y la llamada nativa vuelve en el chunk.
+    """
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso
+
+    with ServidorFalso(
+        responder=lambda prompt: Respuesta(tool_calls=(_LLAMADA_HORA,))
+    ) as servidor:
+        perfil = BrainProfile("vivo", "local", servidor.url, "m", "A", "")
+        trozos = list(
+            LiteLLMTransport().complete(
+                perfil,
+                [{"role": "user", "content": "hora en Paris"}],
+                None,
+                tools=[_HERRAMIENTA_HORA],
+            )
+        )
+        (chat,) = servidor.chats()
+    assert chat.cuerpo["tools"] == [_HERRAMIENTA_HORA]
+    (llamada,) = trozos[0].tool_calls
+    assert llamada.name == "get_time"
+    assert json.loads(llamada.arguments) == {"timezone": "Europe/Paris"}

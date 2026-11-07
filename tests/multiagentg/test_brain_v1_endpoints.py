@@ -22,6 +22,34 @@ from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
+#: Una herramienta real, en el esquema de la API OpenAI, y la llamada nativa que
+#: le corresponde (P-066).
+_TOOL_HORA = {
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "description": "Current time of a timezone (an IANA name).",
+        "parameters": {
+            "type": "object",
+            "properties": {"timezone": {"type": "string"}},
+            "required": ["timezone"],
+        },
+    },
+}
+_TOOL_CALL_HORA: dict[str, object] = {
+    "id": "call-1",
+    "type": "function",
+    "function": {
+        "name": "get_time",
+        "arguments": json.dumps({"timezone": "Europe/Paris"}),
+    },
+}
+_TOML_UN_PERFIL = (
+    'default_profile = "local"\n'
+    '[[profiles]]\nname = "local"\nkind = "local"\n'
+    'base_url = "{url}"\nmodel = "m"\nband = "A"\napi_key_env = ""\n'
+)
+
 
 def _client(app):
     # TestClient finge ser 127.0.0.1: sin esto, scope["client"] es
@@ -221,7 +249,7 @@ def test_v1_chat_upstream_failure_is_502_without_secret(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _write_toml(tmp_path, _two_profiles_toml())
 
-    def boom(self, profile, messages, api_key):
+    def boom(self, profile, messages, api_key, *, tools=None):
         raise TransportFailure(FailureKind.UPSTREAM, "falló con sk-falso-12345")
 
     monkeypatch.setattr(LiteLLMTransport, "complete", boom)
@@ -320,7 +348,7 @@ def test_v1_chat_502_names_last_profile_after_hop(tmp_path, monkeypatch):
         'band = "A"\napi_key_env = ""\n',
     )
 
-    def boom(self, profile, messages, api_key):
+    def boom(self, profile, messages, api_key, *, tools=None):
         raise TransportFailure(FailureKind.UPSTREAM, "cae siempre")
 
     monkeypatch.setattr(LiteLLMTransport, "complete", boom)
@@ -346,7 +374,7 @@ def test_v1_chat_band_drop_se_publica_en_la_respuesta(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _write_toml(tmp_path, _two_profiles_toml())
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         # Solo cae local: fuerza un salto a remoto, que sí responde.
         if profile.name == "local":
             raise TransportFailure(FailureKind.UPSTREAM, "cae local")
@@ -549,3 +577,81 @@ def test_v1_chat_403_del_proveedor_no_se_confunde_con_el_hook(tmp_path, monkeypa
         )
     assert response.status_code == 502
     assert "pre_message" not in response.text
+
+
+def test_v1_chat_reenvia_tools_y_devuelve_tool_calls(tmp_path, monkeypatch):
+    """P-066: /v1 reenvía `tools` en la petición y publica `tool_calls` en la respuesta.
+
+    Camino real entero: endpoint + router + LiteLLMTransport contra el servidor
+    falso, que es quien contesta con la llamada nativa.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(
+        responder=lambda prompt: Respuesta(tool_calls=(_TOOL_CALL_HORA,))
+    ) as servidor:
+        _write_toml(tmp_path, _TOML_UN_PERFIL.format(url=servidor.url))
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={
+                "messages": [{"role": "user", "content": "hora en Paris"}],
+                "tools": [_TOOL_HORA],
+            },
+        )
+        (chat,) = servidor.chats()
+    assert response.status_code == 200
+    assert chat.cuerpo["tools"] == [_TOOL_HORA]
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    (llamada,) = choice["message"]["tool_calls"]
+    assert llamada["id"] == "call-1"
+    assert llamada["type"] == "function"
+    assert llamada["function"]["name"] == "get_time"
+    assert json.loads(llamada["function"]["arguments"]) == {"timezone": "Europe/Paris"}
+
+
+def test_v1_chat_sin_tools_no_manda_el_campo(tmp_path, monkeypatch):
+    """Sin `tools` en la petición, la petición al cerebro no lleva el campo."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso() as servidor:
+        _write_toml(tmp_path, _TOML_UN_PERFIL.format(url=servidor.url))
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        (chat,) = servidor.chats()
+    assert response.status_code == 200
+    assert "tools" not in chat.cuerpo
+    assert response.json()["choices"][0]["finish_reason"] == "stop"
+    assert "tool_calls" not in response.json()["choices"][0]["message"]
+
+
+def test_v1_chat_stream_true_con_tool_calls_las_lleva_en_el_delta(
+    tmp_path, monkeypatch
+):
+    """La llamada nativa también viaja en el SSE, en el delta del chunk."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with ServidorFalso(
+        responder=lambda prompt: Respuesta(tool_calls=(_TOOL_CALL_HORA,))
+    ) as servidor:
+        _write_toml(tmp_path, _TOML_UN_PERFIL.format(url=servidor.url))
+        response = _client(create_app(auth_token="t")).post(
+            "/v1/chat/completions",
+            headers=HEADERS,
+            json={
+                "messages": [{"role": "user", "content": "hora en Paris"}],
+                "tools": [_TOOL_HORA],
+                "stream": True,
+            },
+        )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    lineas = [
+        linea for linea in response.text.splitlines() if linea.startswith("data: ")
+    ]
+    assert lineas[-1] == "data: [DONE]"
+    trozo = json.loads(lineas[0].removeprefix("data: "))
+    delta = trozo["choices"][0]["delta"]
+    assert delta["tool_calls"][0]["function"]["name"] == "get_time"
+    assert trozo["choices"][0]["finish_reason"] == "tool_calls"
