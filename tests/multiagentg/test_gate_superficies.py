@@ -325,6 +325,64 @@ def test_el_enganche_de_hooks_es_idempotente(estado):
     assert modulo.HookExecutor.execute is primera
 
 
+# El hook posterior: `post_tool` se lee donde la herramienta YA corrió (P-043)
+
+#: Los eventos con los que el servidor vendido avisa de que la herramienta ya
+#: corrió. `use_enum_values` los entrega como este texto.
+POST_TOOL_USE = "PostToolUse"
+
+
+def _evento(tipo="PreToolUse"):
+    return types.SimpleNamespace(event_type=tipo)
+
+
+@pytest.mark.parametrize("modo", ["deny", "ask"])
+def test_post_tool_en_deny_o_en_ask_no_pregunta_y_no_se_lanza(estado, modo):
+    """Un hook posterior corre cuando la acción ya ocurrió: `ask` no pregunta,
+    frena con su motivo; no se lanza el hook y no se crea ninguna confirmación."""
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import CONFIRMACIONES
+
+    _modo(estado, "bypass")
+    (estado / "hooks.toml").write_text(f'post_tool = "{modo}"\n', encoding="utf-8")
+    modulo, lanzados = _modulo_de_hooks()
+    gate_superficies._envolver_hooks(modulo)
+    pendientes = len(CONFIRMACIONES._pendientes)
+    resultado = modulo.HookExecutor("/trabajo").execute(
+        _hook("make lint"), _evento(POST_TOOL_USE)
+    )
+    assert lanzados == []
+    assert resultado.success is False
+    assert "detenido por la puerta" in resultado.error
+    assert "post_tool" in resultado.error
+    assert "requiere_confirmacion" not in resultado.error
+    assert len(CONFIRMACIONES._pendientes) == pendientes
+
+
+def test_post_tool_en_allow_deja_pasar_el_hook_posterior(estado):
+    _modo(estado, "bypass")
+    (estado / "hooks.toml").write_text('post_tool = "allow"\n', encoding="utf-8")
+    modulo, lanzados = _modulo_de_hooks()
+    gate_superficies._envolver_hooks(modulo)
+    resultado = modulo.HookExecutor("/trabajo").execute(
+        _hook("make lint"), _evento(POST_TOOL_USE)
+    )
+    assert lanzados == ["make lint"]
+    assert resultado.success is True
+
+
+def test_el_hook_anterior_no_lo_manda_post_tool(estado):
+    """`post_tool` es del punto posterior: el anterior sigue como siempre."""
+    _modo(estado, "bypass")
+    (estado / "hooks.toml").write_text('post_tool = "deny"\n', encoding="utf-8")
+    modulo, lanzados = _modulo_de_hooks()
+    gate_superficies._envolver_hooks(modulo)
+    resultado = modulo.HookExecutor("/trabajo").execute(
+        _hook("make lint"), _evento("PreToolUse")
+    )
+    assert lanzados == ["make lint"]
+    assert resultado.success is True
+
+
 # Comandos en línea de las skills (el texto `!` seguido del comando entre comillas
 # invertidas, que se ejecuta al renderizar la skill)
 

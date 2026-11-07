@@ -17,7 +17,10 @@ modo `preguntar`, `POST /api/mcp/test` con un servidor stdio `sh -c '…'` respo
 - Hooks de tipo comando (`hook_config` de la petición, `.openhands/hooks.json` del
   espacio de trabajo y hooks de plugins). Un hook no puede preguntar: si la
   puerta no lo permite, no se ejecuta y el resultado dice por qué (con el id de
-  confirmación, que se aprueba como cualquier otro). No bloquea la operación.
+  confirmación, que se aprueba como cualquier otro). No bloquea la operación. Un
+  hook que corre cuando la herramienta YA corrió (evento `PostToolUse`) lo
+  decide `post_tool`, que nunca pregunta ni autoriza: frena con su motivo
+  (P-043).
 - Comandos en línea de las skills (`!`comando`` en su contenido, que se ejecutan
   al renderizarlas: el contenido sale del espacio de trabajo o de un cliente). Sin
   permiso, el texto de la skill lleva el error en lugar de la salida del comando.
@@ -41,12 +44,28 @@ import functools
 import shlex
 from collections.abc import Mapping
 
+from multiagentg.application.hooks import Efecto, sentido_de_hook
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     EjecucionNoAutorizada,
     autorizar_comando,
+    modo_de_hook,
 )
 
 _MARCA = "_mag_puerta_de_superficies"
+
+#: Los eventos con los que el servidor vendido avisa de que la herramienta YA
+#: corrió (`HookEventType`). Es el punto del turno donde se lee `post_tool`.
+EVENTOS_POSTERIORES = frozenset({"PostToolUse"})
+
+
+def _es_evento_posterior(event) -> bool:
+    """True si el evento es de los que avisan de que la herramienta ya corrió."""
+    tipo = getattr(event, "event_type", None)
+    if tipo is None and isinstance(event, Mapping):
+        tipo = event.get("event_type")
+    tipo = getattr(tipo, "value", tipo)
+    return str(tipo or "") in EVENTOS_POSTERIORES
+
 
 #: Verdadero mientras una petición ya autorizó sus servidores MCP: la creación de
 #: las herramientas que sigue no vuelve a preguntar por los mismos comandos (la
@@ -118,6 +137,10 @@ def _envolver_hooks(modulo) -> None:
     @functools.wraps(original)
     def execute(self, hook, event, env=None):
         if hook.type not in de_otro_tipo and hook.command:
+            if _es_evento_posterior(event):
+                detenido = _detener_si_el_hook_posterior_lo_manda(modulo)
+                if detenido is not None:
+                    return detenido
             try:
                 autorizar_comando(hook.command, self.working_dir or "")
             except EjecucionNoAutorizada as e:
@@ -130,6 +153,23 @@ def _envolver_hooks(modulo) -> None:
 
     setattr(execute, _MARCA, True)
     ejecutor.execute = execute
+
+
+def _detener_si_el_hook_posterior_lo_manda(modulo):
+    """El hook `post_tool` sobre un hook de comando que corre tras la herramienta.
+
+    La acción ya ocurrió: `ask` no pregunta y `deny` no autoriza nada, los dos
+    frenan. El hook no se lanza y el resultado dice por qué —no se crea ninguna
+    confirmación, porque no hay nada que aprobar.
+    """
+    sentido = sentido_de_hook("post_tool", modo_de_hook("post_tool"))
+    if sentido.efecto is not Efecto.DETENER:
+        return None
+    return modulo.HookResult(
+        success=False,
+        exit_code=-1,
+        error=f"hook de comando detenido por la puerta: {sentido.motivo}",
+    )
 
 
 def _envolver_skills(modulo) -> None:
