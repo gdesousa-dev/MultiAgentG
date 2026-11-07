@@ -38,7 +38,7 @@ class Guion:
         self.fallo = fallo
         self.llamadas: list[str] = []
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         self.llamadas.append(profile.name)
         if profile.name == "a":
             raise TransportFailure(self.fallo, "400 del proveedor")

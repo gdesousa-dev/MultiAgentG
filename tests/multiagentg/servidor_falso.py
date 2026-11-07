@@ -37,11 +37,18 @@ calentar_litellm()
 
 @dataclass(frozen=True, slots=True)
 class Respuesta:
-    """Qué contesta el servidor a un chat: texto con estado 200, o un error."""
+    """Qué contesta el servidor a un chat: texto con estado 200, o un error.
+
+    `tool_calls` es la respuesta nativa de la API (P-066): una lista de
+    `{"id", "type": "function", "function": {"name", "arguments"}}`, con los
+    argumentos todavía en texto. Viaja en `message.tool_calls`; sin ella el
+    modelo contesta solo texto.
+    """
 
     texto: str = ""
     estado: int = 200
     retraso_s: float = 0.0
+    tool_calls: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(slots=True)
@@ -54,6 +61,16 @@ class Peticion:
 
 def ok(texto: str) -> Respuesta:
     return Respuesta(texto=texto)
+
+
+def como_nativa(reference: str) -> Respuesta:
+    """La respuesta de una tarea con herramientas (P-066).
+
+    La `reference` de una tarea nativa es ya la forma exacta en que la API
+    entrega `message.tool_calls`, así que se contesta con ella y el bench puntua
+    sobre las llamadas, no sobre el texto.
+    """
+    return Respuesta(tool_calls=tuple(json.loads(reference)))
 
 
 def puerto_libre() -> int:
@@ -175,8 +192,15 @@ class ServidorFalso:
                             "message": {
                                 "role": "assistant",
                                 "content": respuesta.texto,
+                                **(
+                                    {"tool_calls": list(respuesta.tool_calls)}
+                                    if respuesta.tool_calls
+                                    else {}
+                                ),
                             },
-                            "finish_reason": "stop",
+                            "finish_reason": (
+                                "tool_calls" if respuesta.tool_calls else "stop"
+                            ),
                         }
                     ],
                     "usage": {

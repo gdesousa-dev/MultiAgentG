@@ -9,6 +9,7 @@ from multiagentg.application.brain_routing.router import (
 from multiagentg.application.brain_routing.transport import (
     LLMTransport,
     TextChunk,
+    ToolCall,
     TransportFailure,
 )
 
@@ -18,6 +19,7 @@ __all__ = [
     "LLMTransport",
     "RouterResult",
     "TextChunk",
+    "ToolCall",
     "TransportFailure",
     "UnknownProfileError",
 ]

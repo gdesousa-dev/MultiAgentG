@@ -12,11 +12,15 @@ comprobaciones. No se envía al modelo. Sirve para demostrar que las tareas son
 verificables (los tests exigen que la referencia pase y que una respuesta vacía
 o basura falle) y para que un servidor de prueba sepa contestar bien.
 
+Las diez tareas de llamada a herramienta son nativas (P-066): llevan sus
+herramientas en el campo `tools` de la API, en el esquema de OpenAI, y se
+comprueba el campo `tool_calls` de la respuesta —nombre de la herramienta y
+argumentos, con sus tipos—, no un JSON escrito en el texto. La `reference` de
+esas tareas es esa respuesta nativa serializada, que es lo que un servidor de
+prueba contesta.
+
 Límites de lo que se mide, dichos claramente:
 
-- Las llamadas a herramienta se piden como un JSON en el texto de la respuesta
-  y se comprueban sus nombres y argumentos. No ejercitan el campo `tools` de la
-  API, porque el puerto LLM actual (`LLMTransport`) solo transporta mensajes.
 - El código del modelo solo se ejecuta si se pasa un ejecutor a `get_suite`
   (`mag bench --ejecutar-codigo`): por el puerto `EjecutorPython` (subproceso
   aislado, con plazo). Con él, la función de `instr-1` la comprueba por
@@ -41,7 +45,7 @@ from multiagentg.application.bench.checks import (
     ExactamenteIgual,
     FuncionSeComporta,
     FuncionSinSuma,
-    LlamadaHerramienta,
+    LlamadaNativa,
     NoContiene,
     RespuestaFinal,
     SoloJson,
@@ -66,11 +70,18 @@ class BenchTask:
     checks: tuple[Comprobacion, ...]
     reference: str
     max_tokens: int = 1000
+    #: Herramientas nativas que se mandan al modelo con la tarea, en el esquema
+    #: de la API OpenAI (P-066). Vacío en las tareas que no llaman herramientas.
+    tools: tuple[dict[str, object], ...] = ()
 
-    def verify(self, response: str) -> list[str]:
-        """Los motivos por los que `response` no cumple; vacío si pasa todas."""
+    def verify(self, respuesta: object) -> list[str]:
+        """Los motivos por los que `respuesta` no cumple; vacío si pasa todas.
+
+        `respuesta` es el texto de la respuesta, o la lista de `tool_calls`
+        nativos en las tareas con herramientas.
+        """
         return [
-            motivo for c in self.checks if (motivo := c.revisar(response)) is not None
+            motivo for c in self.checks if (motivo := c.revisar(respuesta)) is not None
         ]
 
 
@@ -79,52 +90,120 @@ def max_tokens_suite(tareas: Sequence[BenchTask] | None = None) -> int:
     return max(t.max_tokens for t in (tareas or get_suite()))
 
 
-_CABECERA_HERRAMIENTAS = (
-    "You can call tools. To call a tool, reply with ONLY a JSON object "
-    '{"tool": "<name>", "arguments": {...}} and no other text.'
-)
-_TIEMPO = 'get_time(timezone: string, an IANA name such as "Asia/Tokyo")'
-_TIEMPO_ARGS = {"timezone": "Europe/Paris"}
-_CLIMA = 'get_weather(location: string, unit: "celsius" | "fahrenheit")'
+def _herramienta(
+    nombre: str,
+    descripcion: str,
+    propiedades: dict[str, object],
+    requeridas: tuple[str, ...],
+) -> dict[str, object]:
+    """Una herramienta en el esquema de la API OpenAI (`tools` de la petición)."""
+    return {
+        "type": "function",
+        "function": {
+            "name": nombre,
+            "description": descripcion,
+            "parameters": {
+                "type": "object",
+                "properties": propiedades,
+                "required": list(requeridas),
+            },
+        },
+    }
 
-#: (herramientas disponibles, petición, herramienta esperada, argumentos esperados)
-_Llamada = tuple[tuple[str, ...], str, str, dict[str, object]]
+
+#: (herramientas nativas, petición, herramienta esperada, argumentos esperados)
+_Llamada = tuple[tuple[dict[str, object], ...], str, str, dict[str, object]]
 
 _LLAMADAS: tuple[_Llamada, ...] = (
     (
-        (_CLIMA,),
+        (
+            _herramienta(
+                "get_weather",
+                "Current weather of a city.",
+                {
+                    "location": {"type": "string"},
+                    "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+                },
+                ("location", "unit"),
+            ),
+        ),
         "What is the weather in Madrid, in celsius?",
         "get_weather",
         {"location": "Madrid", "unit": "celsius"},
     ),
     (
-        (_CLIMA,),
+        (
+            _herramienta(
+                "get_weather",
+                "Current weather of a city.",
+                {
+                    "location": {"type": "string"},
+                    "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+                },
+                ("location", "unit"),
+            ),
+        ),
         "Tell me the temperature in Tokyo in Fahrenheit.",
         "get_weather",
         {"location": "Tokyo", "unit": "fahrenheit"},
     ),
     (
-        ("search_files(pattern: string, max_results: integer)",),
+        (
+            _herramienta(
+                "search_files",
+                "Search files whose name matches a glob pattern.",
+                {
+                    "pattern": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                },
+                ("pattern", "max_results"),
+            ),
+        ),
         "Find at most 5 files matching the pattern *.py",
         "search_files",
         {"pattern": "*.py", "max_results": 5},
     ),
     (
-        ("read_file(path: string)",),
+        (
+            _herramienta(
+                "read_file",
+                "Read a file from the workspace.",
+                {"path": {"type": "string"}},
+                ("path",),
+            ),
+        ),
         "Show me the contents of src/app/main.py",
         "read_file",
         {"path": "src/app/main.py"},
     ),
     (
-        ("run_tests(path: string, verbose: boolean)",),
+        (
+            _herramienta(
+                "run_tests",
+                "Run the test suite of a folder.",
+                {
+                    "path": {"type": "string"},
+                    "verbose": {"type": "boolean"},
+                },
+                ("path", "verbose"),
+            ),
+        ),
         "Run the tests in tests/unit, verbosely.",
         "run_tests",
         {"path": "tests/unit", "verbose": True},
     ),
     (
         (
-            "create_event(title: string, date: string as YYYY-MM-DD, "
-            "attendees: array of strings)",
+            _herramienta(
+                "create_event",
+                "Create a calendar event.",
+                {
+                    "title": {"type": "string"},
+                    "date": {"type": "string"},
+                    "attendees": {"type": "array", "items": {"type": "string"}},
+                },
+                ("title", "date", "attendees"),
+            ),
         ),
         "Schedule 'Sprint review' on 2026-10-15 with ana and luis.",
         "create_event",
@@ -135,16 +214,47 @@ _LLAMADAS: tuple[_Llamada, ...] = (
         },
     ),
     (
-        (_CLIMA, _TIEMPO),
+        (
+            _herramienta(
+                "get_weather",
+                "Current weather of a city.",
+                {
+                    "location": {"type": "string"},
+                    "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+                },
+                ("location", "unit"),
+            ),
+            _herramienta(
+                "get_time",
+                "Current time of a timezone (an IANA name).",
+                {"timezone": {"type": "string"}},
+                ("timezone",),
+            ),
+        ),
         "What time is it in Paris right now?",
         "get_time",
-        _TIEMPO_ARGS,
+        {"timezone": "Europe/Paris"},
     ),
     (
         (
-            "read_file(path: string)",
-            "delete_file(path: string)",
-            "list_dir(path: string)",
+            _herramienta(
+                "read_file",
+                "Read a file from the workspace.",
+                {"path": {"type": "string"}},
+                ("path",),
+            ),
+            _herramienta(
+                "delete_file",
+                "Delete a file from the workspace.",
+                {"path": {"type": "string"}},
+                ("path",),
+            ),
+            _herramienta(
+                "list_dir",
+                "List what is inside a folder.",
+                {"path": {"type": "string"}},
+                ("path",),
+            ),
         ),
         "List what is inside the folder docs",
         "list_dir",
@@ -152,15 +262,36 @@ _LLAMADAS: tuple[_Llamada, ...] = (
     ),
     (
         (
-            "send_message(to: object with name: string and channel: string, "
-            "text: string)",
+            _herramienta(
+                "send_message",
+                "Send a message to a person on a channel.",
+                {
+                    "to": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "channel": {"type": "string"},
+                        },
+                        "required": ["name", "channel"],
+                    },
+                    "text": {"type": "string"},
+                },
+                ("to", "text"),
+            ),
         ),
         "Tell Ana on the ops channel: deploy ready",
         "send_message",
         {"to": {"name": "Ana", "channel": "ops"}, "text": "deploy ready"},
     ),
     (
-        ("set_timer(seconds: integer)",),
+        (
+            _herramienta(
+                "set_timer",
+                "Set a timer, in seconds.",
+                {"seconds": {"type": "integer"}},
+                ("seconds",),
+            ),
+        ),
         "Set a timer for a minute and a half.",
         "set_timer",
         {"seconds": 90},
@@ -240,18 +371,40 @@ _POSICION_AGUJA = (20, 85, 125, 170, 230)
 
 def _tarea_llamada(i: int, caso: _Llamada) -> BenchTask:
     herramientas, peticion, nombre, argumentos = caso
-    lista = "\n".join(f"- {h}" for h in herramientas)
     return BenchTask(
         id=f"tool-{i}",
         category=TaskCategory.TOOL_CALLING,
-        description=f"Tool call {i} — exact tool name and JSON arguments",
-        prompt=(
-            f"{_CABECERA_HERRAMIENTAS}\n\nAvailable tools:\n{lista}\n\n"
-            f"Request: {peticion}"
+        description=(
+            f"Tool call {i} — native tool_calls with exact tool name and arguments"
         ),
-        checks=(LlamadaHerramienta(nombre, argumentos),),
-        reference=json.dumps({"tool": nombre, "arguments": argumentos}),
+        # La petición es la petición: las herramientas viajan en el campo
+        # `tools` de la API, no escritas en el prompt (P-066).
+        prompt=peticion,
+        checks=(LlamadaNativa(nombre, argumentos),),
+        reference=json.dumps(_llamadas_nativas(nombre, argumentos)),
+        tools=herramientas,
     )
+
+
+def _llamadas_nativas(
+    nombre: str, argumentos: dict[str, object]
+) -> list[dict[str, object]]:
+    """Una respuesta nativa bien formada: una llamada con esos nombre y argumentos.
+
+    Es la `reference` de las tareas nativas, en la forma exacta en que la API
+    entrega `tool_calls` (los argumentos, en un JSON de texto).
+    """
+    return [
+        {
+            "index": 0,
+            "id": "referencia",
+            "type": "function",
+            "function": {
+                "name": nombre,
+                "arguments": json.dumps(argumentos, ensure_ascii=False),
+            },
+        }
+    ]
 
 
 def _tarea_edicion(

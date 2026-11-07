@@ -42,7 +42,7 @@ def _chat(monkeypatch, tmp_path, marca):
 
     (tmp_path / "brains.toml").write_text(_BRAINS, encoding="utf-8")
 
-    def complete(self, profile, messages, api_key):
+    def complete(self, profile, messages, api_key, *, tools=None):
         marca()
         return [TextChunk("hola")]
 
