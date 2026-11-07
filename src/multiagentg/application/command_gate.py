@@ -58,6 +58,13 @@ Quién manda sobre quién, de mayor a menor:
    un `git status` en un `.git/config` con `core.fsmonitor` ejecuta ese programa
    (P-077).
 
+The tools that are neither commands nor paths —an MCP one, for example— are
+named with their identity: `mcp:<server>:<tool>`, which `domain.risk.mcp` builds
+and which is the name a rule of `permisos.toml` names them with (P-042). A
+`deny` rule of that identity denies them in every mode and an `allow` one
+dispenses them like the rest; without a rule, they keep depending only on the
+modes, on the hook and on whether they declare themselves read-only.
+
 Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
@@ -568,12 +575,15 @@ def decidir_herramienta(
         solo_lectura: La herramienta declara que no modifica nada.
         riesgo: El riesgo que declaró la acción (UNKNOWN si nadie lo evaluó).
         contexto: La configuración vigente.
-        recurso: `(herramienta, entrada)` con el nombre que usan las reglas de
-            permisos (`read` o `edit`) y la ruta sobre la que actúa la acción,
-            para las herramientas que tienen una (el editor de ficheros). Una
-            regla `deny` la niega en todos los modos; una `allow` dispensa la
-            confirmación salvo que el riesgo sea HIGH, como con los comandos. Una
-            ruta protegida del contexto se niega siempre, sea cual sea la regla.
+        recurso: `(tool, input)` with the name the permission rules use (`read`
+            or `edit`) and the path the action acts on, for the tools that have
+            one (the file editor); or the MCP identity of the tool
+            —`mcp:<server>:<tool>`, the name the owner decided on (P-042), which
+            `domain.risk.mcp.nombre_mcp` builds— and its arguments, for the tools
+            of an MCP server. In both cases a `deny` rule denies it in every
+            mode; an `allow` one dispenses the confirmation unless the risk is
+            HIGH, as with commands. A protected path of the context is always
+            denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
     if contexto.pre_tool == "deny":
