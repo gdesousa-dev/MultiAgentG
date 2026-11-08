@@ -1,10 +1,16 @@
 // MultiAgentG: "Cerebros" management screen.
 // Talks to OUR backend (GET/PATCH/POST /api/brains/*, Bearer mag token
 // asked once, kept in sessionStorage). Vendor provider system untouched.
+//
+// Every visible string of this screen lives in src/i18n/translation.json under
+// the MAG$* keys: the canvas's own i18n rule has no exemption for our files, so
+// the text is translated the same way the vendor's is.
 import React from "react";
 import { Link } from "react-router";
+import { useTranslation } from "react-i18next";
 import { Button, Input, Switch } from "@heroui/react";
 import { ApiKeyModalBase } from "#/components/features/settings/api-key-modal-base";
+import { I18nKey } from "#/i18n/declaration";
 
 interface MagModel {
   id: string;
@@ -43,6 +49,7 @@ interface MagConexion {
 }
 
 export default function MagBrains() {
+  const { t } = useTranslation("openhands");
   const [token, setToken] = React.useState(magToken);
   const [providers, setProviders] = React.useState<MagProvider[]>([]);
   const [predeterminado, setPredeterminado] = React.useState("");
@@ -76,7 +83,7 @@ export default function MagBrains() {
         return siguiente;
       });
     } catch (e) {
-      setError(mensajeDeFallo(e, "fallo al cargar"));
+      setError(mensajeDeFallo(e, t(I18nKey.MAG$FAILED_LOAD)));
     }
   }, [token]);
 
@@ -110,7 +117,7 @@ export default function MagBrains() {
         );
       },
       setError,
-      "fallo al cambiar el modelo",
+      t(I18nKey.MAG$BRAINS_FAILED_MODEL),
     );
 
   const conectar = () => {
@@ -137,7 +144,7 @@ export default function MagBrains() {
         await recargar();
       },
       setErrorConexion,
-      "fallo al conectar",
+      t(I18nKey.MAG$BRAINS_FAILED_CONNECT),
     );
   };
 
@@ -151,23 +158,27 @@ export default function MagBrains() {
         await recargar();
       },
       setError,
-      "fallo al elegir el modelo",
+      t(I18nKey.MAG$BRAINS_FAILED_USE),
     );
 
   if (!token) {
     return (
       <div className="flex flex-col gap-4 p-6 max-w-md">
-        <h1 className="text-xl font-semibold">Manage models</h1>
+        <h1 className="text-xl font-semibold">
+          {t(I18nKey.MAG$BRAINS_MANAGE_MODELS)}
+        </h1>
         <p className="text-sm opacity-70">
-          Pega el token de <code>mag server</code> (solo esta pestaña).
+          {t(I18nKey.MAG$TOKEN_HINT_PREFIX)}
+          <code>{t(I18nKey.MAG$MAG_SERVER_CODE)}</code>
+          {t(I18nKey.MAG$TOKEN_HINT_SUFFIX)}
         </p>
         <Input
           type="password"
-          placeholder="token mag"
+          placeholder={t(I18nKey.MAG$TOKEN_PLACEHOLDER)}
           onChange={(e) => guardarToken(e.target.value)}
         />
         <Link to="/settings/llm" className="text-sm underline">
-          Volver a ajustes LLM
+          {t(I18nKey.MAG$BRAINS_BACK_TO_LLM)}
         </Link>
       </div>
     );
@@ -179,18 +190,16 @@ export default function MagBrains() {
       ...p,
       models: p.models.filter((m) => m.id.toLowerCase().includes(texto)),
     }))
-    .filter(
-      (p) => p.name.toLowerCase().includes(texto) || p.models.length > 0,
-    );
+    .filter((p) => p.name.toLowerCase().includes(texto) || p.models.length > 0);
 
   return (
     <div className="flex flex-col gap-4 p-6 max-w-2xl">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-xl font-semibold">Manage models</h1>
-          <p className="text-sm opacity-70">
-            Customize which models appear in the model selector.
-          </p>
+          <h1 className="text-xl font-semibold">
+            {t(I18nKey.MAG$BRAINS_MANAGE_MODELS)}
+          </h1>
+          <p className="text-sm opacity-70">{t(I18nKey.MAG$BRAINS_SUBTITLE)}</p>
         </div>
         <Button
           color="primary"
@@ -199,7 +208,7 @@ export default function MagBrains() {
             setModalAbierto(true);
           }}
         >
-          + Connect provider
+          {t(I18nKey.MAG$BRAINS_CONNECT_PROVIDER_ACTION)}
         </Button>
       </div>
       {error !== "" && (
@@ -221,7 +230,7 @@ export default function MagBrains() {
         </p>
       )}
       <Input
-        placeholder="Search models"
+        placeholder={t(I18nKey.MAG$BRAINS_SEARCH)}
         value={busqueda}
         onChange={(e) => setBusqueda(e.target.value)}
       />
@@ -236,10 +245,12 @@ export default function MagBrains() {
           >
             <span className="font-medium">
               {p.name}
-              {p.name === predeterminado && " ★"}
+              {p.name === predeterminado && t(I18nKey.MAG$BRAINS_STAR_DEFAULT)}
             </span>
             <span className="text-xs opacity-60">
-              {p.kind}/{p.band} · clave: {p.key}
+              {p.kind}/{p.band}
+              {t(I18nKey.MAG$BRAINS_KEY_HINT)}
+              {p.key}
             </span>
           </button>
           {abiertos[p.name] !== false &&
@@ -255,13 +266,15 @@ export default function MagBrains() {
                     className="text-xs underline"
                     onClick={() => void usar(p.name, m.id)}
                   >
-                    Use
+                    {t(I18nKey.MAG$BRAINS_USE)}
                   </button>
                   <Switch
                     size="sm"
                     isSelected={m.enabled}
                     onValueChange={(v) => void conmutar(p.name, m.id, v)}
-                    aria-label={`${m.id} enabled`}
+                    aria-label={t(I18nKey.MAG$MODEL_ENABLED_ARIA, {
+                      model: m.id,
+                    })}
                   />
                 </span>
               </div>
@@ -269,22 +282,22 @@ export default function MagBrains() {
         </div>
       ))}
       <Link to="/settings/llm" className="text-sm underline">
-        Ajustes LLM
+        {t(I18nKey.MAG$BRAINS_LLM_SETTINGS_LINK)}
       </Link>
       <ApiKeyModalBase
         isOpen={modalAbierto}
-        title="Connect provider"
+        title={t(I18nKey.MAG$BRAINS_CONNECT_PROVIDER_TITLE)}
         onClose={() => setModalAbierto(false)}
         footer={
           <Button color="primary" onPress={() => void conectar()}>
-            Conectar
+            {t(I18nKey.MAG$BRAINS_CONNECT_BUTTON)}
           </Button>
         }
       >
         <div className="flex flex-col gap-3">
           <Input
-            label="Nombre"
-            placeholder="nvidia"
+            label={t(I18nKey.MAG$BRAINS_NAME_LABEL)}
+            placeholder={t(I18nKey.MAG$BRAINS_NAME_PLACEHOLDER)}
             value={nombre}
             onChange={(e) => {
               setNombre(e.target.value);
@@ -292,8 +305,8 @@ export default function MagBrains() {
             }}
           />
           <Input
-            label="base_url"
-            placeholder="https://…/v1"
+            label={t(I18nKey.MAG$BRAINS_BASE_URL_LABEL)}
+            placeholder={t(I18nKey.MAG$BRAINS_BASE_URL_PLACEHOLDER)}
             value={baseUrl}
             onChange={(e) => {
               setBaseUrl(e.target.value);
@@ -301,7 +314,7 @@ export default function MagBrains() {
             }}
           />
           <Input
-            label="Clave (no se guarda)"
+            label={t(I18nKey.MAG$BRAINS_KEY_INPUT_LABEL)}
             type="password"
             value={clave}
             onChange={(e) => setClave(e.target.value)}
