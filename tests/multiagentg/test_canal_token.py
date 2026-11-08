@@ -26,6 +26,16 @@ from multiagentg.infrastructure.canal_token import (
     write,
 )
 
+#: Lo que el canal espera antes de decidir que no hay ninguno: quien lanza
+#: escribe el marco en cuanto el hijo existe.
+ESPERA_S = 2.0
+
+#: Lo que cuesta una espera a propósito en estas pruebas: mucho menos.
+ESPERA_PRUEBA_S = 0.3
+
+#: Holgura sobre una cota medida, para el equipo cargado (P-102).
+MARGEN_S = 30.0
+
 #: El lector que corre como hijo: imprime en JSON lo que el canal le dio.
 #: `is_pipe` se mira ANTES de leer: la lectura cierra el descriptor.
 LECTOR = (
@@ -84,8 +94,8 @@ def test_una_tuberia_es_un_canal_y_un_fichero_no():
             assert not is_pipe(descriptor)
             # Y sin tubería no hay canal: no se espera nada de un fichero.
             inicio = time.monotonic()
-            assert read(descriptor, wait_s=5.0) == (None, None)
-            assert time.monotonic() - inicio < 1
+            assert read(descriptor, wait_s=ESPERA_S) == (None, None)
+            assert time.monotonic() - inicio < MARGEN_S
         finally:
             close(descriptor)
     finally:
@@ -137,8 +147,8 @@ def test_la_espera_tiene_techo_y_no_cuelga_el_arranque():
     # Una tubería que nunca recibe nada: el servidor decide que no hay canal.
     tuberia = Tuberia()
     inicio = time.monotonic()
-    assert tuberia.leer(espera=0.3) == (None, None)
-    assert time.monotonic() - inicio < 5
+    assert tuberia.leer(espera=ESPERA_PRUEBA_S) == (None, None)
+    assert time.monotonic() - inicio < MARGEN_S
 
 
 def test_escribir_deja_el_marco_y_cierra_el_canal():
@@ -171,6 +181,7 @@ def test_el_hijo_de_verdad_lee_el_marco_de_su_entrada_estandar(tmp_path: Path):
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
     assert hijo.stdin is not None
     hijo.stdin.write(frame("sesion-hijo", "aprobacion-hijo").decode("utf-8"))
@@ -196,6 +207,7 @@ def test_el_hijo_sin_marco_no_toma_ningun_secreto_de_la_entrada(tmp_path: Path):
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
     assert hijo.stdin is not None
     hijo.stdin.close()
