@@ -50,6 +50,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.agent_server.cookie_workspace import (
+    HardenedWorkspaceCookie,
+)
 from multiagentg.infrastructure.agent_server.guardia import (
     ClavesDeSesion,
     SinClaveEnLaUrl,
@@ -64,7 +67,6 @@ from multiagentg.infrastructure.automatizaciones import ConfigAutomatizaciones
 LOOPBACK_HOST = "127.0.0.1"
 WILDCARD_HOSTS = ("0.0.0.0", "::", "[::]")
 SESSION_API_KEY_HEADER = "X-Session-API-Key"
-WORKSPACE_SESSION_COOKIE = "oh_workspace_session_key"
 DEFAULT_PORT = 8082
 
 
@@ -1336,6 +1338,11 @@ def create_app(
         allow_origins=vendor_config.allow_cors_origins,
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
+    # Cookie, the same idea from our own layer (P-060): the vendored server
+    # sends `oh_workspace_session_key` with the session key inside, a ten-year
+    # `Max-Age` and `SameSite=None` (`auth_router.py:29,84-99`), and this
+    # middleware rewrites that `Set-Cookie`.
+    app.add_middleware(HardenedWorkspaceCookie)
     app.add_middleware(SinClaveEnLaUrl)
     instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
