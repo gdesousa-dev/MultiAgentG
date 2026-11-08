@@ -7,6 +7,7 @@ import {
   Server,
   Settings,
   PanelsTopLeft,
+  ShieldCheck,
 } from "lucide-react";
 import { OpenHandsLogoButton } from "#/components/shared/buttons/openhands-logo-button";
 import { NavigationLink } from "#/components/shared/navigation-link";
@@ -274,6 +275,17 @@ export function SidebarRailBody({
             icon={<PanelsTopLeft width={ICON_SIZE} height={ICON_SIZE} />}
           />
         ))}
+        {/* MultiAgentG: la bandeja de confirmaciones pendientes (P-044). Solo
+            en un servidor propio: en la nube no hay puerta que confirmar. */}
+        {!isCloudBackend && (
+          <SidebarNavLink
+            to="/confirmaciones"
+            label="Confirmaciones"
+            testId="sidebar-confirmaciones-link"
+            collapsed={collapsed}
+            icon={<ShieldCheck width={ICON_SIZE} height={ICON_SIZE} />}
+          />
+        )}
       </nav>
 
       <SidebarConversationList collapsed={collapsed} />

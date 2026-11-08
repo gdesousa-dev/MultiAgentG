@@ -504,17 +504,24 @@ def _respuesta_de_hook(error):
     from multiagentg.application.brain_routing.router import HookPideConfirmacion
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
         CONFIRMACIONES,
+        ORIGEN_CEREBRO,
         EjecucionNoAutorizada,
     )
 
     if isinstance(error, HookPideConfirmacion):
-        clave = CONFIRMACIONES.pedir_operacion(error.operacion)
+        clave = CONFIRMACIONES.pedir_operacion(
+            error.operacion,
+            etiqueta=error.hook,
+            detalle={"hook": error.hook, "motivo": str(error)},
+        )
         return EjecucionNoAutorizada(
             409,
             {
                 "error": "requiere_confirmacion",
                 "hook": error.hook,
                 "confirmacion": clave,
+                "origen": ORIGEN_CEREBRO,
+                "huella": error.operacion,
                 "motivo": str(error),
                 "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
             },
