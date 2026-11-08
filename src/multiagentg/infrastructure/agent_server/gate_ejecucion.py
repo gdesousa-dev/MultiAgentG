@@ -99,7 +99,6 @@ from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
-    SecurityError,
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
@@ -464,8 +463,26 @@ def _envolver_bash(servicio) -> None:
     servicio.start_bash_command = start_bash_command
 
 
-def autenticar_peticion(request: Request, token: str) -> None:
-    """Bearer nuestro o la clave de sesión del vendor, más loopback."""
+def autenticar_peticion(
+    request: Request, token: str, aprobacion: str | None = None
+) -> None:
+    """Bearer nuestro o la clave de sesión del vendor, más loopback.
+
+    P-075: con la credencial de aprobación dada, la bandeja admite también esa,
+    que no es el token general y solo cubre estas rutas
+    (`infrastructure/api/aprobacion.py`). Sin ella, el comportamiento es el de
+    siempre: único token de sesión.
+    """
+    from multiagentg.infrastructure.api.security import SecurityError
+
+    if aprobacion is not None:
+        from multiagentg.infrastructure.api.aprobacion import authorize_request
+
+        try:
+            authorize_request(request, token, aprobacion)
+            return
+        except SecurityError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     autorizacion = request.headers.get("authorization")
     if not autorizacion:
         clave = request.headers.get("x-session-api-key")
@@ -493,12 +510,12 @@ def _registrar_rutas(app, token: str) -> None:
 
     @app.get("/api/confirmaciones")
     async def listar_confirmaciones(request: Request):
-        autenticar_peticion(request, token)
+        autenticar_peticion(request, token, _aprobacion_de(request))
         return {"pendientes": CONFIRMACIONES.pendientes()}
 
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
-        autenticar_peticion(request, token)
+        autenticar_peticion(request, token, _aprobacion_de(request))
         if not CONFIRMACIONES.aprobar(confirmacion):
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
@@ -507,12 +524,21 @@ def _registrar_rutas(app, token: str) -> None:
 
     @app.post("/api/confirmaciones/{confirmacion}/denegar")
     async def denegar_confirmacion(confirmacion: str, request: Request):
-        autenticar_peticion(request, token)
+        autenticar_peticion(request, token, _aprobacion_de(request))
         if not CONFIRMACIONES.rechazar(confirmacion):
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+
+def _aprobacion_de(request: Request) -> str | None:
+    """The approval credential of this server, read from the state per request.
+
+    P-075: read live, not from a closure, because the shutdown forgets it and
+    the routes must stop admitting it at once.
+    """
+    return getattr(request.app.state, "approval_token", None)
 
 
 # --- Las acciones del agente -------------------------------------------------
