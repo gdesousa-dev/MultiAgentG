@@ -390,3 +390,36 @@ def test_el_ranking_del_bench_va_en_la_escala_de_las_semillas() -> None:
     )
     ordenados = sort_by_intelligence([*SEED_RANKINGS, medido])
     assert ordenados[0].model_ref == "medido/perfecto"
+
+
+def test_lo_medido_se_registra_y_lo_no_medido_no(tmp_path) -> None:
+    """P-065: `save_rankings` deja en `model_rankings` lo que se midió de verdad, con
+    la banda decidida por `band_for` y la versión del bench. Un resultado
+    `unmeasured` no se registra: nadie contestó, y escribir una banda que no se ha
+    ganado borraría la configuración manual que debe seguir en vigor."""
+    from multiagentg.application.bench.bench import (
+        BenchResult,
+        TaskResult,
+        save_rankings,
+    )
+    from multiagentg.application.ladder.ranking import Band
+    from multiagentg.application.ladder.vigencia import BENCH_VERSION
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
+
+    medido = BenchResult(
+        "p/m",
+        1.0,
+        "S",
+        [TaskResult("t1", TaskCategory.REASONING, True, 1.0, 1)],
+        measured_at=1_800_000_000_000,
+    )
+    sin_medir = BenchResult(
+        "p/otro", None, "unmeasured", [], source="unmeasured", note="nadie contestó"
+    )
+    rankings = RankingsSqlite(tmp_path / "mag.db")
+    assert save_rankings([medido, sin_medir], rankings) == []
+    [fila] = rankings.todas()
+    assert fila.model_ref == "p/m" and fila.band is Band.S
+    assert fila.score == 100.0 and fila.measured_at == 1_800_000_000_000
+    assert fila.source == "bench"
+    assert json.loads(fila.notes)["bench_version"] == BENCH_VERSION

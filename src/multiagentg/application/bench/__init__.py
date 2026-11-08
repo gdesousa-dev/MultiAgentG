@@ -12,6 +12,7 @@ from multiagentg.application.bench.bench import (
     max_tokens_suite,
     resolve_targets,
     run_bench,
+    save_rankings,
     save_results,
 )
 from multiagentg.application.bench.ejecutor import EjecutorPython, ResultadoEjecucion
@@ -30,5 +31,6 @@ __all__ = [
     "max_tokens_suite",
     "resolve_targets",
     "run_bench",
+    "save_rankings",
     "save_results",
 ]

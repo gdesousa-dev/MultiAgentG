@@ -8,6 +8,7 @@ import os
 import platform
 import sys
 from collections.abc import MutableMapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from multiagentg import __version__
@@ -126,9 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
             "texto. La tarea que pide una función solo mira su forma, salvo con "
-            "--ejecutar-codigo. El resultado solo se "
-            "imprime y se guarda en el informe: no cambia brains.toml ni la "
-            "escalera."
+            "--ejecutar-codigo. El resultado se imprime, se guarda en el informe "
+            "y se registra en model_rankings con source='bench', que es de donde "
+            "el router y `mag ladder` leen la banda (P-065). No cambia brains.toml "
+            "ni la banda manual que declara."
         ),
     )
     bench_parser.add_argument(
@@ -171,10 +173,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ladder_parser = subparsers.add_parser(
-        "ladder", help="Mostrar escalera de modelos por bandas."
+        "ladder",
+        help="Mostrar escalera de modelos por bandas.",
+        description=(
+            "Enseña, por cada perfil de brains.toml, la banda que está en vigor "
+            "y de dónde sale: la medición que `mag bench` registró en "
+            "model_rankings (con su fecha y la versión del benchmark), o la banda "
+            "manual de brains.toml cuando no hay medición válida, con el motivo "
+            "de esa caída (P-065). Es la misma decisión que toma el router."
+        ),
     )
     ladder_parser.add_argument(
         "--band", choices=["S", "A", "B", "C", "all"], default="all"
+    )
+    ladder_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y mag.db (por defecto el del doctor).",
     )
 
     health_parser = subparsers.add_parser(
@@ -791,11 +806,14 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         transporte_acotado,
     )
     from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
         return 2
     state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    rankings = RankingsSqlite(base / "mag.db")
     try:
         tienda = load_brain_profiles(state)
     except BrainProfilesError as exc:
@@ -843,6 +861,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
             tasks=tareas,
             timeout_s=args.timeout,
             on_task=por_tarea,
+            rankings=rankings,
         )
     )
     sin_medir = 0
@@ -865,23 +884,84 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: no se pudo guardar {args.output}: {exc}\n")
         return 1
     stream.write(f"Resultados guardados en {args.output}\n")
+    if rankings.error is not None:
+        # La medición quedó en el informe, pero el router no la leerá: sin la
+        # fila en model_rankings la banda sigue siendo la de brains.toml.
+        stream.write(
+            f"Aviso: no se pudo registrar la medición en {rankings.ruta} "
+            f"({rankings.error}); la escalera sigue con la banda de brains.toml.\n"
+        )
+        return 1
+    if any(r.measured for r in resultados):
+        stream.write(
+            "Medición registrada en la escalera; `mag ladder` enseña la banda en vigor.\n"
+        )
     return 1 if sin_medir else 0
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
-    from multiagentg.application.ladder import SEED_RANKINGS, sort_by_intelligence
+    from multiagentg.application.ladder import (
+        VIGENCIA_MEDICION_MS,
+        en_vigor_por_perfil,
+        sort_by_intelligence,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
-    rankings = list(SEED_RANKINGS)
-    if args.band != "all":
-        rankings = [r for r in rankings if r.band == args.band]
-
-    sorted_r = sort_by_intelligence(rankings)
-    stream.write(f"{'Model':<40} {'Band':<12} {'Score':<8} {'Source'}\n")
-    stream.write("-" * 80 + "\n")
-    for r in sorted_r:
-        score = f"{r.score:.1f}" if r.score is not None else "unmeasured"
-        stream.write(f"{r.model_ref:<40} {r.band:<12} {score:<8} {r.source}\n")
+    state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        stream.write(
+            "Conecta un cerebro con: mag brain connect <nombre> --base-url <url>\n"
+        )
+        return 1
+    rankings = RankingsSqlite(base / "mag.db")
+    mediciones = rankings.cargar()
+    if rankings.error is not None:
+        stream.write(
+            f"Aviso: no se pudo leer el registro de mediciones de {rankings.ruta} "
+            f"({rankings.error}); se muestra la banda de brains.toml.\n"
+        )
+    vigentes = {
+        v.perfil: v
+        for v in en_vigor_por_perfil(tienda.profiles, mediciones)
+        if args.band == "all" or v.band == args.band
+    }
+    ordenados = sort_by_intelligence([v.a_ranking() for v in vigentes.values()])
+    cabecera = (
+        f"{'Model':<26} {'Band':<12} {'Score':<7} {'Source':<8} "
+        f"{'Measured (UTC)':<17} {'Bench':<6} Why"
+    )
+    stream.write(cabecera + "\n")
+    stream.write("-" * len(cabecera) + "\n")
+    for ranking in ordenados:
+        vigente = vigentes[ranking.model_ref]
+        puntuacion = f"{vigente.score:.1f}" if vigente.score is not None else "-"
+        fecha = _fecha_de_medicion(vigente.measured_at) if vigente.measured_at else "-"
+        fila = (
+            f"{vigente.ref:<26} {vigente.band:<12} {puntuacion:<7} "
+            f"{vigente.source:<8} {fecha:<17} {vigente.bench_version or '-':<6} "
+            f"{vigente.motivo}"
+        )
+        stream.write(fila.rstrip() + "\n")
+    if not ordenados:
+        stream.write("(ningún perfil con modelos activos en brains.toml)\n")
+    stream.write(
+        f"Una medición vale {VIGENCIA_MEDICION_MS // (24 * 60 * 60 * 1000)} días; "
+        f"pasados, manda la banda manual de brains.toml.\n"
+    )
     return 0
+
+
+def _fecha_de_medicion(medido_ms: int) -> str:
+    """La fecha de una medición, en UTC y legible (nada de epoch ms)."""
+    return datetime.fromtimestamp(medido_ms / 1000, tz=UTC).strftime("%Y-%m-%d %H:%M")
 
 
 def _run_health(args: argparse.Namespace, stream) -> int:
@@ -1319,6 +1399,7 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         LiteLLMTransport,
     )
     from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
     try:
         resultado = BrainRouter(
@@ -1326,6 +1407,9 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
             LiteLLMTransport(),
             key_resolver=resolve_api_key,
             hook_gate=TomlHookGate(base_estado),
+            rankings=RankingsSqlite(
+                (base_estado or doctor.default_state_dir()) / "mag.db"
+            ),
         ).chat([{"role": "user", "content": prompt}])
     except Exception as e:
         stream.write(f"Error ejecutando: {e}\n")
