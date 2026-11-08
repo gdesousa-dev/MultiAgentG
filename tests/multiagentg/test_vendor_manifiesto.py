@@ -131,6 +131,11 @@ CANVAS_MODIFICADOS = frozenset(
         "src/hooks/query/use-automations.ts",
         "src/hooks/use-sync-automation-telemetry-consent.ts",
         "src/manifests/automation-interface.ts",
+        # Skills públicas del catálogo de @openhands/extensions encapsuladas,
+        # validadas y adaptadas (P-050, P-085): el manifiesto que las describe,
+        # la adaptación de las capacidades retiradas y el generador del build.
+        "vite.config.ts",
+        "src/api/skills-service.ts",
     }
 )
 
@@ -186,6 +191,15 @@ CANVAS_PROPIOS = frozenset(
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",
+        # Skills públicas encapsuladas y adaptadas (P-050, P-085): su manifiesto,
+        # la adaptación de las capacidades que este producto no ofrece, el
+        # generador del build y sus pruebas.
+        "scripts/build-public-skills-manifest.ts",
+        "src/api/skill-adapters.ts",
+        "src/api/skill-adapters.test.ts",
+        "src/api/public-skills-manifest.ts",
+        "src/api/public-skills-manifest.test.ts",
+        "src/manifests/public-skills-manifest.json",
     }
 )
 
