@@ -131,7 +131,9 @@ def test_servidor_sin_vendor_anuncia_la_version_unica(tmp_path, monkeypatch):
     assert agent_server._get_version() == declarada
     app = agent_server.create_app(auth_token="t")
     assert app.version == declarada
-    cliente = TestClient(app, client=("127.0.0.1", 50000))
+    # P-059: la guardia de Host y Origin pide un Host de loopback, que es el que
+    # manda cualquier cliente real.
+    cliente = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     info = cliente.get("/api/server_info").json()
     assert info["title"] == TITULO
     assert info["version"] == declarada

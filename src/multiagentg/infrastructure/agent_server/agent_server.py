@@ -12,7 +12,8 @@ Tres decisiones propias del montaje:
   WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`: la
   clave no entra por la URL de un WebSocket, el init diferido del vendor queda
   apagado y el CORS de las rutas del workspace es el del resto (solo loopback).
-  Sin modelo de cookies de sesión propio.
+  Host y Origin ajenos se rechazan además en HTTP y en el apretón de manos
+  (`guardia.HostOriginGuard`, P-059). Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -52,6 +53,7 @@ from typing import Protocol
 
 from multiagentg.infrastructure.agent_server.guardia import (
     ClavesDeSesion,
+    HostOriginGuard,
     SinClaveEnLaUrl,
     instalar_filtro_de_logs,
 )
@@ -1241,6 +1243,10 @@ def create_app(
             async def root():
                 return _server_info_payload(False)
 
+        # P-059: la misma guardia de Host y Origin que la rama con vendor: HTTP
+        # (y el apretón, si algún día hay sockets aquí), con la decisión única
+        # de api/security.py.
+        app.add_middleware(HostOriginGuard, puerto=puerto_propio)
         app.state.__dict__["auth_token"] = token
         app.state.__dict__["vendor_available"] = False
         app.state.__dict__["puerto_propio"] = puerto_propio
@@ -1337,6 +1343,9 @@ def create_app(
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
     app.add_middleware(SinClaveEnLaUrl)
+    # P-059: la guardia de Host y Origin, la más afuera: rechaza antes de que el
+    # vendor autentique, en HTTP y en el apretón de manos de los WebSockets.
+    app.add_middleware(HostOriginGuard, puerto=puerto_propio)
     instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
 

@@ -15,6 +15,10 @@ esa URL en su log. En vez de parchear el vendor, `create_app` monta estas piezas
   clave en la URL. La UI y el cliente del SDK autentican con el primer mensaje;
   la cabecera `X-Session-API-Key` sigue valiendo para clientes que no son un
   navegador.
+- `HostOriginGuard`: rechaza Host y Origin ajenos en HTTP y en el apretón de
+  manos de los WebSockets, aunque la clave sea válida (P-059). La decisión de
+  qué Host y qué Origin son admisibles vive en `infrastructure/api/security.py`;
+  esta pieza solo la aplica.
 - `RedactaClaveDeSesion`: tapa la clave en el log de uvicorn, que también anota
   las peticiones rechazadas.
 """
@@ -25,12 +29,14 @@ import secrets
 from collections.abc import Iterable
 from urllib.parse import parse_qs
 
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from multiagentg.infrastructure.api.security import como_bytes
+from multiagentg.infrastructure.api.security import check_host_and_origin, como_bytes
 
 NOMBRE_DE_LA_CLAVE = "session_api_key"
 CIERRE_SIN_AUTENTICAR = 4001
+CIERRE_CLIENTE_AJENO = 4003
 TAPADO = "<redactado>"
 
 _CLAVE_EN_EL_TEXTO = re.compile(
@@ -91,6 +97,64 @@ class SinClaveEnLaUrl:
                 }
             )
             return
+        await self.app(scope, receive, send)
+
+
+class HostOriginGuard:
+    """Middleware ASGI: Host y Origin ajenos no entran, ni con clave válida.
+
+    El servidor vendido autentica con la clave de sesión en sus `/api/*` y
+    `/sockets/*`, pero no mira ni el Host ni el Origin: una página de rebinding
+    (o cualquier sitio con la clave) colaba su petición (P-059). Esta pieza lo
+    cierra para HTTP y para el apretón de manos de los WebSockets, con la
+    decisión única de `api/security.py`: no decide aquí qué es un cliente
+    nuestro.
+
+    Un WebSocket con Host u Origin ajeno se rechaza antes de aceptar, igual que
+    `SinClaveEnLaUrl` rechaza la clave en la URL: el apretón no llega al vendor.
+    """
+
+    def __init__(self, app: ASGIApp, puerto: int | None = None) -> None:
+        self.app = app
+        self.puerto = puerto
+
+    def _puerto_esperado(self, scope: Scope) -> int | None:
+        """El puerto que sirve esta app, para exigirlo en el Host.
+
+        `mag server` lo pasa al montarla; sin él (app de pruebas), el puerto real
+        de la conexión basta: un cliente legítimo declara el que marcó.
+        """
+        if self.puerto:
+            return self.puerto
+        servidor = scope.get("server")
+        if isinstance(servidor, (list, tuple)) and len(servidor) == 2:
+            puerto = servidor[1]
+            return puerto if isinstance(puerto, int) else None
+        return None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            cabeceras = Headers(scope=scope)
+            motivo = check_host_and_origin(
+                cabeceras.get("host"),
+                cabeceras.get("origin"),
+                self._puerto_esperado(scope),
+            )
+            if motivo is not None:
+                if scope["type"] == "websocket":
+                    await send(
+                        {
+                            "type": "websocket.close",
+                            "code": CIERRE_CLIENTE_AJENO,
+                            "reason": motivo,
+                        }
+                    )
+                    return
+                from fastapi.responses import JSONResponse
+
+                respuesta = JSONResponse({"detail": motivo}, status_code=403)
+                await respuesta(scope, receive, send)
+                return
         await self.app(scope, receive, send)
 
 
