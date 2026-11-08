@@ -141,6 +141,31 @@ def test_las_rutas_propias_exigen_bearer_y_loopback(tmp_path: Path, monkeypatch)
     assert propio.get("/v1/models", headers=ajeno).status_code == 403
 
 
+def test_host_y_origen_ajenos_no_entran_ni_con_clave(tmp_path: Path, monkeypatch):
+    # P-059: el servidor vendido autentica con la clave pero no mira Host ni
+    # Origin. El middleware montado lo cubre para HTTP y para el apreton de
+    # manos, con la clave buena: un Host u Origin ajeno es 403 igualmente.
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    from fastapi.testclient import TestClient
+
+    app = create_app(auth_token="secreto")
+    cliente = TestClient(app, base_url="http://127.0.0.1")
+    sesion = {"X-Session-API-Key": "secreto"}
+    assert cliente.get("/api/server_info", headers=sesion).status_code == 200
+    ajeno = {**sesion, "host": "evil.example", "origin": "https://evil.example"}
+    assert cliente.get("/api/server_info", headers=ajeno).status_code == 403
+    solo_host = {**sesion, "host": "evil.example"}
+    assert cliente.get("/api/server_info", headers=solo_host).status_code == 403
+    solo_origen = {**sesion, "origin": "https://evil.example"}
+    assert cliente.get("/api/server_info", headers=solo_origen).status_code == 403
+    # El origen real de Tauri y un cliente local sin Origin siguen entrando.
+    tauri = {**sesion, "origin": "tauri://localhost"}
+    assert cliente.get("/api/server_info", headers=tauri).status_code == 200
+    # El puerto declarado tiene que ser el que sirve la app.
+    otro_puerto = {**sesion, "host": "127.0.0.1:1"}
+    assert cliente.get("/api/server_info", headers=otro_puerto).status_code == 403
+
+
 def test_mount_does_not_open_second_sql_db(tmp_path: Path):
     store = SqliteStore(tmp_path / "mag.db")
     with pytest.raises(ValueError, match="una sola base"):
@@ -224,7 +249,9 @@ def test_create_app_returns_fastapi_with_routes():
     from fastapi.testclient import TestClient
 
     app = create_app(auth_token="test-token-123")
-    client = TestClient(app)
+    # P-059: un cliente real manda su Host de loopback; sin el, la guardia de
+    # Host y Origin rechaza la peticion (no es un cliente de esta maquina).
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # Sin auth debe fallar en /v1/models si stub chequea auth, o pasar si vendor tiene su propia auth
     # Probamos con auth correcta
@@ -544,7 +571,7 @@ def test_stub_serves_built_ui(tmp_path: Path) -> None:
 
     (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
     app = create_app(auth_token="t", static_files_path=tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     pagina = client.get("/static/")
     assert pagina.status_code == 200
     assert "canvas" in pagina.text
@@ -560,7 +587,7 @@ def test_stub_without_ui_serves_server_info_at_root() -> None:
     from fastapi.testclient import TestClient
 
     app = create_app(auth_token="t")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     assert client.get("/api/server_info").status_code == 200
 
 
@@ -569,7 +596,7 @@ def test_stub_spa_fallback_serves_index(tmp_path: Path) -> None:
 
     (tmp_path / "index.html").write_text("<html>canvas</html>", encoding="utf-8")
     app = create_app(auth_token="t", static_files_path=tmp_path)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     response = client.get("/static/conversation/abc")
     assert response.status_code == 200
     assert "canvas" in response.text
@@ -580,7 +607,7 @@ def test_server_info_exposes_no_raw_vendor_error() -> None:
     from fastapi.testclient import TestClient
 
     app = create_app(auth_token="t")
-    data = TestClient(app).get("/api/server_info").json()
+    data = TestClient(app, base_url="http://127.0.0.1").get("/api/server_info").json()
     assert isinstance(data["vendor_error"], bool)
 
 
