@@ -43,7 +43,10 @@ Los demás sitios donde el servidor vendido lanza un comando por orden de un
 cliente (servidores MCP stdio, hooks de comando) se cortan en `gate_superficies`,
 con esta misma decisión y estas mismas confirmaciones. Los mensajes de las
 conversaciones van por `gate_mensajes`: `pre_message` antes de que salgan hacia
-el agente y `post_message` cuando la respuesta ya llegó (P-043).
+el agente y `post_message` cuando la respuesta ya llegó (P-043). El comando de un
+agente ACP (`acp_command` de la conversación) se corta donde nace la conversación,
+con la lista cerrada de `acp_permitidos` por delante: lo que el manifiesto de la
+aplicación aprueba se lanza sin preguntar y lo demás pasa por esta puerta.
 
 Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
@@ -409,9 +412,15 @@ def autorizar_comando(
     cwd: str,
     confirmaciones: Confirmaciones | None = None,
     *,
+    sin_supervision: bool = False,
     origen: str = ORIGEN_BASH,
 ) -> None:
     """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado.
+
+    `sin_supervision` es para quien no tiene a nadie delante que pueda confirmar
+    (una corrida de automatización): lo que pediría confirmación se deniega en el
+    acto, con el motivo de la política de corridas, en vez de quedarse esperando
+    una respuesta que no va a llegar.
 
     `origen` is the surface that asks (bash route, MCP server, command hook,
     skill command). It changes nothing of the decision: what changes is where
@@ -425,6 +434,15 @@ def autorizar_comando(
     detalle = _detalle(decision, contexto, comando)
     if decision.accion is Accion.DENEGAR:
         raise EjecucionNoAutorizada(403, {"error": "comando_denegado", **detalle})
+    if sin_supervision:
+        raise EjecucionNoAutorizada(
+            403,
+            {
+                "error": "comando_denegado",
+                **detalle,
+                "motivo": politica_de_corridas.MOTIVO_SIN_SUPERVISION,
+            },
+        )
     if confirmaciones.consumir(comando, cwd):
         return
     huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
@@ -834,7 +852,16 @@ def _herramientas_del_agente(request) -> list[str] | None:
 
 
 def _envolver_conversaciones(servicio) -> None:
-    """Las conversaciones nuevas heredan del modo activo la política mínima."""
+    """Las conversaciones nuevas heredan del modo activo la política mínima.
+
+    Aquí se decide también el comando ACP de la petición (`acp_permitidos`).
+    """
+    # Import tardío: `acp_permitidos` usa esta misma puerta para todo lo que no
+    # está en su lista cerrada.
+    from multiagentg.infrastructure.agent_server.acp_permitidos import (
+        autorizar_conversacion_acp,
+    )
+
     for nombre in ("start_conversation", "start_acp_conversation"):
         original = getattr(servicio, nombre)
         if getattr(original, _MARCA, False):
@@ -843,6 +870,10 @@ def _envolver_conversaciones(servicio) -> None:
         def envolver(original):
             @functools.wraps(original)
             async def arrancar(self, request):
+                # El comando ACP de la petición se decide ANTES de crear nada: si
+                # no está en la lista cerrada (`acp_permitidos`) pasa por esta
+                # misma puerta y responde 403 o 409 sin lanzar el agente.
+                autorizar_conversacion_acp(request)
                 carpeta = getattr(
                     getattr(request, "workspace", None), "working_dir", None
                 )
