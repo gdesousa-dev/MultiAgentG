@@ -22,7 +22,11 @@ from multiagentg.application.ladder.health import (
     ProviderHealth,
     failure_to_health_update,
 )
-from multiagentg.application.ladder.ranking import Band, ModelRanking
+from multiagentg.application.ladder.ranking import Band
+from multiagentg.application.ladder.vigencia import (
+    RankingsStore,
+    rankings_de_perfiles,
+)
 from multiagentg.domain.brain import BrainProfile, modelos_activos
 from multiagentg.domain.failures import FailureKind
 
@@ -107,6 +111,11 @@ class BrainRouter:
     BEFORE_ANY. El router se crea por petición con un Ladder fresco: el
     failover agota hasta 3 intentos dentro de la petición; la memoria de
     salud entre peticiones queda fuera de esta v1 (explícito, no olvido).
+
+    La banda de cada perfil sale de `rankings_de_perfiles` (P-065): la medición
+    que `mag bench` registró en `model_rankings`, si es de este modelo y no ha
+    caducado; si no, la que declara `brains.toml`, que nunca se sobreescribe en
+    silencio. `mag ladder` enseña esa misma decisión.
     """
 
     def __init__(
@@ -118,6 +127,7 @@ class BrainRouter:
         hook_gate=None,
         salud=None,
         confirmaciones=None,
+        rankings: RankingsStore | None = None,
     ):
         self.store = store
         self.transport = transport
@@ -131,16 +141,9 @@ class BrainRouter:
         self.last_profile: BrainProfile | None = None
         if ladder is None:
             salud_previa = dict(salud.cargar()) if salud is not None else {}
+            mediciones = list(rankings.cargar()) if rankings is not None else []
             ladder = Ladder(
-                rankings=[
-                    ModelRanking(
-                        model_ref=p.name,
-                        band=Band(p.band),
-                        source="manual",
-                    )
-                    for p in store.profiles.values()
-                    if modelos_activos(p)
-                ],
+                rankings=rankings_de_perfiles(store.profiles, mediciones),
                 health=salud_previa,
                 hop_policy=HopPolicy.TURN_BOUNDARY,
                 max_attempts_per_request=3,

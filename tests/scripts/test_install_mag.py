@@ -115,6 +115,47 @@ def test_install_mag_has_single_question(repo_root):
     assert "local" in ask.lower() and "ambos" in ask.lower()
 
 
+def test_powershell_telemetry_optout_is_offered_not_imposed(repo_root):
+    """P-084 (owner, 2026-11-07): the free opt-out is offered and, if accepted,
+    it sets a User environment variable; without an answer it changes nothing,
+    because that variable belongs to the user."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    assert "SetEnvironmentVariable" in body and '"User"' in body
+    assert "Test-Sino" in body, (
+        "the answer goes through the same yes/no reading as the brain"
+    )
+    assert "Test-Interactivo" in body
+    # The decision says it may look recommended, never assumed: the prompt must
+    # say that it is the user's persistent variable.
+    assert "persistente" in body or "persistent" in body
+
+
+def test_powershell_telemetry_defaults_to_not_touching(repo_root):
+    """A silent install changes no persistent variable of the user: without an
+    answer there is no value, and the function says so and returns."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    assert "no se modifica tu variable" in body
+
+
+def test_powershell_telemetry_runs_once_in_f0(repo_root):
+    """The consent lives in F0, before anyone opens a terminal, and it is
+    idempotent: re-entering F0 on resume does not ask again."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    assert "ya está en 1" in body, "idempotent: it does not ask again"
+    f0 = text[text.index('"F0" {') : text.index('"F1" {')]
+    assert "Confirm-PowerShellTelemetry" in f0
+
+
+def test_powershell_telemetry_answers_file_carries_the_key(repo_root):
+    """The graphical wizard answers travel as name=value lines, so the
+    telemetry key must be one of them and be read with Test-Sino."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    assert 'Test-Sino -Value $script:Answers["telemetry"]' in text
+
+
 def test_install_mag_phases_in_order(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     markers = [

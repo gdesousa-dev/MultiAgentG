@@ -10,9 +10,11 @@ esa tarea fallada (con su motivo) y no detiene la medición. Si ninguna tarea
 llegó a obtener respuesta, no se midió nada: el resultado es `unmeasured`, sin
 puntuación, en vez de un C que no se ha ganado.
 
-El informe lleva source='bench' solo cuando hubo medición. Hoy `mag bench` lo
-guarda en un JSON y nada lo vuelca a la escalera: el router sigue usando la
-banda que declara brains.toml.
+El informe lleva source='bench' solo cuando hubo medición. `mag bench` lo guarda
+en un JSON y, cuando se le pasa el almacén de rankings, cada medición se registra
+además en `model_rankings` con `source="bench"` (P-065): de ahí la lee el router,
+que hasta hoy usaba solo la banda que declara brains.toml. Una medición que no
+llegó no se registra: un fallo no borra la configuración manual.
 """
 
 import asyncio
@@ -31,6 +33,12 @@ from multiagentg.application.bench.suite import (
     max_tokens_suite,
 )
 from multiagentg.application.brain_routing.transport import LLMTransport, ToolCall
+from multiagentg.application.ladder.ranking import Band
+from multiagentg.application.ladder.vigencia import (
+    RankingsStore,
+    fila_de_bench,
+    measured_ref,
+)
 from multiagentg.domain.brain import BrainProfile, modelos_activos
 
 __all__ = [
@@ -39,6 +47,7 @@ __all__ = [
     "BenchSuite",
     "BenchTarget",
     "BenchTask",
+    "RankingsStore",
     "TaskCategory",
     "TaskResult",
     "UnknownTargetError",
@@ -211,7 +220,7 @@ def resolve_targets(
             perfil = replace(perfil, model=modelo)
         elif not modelos_activos(perfil):
             raise UnknownTargetError(f"perfil {nombre!r} sin modelos activos")
-        etiqueta = f"{nombre}/{perfil.model}"
+        etiqueta = measured_ref(perfil)
         if etiqueta in vistos:
             continue
         vistos.add(etiqueta)
@@ -364,6 +373,30 @@ def save_results(results: Sequence[BenchResult], output_path: Path) -> None:
         json.dump([r.to_report() for r in results], f, indent=2, ensure_ascii=False)
 
 
+def save_rankings(results: Sequence[BenchResult], rankings: RankingsStore) -> list[str]:
+    """Files each measurement in `model_rankings`; returns what could not be filed.
+
+    Only what was measured is filed: an `unmeasured` result says that nobody
+    answered, and writing it would put a band that was never earned where the
+    manual configuration of `brains.toml` is what should stay in force (P-065).
+    The band travels decided by `band_for`; this is not a second decision.
+    """
+    sin_guardar: list[str] = []
+    for resultado in results:
+        if not resultado.measured:
+            continue
+        fila = fila_de_bench(
+            resultado.model_ref,
+            band=Band(resultado.band),
+            score=a_escala(resultado.total_score),
+            measured_at=resultado.measured_at,
+            nota=resultado.note,
+        )
+        if not rankings.guardar(fila):
+            sin_guardar.append(resultado.model_ref)
+    return sin_guardar
+
+
 async def run_bench(
     targets: Sequence[BenchTarget],
     transport: LLMTransport,
@@ -373,8 +406,15 @@ async def run_bench(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     on_task: Callable[[BenchTarget, TaskResult], None] | None = None,
     ejecutor: EjecutorPython | None = None,
+    rankings: RankingsStore | None = None,
 ) -> list[BenchResult]:
-    """Mide cada objetivo, uno tras otro, y opcionalmente guarda el informe."""
+    """Measures each target, one after another, and optionally saves the report.
+
+    With `rankings`, every measurement is also filed in `model_rankings` with
+    `source="bench"`, which is where the router and `mag ladder` read the band
+    from (P-065). Without it, the behaviour is the one from always: the JSON
+    report and nothing else.
+    """
     suite = BenchSuite(transport, tasks, timeout_s=timeout_s, ejecutor=ejecutor)
     results = []
     for target in targets:
@@ -387,5 +427,7 @@ async def run_bench(
 
     if output_path:
         save_results(results, output_path)
+    if rankings is not None:
+        save_rankings(results, rankings)
 
     return results

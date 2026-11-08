@@ -65,7 +65,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -85,6 +85,11 @@ from multiagentg.application.hooks import (
     huella_de_operacion,
 )
 from multiagentg.domain.risk import SecurityRisk
+from multiagentg.domain.risk.mcp import (
+    NombreMcpInvalido,
+    nombre_mcp,
+    servidor_y_herramienta,
+)
 from multiagentg.domain.risk.modes import (
     AgentMode,
     PermissionMode,
@@ -595,17 +600,99 @@ def _riesgo_declarado(accion) -> SecurityRisk:
         return SecurityRisk.UNKNOWN
 
 
+def _definicion_mcp(herramientas, tool_name):
+    """The tool definition if it comes from an MCP server, or None.
+
+    The vendor marks its MCP tools with the definition the server returned
+    (`mcp_tool`, see `openhands.sdk.mcp.tool.MCPToolDefinition`); the built-in
+    ones have none. It is read by attribute and not by type so that the vendor
+    is not imported here: this module loads and is tested without it.
+    """
+    definicion = herramientas.get(tool_name) if herramientas else None
+    return definicion if getattr(definicion, "mcp_tool", None) is not None else None
+
+
+def _servidores_del_cliente(definicion) -> tuple[str, ...]:
+    """The MCP servers that the tool's client has configured.
+
+    The vendor opens ONE client for every server of the conversation
+    (`create_mcp_tools`), and it is that client's transport which knows their
+    names. If the chain breaks at any link —a client with a single transport, a
+    provider of its own— there is no telling which server the tool came from,
+    and without a server there is no MCP name for a rule to name.
+    """
+    cliente = getattr(getattr(definicion, "executor", None), "client", None)
+    config = getattr(getattr(cliente, "transport", None), "config", None)
+    servidores = getattr(config, "mcpServers", None) or {}
+    return tuple(str(nombre) for nombre in servidores)
+
+
+def identidad_mcp_de_accion(herramientas, accion) -> str | None:
+    """`mcp:<server>:<tool>` of the tool of an action, if it has one.
+
+    `domain.risk.mcp.nombre_mcp` builds it, and that is the only place where the
+    format exists: a rule of `permisos.toml` names the tool with it, and the
+    decision is shown with it (the reason the agent reads and the confirmation
+    JSON, which is what the UI sees). If it cannot be built —the tool is not
+    MCP, its server is unknown, or its name does not fit the format— None is
+    returned: the action is decided the way it was decided before, without a
+    rule by name, and never with a broken name.
+    """
+    definicion = _definicion_mcp(herramientas, getattr(accion, "tool_name", ""))
+    if definicion is None:
+        return None
+    servidores = _servidores_del_cliente(definicion)
+    if not servidores:
+        return None
+    partes = servidor_y_herramienta(
+        str(getattr(definicion.mcp_tool, "name", "")), servidores
+    )
+    if partes is None:
+        return None
+    try:
+        return nombre_mcp(*partes)
+    except NombreMcpInvalido:
+        return None
+
+
+def _argumentos_de_mcp(accion) -> str:
+    """The arguments of the call, against which the pattern is tested.
+
+    As with `bash` (the command) and with `read`/`edit` (the path), the pattern
+    of `permisos.toml` looks at the input of the tool; here those are its
+    arguments, as JSON with the keys sorted, so that a pattern can talk about
+    their content (the pattern `*"/etc/*` of a rule naming a file server's
+    tool).
+    """
+    datos = getattr(accion.action, "data", None)
+    if isinstance(datos, Mapping):
+        return json.dumps(dict(datos), sort_keys=True, ensure_ascii=False, default=str)
+    return "" if datos is None else str(datos)
+
+
+def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
+    """`(identity, arguments)` of an MCP action, for the permission rules.
+
+    It is the same mechanism the `read`/`edit` paths use —`(tool, input)`, the
+    last matching rule winning— with the MCP identity as the tool name: there is
+    no parallel mechanism for MCP.
+    """
+    identidad = identidad_mcp_de_accion(herramientas, accion)
+    return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
-    """La decisión para una acción del agente (un `ActionEvent` del vendor).
+    """The decision for an action of the agent (an `ActionEvent` of the vendor).
 
-    Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
-    ruta bash, así que un comando se trata igual venga de donde venga; una tecla
-    para el proceso en marcha (`is_input`) no es un comando. Las herramientas con
-    ruta (editor de ficheros, `grep`, `glob`, `apply_patch`) la aportan a las
-    reglas `read`/`edit`. El resto solo dependen de los modos, del hook y de si
-    se declaran de solo lectura.
+    A command of the `terminal` tool goes through the SAME decision as the bash
+    route, so a command is treated the same wherever it comes from; a keystroke
+    for the running process (`is_input`) is not a command. The tools with a path
+    (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
+    rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
+    rule of `permisos.toml` can name them. The rest depend only on the modes, on
+    the hook and on whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -614,6 +701,9 @@ def decidir_accion(
             return decidir_entrada(contexto)
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
+    recurso_mcp = _recurso_de_mcp(herramientas, accion)
+    if recurso_mcp is not None:
+        recursos = (*recursos, recurso_mcp)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))

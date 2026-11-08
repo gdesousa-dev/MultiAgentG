@@ -646,10 +646,15 @@ def _register_brain_v1_routes(app, token, db_path=None):
             return resolver_clave_con_boveda(request.app.state, perfil)
 
         salud = None
+        rankings = None
         if db_path is not None:
+            from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
             from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 
             salud = SaludSqlite(db_path)
+            # P-065: la banda en vigor sale de lo que `mag bench` midió; sin la
+            # base de datos, el router se queda con la de brains.toml.
+            rankings = RankingsSqlite(db_path)
         router = BrainRouter(
             store,
             LiteLLMTransport(),
@@ -657,6 +662,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
             hook_gate=TomlHookGate(),
             salud=salud,
             confirmaciones=gate_ejecucion.CONFIRMACIONES,
+            rankings=rankings,
         )
         # P-043: el hook de mensaje manda antes que el perfil. Su 403/409 no
         # puede salir después del 404 de un modelo desconocido ni del 500 de
