@@ -12,7 +12,11 @@ param(
     [switch] $Detallado,
     [string] $BrainChoicePref = "",
     [string] $AnswersFile = "",
-    [string] $Phase = ""
+    [string] $Phase = "",
+    # P-084 (owner, 2026-11-07): "1" fija el opt-out, "0" no lo toca.
+    # Vacío = se resuelve por respuestas del asistente o pregunta interactiva;
+    # sin ninguno de los dos NO se modifica (ver Confirm-PowerShellTelemetry).
+    [string] $PowerShellTelemetry = ""
 )
 
 Set-StrictMode -Version Latest
@@ -88,6 +92,10 @@ if ([string]::IsNullOrWhiteSpace($stateBase)) {
 $script:StateDir = Join-Path $stateBase ".multiagentg"
 $script:BrainChoice = $null
 $script:Answers = @{}
+# P-084: $null = sin respuesta, que NO es un "no": es "no se toca la variable".
+# Se inicializa aquí porque -DryRun no pasa por el bloque que la resuelve y
+# Set-StrictMode exige que exista antes de que la lea Invoke-Fase.
+$script:TelemetryAnswer = $null
 $script:ProgressTotal = 8
 $script:ProgressCurrent = 0
 # DryRun es modo técnico: muestra todo como -Detallado.
@@ -253,6 +261,66 @@ function Read-YesNo {
             return $false
         }
         Write-Host "Please answer Y or N."
+    }
+}
+
+function Confirm-PowerShellTelemetry {
+    # P-084 (owner, 2026-11-07): PowerShell 7 sigue enviando telemetría. Se
+    # ofrece el opt-out gratuito — POWERSHELL_TELEMETRY_OPTOUT=1 en el ámbito
+    # User — pero NUNCA se impone: es una variable persistente del usuario, así
+    # que sin una respuesta afirmativa no se toca. Puede aparecer recomendada,
+    # no puede aparecer dada por hecha.
+    #
+    # Idempotente a propósito: reanudar la instalación no vuelve a preguntar si
+    # la variable ya está en 1 (cada fase del instalador online es un proceso
+    # nuevo y F0 se recorre al reanudar).
+    #
+    # Reutiliza Read-YesNo en vez de sumar otra pregunta propia: el instalador
+    # tiene UNA sola pregunta esencial (el cerebro) y las pruebas de
+    # tests/scripts/test_install_mag.py lo comprueban contando las llamadas a la
+    # lectura interactiva, comentarios incluidos, así que ni la nombro aquí.
+    param([string] $Answer = "")
+
+    $yaPuesto = [Environment]::GetEnvironmentVariable("POWERSHELL_TELEMETRY_OPTOUT", "User")
+    if ($yaPuesto -eq "1") {
+        Write-Host "Telemetría de PowerShell: POWERSHELL_TELEMETRY_OPTOUT ya está en 1 (no se pregunta otra vez)."
+        return
+    }
+
+    if ($DryRun) {
+        Write-Host "+ [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT','1','User') (si aceptas)"
+        return
+    }
+
+    $respuesta = Test-Sino -Value $Answer
+    if ($null -eq $respuesta) {
+        if (-not (Test-Interactivo)) {
+            Write-Host "Telemetría de PowerShell: sin respuesta ni terminal no se modifica tu variable (puedes fijarla luego con POWERSHELL_TELEMETRY_OPTOUT=1)."
+            return
+        }
+        $respuesta = Read-YesNo -Prompt "PowerShell 7 envía datos de uso a Microsoft. ¿Fijar POWERSHELL_TELEMETRY_OPTOUT=1 en tus variables de usuario? Es una variable persistente tuya: la verás con [Environment]::GetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT','User')" -DefaultYes $true
+    }
+
+    if ($respuesta) {
+        [Environment]::SetEnvironmentVariable("POWERSHELL_TELEMETRY_OPTOUT", "1", "User")
+        Write-Host "Telemetría de PowerShell: POWERSHELL_TELEMETRY_OPTOUT=1 fijada en tus variables de usuario."
+    }
+    else {
+        Write-Host "Telemetría de PowerShell: no se toca nada."
+    }
+}
+
+function Test-Sino {
+    # Traduce la respuesta del asistente gráfico (nombre=valor por línea) a
+    # booleano. Devuelve $null si el valor no es un sí/no reconocible: el que
+    # llama decide qué hacer con el silencio.
+    param([string] $Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+    switch ($Value.Trim().ToLowerInvariant()) {
+        { $_ -in @("1", "y", "yes", "si", "sí", "true") } { return $true }
+        { $_ -in @("0", "n", "no", "false") } { return $false }
+        default { return $null }
     }
 }
 
@@ -1335,6 +1403,9 @@ function Invoke-Fase {
             Write-Step "Paso 0: comprobando que el equipo sirve (Windows 64 bits, sitio en C:, internet)"
             Clear-InstallMarks
             Test-F0Requirements
+            # P-084: antes de que nadie abra una terminal, y solo una vez (la
+            # función no repregunta si la variable ya está en 1).
+            Confirm-PowerShellTelemetry -Answer $script:TelemetryAnswer
             Write-InstallMark -Phase "f0"
         }
         "F1" { Ensure-Repo }
@@ -1396,7 +1467,17 @@ else {
         $script:BrainChoice = "local"
         Write-Host "Sin respuestas ni terminal: cerebro local por defecto."
     }
-    $script:Answers = $respuestas
+    # P-084: el opt-out de telemetría se resuelve igual que el cerebro — parámetro,
+    # respuestas del asistente, pregunta — pero el silencio significa NO tocar una
+    # variable persistente del usuario, así que aquí no hay valor por defecto.
+    # Se pasa como texto y no como booleano: PS 5.1 no convierte $null a [boolean]
+    # al llamar a una función, y pasar "" es justo "sin respuesta".
+    $resp = Test-Sino -Value $PowerShellTelemetry
+    if ($null -eq $resp) { $resp = Test-Sino -Value $script:Answers["telemetry"] }
+    $script:TelemetryAnswer = if ($null -eq $resp) { "" } elseif ($resp) { "1" } else { "0" }
+    if ($null -eq $resp) {
+        Write-Host "Telemetría de PowerShell: sin respuesta previa; se preguntará si hay terminal."
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($Phase)) {

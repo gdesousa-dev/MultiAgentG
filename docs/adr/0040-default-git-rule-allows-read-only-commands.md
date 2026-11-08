@@ -1,11 +1,11 @@
 # ADR-0040 · The default git rule waives read-only commands only
 
-- **Status:** proposed
-- **Date:** 2026-09-30 (first recorded) · **Decides:** owner, pending: taken by the agents, awaiting the owner's validation
+- **Status:** accepted
+- **Date:** 2026-11-07 · **Decides:** owner
 
 ## Context
 
-Taken by the agents so they could wire the feature, while the owner had not decided it. The source says these decisions are covered by tests, change in one line, and are the ones in effect until the owner says otherwise. Fourth batch of the session.
+Taken by the agents so they could wire the feature, while the owner had not decided it; the owner accepted it on 2026-11-07 (`docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`, Part 1, row 0040). The source says these decisions were covered by tests and changed in one line. Fourth batch of the session.
 
 ## Decision
 
@@ -13,7 +13,7 @@ The default git rule is no longer `git *`: it only waives the read-only commands
 
 ## Consequences
 
-It is the one in effect until the owner says otherwise; it is covered by tests and changes in one line.
+It is covered by tests and changes in one line. The acceptance of 2026-11-07 carries a condition: only real reads are exempt (`status`, `log`, `diff`, `show`, branch queries that create/modify no ref); never considered safe by default: `config`, `-c`, `alias`, `rebase --exec`, `submodule foreach`, `reset --hard`, `clean`, `push --force`, hooks, filters, helpers and external commands.
 
 ## Alternatives discarded
 
@@ -24,3 +24,4 @@ None discarded. The alternative the agent proposes for the owner: a second defau
 - `MEMORIA.md:124-127` at the base commit `4247b06d` (section heading and its note).
 - `MEMORIA.md:160-168` at the base commit `4247b06d`.
 - First recorded in commit `15407f90` (2026-09-30): evidence of the date.
+- Owner's decision of 2026-11-07: `docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`, Part 1, row 0040 (the verdict, the status it becomes and the condition that comes with it).
