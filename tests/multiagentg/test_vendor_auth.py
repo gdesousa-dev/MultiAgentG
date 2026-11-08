@@ -1,10 +1,12 @@
-"""La auth y el CORS del servidor vendido, contra el vendor real (P-020, P-022).
+"""La auth y el CORS del servidor vendido, contra el vendor real (P-020, P-022, P-059).
 
 El vendor compara la clave de sesión con `in`, acepta la clave por la URL de los
 WebSockets (que uvicorn deja en su log) y contesta el CORS de las rutas del
 workspace reflejando cualquier origen con credenciales. Aquí se comprueba, en un
 proceso aparte con `vendor/` en la ruta, que el montaje de `mag` lo arregla sin
 tocar el vendor: lo mismo que hace `mag server`, con HTTP y WebSockets reales.
+P-059 añade el Host y el Origin: ajenos, son 403 incluso con la clave buena, en
+HTTP y en el apretón de manos de los sockets.
 """
 
 import json
@@ -62,7 +64,9 @@ def crear(nombre):
 
 def ws(cliente, url, enviar=None, cabeceras=None, espera=True):
     try:
-        with cliente.websocket_connect(url, headers=cabeceras or {}) as s:
+        # Un cliente real manda su Host de loopback (P-059 lo exige); el que
+        # `websocket_connect` arma por defecto es `testserver`.
+        with cliente.websocket_connect(url, headers={"host": "127.0.0.1", **(cabeceras or {})}) as s:
             if not espera:
                 return "aceptado"
             if enviar is not None:
@@ -110,6 +114,16 @@ with TestClient(app, base_url="http://127.0.0.1") as c:
         "/v1/responses", json={}, headers={"Authorization": "Bearer " + TOKEN}
     ).status_code
     resultado["init"] = c.post("/api/init", json={"session_api_keys": []}).status_code
+    # P-059: Host y Origin ajenos, con la clave buena, siguen siendo 403.
+    resultado["http_host_ajeno"] = c.get(
+        buscar, headers={"host": "evil.example", **cabecera}
+    ).status_code
+    resultado["http_origen_ajeno_con_clave"] = c.get(
+        buscar, headers={"Origin": "https://evil.example", **cabecera}
+    ).status_code
+    resultado["http_origen_tauri_con_clave"] = c.get(
+        buscar, headers={"Origin": "tauri://localhost", **cabecera}
+    ).status_code
     for nombre, origen in (("evil", "https://evil.example"), ("local", "http://127.0.0.1:8082")):
         previo = c.options(
             taller,
@@ -165,6 +179,49 @@ def ws_real(ruta, enviar=None):
         return "rechazado-%s" % e.response.status_code
 
 
+def ws_real_origen(ruta, origen, enviar=None):
+    # El apreton con un Origin declarado, como lo manda un navegador.
+    try:
+        with connect(
+            "ws://%s%s" % (base, ruta),
+            open_timeout=20,
+            additional_headers={"Origin": origen},
+        ) as s:
+            if enviar is not None:
+                s.send(enviar)
+            try:
+                s.recv(timeout=20)
+                return "datos"
+            except ConnectionClosed as e:
+                return "cerrado-%s" % (e.rcvd.code if e.rcvd else None)
+    except InvalidStatus as e:
+        return "rechazado-%s" % e.response.status_code
+
+
+def apreton_crudo(ruta, host=None, origen=None):
+    # Apreton de manos escrito a mano: controla el Host, que la libreria de
+    # websockets no deja sustituir. Devuelve la linea de estado.
+    import base64
+    import os as _os
+    import socket as _socket
+
+    clave = base64.b64encode(_os.urandom(16)).decode()
+    lineas = [
+        "GET %s HTTP/1.1" % ruta,
+        "Host: %s" % (host or base),
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        "Sec-WebSocket-Key: %s" % clave,
+        "Sec-WebSocket-Version: 13",
+    ]
+    if origen is not None:
+        lineas.append("Origin: %s" % origen)
+    peticion = "\\r\\n".join(lineas) + "\\r\\n\\r\\n"
+    with _socket.create_connection(("127.0.0.1", puerto), timeout=20) as s:
+        s.sendall(peticion.encode("ascii"))
+        return s.recv(4096).split(b"\\r\\n")[0].decode("latin-1")
+
+
 resultado["real_http_ok"] = httpx.get("http://%s%s" % (base, buscar), headers=cabecera).status_code
 resultado["real_http_mala"] = httpx.get(
     "http://%s%s" % (base, buscar), headers={"X-Session-API-Key": "x"}
@@ -172,8 +229,43 @@ resultado["real_http_mala"] = httpx.get(
 resultado["real_http_clave_en_la_url"] = httpx.get(
     "http://%s%s?session_api_key=%s" % (base, buscar, TOKEN), headers=cabecera
 ).status_code
+resultado["real_host_ajeno"] = httpx.get(
+    "http://%s%s" % (base, buscar), headers={"host": "evil.example", **cabecera}
+).status_code
+resultado["real_host_loopback"] = httpx.get(
+    "http://%s%s" % (base, buscar), headers={"host": base, **cabecera}
+).status_code
+resultado["real_host_otro_puerto"] = httpx.get(
+    "http://%s%s" % (base, buscar),
+    headers={"host": "127.0.0.1:%d" % (puerto + 1), **cabecera},
+).status_code
+resultado["real_origen_ajeno_con_clave"] = httpx.get(
+    "http://%s%s" % (base, buscar),
+    headers={"Origin": "https://evil.example", **cabecera},
+).status_code
+resultado["real_origen_tauri_con_clave"] = httpx.get(
+    "http://%s%s" % (base, buscar),
+    headers={"Origin": "tauri://localhost", **cabecera},
+).status_code
+resultado["real_origen_tauri_webview_con_clave"] = httpx.get(
+    "http://%s%s" % (base, buscar),
+    headers={"Origin": "http://tauri.localhost:%d" % puerto, **cabecera},
+).status_code
 resultado["real_ws_query"] = ws_real("/sockets/events/%s?session_api_key=%s" % (cid, TOKEN))
 resultado["real_ws_primer_mensaje"] = ws_real("/sockets/events/" + cid, enviar=auth)
+resultado["real_ws_origen_ajeno"] = ws_real_origen(
+    "/sockets/events/" + cid, "https://evil.example", enviar=auth
+)
+resultado["real_ws_origen_tauri"] = ws_real_origen(
+    "/sockets/events/" + cid, "tauri://localhost", enviar=auth
+)
+resultado["real_ws_host_ajeno"] = apreton_crudo(
+    "/sockets/events/" + cid, host="evil.example"
+)
+resultado["real_ws_origen_ajeno_crudo"] = apreton_crudo(
+    "/sockets/events/" + cid, origen="https://evil.example"
+)
+resultado["real_ws_loopback"] = apreton_crudo("/sockets/events/" + cid)
 servidor.should_exit = True
 hilo.join(timeout=60)
 print("RESULTADO " + json.dumps(resultado))
@@ -251,6 +343,35 @@ def test_el_cors_del_workspace_solo_acepta_origenes_loopback(sonda):
     assert sonda["cors_previo_local"] == "http://127.0.0.1:8082"
     assert sonda["cors_simple_local"] == "http://127.0.0.1:8082"
     assert sonda["cors_api_evil"] is None
+
+
+def test_un_host_u_origen_ajeno_no_entra_ni_con_la_clave_buena(sonda):
+    # P-059: la verificacion que pide su entrada. El vendor autentica con la
+    # clave pero no mira Host ni Origin; el middleware montado si lo hace.
+    assert sonda["http_host_ajeno"] == 403
+    assert sonda["http_origen_ajeno_con_clave"] == 403
+    assert sonda["http_origen_tauri_con_clave"] == 200
+    assert sonda["real_host_ajeno"] == 403
+    assert sonda["real_host_loopback"] == 200
+    assert sonda["real_origen_ajeno_con_clave"] == 403
+    assert sonda["real_origen_tauri_con_clave"] == 200
+    assert sonda["real_origen_tauri_webview_con_clave"] == 200
+
+
+def test_el_host_declara_el_puerto_al_que_se_habla(sonda):
+    # Un Host de loopback con otro puerto no es este servidor.
+    assert sonda["real_host_otro_puerto"] == 403
+
+
+def test_el_apreton_de_los_sockets_tambien_se_rechaza(sonda):
+    # No basta con el HTTP: el handshake con Host u Origin ajeno se rechaza
+    # antes de aceptar, y la conversacion nunca llega al vendor.
+    assert sonda["real_ws_host_ajeno"].startswith("HTTP/1.1 403")
+    assert sonda["real_ws_origen_ajeno_crudo"].startswith("HTTP/1.1 403")
+    assert sonda["real_ws_origen_ajeno"] == "rechazado-403"
+    # Control: el apreton bueno se acepta (101) y el origin de Tauri pasa.
+    assert sonda["real_ws_loopback"].startswith("HTTP/1.1 101")
+    assert sonda["real_ws_origen_tauri"] == "cerrado-4004"
 
 
 def test_los_websockets_no_aceptan_la_clave_por_la_url(sonda):

@@ -43,6 +43,9 @@ from collections.abc import Mapping
 
 from multiagentg.application.hooks import Efecto, sentido_de_hook
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    ORIGEN_HOOK,
+    ORIGEN_MCP,
+    ORIGEN_SKILL,
     EjecucionNoAutorizada,
     autorizar_comando,
     modo_de_hook,
@@ -81,11 +84,19 @@ def comando_de_servidor_mcp(servidor) -> str | None:
 
 
 def autorizar_servidores_mcp(servidores: Mapping) -> None:
-    """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos."""
+    """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos.
+
+    Cada servidor stdio deja su confirmación en la bandeja con `ORIGEN_MCP`: la
+    decisión es la de la ruta bash, pero la interfaz dice de dónde viene.
+    """
     for servidor in servidores.values():
         comando = comando_de_servidor_mcp(servidor)
         if comando is not None:
-            autorizar_comando(comando, getattr(servidor, "cwd", None) or "")
+            autorizar_comando(
+                comando,
+                getattr(servidor, "cwd", None) or "",
+                origen=ORIGEN_MCP,
+            )
 
 
 def _envolver_prueba_mcp(modulo) -> None:
@@ -139,7 +150,9 @@ def _envolver_hooks(modulo) -> None:
                 if detenido is not None:
                     return detenido
             try:
-                autorizar_comando(hook.command, self.working_dir or "")
+                autorizar_comando(
+                    hook.command, self.working_dir or "", origen=ORIGEN_HOOK
+                )
             except EjecucionNoAutorizada as e:
                 return modulo.HookResult(
                     success=False,
@@ -178,7 +191,11 @@ def _envolver_skills(modulo) -> None:
     @functools.wraps(original)
     def _execute_inline_command(command, working_dir=None, *args, **kwargs):
         try:
-            autorizar_comando(command, str(working_dir) if working_dir else "")
+            autorizar_comando(
+                command,
+                str(working_dir) if working_dir else "",
+                origen=ORIGEN_SKILL,
+            )
         except EjecucionNoAutorizada as e:
             return f"[Error: comando de skill no ejecutado por la puerta: {e}]"
         return original(command, working_dir, *args, **kwargs)

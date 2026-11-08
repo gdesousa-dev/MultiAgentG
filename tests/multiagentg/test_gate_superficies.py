@@ -433,3 +433,85 @@ def test_el_enganche_de_skills_es_idempotente(estado):
     primera = modulo._execute_inline_command
     gate_superficies._envolver_skills(modulo)
     assert modulo._execute_inline_command is primera
+
+
+# La bandeja única (P-044): las tres superficies dejan su confirmación en la
+# MISMA lista, cada una con el origen que le toca, para que la interfaz las vea
+# todas juntas y las resuelva sin saber de qué superficie vienen.
+
+
+def _bandeja():
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import CONFIRMACIONES
+
+    return CONFIRMACIONES.pendientes()
+
+
+def _de(origen, fragmento):
+    """Las pendientes de este origen que confirman esta operación.
+
+    El registro de confirmaciones es uno por proceso y los tests comparten el
+    suyo, así que cada uno busca la suya por su marca: lo que se comprueba es
+    que la operación de cada origen está en la bandeja con su id.
+    """
+    return [
+        p for p in _bandeja() if p["origen"] == origen and fragmento in p["operacion"]
+    ]
+
+
+def test_un_servidor_mcp_deja_su_confirmacion_con_su_origen(estado):
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        gate_superficies.autorizar_servidores_mcp(
+            {"a": _servidor("sh", ["-c", "echo mcp-044"])}
+        )
+    pendientes = _de("mcp", "mcp-044")
+    assert len(pendientes) == 1
+    assert pendientes[0]["id"] == error.value.detalle["confirmacion"]
+    assert pendientes[0]["confirmar"]["ruta"] == (
+        f"/api/confirmaciones/{pendientes[0]['id']}"
+    )
+
+
+def test_un_hook_de_comando_deja_su_confirmacion_con_su_origen(estado):
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import CONFIRMACIONES
+
+    modulo, lanzados = _modulo_de_hooks()
+    gate_superficies._envolver_hooks(modulo)
+    pedido = modulo.HookExecutor("/trabajo").execute(_hook("echo hook-044"), None)
+    detalle = json.loads(pedido.error.split(": ", 1)[1])
+    assert lanzados == []
+    pendientes = _de("hook", "hook-044")
+    assert len(pendientes) == 1
+    assert pendientes[0]["id"] == detalle["confirmacion"]
+    assert pendientes[0]["contexto"] == "/trabajo"
+    # Y se resuelve desde la bandeja como cualquier otra.
+    assert CONFIRMACIONES.aprobar(pendientes[0]["id"]) is True
+    assert _de("hook", "hook-044") == []
+
+
+def test_un_comando_de_skill_deja_su_confirmacion_con_su_origen(estado):
+    modulo, _ = _modulo_de_skills()
+    gate_superficies._envolver_skills(modulo)
+    texto = modulo._execute_inline_command("echo skill-044")
+    assert "no ejecutado por la puerta" in texto
+    pendientes = _de("skill", "skill-044")
+    assert len(pendientes) == 1
+    assert pendientes[0]["denegar"]["ruta"] == (
+        f"/api/confirmaciones/{pendientes[0]['id']}/denegar"
+    )
+
+
+def test_las_tres_superficies_comparten_una_sola_bandeja(estado):
+    with pytest.raises(EjecucionNoAutorizada):
+        gate_superficies.autorizar_servidores_mcp(
+            {"a": _servidor("sh", ["-c", "echo tres-044"])}
+        )
+    modulo, _ = _modulo_de_hooks()
+    gate_superficies._envolver_hooks(modulo)
+    modulo.HookExecutor("/trabajo").execute(_hook("echo tres-044"), None)
+    modulo_skills, _ = _modulo_de_skills()
+    gate_superficies._envolver_skills(modulo_skills)
+    modulo_skills._execute_inline_command("echo tres-044")
+    compartidas = [p for p in _bandeja() if "tres-044" in p["operacion"]]
+    # Cada superficie deja la suya: ninguna tapa a la otra.
+    assert sorted(p["origen"] for p in compartidas) == ["hook", "mcp", "skill"]
+    assert len({p["id"] for p in compartidas}) == 3

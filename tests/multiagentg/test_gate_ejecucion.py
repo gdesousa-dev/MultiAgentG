@@ -15,6 +15,8 @@ from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    ORIGEN_HOOK,
+    ORIGEN_MCP,
     Confirmaciones,
     EjecucionNoAutorizada,
     autorizar_comando,
@@ -104,6 +106,90 @@ def test_el_numero_de_pendientes_esta_acotado():
     claves = [confirmaciones.pedir(f"touch {n}", "/tmp") for n in range(5)]
     assert confirmaciones.aprobar(claves[0]) is False
     assert confirmaciones.aprobar(claves[-1]) is True
+
+
+# La bandeja única de confirmaciones pendientes (P-044): un sitio donde todas
+# las superficies dejan la suya, con su origen, y desde donde se resuelve.
+
+
+def test_la_bandeja_guarda_el_origen_la_operacion_el_contexto_y_la_huella():
+    confirmaciones, _ = _confirmaciones()
+    clave = confirmaciones.pedir(
+        "touch x",
+        "/tmp",
+        origen=ORIGEN_MCP,
+        contexto="/tmp",
+        huella="huella",
+        detalle={"riesgo": "UNKNOWN"},
+    )
+    pendiente = confirmaciones.pendientes()[0]
+    assert pendiente["id"] == clave
+    assert pendiente["origen"] == "mcp"
+    assert pendiente["operacion"] == "touch x"
+    assert pendiente["contexto"] == "/tmp"
+    assert pendiente["huella"] == "huella"
+    assert pendiente["riesgo"] == "UNKNOWN"
+    assert pendiente["confirmar"]["ruta"] == f"/api/confirmaciones/{clave}"
+    assert pendiente["denegar"]["ruta"] == f"/api/confirmaciones/{clave}/denegar"
+
+
+def test_la_bandeja_no_enseña_las_que_ya_estan_aprobadas():
+    confirmaciones, _ = _confirmaciones()
+    clave = confirmaciones.pedir("touch x", "/tmp", origen=ORIGEN_HOOK)
+    confirmaciones.aprobar(clave)
+    assert confirmaciones.pendientes() == []
+
+
+def test_la_bandeja_enseña_el_plazo_y_saca_la_que_caduca():
+    confirmaciones, reloj = _confirmaciones(caducidad_s=60)
+    confirmaciones.pedir("touch x", "/tmp")
+    assert confirmaciones.pendientes()[0]["caduca_en_s"] == 60
+    reloj.ahora += 61
+    assert confirmaciones.pendientes() == []
+
+
+def test_la_bandeja_respeta_el_tope_de_pendientes():
+    confirmaciones, _ = _confirmaciones(maximo=3)
+    for n in range(5):
+        confirmaciones.pedir(f"touch {n}", "/tmp")
+    assert len(confirmaciones.pendientes()) == 3
+
+
+def test_denegar_quita_la_pendiente_y_no_impide_volver_a_pedir():
+    confirmaciones, _ = _confirmaciones()
+    clave = confirmaciones.pedir("touch x", "/tmp")
+    assert confirmaciones.rechazar(clave) is True
+    assert confirmaciones.pendientes() == []
+    assert confirmaciones.rechazar(clave) is False
+    assert confirmaciones.consumir("touch x", "/tmp") is False
+    # No se recuerda la negativa: la siguiente vez se pide otra vez, con otro id.
+    assert confirmaciones.pedir("touch x", "/tmp") != clave
+
+
+def test_la_aprobacion_de_una_operacion_no_vale_para_otros_argumentos():
+    confirmaciones, _ = _confirmaciones()
+    operacion = confirmaciones.pedir_operacion(
+        "huella-1", etiqueta="pre_message", contexto="conv-1"
+    )
+    pendiente = confirmaciones.pendientes()[0]
+    assert pendiente["origen"] == "mensaje"
+    assert pendiente["operacion"] == "pre_message"
+    assert pendiente["contexto"] == "conv-1"
+    assert pendiente["huella"] == "huella-1"
+    assert confirmaciones.aprobar(operacion) is True
+    assert confirmaciones.consumir_operacion("huella-1") is True
+    # La misma operación con otros argumentos tiene otra huella: hace falta otra.
+    assert confirmaciones.consumir_operacion("huella-2") is False
+
+
+def test_autorizar_comando_deja_su_origen_y_su_huella_en_la_bandeja(estado):
+    confirmaciones, _ = _confirmaciones()
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("touch x", "/tmp", confirmaciones)
+    pendiente = confirmaciones.pendientes()[0]
+    assert pendiente["origen"] == "bash"
+    assert pendiente["huella"] == error.value.detalle["huella"]
+    assert pendiente["huella"]
 
 
 # Configuración: prefs.toml, permisos.toml y hooks.toml del directorio de estado.
