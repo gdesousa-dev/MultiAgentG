@@ -177,6 +177,16 @@ jobs:
       - name: Vitest
         run: npx vitest run
 
+      # The canvas's own ESLint and Prettier are part of the gate (P-087): the
+      # owner decided on 2026-11-07 that a PR with the canvas linted red cannot
+      # be merged. Both run over the whole `src` tree, because the i18n rule
+      # (`i18next/no-literal-string`) applies to every file, ours included.
+      - name: ESLint
+        run: npx eslint src
+
+      - name: Prettier
+        run: npx prettier --check src
+
       - name: "CI slot: release it"
         if: ${{ always() }}
         shell: pwsh
