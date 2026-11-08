@@ -41,6 +41,13 @@ _ENTROPIA = b"MultiAgentG/oh-secret-key/v1"
 _BYTES_DE_CLAVE = 48
 _NOMBRE_DE_CLAVE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
+#: The session token: the one credential this store refuses (P-075). The owner's
+#: decision of 2026-11-07 takes it out of disk, and a copy here —protected by
+#: the system or not— is one more copy the agent can reach with a path it
+#: assembles at run time, which is the evidence of that problem. It travels by
+#: the private channel instead (`infrastructure/canal_token.py`).
+TOKEN_DE_SESION = "MAG_AUTH_TOKEN"
+
 log = logging.getLogger(__name__)
 
 
@@ -176,6 +183,12 @@ def _ruta_de_clave(estado: Path, nombre: str) -> Path:
 
 def guardar_clave(estado: Path, nombre: str, valor: str) -> None:
     """Guarda o sustituye la clave `nombre`, protegida por el sistema."""
+    if nombre == TOKEN_DE_SESION:
+        raise ClaveSecretosError(
+            f"{TOKEN_DE_SESION} es el token de sesión y no se guarda en disco "
+            "(P-075): viaja por el canal privado, la tubería de la entrada "
+            "estándar por la que lo entrega quien lanza el servidor"
+        )
     ruta = _ruta_de_clave(estado, nombre)
     valor = valor.strip()
     if not valor:
@@ -214,6 +227,12 @@ def cargar_claves(estado: Path, entorno: MutableMapping[str, str]) -> list[str]:
     """
     cargadas: list[str] = []
     for nombre in nombres_de_claves(estado):
+        if nombre == TOKEN_DE_SESION:
+            # P-075: una copia vieja del token de sesión (de antes de que
+            # dejara de guardarse) no se carga al entorno: el servidor ya no lo
+            # acepta de ahí, y cargarla sería devolver el secreto al sitio del
+            # que se está saliendo.
+            continue
         if entorno.get(nombre):
             continue
         ruta = _ruta_de_clave(estado, nombre)
