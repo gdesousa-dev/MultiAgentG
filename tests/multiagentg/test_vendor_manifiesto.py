@@ -124,6 +124,7 @@ CANVAS_MODIFICADOS = frozenset(
         # y su puerta `AUTOMATIONS_SERVICE_PRESENT`) y la lista «Getting started»
         # propone programar tareas pero no unirse a la comunidad de Slack.
         "src/components/features/sidebar/sidebar-onboarding-checklist.constants.ts",
+        "src/components/features/sidebar/sidebar-rail-body.tsx",
         "src/components/features/sidebar/use-sidebar-onboarding-checklist.ts",
         "src/hooks/query/use-automation-health.ts",
         "src/hooks/query/use-automation-sdk-version.ts",
@@ -153,10 +154,15 @@ CANVAS_PROPIOS = frozenset(
         "LICENSE",
         "MANIFEST.sha256",
         # Pantallas propias y sus tests.
+        "src/api/mag-confirmaciones.ts",
+        "src/hooks/query/use-confirmaciones.ts",
+        "src/hooks/query/use-preguntar.test.tsx",
         "src/routes/mag-api.test.ts",
         "src/routes/mag-api.ts",
         "src/routes/mag-brains.test.tsx",
         "src/routes/mag-brains.tsx",
+        "src/routes/mag-confirmaciones.test.tsx",
+        "src/routes/mag-confirmaciones.tsx",
         "src/routes/mag-preferences.test.tsx",
         "src/routes/mag-preferences.tsx",
         "src/routes/mag-shortcuts.ts",

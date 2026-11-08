@@ -21,6 +21,9 @@ export default [
     route("apps", "routes/canvas-extensions.tsx"),
     route("extensions/:extensionName/*", "routes/canvas-extension-page.tsx"),
     route("mcp", "routes/mcp.tsx"),
+    // Bandeja única de confirmaciones pendientes (P-044): la puerta de
+    // ejecución de todas las superficies se resuelve desde aquí.
+    route("confirmaciones", "routes/mag-confirmaciones.tsx"),
     route("settings", "routes/settings.tsx", [
       index("routes/settings-index.tsx"),
       route("llm", "routes/llm-settings.tsx"),
