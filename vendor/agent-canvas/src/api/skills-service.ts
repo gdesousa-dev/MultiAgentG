@@ -6,6 +6,7 @@ import {
 import { SkillInfo } from "#/types/settings";
 import { getAgentServerWorkingDir } from "./agent-server-config";
 import { getActiveBackend } from "./backend-registry/active-store";
+import { publicSkillMetadata, publicSkillRecord } from "./public-skills-manifest";
 import {
   fetchCloudConversationSkills,
   fetchCloudSkills,
@@ -13,6 +14,7 @@ import {
 import { getAgentServerClientOptions } from "./agent-server-client-options";
 
 function catalogEntryToSkillInfo(entry: SkillCatalogEntry): SkillInfo {
+  const record = publicSkillRecord(entry.name);
   return {
     name: entry.name,
     type: "knowledge",
@@ -22,7 +24,15 @@ function catalogEntryToSkillInfo(entry: SkillCatalogEntry): SkillInfo {
     category: entry.category,
     content: entry.content,
     license: entry.license ?? null,
-    compatibility: entry.compatibility ?? null,
+    compatibility: record
+      ? [record.compatibility, ...record.incompatibilities]
+          .filter(Boolean)
+          .join(" — ")
+      : (entry.compatibility ?? null),
+    // The manifest record travels with the skill, in the extensible `metadata`
+    // field the AgentSkills standard defines: origin, version, hash, the
+    // capabilities it needs and what the adaptation did to it.
+    ...(record ? { metadata: publicSkillMetadata(record) } : {}),
   };
 }
 
