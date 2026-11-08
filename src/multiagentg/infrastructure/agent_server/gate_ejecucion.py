@@ -49,6 +49,15 @@ Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
 conversación en `waiting_for_confirmation`, que es lo que la interfaz pinta con
 sus botones de aceptar y rechazar (`.../events/respond_to_confirmation`).
+
+La bandeja de confirmaciones (P-044): toda confirmación pendiente —la de la ruta
+bash, la de un servidor MCP, la de un hook de comando, la de un comando en línea
+de una skill y la de un mensaje— nace en UNA sola lista, `Confirmaciones`, con el
+mismo id, el mismo uso único y la misma caducidad. Cada una guarda de dónde viene
+(`origen`), qué se confirma (`operacion`), su `contexto` y la `huella` de sus
+argumentos, y `GET /api/confirmaciones` las enumera para que la interfaz las
+enseñe y las resuelva (aprobar o denegar) sin que quien llama sea un cliente de
+API: la pantalla es la misma para todos los orígenes.
 """
 
 import functools
@@ -57,7 +66,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -71,7 +80,10 @@ from multiagentg.application.command_gate import (
     decidir_recursos,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
-from multiagentg.application.hooks import HOOKS_ANTERIORES
+from multiagentg.application.hooks import (
+    HOOKS_ANTERIORES,
+    huella_de_operacion,
+)
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import (
     AgentMode,
@@ -91,6 +103,16 @@ from multiagentg.infrastructure.automatizaciones import politica as politica_de_
 CADUCIDAD_S = 300.0
 #: Cuántas confirmaciones pendientes se recuerdan como máximo.
 MAXIMO_PENDIENTES = 256
+
+#: De dónde nace cada confirmación pendiente. Es lo que la bandeja enseña de su
+#: origen, y lo único que distingue a una superficie de otra: la maquinaria (id,
+#: uso único, caducidad, huella de argumentos) es la misma para todas.
+ORIGEN_BASH = "bash"
+ORIGEN_MCP = "mcp"
+ORIGEN_HOOK = "hook"
+ORIGEN_SKILL = "skill"
+ORIGEN_MENSAJE = "mensaje"
+ORIGEN_CEREBRO = "cerebro"
 
 _MARCA = "_mag_puerta_de_ejecucion"
 
@@ -164,6 +186,16 @@ class _Pendiente:
     cwd: str
     caduca: float
     aprobada: bool = False
+    #: La superficie que la pidió (`ORIGEN_*`).
+    origen: str = ORIGEN_BASH
+    #: Lo que se confirma, en texto: el comando o el punto del turno.
+    operacion: str = ""
+    #: De dónde sale: el directorio del comando o la conversación del mensaje.
+    contexto: str = ""
+    #: El hash estable de los argumentos que se aprobaron.
+    huella: str = ""
+    #: Lo demás que la bandeja enseña: riesgo, modo, motivo, hook.
+    detalle: dict = field(default_factory=dict)
 
 
 class Confirmaciones:
@@ -173,6 +205,11 @@ class Confirmaciones:
     la siguiente petición igual (mismo comando y mismo `cwd`) la consume. Se
     pierden al reiniciar el servidor, y es lo correcto: una confirmación no debe
     sobrevivir a quien la pidió.
+
+    Es la bandeja única (P-044): todas las superficies piden aquí, y cada
+    pendiente sabe de dónde viene (`origen`), qué se confirma (`operacion`), su
+    `contexto` y la `huella` de sus argumentos, que es lo que `pendientes()`
+    devuelve para que la interfaz las liste y las resuelva.
     """
 
     def __init__(
@@ -186,15 +223,34 @@ class Confirmaciones:
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
 
-    def _podar(self) -> None:
+    def _podar_caducadas(self) -> None:
+        """Fuera las que ya caducaron. Es lo único que hace falta al mirar."""
         ahora = self._reloj()
         for clave in [k for k, p in self._pendientes.items() if p.caduca <= ahora]:
             del self._pendientes[clave]
+
+    def _podar(self) -> None:
+        self._podar_caducadas()
         while len(self._pendientes) >= self._maximo:
             del self._pendientes[next(iter(self._pendientes))]
 
-    def pedir(self, comando: str, cwd: str) -> str:
-        """El id de la confirmación pendiente de este comando (la crea si falta)."""
+    def pedir(
+        self,
+        comando: str,
+        cwd: str = "",
+        *,
+        origen: str = ORIGEN_BASH,
+        etiqueta: str = "",
+        contexto: str = "",
+        huella: str = "",
+        detalle: dict | None = None,
+    ) -> str:
+        """The id of this command's pending confirmation (it creates it if absent).
+
+        `origen`, `etiqueta`, `contexto` and `huella` are what the tray shows:
+        they do not change the identity of the confirmation, which is still
+        (command, cwd), and they are filled in the first time it is asked for.
+        """
         self._podar()
         for clave, pendiente in self._pendientes.items():
             mismo = (pendiente.comando, pendiente.cwd) == (comando, cwd)
@@ -202,19 +258,45 @@ class Confirmaciones:
                 return clave
         clave = secrets.token_urlsafe(16)
         self._pendientes[clave] = _Pendiente(
-            comando, cwd, self._reloj() + self._caducidad_s
+            comando,
+            cwd,
+            self._reloj() + self._caducidad_s,
+            origen=origen,
+            operacion=etiqueta or comando,
+            contexto=contexto or cwd,
+            huella=huella,
+            detalle=dict(detalle or {}),
         )
         return clave
 
-    def pedir_operacion(self, operacion: str) -> str:
-        """El id de la confirmación pendiente de esta operación (la crea si falta).
+    def pedir_operacion(
+        self,
+        operacion: str,
+        *,
+        origen: str = ORIGEN_MENSAJE,
+        etiqueta: str = "pre_message",
+        contexto: str = "",
+        detalle: dict | None = None,
+    ) -> str:
+        """The id of this operation's pending confirmation (it creates it if absent).
 
-        Una operación no es un comando: es la huella de lo que se va a aprobar
-        (herramienta, argumentos y contexto, ver `application.hooks`). La
-        maquinaria es la misma —id que no se adivina, un solo uso, cinco
-        minutos— porque una confirmación no depende de qué es lo que se confirma.
+        An operation is not a command: it is the fingerprint of what is going to
+        be approved (tool, arguments and context, see `application.hooks`). The
+        machinery is the same —an id that cannot be guessed, one use, five
+        minutes— because a confirmation does not depend on what is confirmed.
+        The fingerprint is stored as `huella` —it is what ties the approval to
+        those arguments— and `etiqueta` is what the tray shows in its place
+        (`pre_message`, the hook point that asks today).
         """
-        return self.pedir(operacion, "")
+        return self.pedir(
+            operacion,
+            "",
+            origen=origen,
+            etiqueta=etiqueta,
+            contexto=contexto,
+            huella=operacion,
+            detalle=detalle,
+        )
 
     def aprobar(self, clave: str) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó."""
@@ -225,6 +307,18 @@ class Confirmaciones:
         pendiente.aprobada = True
         pendiente.caduca = self._reloj() + self._caducidad_s
         return True
+
+    def rechazar(self, clave: str) -> bool:
+        """Discards a pending one: False if it does not exist or already expired.
+
+        Denying is not the opposite of approving on the same object: an approval
+        is consumed by the request it authorizes, and a denial simply removes
+        the pending one from the tray, so the operation keeps asking the next
+        time it is attempted (with a new id) instead of being remembered as
+        refused.
+        """
+        self._podar()
+        return self._pendientes.pop(clave, None) is not None
 
     def consumir(self, comando: str, cwd: str) -> bool:
         """Gasta una aprobación vigente de este comando en este `cwd`, si hay."""
@@ -245,6 +339,41 @@ class Confirmaciones:
         argumentos— no gasta esta aprobación.
         """
         return self.consumir(operacion, "")
+
+    def pendientes(self) -> list[dict]:
+        """The tray: every confirmation still waiting for an answer.
+
+        One entry per pending one, with the same fields the 409 that asked for
+        it carried (risk, mode, reason) plus its id, origin, operation, context,
+        argument fingerprint and the two routes that resolve it. The ones
+        already approved are not listed: they are not waiting for anyone, they
+        are waiting to be spent by the request they authorize.
+        """
+        self._podar_caducadas()
+        bandeja = []
+        for clave, pendiente in self._pendientes.items():
+            if pendiente.aprobada:
+                continue
+            bandeja.append(
+                {
+                    "id": clave,
+                    "origen": pendiente.origen,
+                    "operacion": pendiente.operacion,
+                    "contexto": pendiente.contexto,
+                    "huella": pendiente.huella,
+                    **pendiente.detalle,
+                    "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
+                    "confirmar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/{clave}",
+                    },
+                    "denegar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/{clave}/denegar",
+                    },
+                }
+            )
+        return bandeja
 
 
 CONFIRMACIONES = Confirmaciones()
@@ -271,9 +400,18 @@ def _detalle(decision: Decision, contexto: ContextoDePuerta, comando: str) -> di
 
 
 def autorizar_comando(
-    comando: str, cwd: str, confirmaciones: Confirmaciones | None = None
+    comando: str,
+    cwd: str,
+    confirmaciones: Confirmaciones | None = None,
+    *,
+    origen: str = ORIGEN_BASH,
 ) -> None:
-    """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado."""
+    """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado.
+
+    `origen` is the surface that asks (bash route, MCP server, command hook,
+    skill command). It changes nothing of the decision: what changes is where
+    the pending confirmation comes from, which is what the tray shows.
+    """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     contexto = leer_contexto()
     decision = decidir_comando(comando, contexto, cwd or None)
@@ -284,12 +422,22 @@ def autorizar_comando(
         raise EjecucionNoAutorizada(403, {"error": "comando_denegado", **detalle})
     if confirmaciones.consumir(comando, cwd):
         return
-    clave = confirmaciones.pedir(comando, cwd)
+    huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
+    clave = confirmaciones.pedir(
+        comando,
+        cwd,
+        origen=origen,
+        contexto=cwd,
+        huella=huella,
+        detalle=detalle,
+    )
     raise EjecucionNoAutorizada(
         409,
         {
             "error": "requiere_confirmacion",
             "confirmacion": clave,
+            "origen": origen,
+            "huella": huella,
             **detalle,
             "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
         },
@@ -331,6 +479,18 @@ def autenticar_peticion(request: Request, token: str) -> None:
 
 
 def _registrar_rutas(app, token: str) -> None:
+    """The tray's surface: list it, approve an entry, deny another (P-044).
+
+    The three routes hang from the same list, so whatever the interface
+    resolves here is what the API client that got the 409 resolves with the
+    same `POST` it has always had: one tray, one id, one approval.
+    """
+
+    @app.get("/api/confirmaciones")
+    async def listar_confirmaciones(request: Request):
+        autenticar_peticion(request, token)
+        return {"pendientes": CONFIRMACIONES.pendientes()}
+
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
         autenticar_peticion(request, token)
@@ -339,6 +499,15 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"aprobada": True, "caduca_en_s": int(CADUCIDAD_S)}
+
+    @app.post("/api/confirmaciones/{confirmacion}/denegar")
+    async def denegar_confirmacion(confirmacion: str, request: Request):
+        autenticar_peticion(request, token)
+        if not CONFIRMACIONES.rechazar(confirmacion):
+            raise HTTPException(
+                status_code=404, detail="confirmación desconocida o caducada"
+            )
+        return {"denegada": True}
 
 
 # --- Las acciones del agente -------------------------------------------------
