@@ -13,17 +13,17 @@ The project's pending-work queue (R14), in execution order. The item table (46 i
 |---|---|---|---|---|---|
 | 1 | step 0, branch `chore/informes-y-traspaso-ch0rwt` (P-102, P-063, P-062, P-104, dependencies) | verification: the seven gates green on its head | 2 | closed | PR #32 (merged into main by the orchestrator under the owner delegation) |
 | 2 | 006 r1, the workflow adoption | `docs/specs/006-workflow-adoption/tasks-r1.md` | 3, 4 | closed | PR #33 (merged into main by the orchestrator under the owner delegation) |
-| 3 | owner action: decide the `proposed` ADRs, the decisions steps 10-14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (rows marked `proposed`) | 9-14 | pending | — |
+| 3 | owner action: decide the `proposed` ADRs, the decisions steps 10-14 need, and the account actions (token rotation, repo settings) | `docs/adr/README.md` (rows marked `proposed`) | 9-14 | closed on 2026-11-07 | the verdicts are in `OWNER-DECISIONS-2026-11-07.md`: 20 accepted, 5 accepted with update, 3 rejected and replaced (0074, 0075, 0076, 0077), 0033 pending the hermes/dsh/grok report |
 | 4 | 006 r2, the architecture profile and the plan-versus-code review | `docs/specs/006-workflow-adoption/spec.md` r2 | 5, 13 | closed | PR #36 (merged into main by the orchestrator under the owner delegation) |
 | 5 | 006 r3, the code fixes of the review (PC-02, PC-03, PC-06, PC-07, PC-09; PC-08 goes to spec 003 r2) | `docs/specs/006-workflow-adoption/tasks-r3.md` | - | closed | PR #37 (merged into main as `95848411` by the orchestrator under the owner delegation) |
 | 6 | 001 r2, P-080 (`/v1` answers 400 to an invalid request) | `docs/specs/001-orchestration/spec.md` r2 | — | closed | PR #35 (merged into main with PR #33) |
 | 7 | 004 r2, the installer leftovers (P-030, P-029 a, P-084) | `docs/specs/004-first-install/tasks-r2.md` | 8 | closed | PR #38 (merged into `main` as `6135dcae` by the orchestrator under the owner delegation) |
 | 8 | owner action: the clean-Windows run (P-025, P-036, P-103 end to end) | `docs/specs/004-first-install/tasks-r1.md` and `docs/specs/005-automations/tasks-r1.md` | — | pending | — |
-| 9 | 007 r1, ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | pending | — |
-| 10 | 001 r3: P-032, P-066, P-065, P-053, P-079 | `docs/specs/001-orchestration/spec.md` r3 | — | pending | — |
-| 11 | 008 r1, gate-surfaces: P-044, P-040, P-042, P-043, P-059, P-060; and 005 r2 (hooks and mode of the automations) | `docs/specs/008-gate-surfaces/spec.md` r1 | — | pending | — |
-| 12 | 009 auth-token-hardening (P-075, P-092), 010 git-hardening (P-096, P-090), 011 canvas-hygiene (P-050, P-085, P-087), 012 supply-chain (P-029 b, c, P-063) | the `spec.md` r1 of each | — | pending | — |
-| 13 | 013 r1, dead code: P-034 | `docs/specs/013-dead-code/spec.md` r1 | 15 | in progress | its spec refreshed at `95848411` (`7126a4c3`) and re-verified at `26446a9e`, awaiting the owner's approval |
+| 9 | 007 r1, ci-hardening: P-102, P-104, P-035, P-098, P-010 | `docs/specs/007-ci-hardening/spec.md` r1 | — | approved by the owner on 2026-11-07 | P-035 and the P-102 half of the test deadlines are closed on main; the runner slot and P-104's PowerShell probe are left |
+| 10 | 001 r3: P-032, P-066, P-065, P-053, P-079 | `docs/specs/001-orchestration/spec.md` r3 | — | approved by the owner on 2026-11-07 | P-032, P-066, P-079 and P-053 are closed on main; P-065 (`model_rankings`) is left |
+| 11 | 008 r1, gate-surfaces: P-044, P-040, P-042, P-043, P-059, P-060; and 005 r2 (hooks and mode of the automations) | `docs/specs/008-gate-surfaces/spec.md` r1 | — | approved by the owner on 2026-11-07 | P-040 and P-043 are closed on main; P-042, P-044, P-059 and P-060 are left |
+| 12 | 009 auth-token-hardening (P-075, P-092), 010 git-hardening (P-096, P-090), 011 canvas-hygiene (P-050, P-085, P-087), 012 supply-chain (P-029 b, c, P-063) | the `spec.md` r1 of each | — | approved by the owner on 2026-11-07 | P-092, P-096, P-090 and P-063 are closed on main; P-075, P-050, P-085, P-087 and the P-029 distribution half are left |
+| 13 | 013 r1, dead code: P-034 | `docs/specs/013-dead-code/spec.md` r1 | 15 | approved by the owner on 2026-11-07 | its spec refreshed at `95848411` (`7126a4c3`) and re-verified at `26446a9e` |
 | 14 | 002 r2 (post-PR loop) and 003 r2 (parity), as far as the owner approves | `docs/specs/002-post-pr-loop/spec.md` r2 and `docs/specs/003-product-parity/spec.md` r2 | 15 | pending | — |
 | 15 | 014 r1, the code identifiers in English | `docs/specs/014-english-identifiers/spec.md` r1 | — | pending | — |
 
