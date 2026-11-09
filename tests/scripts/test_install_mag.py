@@ -1,6 +1,8 @@
+import ast
 import contextlib
 import http.server
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,6 +106,59 @@ def _braced_body(text: str, declaration: str) -> str:
             if depth == 0:
                 return text[brace_start + 1 : index]
     raise AssertionError(f"Unclosed function body for {declaration}")
+
+
+#: The environment variable the session token used to travel in, and that the
+#: owner's decision of 2026-11-07 closed as a transport (P-075). The server keeps
+#: reading it once, only in compatibility with launchers it does not own; what
+#: this sweep forbids is a launcher of ours putting it there again.
+ENV_TOKEN_VAR = "MAG_AUTH_TOKEN"
+
+
+def _our_launchers(repo_root: Path) -> list[Path]:
+    """Our own launchers: the installer, its PowerShell helpers and verify.py."""
+    scripts = repo_root / "scripts"
+    return sorted([*(scripts.rglob("*.ps1")), *(scripts.rglob("*.py"))]) + sorted(
+        (repo_root / "src").rglob("*.py")
+    )
+
+
+def _python_lines(texto: str) -> list[int]:
+    """Lines that hand the session token to a child through the environment."""
+    arbol = ast.parse(texto)
+    lineas: list[int] = []
+
+    def es_el_token(nodo: ast.AST) -> bool:
+        return isinstance(nodo, ast.Constant) and nodo.value == ENV_TOKEN_VAR
+
+    for nodo in ast.walk(arbol):
+        # A key of an environment mapping: {"MAG_AUTH_TOKEN": ...}, and the
+        # keyword form of `.update(MAG_AUTH_TOKEN=...)` too.
+        if isinstance(nodo, ast.Dict):
+            if any(es_el_token(clave) for clave in nodo.keys if clave is not None):
+                lineas.append(nodo.lineno)
+        elif isinstance(nodo, ast.keyword):
+            if nodo.arg == ENV_TOKEN_VAR:
+                lineas.append(nodo.lineno)
+        # os.environ["MAG_AUTH_TOKEN"] = ... : writing the variable, not reading it.
+        elif isinstance(nodo, ast.Assign):
+            escrituras = [
+                destino
+                for destino in nodo.targets
+                if isinstance(destino, ast.Subscript) and es_el_token(destino.slice)
+            ]
+            if escrituras:
+                lineas.append(nodo.lineno)
+    return sorted(set(lineas))
+
+
+def _powershell_lines(texto: str) -> list[int]:
+    """Lines that write the variable in a PowerShell environment."""
+    return [
+        numero
+        for numero, linea in enumerate(texto.splitlines(), start=1)
+        if re.match(r"\s*\$env:" + ENV_TOKEN_VAR + r"\s*=", linea)
+    ]
 
 
 def test_install_mag_has_single_question(repo_root):
@@ -262,6 +317,49 @@ def test_el_humo_escribe_el_marco_en_la_entrada_del_hijo(repo_root):
     assert "mag-canal-v1" in _braced_body(text, "function Format-ChannelFrame"), (
         "el marco no lleva la marca del protocolo"
     )
+
+
+def test_ningun_lanzador_nuestro_pone_el_token_en_el_entorno_del_hijo(repo_root):
+    """P-075 (owner, 2026-11-07): the sweep that keeps the closed transport closed.
+
+    The owner's decision takes the session token out of the environment of every
+    child of ours. The installer's smoke and `verify.py` did it; this fails, with
+    the offenders listed, if a launcher puts it there again — so the return does
+    not arrive silently, the way `test_nombres_hkcu.py` catches a hand-written
+    HKCU name."""
+    ofensores = [
+        f"{ruta.relative_to(repo_root).as_posix()}:{linea}"
+        for ruta in _our_launchers(repo_root)
+        for linea in (
+            _python_lines(ruta.read_text(encoding="utf-8"))
+            if ruta.suffix == ".py"
+            else _powershell_lines(ruta.read_text(encoding="utf-8"))
+        )
+    ]
+    assert not ofensores, (
+        "the session token is put in a child's environment (P-075): any process "
+        "of the same user reads it from the process list. Hand it over by the "
+        "private channel, a pipe on the child's standard input:\n"
+        + "\n".join(ofensores)
+    )
+
+
+def test_el_barrido_del_token_no_es_un_barrido_vacio():
+    """The sweep sees the three shapes it must, and nothing else.
+
+    Without this self-test a sweep that matches nothing would pass forever."""
+    con_token = (
+        "import os\n"
+        "os.environ['MAG_AUTH_TOKEN'] = 'x'\n"
+        "entorno.update(MAG_AUTH_TOKEN='y', HOME='/tmp')\n"
+        "entorno = {'MAG_AUTH_TOKEN': 'z'}\n"
+    )
+    assert _python_lines(con_token) == [2, 3, 4], _python_lines(con_token)
+    assert _powershell_lines("$env:MAG_AUTH_TOKEN = $token\n") == [1]
+    assert _powershell_lines("Write-Host $env:MAG_AUTH_TOKEN\n") == []
+    # The compatibility read the server keeps is not a write, and is allowed.
+    assert _python_lines("heredado = entorno.pop('MAG_AUTH_TOKEN', None)\n") == []
+    assert _python_lines("valor = os.environ.get('MAG_AUTH_TOKEN')\n") == []
 
 
 def test_el_humo_usa_un_puerto_libre_y_no_el_8082_fijo(repo_root):
