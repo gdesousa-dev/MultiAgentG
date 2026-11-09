@@ -83,6 +83,12 @@ CANVAS_MODIFICADOS = frozenset(
         # del 2026-10-01 el lock se actualiza solo en lo vulnerable y sin saltos
         # mayores (`npm audit fix` y versiones fijadas en `package.json`).
         "package-lock.json",
+        # Prettier del canvas: `endOfLine: auto` para que un clon de Windows con
+        # `core.autocrlf=true`, que es con el que trabajan el runner y los
+        # puestos, no falle línea por línea (P-087).
+        ".prettierrc.json",
+        # El gate del canvas corrió prettier sobre todo el árbol (P-087).
+        "src/api/README.md",
         "src/components/features/command-menu/command-menu-items.tsx",
         "src/components/features/command-menu/command-menu.tsx",
         "src/components/features/onboarding/steps/choose-agent-step.tsx",
@@ -93,8 +99,7 @@ CANVAS_MODIFICADOS = frozenset(
         "src/root.tsx",
         "src/routes.ts",
         "src/routes/llm-settings.tsx",
-        "src/themes/color-themes.ts",
-        # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
+        "src/themes/color-themes.ts",  # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
         "src/api/agent-server-adapter.test.ts",
         "src/api/agent-server-adapter.ts",
         "src/api/canvas-ui-client-tool.ts",
@@ -137,6 +142,9 @@ CANVAS_MODIFICADOS = frozenset(
         "src/hooks/query/use-automations.ts",
         "src/hooks/use-sync-automation-telemetry-consent.ts",
         "src/manifests/automation-interface.ts",
+        # CSS propio: la escala de grises, los temas y los alias de color de
+        # Tailwind (P-087: prettier corrió sobre todo el árbol).
+        "src/tailwind.css",
     }
 )
 
@@ -189,6 +197,10 @@ CANVAS_PROPIOS = frozenset(
         "src/services/telemetry-opted-out.test.ts",
         # Test de la puerta de las automatizaciones y de la lista de bienvenida.
         "src/hooks/query/automation-con-servicio.test.tsx",
+        # Traducciones reales para los tests de las pantallas mag-* y el test
+        # que vigila que no vuelva un literal sin traducir (P-087).
+        "src/routes/mag-literales.test.ts",
+        "src/routes/mag-test-i18n.ts",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",

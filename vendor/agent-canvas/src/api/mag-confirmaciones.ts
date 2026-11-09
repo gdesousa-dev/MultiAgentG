@@ -52,8 +52,7 @@ export async function aprobarConfirmacion(id: string): Promise<void> {
  * refused, so the next attempt asks again with a new id.
  */
 export async function denegarConfirmacion(id: string): Promise<void> {
-  await magLlamada(
-    `/api/confirmaciones/${encodeURIComponent(id)}/denegar`,
-    { method: "POST" },
-  );
+  await magLlamada(`/api/confirmaciones/${encodeURIComponent(id)}/denegar`, {
+    method: "POST",
+  });
 }
