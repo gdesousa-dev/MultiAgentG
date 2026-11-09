@@ -13,6 +13,13 @@ from openhands.tools.terminal.terminal.terminal_session import TerminalSession
 
 logger = get_logger(__name__)
 
+#: Holgura de la sonda de PowerShell, en segundos (P-104). El valor original de
+#: 5 s descartaba, en una máquina cargada, el alias de la Microsoft Store de
+#: `pwsh`, que tarda más de eso en arrancar en frío, y la terminal se creaba
+#: entonces con otro shell o sin ella. Sigue siendo una red de seguridad: un
+#: PowerShell colgado se descarta igual.
+HOLGURA_SONDA_POWERSHELL_S = 30.0
+
 
 def _is_tmux_available() -> bool:
     """Check if tmux is available on the system."""
@@ -29,7 +36,7 @@ def _is_tmux_available() -> bool:
         return False
 
 
-def _get_powershell_command(explicit_shell_path: str | None = None) -> str | None:
+def _get_powershell_command(explicit_shell_path: str | None = None) -> str:
     """Return a usable PowerShell executable for the current platform."""
     candidates = [explicit_shell_path] if explicit_shell_path else []
     if platform.system() == "Windows":
@@ -45,7 +52,16 @@ def _get_powershell_command(explicit_shell_path: str | None = None) -> str | Non
                 [candidate, "-Command", "Write-Host 'PowerShell Available'"],
                 capture_output=True,
                 text=True,
-                timeout=5.0,
+                # P-104: el plazo original de 5 s lo agotaba, en una máquina
+                # cargada, el alias de la Microsoft Store de `pwsh`, que tarda
+                # más de eso en arrancar en frío. La sonda descartaba entonces
+                # el PowerShell que sí servía y la terminal se creaba con otro
+                # shell (o sin ella), lo que en la suite eran errores de fixture
+                # que caían sobre cada prueba del fichero. El plazo es una red
+                # de seguridad, no lo que se mide (regla 2 de
+                # tests/multiagentg/plazos.py): sigue descartando un PowerShell
+                # colgado, solo que ya no uno lento.
+                timeout=HOLGURA_SONDA_POWERSHELL_S,
                 env=sanitized_env(),
             )
         except (subprocess.TimeoutExpired, FileNotFoundError, PermissionError, OSError):

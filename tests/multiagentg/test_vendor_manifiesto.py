@@ -64,6 +64,12 @@ PARCHEADOS = frozenset(
         "automation/storage/local.py",
         "automation/storage/s3.py",
         "automation/telemetry.py",
+        # La sonda de PowerShell espera 30 s en vez de 5 (P-104): el alias de la
+        # Microsoft Store tarda más de eso en arrancar en frío en una máquina
+        # cargada, y la sonda descartaba el PowerShell que sí servía, con lo que
+        # la terminal se creaba con otro shell o sin ella. Su prueba es
+        # test_vendor_terminal.py.
+        "tools/terminal/terminal/factory.py",
     }
 )
 
