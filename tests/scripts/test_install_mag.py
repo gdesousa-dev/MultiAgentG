@@ -1588,6 +1588,35 @@ def test_las_variables_de_usuario_de_prueba_no_dejan_resto():
     assert _leer_variable_de_usuario(nombre) is None, "la variable sobrevivió al test"
 
 
+def test_el_nombre_de_la_variable_es_unico_por_worker_y_por_llamada() -> None:
+    """P-105: the name is never shared, so a run cannot overwrite or read
+    another's - the 619a05ba regression. It only uses `_nombre_de_prueba`'s
+    string logic (no HKCU access), so it runs on every platform instead of being
+    skipped, and it pins what the sweep cannot see: that the name itself stays
+    unique per worker, pid and call.
+    """
+    uno = _nombre_de_prueba("MAG_BRAIN_X")
+    dos = _nombre_de_prueba("MAG_BRAIN_X")
+    assert uno != dos, (
+        "two calls gave the same name: a dead run's leftover can poison the "
+        "next run's assertion (619a05ba)"
+    )
+    for nombre in (uno, dos):
+        assert str(os.getpid()) in nombre, "the name does not carry the pid"
+        assert os.environ.get("PYTEST_XDIST_WORKER", "main") in nombre, (
+            "the name does not carry the xdist worker"
+        )
+
+
+# The one hand-written fixed name (P-105): it belongs to the self-containment
+# proof below, which injects it into `_nombre_de_prueba` on purpose to show that
+# a same-named leftover is saved, restored and deleted. Every other HKCU write in
+# the suite takes its name from `_nombre_de_prueba`;
+# tests/multiagentg/test_nombres_hkcu.py fails if a hand-written name reappears
+# in a write.
+_NOMBRE_FIJO_DEMO = "MAG_PRUEBA_FIJO_P105"
+
+
 def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
     """P-105: the assertion only sees what the test wrote, and whatever was
     there before under that name is given back to the registry at the end.
@@ -1601,9 +1630,9 @@ def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
     monkeypatch.setattr(
         sys.modules[__name__],
         "_nombre_de_prueba",
-        lambda base: "MAG_PRUEBA_FIJO_P105",
+        lambda base: _NOMBRE_FIJO_DEMO,
     )
-    _crear_variable_de_usuario("MAG_PRUEBA_FIJO_P105", "valor-previo")
+    _crear_variable_de_usuario(_NOMBRE_FIJO_DEMO, "valor-previo")
     try:
         with _user_variables(MAG_PRUEBA_FIJO="valor-de-la-prueba") as variables:
             nombre = variables["MAG_PRUEBA_FIJO"]
@@ -1614,7 +1643,7 @@ def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
             "el valor que había antes no se devolvió al registro"
         )
     finally:
-        _borrar_variable_de_usuario("MAG_PRUEBA_FIJO_P105")
+        _borrar_variable_de_usuario(_NOMBRE_FIJO_DEMO)
 
 
 def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):
