@@ -11,7 +11,10 @@ import {
   resolveEffectiveAcpModel,
 } from "#/constants/acp-providers";
 import { getAgentServerClientOptions } from "./agent-server-client-options";
-import { publicSkillMetadata, publicSkillRecord } from "./public-skills-manifest";
+import {
+  publicSkillMetadata,
+  publicSkillRecord,
+} from "./public-skills-manifest";
 import {
   getCachedAgentServerInfo,
   isAgentServerToolAvailable,
@@ -827,9 +830,10 @@ function buildBundledSkills(): BundledSkill[] {
       description: entry.description ?? null,
       is_agentskills_format: true as const,
       ...(entry.license ? { license: entry.license } : {}),
-      compatibility: [entry.compatibility, ...incompatibilities]
-        .filter(Boolean)
-        .join(" — ") || undefined,
+      compatibility:
+        [entry.compatibility, ...incompatibilities]
+          .filter(Boolean)
+          .join(" — ") || undefined,
       ...(record ? { metadata: publicSkillMetadata(record) } : {}),
     };
   });

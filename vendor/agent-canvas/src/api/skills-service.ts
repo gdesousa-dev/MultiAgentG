@@ -6,7 +6,10 @@ import {
 import { SkillInfo } from "#/types/settings";
 import { getAgentServerWorkingDir } from "./agent-server-config";
 import { getActiveBackend } from "./backend-registry/active-store";
-import { publicSkillMetadata, publicSkillRecord } from "./public-skills-manifest";
+import {
+  publicSkillMetadata,
+  publicSkillRecord,
+} from "./public-skills-manifest";
 import {
   fetchCloudConversationSkills,
   fetchCloudSkills,

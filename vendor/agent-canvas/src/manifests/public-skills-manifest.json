@@ -229,9 +229,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "AZURE_DEVOPS_TOKEN"
-        ]
+        "variables": ["AZURE_DEVOPS_TOKEN"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -417,11 +415,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "DD_API_KEY",
-          "DD_APP_KEY",
-          "DD_SITE"
-        ]
+        "variables": ["DD_API_KEY", "DD_APP_KEY", "DD_SITE"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -484,9 +478,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "CHANNEL_ID"
-        ]
+        "variables": ["CHANNEL_ID"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -630,9 +622,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "GITHUB_TOKEN"
-        ]
+        "variables": ["GITHUB_TOKEN"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -692,9 +682,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -759,9 +747,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -859,9 +845,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -896,9 +880,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -926,9 +908,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "GITLAB_TOKEN"
-        ]
+        "variables": ["GITLAB_TOKEN"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -959,11 +939,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "GITLAB_API_URL",
-          "PROJECT_ID",
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["GITLAB_API_URL", "PROJECT_ID", "OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -992,9 +968,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1202,9 +1176,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1235,9 +1207,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1266,11 +1236,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "NOTION_INTEGRATION_KEY",
-          "PARENT_PAGE_ID",
-          "PAGE_ID"
-        ]
+        "variables": ["NOTION_INTEGRATION_KEY", "PARENT_PAGE_ID", "PAGE_ID"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1373,11 +1339,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_API_KEY",
-          "SESSION_API_KEY",
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_API_KEY", "SESSION_API_KEY", "OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1537,11 +1499,7 @@
       "license": null,
       "compatibility": null,
       "category": "other",
-      "files": [
-        "README.md",
-        "SKILL.md",
-        "commands/qa-changes.md"
-      ],
+      "files": ["README.md", "SKILL.md", "commands/qa-changes.md"],
       "needs": {
         "shell": false,
         "network": true,
@@ -1563,11 +1521,7 @@
       "license": null,
       "compatibility": null,
       "category": "other",
-      "files": [
-        "README.md",
-        "SKILL.md",
-        "commands/release-notes.md"
-      ],
+      "files": ["README.md", "SKILL.md", "commands/release-notes.md"],
       "needs": {
         "shell": false,
         "network": false,
@@ -1603,9 +1557,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1700,9 +1652,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1731,9 +1681,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "OPENHANDS_HOST"
-        ]
+        "variables": ["OPENHANDS_HOST"]
       },
       "status": "compatible",
       "adaptations": [],
@@ -1761,9 +1709,7 @@
         "files": true,
         "browser": false,
         "mcp": false,
-        "variables": [
-          "sparkVersion"
-        ]
+        "variables": ["sparkVersion"]
       },
       "status": "compatible",
       "adaptations": [],
