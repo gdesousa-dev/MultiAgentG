@@ -87,25 +87,3 @@ def test_la_config_global_vacia_existe_y_esta_vacia(tmp_path):
     assert os.path.exists(ruta)
     with open(ruta, encoding="utf-8") as f:
         assert f.read().strip() == ""
-
-
-def test_la_rama_por_defecto_se_lee_solo_de_las_referencias_locales(tmp_path):
-    """Sin `origin/HEAD`, la rama por defecto sale de `refs/remotes/origin/*`."""
-    repo = _repo(tmp_path)
-    (repo / "uno.txt").write_text("hola\n", encoding="utf-8")
-    env = dict(os.environ)
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = "prueba"
-    env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = "prueba@local"
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
-    subprocess.run(
-        ["git", "-C", str(repo), "commit", "-q", "-m", "uno"], check=True, env=env
-    )
-    subprocess.run(
-        ["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", "HEAD"],
-        check=True,
-        env=env,
-    )
-    from multiagentg.infrastructure.git import utils
-
-    assert utils._get_remote_default_branch(str(repo)) == "main"

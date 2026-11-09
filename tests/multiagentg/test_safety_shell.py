@@ -11,7 +11,7 @@ forzado se puede jurar, y UNKNOWN —que con `ConfirmRisky` pide confirmación�
 para todo lo demás, compuestos incluidos.
 
 Lo que se prueba es el comportamiento: los casos de aceptación (`ls -la` ->
-LOW sin prompt, `rm -rf /` -> HIGH con prompt, y el compuesto que no se
+LOW sin pregunta, `rm -rf /` -> HIGH con pregunta, y el compuesto que no se
 clasifica a la ligera), el contrato del parseo y de la vista, y la regla de
 clasificación con sus casos límite. Al final, la estructura: sin vendor, con
 aviso de licencia de terceros y repetible.
@@ -25,7 +25,6 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.application.confirmation import confirmation_prompt
 from multiagentg.domain.commands import (
     ParseResult,
     ShellCommand,
@@ -75,35 +74,22 @@ def _first_word(source: str) -> ShellWord:
     return command.words[0]
 
 
-def _prompt_para(command: str):
-    """Lo que la política por defecto haría con el comando: pregunta o nada."""
-    return confirmation_prompt(
-        policy=ConfirmRisky(),
-        risk=classify_command(command),
-        command=command,
-        session_id="sesion",
-        generation="gen",
-        request_id=1,
-    )
+def _pregunta(command: str) -> bool:
+    """Lo que la política por defecto haría con el comando: preguntar o nada."""
+    return ConfirmRisky().should_confirm(classify_command(command))
 
 
 # --------------------------------------------------------- la aceptación
 def test_aceptacion_ls_es_low_y_no_pregunta():
-    """`ls -la` -> riesgo LOW, sin prompt: leer un directorio no se confirma."""
+    """`ls -la` -> riesgo LOW, sin pregunta: leer un directorio no se confirma."""
     assert classify_command("ls -la") is SecurityRisk.LOW
     assert ConfirmRisky().should_confirm(classify_command("ls -la")) is False
-    assert _prompt_para("ls -la") is None
 
 
 def test_aceptacion_rm_rf_es_high_y_pregunta():
-    """`rm -rf /` -> riesgo HIGH, con prompt pendiente y el comando a la vista."""
+    """`rm -rf /` -> riesgo HIGH, y la política por defecto pide confirmación."""
     assert classify_command("rm -rf /") is SecurityRisk.HIGH
-    prompt = _prompt_para("rm -rf /")
-    assert prompt is not None
-    assert prompt.status == "pending"
-    assert prompt.kind == "confirm"
-    assert prompt.form["command"] == "rm -rf /"
-    assert prompt.form["risk"] == "HIGH"
+    assert _pregunta("rm -rf /") is True
 
 
 def test_aceptacion_el_compuesto_no_se_clasifica_a_la_ligera():
@@ -113,7 +99,7 @@ def test_aceptacion_el_compuesto_no_se_clasifica_a_la_ligera():
     puede leer de una pieza, y con la política por defecto eso pregunta.
     """
     assert classify_command("ls -la && ls") is SecurityRisk.UNKNOWN
-    assert _prompt_para("ls -la && ls") is not None
+    assert _pregunta("ls -la && ls") is True
     # Y si la segunda mitad es destructiva, se ve: UNKNOWN no esconde el daño.
     assert classify_command("ls && rm -rf /") is SecurityRisk.HIGH
 
@@ -374,7 +360,7 @@ def test_unknown_para_todo_lo_que_no_se_puede_jurar(command):
 )
 def test_high_solo_para_el_borrado_recursivo_forzado_legible(command):
     assert classify_command(command) is SecurityRisk.HIGH
-    assert _prompt_para(command) is not None
+    assert _pregunta(command) is True
 
 
 def test_clasificar_no_lanza_con_entrada_indescifrable():

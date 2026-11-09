@@ -73,22 +73,25 @@ def test_domain_does_not_depend_on_other_layers():
     assert not culpables, f"el dominio importa de otra capa: {culpables}"
 
 
-def test_the_git_package_is_infrastructure():
-    """El paquete git vive en infrastructure, no en la raíz del paquete."""
+def test_the_git_package_stays_retired():
+    """El paquete git no vuelve, ni en la raíz ni en infrastructure (P-034)."""
     assert not (PACKAGE_ROOT / "git").exists(), "queda el paquete viejo sin capa"
-    package = PACKAGE_ROOT / "infrastructure" / "git"
-    assert (package / "changes.py").is_file()
+    assert not (PACKAGE_ROOT / "infrastructure" / "git").exists(), (
+        "el paquete retirado volvió: las rutas git las sirve el servidor "
+        "montado, con su ejecución endurecida por git_seguro"
+    )
 
 
 def test_infrastructure_receives_the_ui_instead_of_importing_it():
     """La inversión que hizo falta para que no hubiera un import hacia arriba.
 
     El servidor servía la interfaz importando `multiagentg.ui` (presentación). Eso
-    era un import hacia arriba; ahora la recibe por parámetro.
+    era un import hacia arriba; quien arma la app le pasa dónde está el build.
+    La comprobación vive en el servidor que producción monta.
     """
-    server = (PACKAGE_ROOT / "infrastructure" / "api" / "server.py").read_text(
-        encoding="utf-8"
-    )
+    server = (
+        PACKAGE_ROOT / "infrastructure" / "agent_server" / "agent_server.py"
+    ).read_text(encoding="utf-8")
     tree = ast.parse(server)
 
     imports = {
@@ -108,8 +111,12 @@ def test_infrastructure_receives_the_ui_instead_of_importing_it():
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "create_app"
     )
-    arguments = [argument.arg for argument in signature.args.args]
-    assert "ui" in arguments, "el servidor tiene que recibir quién sirve la interfaz"
+    arguments = [
+        argument.arg for argument in signature.args.args + signature.args.kwonlyargs
+    ]
+    assert "static_files_path" in arguments, (
+        "el servidor tiene que recibir dónde está el build de la interfaz"
+    )
 
 
 def test_the_layer_document_is_not_a_lie():
@@ -229,8 +236,10 @@ def test_a_layer_facade_is_not_a_component():
     assert layers.component_of(PACKAGE_ROOT / "domain" / "__init__.py") == "domain"
     assert layers.component_of(PACKAGE_ROOT / "domain" / "models.py") == "domain.models"
     assert (
-        layers.component_of(PACKAGE_ROOT / "infrastructure" / "git" / "utils.py")
-        == "infrastructure.git"
+        layers.component_of(
+            PACKAGE_ROOT / "infrastructure" / "agent_server" / "mag_api.py"
+        )
+        == "infrastructure.agent_server"
     )
     assert (
         layers.component_of(PACKAGE_ROOT / "infrastructure" / "doctor.py")
@@ -256,10 +265,10 @@ def test_declared_ports_exist_and_have_a_real_adapter_r6():
 def test_the_api_server_uses_the_port_and_not_the_store():
     """El servidor pide el puerto del dominio, no el almacén de al lado.
 
-    Antes importaba `infrastructure.store.sqlite.SqliteStore` —un componente
-    hermano— solo para el tipo. El puerto ya existía en `domain.harness`; usarlo
-    es lo que quita el acoplamiento y lo que deja al servidor probarse con un
-    almacén falso.
+    Este módulo ya no arma la app (P-034): la fábrica viva está en
+    `infrastructure/agent_server`. Lo que queda no puede depender del almacén
+    hermano, y el puerto que la app usaba sigue declarado con su adaptador —lo
+    comprueba la prueba de R6—.
     """
     server = (PACKAGE_ROOT / "infrastructure" / "api" / "server.py").read_text(
         encoding="utf-8"
@@ -279,7 +288,9 @@ def test_the_api_server_uses_the_port_and_not_the_store():
     assert not [
         name for name in imports if name.startswith("multiagentg.infrastructure.store")
     ], "vuelve a depender del almacén de al lado"
-    assert "multiagentg.domain.harness" in imports, "el puerto es el del dominio"
+    assert "multiagentg.domain.harness:CodeStore" in layers.PORTS, (
+        "el puerto del dominio perdió su declaración"
+    )
     assert layers.component_for_target("multiagentg.infrastructure.store.sqlite") == (
         "infrastructure.store"
     )

@@ -126,7 +126,6 @@ PORTS: dict[str, str] = {
     "multiagentg.domain.harness:CodeStore": (
         "multiagentg.infrastructure.store.sqlite:SqliteStore"
     ),
-    "multiagentg.infrastructure.api.server:UISource": "multiagentg.presentation.ui",
     # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
     # sqlite con JSON detrás, traduciendo sus fallos a `TagCacheError`.
     "multiagentg.application.repomap.sources:TagCache": (
@@ -184,9 +183,9 @@ def package_of(path: Path, root: Path | None = None) -> str:
 
 
 def component_of(path: Path, root: Path | None = None) -> str:
-    """Componente al que pertenece un fichero: `infrastructure.git`, `domain.models`.
+    """Componente al que pertenece un fichero: `infrastructure.store`, `domain.models`.
 
-    Un paquete dentro de la capa es un componente (`infrastructure/git/…`), y un
+    Un paquete dentro de la capa es un componente (`infrastructure/store/…`), y un
     módulo suelto en la raíz de la capa también (`infrastructure/doctor.py`), porque
     a efectos de quién puede importar a quién es una unidad igual.
     """
@@ -205,7 +204,7 @@ def component_of(path: Path, root: Path | None = None) -> str:
 
 
 def module_name(path: Path, root: Path | None = None) -> str:
-    """Nombre importable del módulo: `multiagentg.infrastructure.git.utils`."""
+    """Nombre importable del módulo: `multiagentg.infrastructure.store.sqlite`."""
     root = root or PACKAGE_ROOT
     relative = path.resolve().relative_to(root.resolve())
     parts = list(relative.with_suffix("").parts)
