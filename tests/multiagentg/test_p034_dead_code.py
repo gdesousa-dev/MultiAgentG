@@ -35,3 +35,25 @@ def test_the_loop_detector_without_a_caller_stays_retired():
     assert "StuckDetector" in conversation.read_text(encoding="utf-8"), (
         "the production conversation no longer wires the live detector"
     )
+
+
+# --------------------------------------------------------------- git reading
+def test_the_git_reading_package_without_a_caller_stays_retired():
+    """The git reading package nothing called is gone; the live surface keeps it.
+
+    The vendored agent server serves the git routes of the canvas (`/git/*`) and
+    every `git` it launches goes through the hardened wrapper
+    (`infrastructure/git_seguro.py`), so git has one source of truth and the
+    retired package does not come back.
+    """
+    assert not (SRC / "infrastructure" / "git").exists()
+
+    live_router = VENDOR / "agent_server" / "api.py"
+    assert "git_router" in live_router.read_text(encoding="utf-8"), (
+        "the live git routes are no longer mounted"
+    )
+    assert (VENDOR / "sdk" / "git" / "utils.py").exists()
+
+    from multiagentg.infrastructure.git_seguro import endurecer
+
+    assert callable(endurecer), "the hardened git execution point is gone"
