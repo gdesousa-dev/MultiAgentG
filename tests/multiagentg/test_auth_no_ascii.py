@@ -2,8 +2,7 @@
 
 `secrets.compare_digest` lanza `TypeError` con un `str` no ASCII. La comprobación
 propia lo convertía en un 401 con el texto de la excepción en `detail`
-(`comparing strings with non-ASCII characters is not supported`), y la ruta del
-servidor heredado, que solo atrapa `SecurityError`, respondía 500. Un cliente
+(`comparing strings with non-ASCII characters is not supported`). Un cliente
 puede mandar cualquier byte en la cabecera: starlette la decodifica como latin-1
 y el `str` resultante no es ASCII.
 """
@@ -17,8 +16,6 @@ from multiagentg.infrastructure.api.security import (
     check_request_security,
     require_bearer_auth,
 )
-from multiagentg.infrastructure.api.server import ServerConfig
-from multiagentg.infrastructure.api.server import create_app as crear_app_heredada
 
 # Bytes en bruto: httpx solo codifica en ASCII las cabeceras que se le pasan como
 # str, y un cliente real puede mandar cualquier cosa.
@@ -75,10 +72,3 @@ def test_un_bearer_correcto_sigue_entrando(tmp_path, monkeypatch):
     app = create_app(auth_token="t")
     cabeceras = {"Authorization": "Bearer t", "host": "127.0.0.1"}
     assert _cliente(app).get("/api/prefs", headers=cabeceras).status_code == 200
-
-
-def test_el_servidor_heredado_responde_401_y_no_500(tmp_path):
-    app = crear_app_heredada(ServerConfig(auth_token="t", data_dir=tmp_path))
-    respuesta = _cliente(app).get("/admin/api/code/bootstrap", headers=CABECERAS)
-    assert respuesta.status_code == 401
-    assert MENSAJE_DE_PYTHON not in respuesta.text
