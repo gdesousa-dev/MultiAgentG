@@ -1,0 +1,8 @@
+# Ficheros generados: el build los reescribe, así que no se revisan aquí.
+# El manifiesto de las skills públicas lo escribe
+# scripts/build-public-skills-manifest.ts en cada arranque de Vite (también
+# durante vitest, que carga vite.config.ts), y su formato lo fija el generador,
+# no este gate. Lo que sí se comprueba es que su contenido es el que toca:
+# tests/multiagentg/test_vendor_canvas_skills.py y
+# src/api/public-skills-manifest.test.ts.
+src/manifests/public-skills-manifest.json
