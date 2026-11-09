@@ -7,6 +7,12 @@
 #    commit actual (P-029). El commit tiene que estar en origin, porque el
 #    instalador lo clona de alli; si no, F1 fallaria en la maquina del usuario.
 # 3. Compila installer\install-mag-online.iss con ISCC (Inno Setup 6).
+# 4. Escribe la traza de la Release (P-029, decision del propietario del
+#    2026-11-07: sin certificado Authenticode, cada release lleva su prueba):
+#    scripts\release-manifest.ps1 deja junto al instalador el .sha256, el
+#    manifiesto release-<version>.json y las notas release-notes-<version>.md
+#    con las instrucciones de comprobacion. Un artefacto no puede publicarse
+#    sin su sha256, su version, su tag o su commit: el script falla antes.
 #
 # Salida: installer\Output\setup-MultiAgentG-online-<version>.exe, con su tamano
 # y su sha256 (el que hay que comparar antes de ejecutarlo en otra maquina).
@@ -22,7 +28,9 @@ param(
     # No exigir que el commit este en origin (el instalador no podra clonarlo).
     [switch] $SinComprobarRemoto,
     # No recompilar la ventana: usa el .exe que ya hay.
-    [switch] $SinCompilarVentana
+    [switch] $SinCompilarVentana,
+    # Notas de la release (texto libre). Por defecto, una linea neutra.
+    [string] $Notas = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -85,10 +93,35 @@ try {
     $setup = Get-ChildItem (Join-Path $raiz "installer\Output") -Filter "setup-MultiAgentG-online-*.exe" |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # P-029 (parte b): la release lleva su traza. El commit exacto sale de $Ref
+    # (si es una etiqueta, su commit); el manifiesto y las notas se escriben
+    # junto al instalador y fallan si falta el sha256, la version, el tag o el
+    # commit.
+    if ($Ref -match '^[0-9a-f]{40}$') {
+        $commit = $Ref
+    }
+    else {
+        $commit = (git rev-list -n 1 $Ref).Trim()
+        if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') {
+            throw "No se pudo resolver el commit de '$Ref' (git rev-list -n 1 $Ref)."
+        }
+    }
+    $etiqueta = @()
+    if ($Ref -match '^v\d') { $etiqueta = @("-Tag", $Ref) }
+    $manifiesto = Join-Path $PSScriptRoot "release-manifest.ps1"
+    & powershell -NoProfile -File $manifiesto -Artifact $setup.FullName -Commit $commit -Notes $Notas @etiqueta
+    if ($LASTEXITCODE -ne 0) {
+        throw "release-manifest.ps1 fallo con codigo $LASTEXITCODE."
+    }
+
     Write-Host ""
     Write-Host "Instalador: $($setup.FullName)"
     Write-Host ("Tamano:     {0:N1} MB" -f ($setup.Length / 1MB))
-    Write-Host "Version:    $Ref"
+    # La version del producto (pyproject.toml, fuente unica) y el tag van en el
+    # manifiesto que release-manifest.ps1 acaba de escribir; aqui la ref usada.
+    Write-Host "Ref:        $Ref"
+    Write-Host "Commit:     $commit"
     Write-Host "sha256:     $hash"
 }
 finally {
