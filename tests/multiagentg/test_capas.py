@@ -265,10 +265,10 @@ def test_declared_ports_exist_and_have_a_real_adapter_r6():
 def test_the_api_server_uses_the_port_and_not_the_store():
     """El servidor pide el puerto del dominio, no el almacén de al lado.
 
-    Antes importaba `infrastructure.store.sqlite.SqliteStore` —un componente
-    hermano— solo para el tipo. El puerto ya existía en `domain.harness`; usarlo
-    es lo que quita el acoplamiento y lo que deja al servidor probarse con un
-    almacén falso.
+    Este módulo ya no arma la app (P-034): la fábrica viva está en
+    `infrastructure/agent_server`. Lo que queda no puede depender del almacén
+    hermano, y el puerto que la app usaba sigue declarado con su adaptador —lo
+    comprueba la prueba de R6—.
     """
     server = (PACKAGE_ROOT / "infrastructure" / "api" / "server.py").read_text(
         encoding="utf-8"
@@ -288,7 +288,9 @@ def test_the_api_server_uses_the_port_and_not_the_store():
     assert not [
         name for name in imports if name.startswith("multiagentg.infrastructure.store")
     ], "vuelve a depender del almacén de al lado"
-    assert "multiagentg.domain.harness" in imports, "el puerto es el del dominio"
+    assert "multiagentg.domain.harness:CodeStore" in layers.PORTS, (
+        "el puerto del dominio perdió su declaración"
+    )
     assert layers.component_for_target("multiagentg.infrastructure.store.sqlite") == (
         "infrastructure.store"
     )
