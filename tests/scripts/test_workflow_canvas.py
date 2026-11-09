@@ -83,6 +83,19 @@ def test_la_proteccion_de_la_rama_lista_el_job_en_la_cabecera():
     assert "canvas" in cabecera
 
 
+def test_un_solo_trabajo_pesado_cada_vez_en_la_maquina():
+    """P-102 (owner, 2026-11-07): pytest, Rust, the canvas build and the packaging
+    do not compete on this machine, so the concurrency group is the whole
+    workflow and every new run cancels the previous one, whatever its ref or
+    event. A group per ref lets a push run of main and a PR run overlap, which
+    is the state under which the deadline tests failed."""
+    texto = TESTS_YML.read_text(encoding="utf-8")
+    bloque = texto.split("concurrency:", 1)[1].split("jobs:", 1)[0]
+    assert "group: ${{ github.workflow }}" in bloque
+    assert "cancel-in-progress: true" in bloque
+    assert "github.ref" not in bloque, "the group must not be per ref (P-102)"
+
+
 def _doc(nombre: str) -> str:
     return (RAIZ / nombre).read_text(encoding="utf-8")
 
