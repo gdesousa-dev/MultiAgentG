@@ -56,10 +56,18 @@ def test_node_va_fijado_a_la_version_del_instalador_y_la_accion_por_sha():
     assert f'$MinNodeVersion = "{NODE}"' in INSTALADOR.read_text(encoding="utf-8")
 
 
-def test_los_pasos_son_npm_ci_typecheck_y_vitest_en_el_canvas():
+def test_los_pasos_son_npm_ci_typecheck_vitest_eslint_y_prettier_en_el_canvas():
+    """The canvas gate runs the lint and the format too (P-087): a PR with the
+    canvas failing them cannot merge."""
     job = _job()
     assert job["defaults"]["run"]["working-directory"] == "vendor/agent-canvas"
-    assert _ordenes(job) == ["npm ci", "npm run typecheck", "npx vitest run"]
+    assert _ordenes(job) == [
+        "npm ci",
+        "npm run typecheck",
+        "npx vitest run",
+        "npx eslint src",
+        "npx prettier --check src",
+    ]
 
 
 def test_el_job_no_manda_telemetria_a_terceros():

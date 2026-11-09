@@ -15,12 +15,26 @@ import { MAG_TOKEN_KEY } from "./mag-api";
 import MagConfirmaciones from "./mag-confirmaciones";
 import type { ConfirmacionPendiente } from "#/api/mag-confirmaciones";
 
+// The screen's visible text comes from the translation keys now (P-087), so the
+// tests resolve the real translations instead of reading the keys back.
+vi.mock("react-i18next", async (importOriginal) => {
+  const original = await importOriginal<typeof import("react-i18next")>();
+  const { tDePrueba, i18nDePrueba } = await import("./mag-test-i18n");
+  return {
+    ...original,
+    useTranslation: () => ({
+      t: tDePrueba,
+      i18n: i18nDePrueba,
+    }),
+  };
+});
+
 const PENDIENTE: ConfirmacionPendiente = {
   id: "abc123",
   origen: "bash",
   operacion: "echo hola > uno.txt",
   contexto: "D:/trabajo",
-  huella: "0" .repeat(32),
+  huella: "0".repeat(32),
   comando: "echo hola > uno.txt",
   riesgo: "UNKNOWN",
   modo: { agente: "build", permiso: "preguntar" },
@@ -45,7 +59,7 @@ function json(cuerpo: unknown, init: ResponseInit = { status: 200 }) {
   });
 }
 
-function montar(fetchMock: ReturnType<typeof vi.fn>) {
+function montar() {
   const cliente = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -64,7 +78,7 @@ describe("MagConfirmaciones — la bandeja", () => {
   beforeEach(() => {
     window.sessionStorage.setItem(MAG_TOKEN_KEY, "token-de-prueba");
     fetchMock.mockReset();
-    fetchMock.mockImplementation((ruta: string, init?: RequestInit) => {
+    fetchMock.mockImplementation((ruta: string) => {
       if (ruta === "/api/confirmaciones") {
         return Promise.resolve(json({ pendientes: [PENDIENTE, DE_MCP] }));
       }
@@ -81,7 +95,7 @@ describe("MagConfirmaciones — la bandeja", () => {
 
   it("sin token lo pide antes de enseñar nada", () => {
     window.sessionStorage.removeItem(MAG_TOKEN_KEY);
-    montar(fetchMock);
+    montar();
     expect(screen.getByText(/Pega el token/)).toBeTruthy();
     expect(
       fetchMock.mock.calls.filter(([ruta]) => ruta === "/api/confirmaciones"),
@@ -89,7 +103,7 @@ describe("MagConfirmaciones — la bandeja", () => {
   });
 
   it("lista cada pendiente con su origen y su operación", async () => {
-    montar(fetchMock);
+    montar();
 
     const filas = await screen.findAllByTestId("mag-confirmacion");
     expect(filas).toHaveLength(2);
@@ -108,7 +122,7 @@ describe("MagConfirmaciones — la bandeja", () => {
         ? Promise.resolve(json({ pendientes: [] }))
         : Promise.resolve(json({ ok: true })),
     );
-    montar(fetchMock);
+    montar();
 
     expect(await screen.findByTestId("mag-confirmaciones-vacio")).toBeTruthy();
     expect(screen.queryAllByTestId("mag-confirmacion")).toHaveLength(0);
@@ -116,7 +130,7 @@ describe("MagConfirmaciones — la bandeja", () => {
 
   it("aprobar llama a la ruta de esa confirmación y la quita de la lista", async () => {
     const user = userEvent.setup();
-    montar(fetchMock);
+    montar();
     await screen.findAllByTestId("mag-confirmacion");
 
     await user.click(screen.getAllByText("Aprobar")[0]);
@@ -142,7 +156,7 @@ describe("MagConfirmaciones — la bandeja", () => {
 
   it("denegar llama a su ruta y no aprueba nada", async () => {
     const user = userEvent.setup();
-    montar(fetchMock);
+    montar();
     await screen.findAllByTestId("mag-confirmacion");
 
     await user.click(screen.getAllByText("Denegar")[1]);
@@ -177,7 +191,7 @@ describe("MagConfirmaciones — la bandeja", () => {
           ),
     );
     const user = userEvent.setup();
-    montar(fetchMock);
+    montar();
     await screen.findByTestId("mag-confirmacion");
 
     await user.click(screen.getByText("Aprobar"));
