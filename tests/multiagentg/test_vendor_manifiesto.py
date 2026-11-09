@@ -172,6 +172,9 @@ CANVAS_PROPIOS = frozenset(
     {
         "LICENSE",
         "MANIFEST.sha256",
+        # El manifiesto de skills lo reescribe el build, así que su formato lo
+        # fija el generador y no el gate de prettier (P-050).
+        ".prettierignore",
         # Pantallas propias y sus tests.
         "src/api/mag-confirmaciones.ts",
         "src/hooks/query/use-confirmaciones.ts",
