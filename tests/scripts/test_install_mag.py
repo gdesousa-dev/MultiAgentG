@@ -1,6 +1,8 @@
+import ast
 import contextlib
 import http.server
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -104,6 +106,59 @@ def _braced_body(text: str, declaration: str) -> str:
             if depth == 0:
                 return text[brace_start + 1 : index]
     raise AssertionError(f"Unclosed function body for {declaration}")
+
+
+#: The environment variable the session token used to travel in, and that the
+#: owner's decision of 2026-11-07 closed as a transport (P-075). The server keeps
+#: reading it once, only in compatibility with launchers it does not own; what
+#: this sweep forbids is a launcher of ours putting it there again.
+ENV_TOKEN_VAR = "MAG_AUTH_TOKEN"
+
+
+def _our_launchers(repo_root: Path) -> list[Path]:
+    """Our own launchers: the installer, its PowerShell helpers and verify.py."""
+    scripts = repo_root / "scripts"
+    return sorted([*(scripts.rglob("*.ps1")), *(scripts.rglob("*.py"))]) + sorted(
+        (repo_root / "src").rglob("*.py")
+    )
+
+
+def _python_lines(texto: str) -> list[int]:
+    """Lines that hand the session token to a child through the environment."""
+    arbol = ast.parse(texto)
+    lineas: list[int] = []
+
+    def es_el_token(nodo: ast.AST) -> bool:
+        return isinstance(nodo, ast.Constant) and nodo.value == ENV_TOKEN_VAR
+
+    for nodo in ast.walk(arbol):
+        # A key of an environment mapping: {"MAG_AUTH_TOKEN": ...}, and the
+        # keyword form of `.update(MAG_AUTH_TOKEN=...)` too.
+        if isinstance(nodo, ast.Dict):
+            if any(es_el_token(clave) for clave in nodo.keys if clave is not None):
+                lineas.append(nodo.lineno)
+        elif isinstance(nodo, ast.keyword):
+            if nodo.arg == ENV_TOKEN_VAR:
+                lineas.append(nodo.lineno)
+        # os.environ["MAG_AUTH_TOKEN"] = ... : writing the variable, not reading it.
+        elif isinstance(nodo, ast.Assign):
+            escrituras = [
+                destino
+                for destino in nodo.targets
+                if isinstance(destino, ast.Subscript) and es_el_token(destino.slice)
+            ]
+            if escrituras:
+                lineas.append(nodo.lineno)
+    return sorted(set(lineas))
+
+
+def _powershell_lines(texto: str) -> list[int]:
+    """Lines that write the variable in a PowerShell environment."""
+    return [
+        numero
+        for numero, linea in enumerate(texto.splitlines(), start=1)
+        if re.match(r"\s*\$env:" + ENV_TOKEN_VAR + r"\s*=", linea)
+    ]
 
 
 def test_install_mag_has_single_question(repo_root):
@@ -226,7 +281,8 @@ def test_single_question_and_secret_hygiene(repo_root):
 
 def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
     """P-030: el token de usar y tirar del humo acababa en `install.log` (la
-    transcripción lo recoge todo). La ventana genera el suyo en cada arranque."""
+    transcripción lo recoge todo). La ventana genera el suyo en cada arranque.
+    P-075: y ya no viaja por el entorno del hijo, sino por el canal privado."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     smoke = _braced_body(text, "function Invoke-FinalSmoke")
     imprime = [
@@ -235,7 +291,75 @@ def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
         if ("Write-Host" in line or "Write-Output" in line) and "$smokeToken" in line
     ]
     assert imprime == [], "el token del humo se imprime: " + str(imprime)
-    assert "MAG_AUTH_TOKEN" in smoke, "el token viaja por entorno"
+    # P-075: the smoke's token travels in one frame of the private channel, a
+    # pipe on the child's standard input (`infrastructure/canal_token.py`), and
+    # the environment is not a transport any more: any process of the same user
+    # reads another's environment from the process list.
+    assert "RedirectStandardInput" in smoke, (
+        "el humo no le pone tuberia al hijo: sin ella el marco del canal no es marco"
+    )
+    assert "MAG_AUTH_TOKEN" not in smoke, (
+        "el humo sigue poniendo el token en el entorno del hijo (P-075)"
+    )
+
+
+def test_el_humo_escribe_el_marco_en_la_entrada_del_hijo(repo_root):
+    """The child is born with the pipe, the frame is written and the channel is
+    closed: the ephemeral part is the close, and the server reads it once."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    assert "RedirectStandardInput" in smoke, "el hijo no nace con la tuberia"
+    assert "StandardInput.WriteLine" in smoke, "el marco no se escribe en el canal"
+    assert "StandardInput.Close" in smoke, "el canal no se cierra: deja de ser efimero"
+    # The frame's builder is its own function: the mark and the escaping of the
+    # protocol live there, and the smoke only calls it.
+    assert "Format-ChannelFrame" in smoke, "el humo no arma el marco del canal"
+    assert "mag-canal-v1" in _braced_body(text, "function Format-ChannelFrame"), (
+        "el marco no lleva la marca del protocolo"
+    )
+
+
+def test_ningun_lanzador_nuestro_pone_el_token_en_el_entorno_del_hijo(repo_root):
+    """P-075 (owner, 2026-11-07): the sweep that keeps the closed transport closed.
+
+    The owner's decision takes the session token out of the environment of every
+    child of ours. The installer's smoke and `verify.py` did it; this fails, with
+    the offenders listed, if a launcher puts it there again — so the return does
+    not arrive silently, the way `test_nombres_hkcu.py` catches a hand-written
+    HKCU name."""
+    ofensores = [
+        f"{ruta.relative_to(repo_root).as_posix()}:{linea}"
+        for ruta in _our_launchers(repo_root)
+        for linea in (
+            _python_lines(ruta.read_text(encoding="utf-8"))
+            if ruta.suffix == ".py"
+            else _powershell_lines(ruta.read_text(encoding="utf-8"))
+        )
+    ]
+    assert not ofensores, (
+        "the session token is put in a child's environment (P-075): any process "
+        "of the same user reads it from the process list. Hand it over by the "
+        "private channel, a pipe on the child's standard input:\n"
+        + "\n".join(ofensores)
+    )
+
+
+def test_el_barrido_del_token_no_es_un_barrido_vacio():
+    """The sweep sees the three shapes it must, and nothing else.
+
+    Without this self-test a sweep that matches nothing would pass forever."""
+    con_token = (
+        "import os\n"
+        "os.environ['MAG_AUTH_TOKEN'] = 'x'\n"
+        "entorno.update(MAG_AUTH_TOKEN='y', HOME='/tmp')\n"
+        "entorno = {'MAG_AUTH_TOKEN': 'z'}\n"
+    )
+    assert _python_lines(con_token) == [2, 3, 4], _python_lines(con_token)
+    assert _powershell_lines("$env:MAG_AUTH_TOKEN = $token\n") == [1]
+    assert _powershell_lines("Write-Host $env:MAG_AUTH_TOKEN\n") == []
+    # The compatibility read the server keeps is not a write, and is allowed.
+    assert _python_lines("heredado = entorno.pop('MAG_AUTH_TOKEN', None)\n") == []
+    assert _python_lines("valor = os.environ.get('MAG_AUTH_TOKEN')\n") == []
 
 
 def test_el_humo_usa_un_puerto_libre_y_no_el_8082_fijo(repo_root):
@@ -1464,6 +1588,35 @@ def test_las_variables_de_usuario_de_prueba_no_dejan_resto():
     assert _leer_variable_de_usuario(nombre) is None, "la variable sobrevivió al test"
 
 
+def test_el_nombre_de_la_variable_es_unico_por_worker_y_por_llamada() -> None:
+    """P-105: the name is never shared, so a run cannot overwrite or read
+    another's - the 619a05ba regression. It only uses `_nombre_de_prueba`'s
+    string logic (no HKCU access), so it runs on every platform instead of being
+    skipped, and it pins what the sweep cannot see: that the name itself stays
+    unique per worker, pid and call.
+    """
+    uno = _nombre_de_prueba("MAG_BRAIN_X")
+    dos = _nombre_de_prueba("MAG_BRAIN_X")
+    assert uno != dos, (
+        "two calls gave the same name: a dead run's leftover can poison the "
+        "next run's assertion (619a05ba)"
+    )
+    for nombre in (uno, dos):
+        assert str(os.getpid()) in nombre, "the name does not carry the pid"
+        assert os.environ.get("PYTEST_XDIST_WORKER", "main") in nombre, (
+            "the name does not carry the xdist worker"
+        )
+
+
+# The one hand-written fixed name (P-105): it belongs to the self-containment
+# proof below, which injects it into `_nombre_de_prueba` on purpose to show that
+# a same-named leftover is saved, restored and deleted. Every other HKCU write in
+# the suite takes its name from `_nombre_de_prueba`;
+# tests/multiagentg/test_nombres_hkcu.py fails if a hand-written name reappears
+# in a write.
+_NOMBRE_FIJO_DEMO = "MAG_PRUEBA_FIJO_P105"
+
+
 def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
     """P-105: the assertion only sees what the test wrote, and whatever was
     there before under that name is given back to the registry at the end.
@@ -1477,9 +1630,9 @@ def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
     monkeypatch.setattr(
         sys.modules[__name__],
         "_nombre_de_prueba",
-        lambda base: "MAG_PRUEBA_FIJO_P105",
+        lambda base: _NOMBRE_FIJO_DEMO,
     )
-    _crear_variable_de_usuario("MAG_PRUEBA_FIJO_P105", "valor-previo")
+    _crear_variable_de_usuario(_NOMBRE_FIJO_DEMO, "valor-previo")
     try:
         with _user_variables(MAG_PRUEBA_FIJO="valor-de-la-prueba") as variables:
             nombre = variables["MAG_PRUEBA_FIJO"]
@@ -1490,7 +1643,7 @@ def test_un_resto_previo_con_el_mismo_nombre_se_devuelve(monkeypatch):
             "el valor que había antes no se devolvió al registro"
         )
     finally:
-        _borrar_variable_de_usuario("MAG_PRUEBA_FIJO_P105")
+        _borrar_variable_de_usuario(_NOMBRE_FIJO_DEMO)
 
 
 def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):

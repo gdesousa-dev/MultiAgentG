@@ -15,10 +15,7 @@ import {
   BaseModalDescription,
 } from "#/components/shared/modals/confirmation-modals/base-modal";
 import { BrandButton } from "#/components/features/settings/brand-button";
-import {
-  isTelemetryOptedOut,
-  setTelemetryConsent,
-} from "#/services/telemetry";
+import { isTelemetryOptedOut, setTelemetryConsent } from "#/services/telemetry";
 
 interface TelemetryConsentBannerProps {
   onChoice?: (granted: boolean) => void;

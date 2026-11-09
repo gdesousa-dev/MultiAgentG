@@ -27,9 +27,17 @@ on:
 # Sin permisos por defecto: cada job pide solo lo que usa.
 permissions: {}
 
+# Un trabajo pesado cada vez en esta máquina (owner, 2026-11-07, P-102): pytest,
+# Rust, el build del canvas y el empaquetado no compiten. El grupo es del
+# workflow entero y no de la ref, así que una corrida nueva de tests.yml cancela
+# la anterior aunque sea de otra rama o de otro evento: la cola de esta máquina
+# es de uno en uno, y el slot de scripts/ci-slot.ps1 serializa los jobs dentro
+# de una misma corrida. Sin esto, una corrida de push de main y una de PR
+# pueden pisarse, que es exactamente el estado que hacía fallar las pruebas con
+# plazos apretados (P-102).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
 
 jobs:
   no-suppressions-or-legacy-annotations:
@@ -176,6 +184,16 @@ jobs:
 
       - name: Vitest
         run: npx vitest run
+
+      # The canvas's own ESLint and Prettier are part of the gate (P-087): the
+      # owner decided on 2026-11-07 that a PR with the canvas linted red cannot
+      # be merged. Both run over the whole `src` tree, because the i18n rule
+      # (`i18next/no-literal-string`) applies to every file, ours included.
+      - name: ESLint
+        run: npx eslint src
+
+      - name: Prettier
+        run: npx prettier --check src
 
       - name: "CI slot: release it"
         if: ${{ always() }}

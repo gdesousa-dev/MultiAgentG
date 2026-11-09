@@ -38,6 +38,13 @@ RAIZ = Path(__file__).resolve().parents[1]
 OK = "OK"
 FALLO = "FALLO"
 NO_VERIFICADO = "NO VERIFICADO"
+
+#: The private channel's mark, as the server reads it
+#: (`infrastructure/canal_token.py`). The session token travels in one frame of
+#: this protocol through a pipe on the child's standard input, and the
+#: environment is not a transport any more (P-075): any process of the same user
+#: reads another's environment, and that is how the token used to leak.
+CHANNEL_FRAME_MARK = "mag-canal-v1"
 ESTADOS = (OK, FALLO, NO_VERIFICADO)
 
 Resultado = tuple[str, str, str]
@@ -98,6 +105,17 @@ def _entorno_powershell() -> dict[str, str]:
     return {**os.environ, "POWERSHELL_TELEMETRY_OPTOUT": "1"}
 
 
+def channel_frame(token: str) -> bytes:
+    """The frame the server reads once from the channel's pipe (P-075).
+
+    The same bytes `infrastructure/canal_token.frame` writes: one UTF-8 line,
+    marked, JSON. `approval` is left out, which is the same as empty: the server
+    mints its own approval credential instead of reusing the session token.
+    """
+    carga = json.dumps({"token": token}, ensure_ascii=False, separators=(",", ":"))
+    return f"{CHANNEL_FRAME_MARK} {carga}\n".encode()
+
+
 def _ejecutar(comando: list[str], timeout: int = 300, **kwargs):
     return subprocess.run(
         comando,
@@ -148,7 +166,6 @@ class Servidor:
             MULTIAGENTG_HOME=str(self.tmp / "estado"),
             USERPROFILE=str(casa),
             HOME=str(casa),
-            MAG_AUTH_TOKEN=self.token,
         )
 
     def arrancar(self, espera: int = 120) -> tuple[bool, str]:
@@ -165,9 +182,20 @@ class Servidor:
             ],
             cwd=self.tmp,
             env=self.entorno,
+            stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        # P-075: the token comes in by the private channel —a pipe on the child's
+        # standard input— and the channel is closed, which is what makes it
+        # ephemeral. It no longer travels by the child's environment: an
+        # `OSError` here means the child is already dead, and `arrancar` reports
+        # that by finding no answer.
+        with contextlib.suppress(OSError):
+            assert self.proceso.stdin is not None
+            self.proceso.stdin.write(channel_frame(self.token))
+            self.proceso.stdin.flush()
+            self.proceso.stdin.close()
         limite = time.monotonic() + espera
         inicio = time.monotonic()
         while time.monotonic() < limite:

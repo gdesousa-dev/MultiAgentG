@@ -482,6 +482,25 @@ def register_mag_api(app, token) -> None:
     # Un límite por aplicación: los tests y cada servidor tienen el suyo.
     app.state.limite_boveda = LimiteIntentos()
     app.state.limite_investigar = LimiteFrecuencia(INVESTIGAR_POR_MINUTO)
+
+    def _autorizar_modos(request: Request) -> None:
+        """P-075: `/api/modos` admits the session token and the approval one.
+
+        The approval credential is not the general token and covers only this
+        route and the confirmation tray, so a tray client that is not the
+        session holder can still change modes — and nothing else
+        (`infrastructure/api/aprobacion.py`).
+        """
+        from multiagentg.infrastructure.api import aprobacion
+        from multiagentg.infrastructure.api.security import SecurityError
+
+        try:
+            aprobacion.authorize_request(
+                request, token, getattr(request.app.state, "approval_token", None)
+            )
+        except SecurityError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+
     # Tope de cuerpo de TODA la aplicación (incluidas las rutas vendidas): se
     # registra aquí porque es el punto propio por el que pasan las dos ramas de
     # create_app. Starlette lo pone por dentro del CORS que se añade después.
@@ -868,7 +887,7 @@ def register_mag_api(app, token) -> None:
             puede_ejecutar,
         )
 
-        _check_bearer_or_401(request, token)
+        _autorizar_modos(request)
         actual = _o_400(leer_prefs)["agent"]
         return {
             "agent": actual["mode"],
@@ -879,7 +898,7 @@ def register_mag_api(app, token) -> None:
 
     @app.put("/api/modos")
     async def modos_put(request: Request, body: ModosBody):
-        _check_bearer_or_401(request, token)
+        _autorizar_modos(request)
         parche = {}
         if body.agent:
             parche["agent"] = {"mode": body.agent}

@@ -24,7 +24,7 @@ import pytest
 from fastapi import FastAPI
 
 from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
-from multiagentg.infrastructure import clave_secretos, proceso_privado
+from multiagentg.infrastructure import canal_token, clave_secretos, proceso_privado
 from multiagentg.infrastructure.agent_server import (
     LOOPBACK_HOST,
     AgentServerMount,
@@ -361,7 +361,12 @@ _NO_VOLCABLE: list[bool] = []
 
 
 def _run_server_capture_app(
-    argv: list[str], tmp_path: Path, monkeypatch, *, no_volcable: bool = True
+    argv: list[str],
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    no_volcable: bool = True,
+    canal: tuple[str | None, str | None] | None = ("secreto-canal", None),
 ) -> FastAPI:
     import asyncio
 
@@ -388,6 +393,11 @@ def _run_server_capture_app(
         return no_volcable
 
     _NO_VOLCABLE.clear()
+    # P-075: el token entra por el canal privado. Lo que se sustituye aquí es
+    # la lectura del descriptor, no la decisión: el marco, el marcado y el
+    # resto del protocolo se prueban contra una tubería de verdad en
+    # `test_canal_token.py`.
+    monkeypatch.setattr(canal_token, "read", lambda *a, **k: canal or (None, None))
     monkeypatch.setattr(proceso_privado, "no_volcable", registrar)
     monkeypatch.setattr(uvicorn, "run", fake_run)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
@@ -409,7 +419,6 @@ def test_el_servidor_trabaja_desde_su_estado(tmp_path: Path, monkeypatch) -> Non
     desde.mkdir()
     monkeypatch.chdir(desde)
     estado = tmp_path / "estado"
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     _run_server_capture_app(["server"], estado, monkeypatch)
     assert Path.cwd().resolve() == estado.resolve()
 
@@ -418,43 +427,63 @@ def test_el_estado_relativo_se_resuelve_antes_de_cambiar_de_directorio(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     app = _run_server_capture_app(["server"], Path("datos-relativos"), monkeypatch)
     assert Path.cwd().resolve() == (tmp_path / "datos-relativos").resolve()
     assert app.state.mag_mount is not None
 
 
-def test_cli_auth_token_env_reaches_app(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
-    assert app.state.auth_token == "secreto-env"
+def test_cli_auth_token_from_channel_reaches_app(tmp_path: Path, monkeypatch) -> None:
+    # P-075: el token de sesión entra por el canal privado, no por el entorno
+    # ni por el disco. La credencial de aprobación viaja en el mismo marco.
+    app = _run_server_capture_app(
+        ["server"], tmp_path, monkeypatch, canal=("secreto-canal", "aprobacion-canal")
+    )
+    assert app.state.auth_token == "secreto-canal"
+    assert app.state.approval_token == "aprobacion-canal"
 
 
-def test_cli_auth_token_from_protected_file_reaches_app(
-    tmp_path: Path, monkeypatch
+def test_cli_auth_token_env_is_only_compatibility(
+    tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    # P-092: con el flag retirado, la única fuente además del entorno es el
-    # fichero protegido del estado (`mag secreto guardar MAG_AUTH_TOKEN`).
+    # P-075: el entorno ya no es el transporte, pero los lanzadores que esta
+    # revisión no abarca (el humo de `scripts/install-mag.ps1`,
+    # `scripts/verify.py`) siguen poniéndolo ahí. Se acepta, se avisa en voz
+    # alta y se saca del entorno en el acto.
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch, canal=None)
+    assert app.state.auth_token == "secreto-env"
+    assert "MAG_AUTH_TOKEN" not in os.environ
+    assert "canal privado" in capsys.readouterr().out
+
+
+def test_el_token_no_se_lee_del_disco_del_estado(tmp_path: Path, monkeypatch) -> None:
+    # P-075: el token sale del disco. Guardarlo en el estado ya no se puede, y
+    # una copia vieja de una instalación anterior no se carga al entorno ni se
+    # acepta como fuente.
     monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
-    clave_secretos.guardar_clave(tmp_path, "MAG_AUTH_TOKEN", "secreto-fichero")
-    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
-    assert app.state.auth_token == "secreto-fichero"
+    (tmp_path / "secretos" / "claves").mkdir(parents=True)
+    (tmp_path / "secretos" / "claves" / "MAG_AUTH_TOKEN.bin").write_bytes(
+        clave_secretos.proteger(b"secreto-en-disco")
+    )
+    with pytest.raises(clave_secretos.ClaveSecretosError):
+        clave_secretos.guardar_clave(tmp_path, "MAG_AUTH_TOKEN", "otro-secreto")
+    entorno: dict[str, str] = {}
+    assert clave_secretos.cargar_claves(tmp_path, entorno) == []
+    assert "MAG_AUTH_TOKEN" not in entorno
+    from multiagentg.infrastructure.agent_server.agent_server import _ensure_auth_token
+
+    assert _ensure_auth_token(None) != "secreto-en-disco"
 
 
-def test_el_flag_retirado_falla_señalando_la_variable(
+def test_el_flag_retirado_falla_señalando_el_canal(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     # P-092: pedir el token por la línea de órdenes falla con un mensaje que
-    # dice dónde va el secreto, no con un "unrecognized arguments" pelado.
+    # dice por dónde va el secreto, no con un "unrecognized arguments" pelado.
     import uvicorn
 
-    codigo = _main_aislado(
-        ["server", "--auth-token", "secreto-x", "--data-dir", str(tmp_path)],
-        monkeypatch,
-    )
-    # En rojo el flag sigue declarado y el arranque llega a uvicorn: se fija
-    # para que el fallo sea el del código de salida, no un servidor colgado.
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+    monkeypatch.setattr(canal_token, "read", lambda *a, **k: (None, None))
     codigo = _main_aislado(
         ["server", "--auth-token", "secreto-x", "--data-dir", str(tmp_path)],
         monkeypatch,
@@ -462,7 +491,7 @@ def test_el_flag_retirado_falla_señalando_la_variable(
     assert codigo == 2
     salida = capsys.readouterr().out
     assert "--auth-token" in salida
-    assert "MAG_AUTH_TOKEN" in salida
+    assert "canal privado" in salida
 
 
 def test_el_token_no_viaja_en_la_linea_de_ordenes(tmp_path: Path, monkeypatch) -> None:
@@ -515,8 +544,8 @@ def test_el_servidor_se_marca_no_volcable_al_arrancar(
     tmp_path: Path, monkeypatch
 ) -> None:
     # P-075: otro proceso del mismo usuario (el bash del agente) no debe poder leer
-    # /proc/<pid>/environ del servidor, que lleva el token.
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
+    # /proc/<pid>/environ del servidor, que lleva la clave de los secretos y las
+    # claves de los proveedores.
     _run_server_capture_app(["server"], tmp_path, monkeypatch)
     assert _NO_VOLCABLE == [True]
 
@@ -524,28 +553,19 @@ def test_el_servidor_se_marca_no_volcable_al_arrancar(
 def test_si_no_se_puede_marcar_no_volcable_avisa_en_linux_y_arranca(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
     app = _run_server_capture_app(["server"], tmp_path, monkeypatch, no_volcable=False)
-    assert app.state.auth_token == "secreto-env"
+    assert app.state.auth_token == "secreto-canal"
     salida = capsys.readouterr().out
     assert ("prctl" in salida) is sys.platform.startswith("linux")
 
 
-def test_el_servidor_saca_el_token_del_entorno_tras_leerlo(
+def test_el_token_de_compatibilidad_se_saca_del_entorno_tras_leerlo(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Lo que el servidor lance después (MCP, hooks, terminal) heredaría el entorno.
+    # Lo que el servidor lance después (MCP, hooks, terminal) heredaría el
+    # entorno, así que el transporte de compatibilidad se consume en el acto.
     monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
-    assert app.state.auth_token == "secreto-env"
-    assert "MAG_AUTH_TOKEN" not in os.environ
-
-
-def test_el_token_del_entorno_tambien_se_quita_tras_leerlo(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    app = _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    app = _run_server_capture_app(["server"], tmp_path, monkeypatch, canal=None)
     assert app.state.auth_token == "secreto-env"
     assert "MAG_AUTH_TOKEN" not in os.environ
 
@@ -554,7 +574,7 @@ def test_un_hijo_del_servidor_no_hereda_el_token(tmp_path: Path, monkeypatch) ->
     import subprocess
 
     monkeypatch.setenv("MAG_AUTH_TOKEN", "secreto-env")
-    _run_server_capture_app(["server"], tmp_path, monkeypatch)
+    _run_server_capture_app(["server"], tmp_path, monkeypatch, canal=None)
     salida = subprocess.run(
         [sys.executable, "-c", "import os; print(os.environ.get('MAG_AUTH_TOKEN'))"],
         capture_output=True,
@@ -611,20 +631,26 @@ def test_server_info_exposes_no_raw_vendor_error() -> None:
     assert isinstance(data["vendor_error"], bool)
 
 
-def test_token_env_comes_from_state_dir_not_cwd(
+def test_el_env_del_estado_ya_no_es_fuente_del_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """El .env adoptado es el del state dir, nunca el del CWD (F-12)."""
-    from multiagentg.infrastructure.agent_server import agent_server
+    """P-075: el token sale del disco y del `.env` del estado.
+
+    Antes el servidor adoptaba `SESSION_API_KEY` de `<estado>/.env` (F-12 medía
+    que no lo tomara del CWD). Ahora no hay ninguna fuente en disco: lo que haya
+    escrito ahí sigue siendo del agente, que es justo lo que el problema
+    denunciaba.
+    """
+    from multiagentg.infrastructure.agent_server.agent_server import _ensure_auth_token
 
     for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     state = tmp_path / "home"
     state.mkdir()
-    (state / ".env").write_text("SESSION_API_KEY = estatal-123\n", encoding="utf-8")
-    elsewhere = tmp_path / "otro"
-    elsewhere.mkdir()
-    (elsewhere / ".env").write_text("SESSION_API_KEY = intruso-456\n", encoding="utf-8")
+    (state / ".env").write_text(
+        "SESSION_API_KEY = estatal-123\nOH_SESSION_API_KEYS_0 = estatal-456\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("MULTIAGENTG_HOME", str(state))
-    monkeypatch.chdir(elsewhere)
-    assert agent_server._read_token_from_env() == "estatal-123"
+    token = _ensure_auth_token(None)
+    assert token not in {"estatal-123", "estatal-456"}
