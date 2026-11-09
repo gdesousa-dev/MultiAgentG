@@ -38,11 +38,12 @@ __all__ = [
 #: `(NOMBRE, valor)` de las variables que se expanden al nombrar una ruta.
 Variables = tuple[tuple[str, str], ...]
 
-#: Lo que en Linux delata al servidor: su entorno (`MAG_AUTH_TOKEN`), su línea de
-#: órdenes (donde el token ya no viaja: su flag se retiró, P-092) y su memoria, y la
-#: raíz y el directorio de otro proceso,
-#: que dan el `.env` del estado por otro camino. El `*` vale por el pid, `self` y
-#: `task/<tid>`. Se protegen igual que el `.env` del estado (P-075).
+#: Lo que en Linux delata al servidor: su entorno (que tras P-075 ya no lleva el
+#: token de sesión, pero sí la clave de los secretos y las de los proveedores), su
+#: línea de órdenes (donde el token tampoco viaja: su flag se retiró, P-092) y su
+#: memoria, y la raíz y el directorio de otro proceso, que dan el `.env` del
+#: estado por otro camino. El `*` vale por el pid, `self` y `task/<tid>`. Se
+#: protegen igual que el `.env` del estado (P-075).
 RUTAS_DE_PROCESO: tuple[str, ...] = (
     "/proc/*/environ",
     "/proc/*/cmdline",

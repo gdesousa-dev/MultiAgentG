@@ -73,6 +73,51 @@ def test_los_envoltorios_llaman_al_nucleo():
     assert "exit" in ps1.lower() and "exit" in sh
 
 
+def test_el_marco_del_canal_lo_lee_el_lector_del_servidor():
+    """P-075: the frame `verify.py` writes is the one the server reads.
+
+    `verify.py` hands the session token to its server by the private channel, so
+    its frame has to be the same protocol `infrastructure/canal_token.py` reads:
+    one marked UTF-8 line through a pipe. The pipe here is a real anonymous pipe,
+    and the reader is the server's own, which closes it after the one read.
+    """
+    import os
+
+    from multiagentg.infrastructure import canal_token
+
+    verify = _modulo()
+    token = "token-de-la-prueba-del-canal"
+    marco = verify.channel_frame(token)
+    assert marco.startswith(b"mag-canal-v1 ")
+
+    lectura, escritura = os.pipe()
+    try:
+        os.write(escritura, marco)
+    finally:
+        os.close(escritura)
+    try:
+        leido, aprobacion = canal_token.read(lectura)
+    finally:
+        canal_token.close(lectura)
+    assert leido == token
+    # No approval credential is offered: the server mints its own instead of
+    # reusing the session token.
+    assert aprobacion is None
+
+
+def test_el_entorno_del_servidor_no_lleva_el_token():
+    """P-075: the environment is not a transport any more.
+
+    Any process of the same user reads another's environment from the process
+    list, so the session token goes in by the channel's pipe and nowhere else.
+    """
+    verify = _modulo()
+    servidor = verify.Servidor()
+    assert servidor.entorno.get("MAG_AUTH_TOKEN") is None
+    assert servidor.token
+    servidor.parar()
+
+
 def test_imprime_caracteres_que_la_consola_no_codifica(monkeypatch):
     """Windows con cp1252: un carácter no representable no puede tumbar el informe."""
     verify = _modulo()

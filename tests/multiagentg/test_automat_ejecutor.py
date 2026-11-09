@@ -9,12 +9,15 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 import time
+from pathlib import Path
 
 import pytest
 
+from multiagentg.infrastructure.automatizaciones import ejecutor as ejecutor_mod
 from multiagentg.infrastructure.automatizaciones.config import (
     ConfigAutomatizaciones,
     Topes,
@@ -108,7 +111,15 @@ def test_la_corrida_corre_en_su_carpeta_con_un_entorno_minimo(tmp_path, monkeypa
     entorno = datos["env"]
     assert datos["cwd"].lower() == str(carpeta).lower()
     assert entorno["AGENT_SERVER_URL"] == "http://127.0.0.1:51000"
-    assert entorno["PYTHONPATH"] == str(tmp_path / "vendor")
+    # El `vendor` va delante; desde un checkout de fuentes el `src` del producto
+    # va detrás, porque el lanzador marca el proceso como no volcable en Linux y
+    # para eso necesita `multiagentg` (P-075). Nada más entra: ni rutas del
+    # usuario ni nada que no sea del producto.
+    src = Path(ejecutor_mod.__file__).resolve().parents[3]
+    esperadas = [str(tmp_path / "vendor")]
+    if (src / "multiagentg").is_dir():
+        esperadas.append(str(src))
+    assert entorno["PYTHONPATH"].split(os.pathsep) == esperadas
     # Nada de las claves de los proveedores ni de los proxies del usuario.
     assert "MAG_BRAIN_OLLAMA_API_KEY" not in entorno
     assert "OPENAI_API_KEY" not in entorno
