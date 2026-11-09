@@ -11,7 +11,6 @@
 // que no tiene dónde resolverse —y aquí falla antes de que eso pase.
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,9 +22,7 @@ import { ActiveBackendProvider } from "#/contexts/active-backend-context";
 import { NavigationProvider } from "#/context/navigation-context";
 import AgentServerRuntimeService from "#/api/runtime-service/agent-server-runtime-service";
 import { useWorkspaceFiles } from "./use-workspace-files";
-import {
-  buildStartPlanningConversationRequest,
-} from "#/api/agent-server-adapter";
+import { buildStartPlanningConversationRequest } from "#/api/agent-server-adapter";
 import { PLANNING_FILE_EDITOR_TOOL_NAME } from "#/utils/plan-file";
 
 vi.mock("#/api/runtime-service/agent-server-runtime-service", () => ({
@@ -59,28 +56,6 @@ const localBackend: Backend = {
   apiKey: "test-key",
   kind: "local",
 };
-
-function envoltorio({ children }: { children: ReactNode }) {
-  const cliente = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  return (
-    <QueryClientProvider client={cliente}>
-      <ActiveBackendProvider>
-        <NavigationProvider
-          value={{
-            currentPath: `/conversations/${CONVERSACION}`,
-            conversationId: CONVERSACION,
-            isNavigating: false,
-            navigate: () => {},
-          }}
-        >
-          {children}
-        </NavigationProvider>
-      </ActiveBackendProvider>
-    </QueryClientProvider>
-  );
-}
 
 describe("la interfaz con el servidor en preguntar", () => {
   beforeEach(() => {

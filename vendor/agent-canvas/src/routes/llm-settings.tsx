@@ -468,11 +468,8 @@ export function LlmSettingsScreen({
                     isDisabled={isDisabled}
                   />
 
-                  <Link
-                    to="/settings/brains"
-                    data-testid="mag-brains-link"
-                  >
-                    Cerebros MultiAgentG (proveedores y toggles)
+                  <Link to="/settings/brains" data-testid="mag-brains-link">
+                    {t(I18nKey.MAG$LLM_BRAINS_LINK)}
                   </Link>
 
                   {showConnectionSelector ? renderConnectionSelector() : null}

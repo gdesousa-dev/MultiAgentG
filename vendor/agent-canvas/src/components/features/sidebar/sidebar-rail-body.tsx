@@ -280,7 +280,7 @@ export function SidebarRailBody({
         {!isCloudBackend && (
           <SidebarNavLink
             to="/confirmaciones"
-            label="Confirmaciones"
+            label={t(I18nKey.MAG$SIDEBAR_CONFIRMATIONS)}
             testId="sidebar-confirmaciones-link"
             collapsed={collapsed}
             icon={<ShieldCheck width={ICON_SIZE} height={ICON_SIZE} />}
