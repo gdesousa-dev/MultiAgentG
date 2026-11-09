@@ -514,11 +514,12 @@ def _credenciales_del_canal(
     (`infrastructure/canal_token.py`). A pipe is the only accepted form: what
     arrives from a redirected file or from a console is not a channel.
 
-    The environment stays only as compatibility with the launchers this revision
-    does not own — the smoke test of `scripts/install-mag.ps1` and
-    `scripts/verify.py` still put it there — and it is taken out of the
-    environment the moment it is read, so no child inherits it, and every start
-    that uses it says so out loud.
+    The environment stays only as compatibility with launchers outside this
+    repository: the installer's smoke and `scripts/verify.py` used to put it
+    there and they now hand it over by the channel (P-075), so what is left is a
+    hand-made launcher of the owner's. The token is taken out of the environment
+    the moment it is read, so no child inherits it, and every start that uses it
+    says so out loud.
     """
     from multiagentg.infrastructure import canal_token
 
@@ -574,10 +575,10 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     # P-075: el token de sesión entra por el canal privado (una tubería en la
     # entrada estándar) y la credencial de aprobación viaja en el mismo marco.
-    # Solo si no hay canal se acepta el entorno, en compatibilidad con los
-    # lanzadores que esta revisión no abarca, y se avisa. Sin token en ningún
-    # sitio no se arranca con uno generado en silencio (que dejaría /v1
-    # inusable, P-016): se dice por dónde entregarlo.
+    # Solo si no hay canal se acepta el entorno, en compatibilidad con lanzadores
+    # ajenos a este repositorio, y se avisa. Sin token en ningún sitio no se
+    # arranca con uno generado en silencio (que dejaría /v1 inusable, P-016): se
+    # dice por dónde entregarlo.
     try:
         auth_token, aprobacion = _credenciales_del_canal(os.environ, stream)
     except canal_token.ChannelError as e:

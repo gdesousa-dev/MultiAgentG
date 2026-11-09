@@ -226,7 +226,8 @@ def test_single_question_and_secret_hygiene(repo_root):
 
 def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
     """P-030: el token de usar y tirar del humo acababa en `install.log` (la
-    transcripción lo recoge todo). La ventana genera el suyo en cada arranque."""
+    transcripción lo recoge todo). La ventana genera el suyo en cada arranque.
+    P-075: y ya no viaja por el entorno del hijo, sino por el canal privado."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     smoke = _braced_body(text, "function Invoke-FinalSmoke")
     imprime = [
@@ -235,7 +236,32 @@ def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
         if ("Write-Host" in line or "Write-Output" in line) and "$smokeToken" in line
     ]
     assert imprime == [], "el token del humo se imprime: " + str(imprime)
-    assert "MAG_AUTH_TOKEN" in smoke, "el token viaja por entorno"
+    # P-075: the smoke's token travels in one frame of the private channel, a
+    # pipe on the child's standard input (`infrastructure/canal_token.py`), and
+    # the environment is not a transport any more: any process of the same user
+    # reads another's environment from the process list.
+    assert "RedirectStandardInput" in smoke, (
+        "el humo no le pone tuberia al hijo: sin ella el marco del canal no es marco"
+    )
+    assert "MAG_AUTH_TOKEN" not in smoke, (
+        "el humo sigue poniendo el token en el entorno del hijo (P-075)"
+    )
+
+
+def test_el_humo_escribe_el_marco_en_la_entrada_del_hijo(repo_root):
+    """The child is born with the pipe, the frame is written and the channel is
+    closed: the ephemeral part is the close, and the server reads it once."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    assert "RedirectStandardInput" in smoke, "el hijo no nace con la tuberia"
+    assert "StandardInput.WriteLine" in smoke, "el marco no se escribe en el canal"
+    assert "StandardInput.Close" in smoke, "el canal no se cierra: deja de ser efimero"
+    # The frame's builder is its own function: the mark and the escaping of the
+    # protocol live there, and the smoke only calls it.
+    assert "Format-ChannelFrame" in smoke, "el humo no arma el marco del canal"
+    assert "mag-canal-v1" in _braced_body(text, "function Format-ChannelFrame"), (
+        "el marco no lleva la marca del protocolo"
+    )
 
 
 def test_el_humo_usa_un_puerto_libre_y_no_el_8082_fijo(repo_root):
