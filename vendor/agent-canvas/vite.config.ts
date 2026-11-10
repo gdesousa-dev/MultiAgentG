@@ -14,6 +14,7 @@ import {
   AGENT_SERVER_UI_SCOPE_SELECTOR,
   transformAgentServerUISelector,
 } from "./src/styles/agent-server-ui-style-scope";
+import { publicSkillsManifestPlugin } from "./scripts/build-public-skills-manifest";
 
 const LIB_ENTRY = fileURLToPath(new URL("./src/index.ts", import.meta.url));
 const LIB_EXTERNALS = [
@@ -186,6 +187,10 @@ export default defineConfig(({ mode }) => {
         },
       },
       !process.env.VITEST && !isLibraryBuild && reactRouter(),
+      // The bundled public skills, adapted and recorded (P-050, P-085). Before
+      // anything that can import them, so every command — `vitest`, the dev
+      // server and the production build — sees the same catalog.
+      publicSkillsManifestPlugin(),
       svgr(),
       tailwindcss(),
     ],

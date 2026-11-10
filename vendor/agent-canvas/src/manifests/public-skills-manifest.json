@@ -1,0 +1,1959 @@
+{
+  "generated_from": {
+    "origin": "npm:@openhands/extensions",
+    "version": "0.22.1",
+    "integrity": "sha512-Y2wBBrQSODpLc12VE4w4rc0V972bOLb7fWxfVitzos+Cjq0RNDoFg60lyQErabGLV0gFlp/0Vd9jkYRGYtwqyw==",
+    "license": "MIT",
+    "catalog_entries": 64
+  },
+  "skills": [
+    {
+      "name": "add-javadoc",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "08908cac72321fd3c93bcb8279e83fe4ed3d3ddbef168de2661dbdd0a3febb86",
+      "source_sha256": "93422a18b7d6a98ed4800c800c9d2a4842dc465454253038d9cc091bd5bd45e1",
+      "license": "MIT",
+      "compatibility": "Requires Java source files",
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/example.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "add-skill",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "bc9834274689f76ef8d6a025f739e40022d02142668e983da4b75b5bcc450ca8",
+      "source_sha256": "3d7f1557d8ff5b872e298521e5576cc20039a9c62fae9ba24ebd30e145685a11",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "scripts/fetch_skill.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "agent-canvas-environment",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "782127a08159ace3915f14dc39211cf69ff355c3be44e108175033aac632793c",
+      "source_sha256": "40562401fb3e07a921f4a1451cc44a4ed6441239c18a4f334791fa6a953f103c",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "incompatible",
+      "adaptations": [
+        {
+          "skill": "agent-canvas-environment",
+          "tool": "browser_tool_set",
+          "capability": "open a web page and read it (the agent browser)",
+          "kind": "browser",
+          "currentTool": null,
+          "adaptation": "drop-option",
+          "occurrences": 1,
+          "reason": "the agent's browser was retired from this product (P-028 and P-049) and no remaining tool does the same thing: a shell command can fetch a page but cannot render one, so mapping the reference to the terminal would teach the agent a step it cannot finish. The reference says the capability is absent and the skill is marked incompatible, kept for a rebuild."
+        }
+      ],
+      "incompatibilities": [
+        "skill agent-canvas-environment uses open a web page and read it (the agent browser), which this deployment does not offer: it is marked incompatible and kept for a rebuild"
+      ]
+    },
+    {
+      "name": "agent-creator",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "653a1eb4a8e2a652fc2d7548c87bcd9402b676dd2e087f5d7d674a74703fb12c",
+      "source_sha256": "c7321d4a60420cefe8f06b8946d4501f0a6a18352f1f79e9526354266cf0109f",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/agent-creator.md",
+        "references/fallback.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "incompatible",
+      "adaptations": [
+        {
+          "skill": "agent-creator",
+          "tool": "browser_tool_set",
+          "capability": "open a web page and read it (the agent browser)",
+          "kind": "browser",
+          "currentTool": null,
+          "adaptation": "state-absent",
+          "occurrences": 2,
+          "reason": "the agent's browser was retired from this product (P-028 and P-049) and no remaining tool does the same thing: a shell command can fetch a page but cannot render one, so mapping the reference to the terminal would teach the agent a step it cannot finish. The reference says the capability is absent and the skill is marked incompatible, kept for a rebuild."
+        }
+      ],
+      "incompatibilities": [
+        "skill agent-creator uses open a web page and read it (the agent browser), which this deployment does not offer: it is marked incompatible and kept for a rebuild"
+      ]
+    },
+    {
+      "name": "agent-memory",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "ddec5e9cd8bb698c9dfe4ca140314973b02bd528545ae33b22478ddb7a46f62e",
+      "source_sha256": "f91fb602088b14732037b54c72de8648dd6c14b4261265eb0e4c87ac43b442bd",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/remember.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "agent-sdk-builder",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "fbe0b741b53f36ad2aa143ff85d6695f282c2a1cba193fde438acd6a184b025e",
+      "source_sha256": "0085981836b18cd815079936ea7784e575a1def0d77ba41f72d9b2abe7589cab",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/agent-builder.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "azure-devops",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "666c86cbe51ecf6c0613f8de7cdbec32fc75252ffadd3a41da3bc9c1582433a2",
+      "source_sha256": "df602c5dc300b53b5163806ee6b573dab3126db64b4e7c237ba4ddfbb0c2d5fc",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["AZURE_DEVOPS_TOKEN"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "bitbucket",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "521164cecd4ad8f54e011cc726d6ed761c59ae1d7f4665245133aa8a37e523ed",
+      "source_sha256": "b9c7fb63cef358d8a21e8348c8c5290d60acc91c536774b88b7121bee6ff0bd1",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "bitbucket-cloud",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "f51fca63d368a50f154b470675c08477ed69734bdb35192fadc2b3bcc95f9cea",
+      "source_sha256": "05fa500943fea4940408098e2411cabaa2d316dabb7a56ceeacad3cd2e59057a",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": [
+          "ENCODED_USER",
+          "ENCODED_PASS",
+          "encodedUser",
+          "encodedPass"
+        ]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "bitbucket-data-center",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "2e93289a19ea6e3978df32ebe088e89e93081a3c0a8240204c4c988c846cd297",
+      "source_sha256": "912dd5497f8bd3608b1dea6913732239f6cc1ca7996340884688c46a6c56193f",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": [
+          "BITBUCKET_DATA_CENTER_TOKEN",
+          "ENCODED_USER",
+          "ENCODED_PASS"
+        ]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "code-review",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "2e63c22c988ed3de3a1c7ca18a8b6fe47da34d13d1f859eec4432f358ef67df8",
+      "source_sha256": "6d026b815e89d14dcb4123066910b18d2713e3200f0036ed98afed4798125cf9",
+      "license": null,
+      "compatibility": null,
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/codereview-roasted.md",
+        "commands/codereview.md",
+        "references/risk-evaluation.md",
+        "references/supply-chain-security.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "code-simplifier",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "8b74033c02ad28bae7e3a20b8bd58571cd74320e5e52af51b12ef555f4b17087",
+      "source_sha256": "ba5cfc2908e5d7e4a896a88c87294a348f356222e5f7118753ed443c0c3a1116",
+      "license": null,
+      "compatibility": null,
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/simplify.md",
+        "references/code-quality-review.md",
+        "references/code-reuse-review.md",
+        "references/efficiency-review.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "datadog",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "95ba6dea1ac2d7e3bf7a17548bb1afb7b0cac7b567a68c1053fb52dcd90d1090",
+      "source_sha256": "c67db102d293d21ee9318d51e5da8e86ed2d5ed1d92635a6830552b83c457c7f",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["DD_API_KEY", "DD_APP_KEY", "DD_SITE"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "deno",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "fdafc7876c3e25698e61ab3a3ddb1955450443f77bc17735ecfb7a2fbcd45c04",
+      "source_sha256": "6704eb29264daea9cf63af19c216a9d1c0970a094830efedd02e0545feaa65c1",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/README.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "discord",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "f8508bae25f3887261a23cc61de459a93d6d566d86dfd54cc0357e29c2b42540",
+      "source_sha256": "ff1cc68562cddeb1f51289e0f5fe13dd272aa89d2b156624ceb8bc65b01ac23f",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "__init__.py",
+        "references/REFERENCE.md",
+        "scripts/__init__.py",
+        "scripts/_http.py",
+        "scripts/post_webhook.py",
+        "scripts/send_message.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["CHANNEL_ID"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "docker",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "4d13c541c5a11291e31f0d0a313c7ba82c47a87702313c19053d5ed5f18c33a8",
+      "source_sha256": "d4c69e41982982cf1b71e265fbcaec478030bee0bf627285a48bea3a84373a3a",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "evidence-based-citations",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "65ce900a12ccdd8298c28dd176dfc025ca1f72f00317ac5c9f880260cbfa361c",
+      "source_sha256": "ebd2645e8e3651218d356c534ebcc453fafbd8b0ca36d9d9e7e7d60790ee7021",
+      "license": null,
+      "compatibility": null,
+      "category": "writing",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "flarglebargle",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "5720e2adaca767d6028d2459df632ff90a7c8f7a4d0090ef83fac1d284b180ec",
+      "source_sha256": "4abf0757e97eeb1163d8864a8955223430f5d977fe5b40c682d3640659cc7832",
+      "license": null,
+      "compatibility": null,
+      "category": "other",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "frontend-design",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "2a159ae32f93c41458753d9597748e88ab914186e35cf0c3a56e615f38d6a705",
+      "source_sha256": "982cecaaf2a95a76d0bbebe8ff5570ea9e23088535fee54f90417f7b562545ad",
+      "license": "Complete terms in LICENSE.txt",
+      "compatibility": null,
+      "category": "design",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "LICENSE.txt",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "5d5f485d8b00d2f0894a0bc32cd42a0f6da8707d86e189660b35802aa8054eb5",
+      "source_sha256": "c618546605a8461dfa7d2939c97de409ce7455c262aac4513b2b1b8dd15020e8",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md",
+        "scripts/agent_conversation.py",
+        "scripts/github_client.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["GITHUB_TOKEN"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-actions",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "9c0b2921b6e0c70b2c36d31b7750ae3ba0c4167c440658700af884d11dcb8ae0",
+      "source_sha256": "3bc931615299740031ec21eef92a3c1cc1acd91d88d6579c67e8e6021a0c83f0",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-agents-md-maintainer",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "19663d2dd93e7703f4a3545eb3de153d65b582ffd1ca60b34d01051e42e0c3c2",
+      "source_sha256": "a117d2f599af00a8b1f890b1cecda2a144cc1e59ae1a0370f5798b97377ec206",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/agents-md-setup.md",
+        "references/state-schema.md",
+        "scripts/github_client.py",
+        "scripts/main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-delivery-watchdog",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "41d57683c140a8a2c1cb3c1f9dec69debf0e5d5f971b717ad4f6275c031fb387",
+      "source_sha256": "536cb76358c784e882c02d0040fe33fe19038fdf2b9050a94739ec07f760bce9",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/github-delivery-watchdog.md",
+        "scripts/github_client.py",
+        "scripts/worker.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-issue-to-pr",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "e787c6a8ce9a763c79d2b205b59799618ffd8c8326011b1029e5c5b2c98eb98c",
+      "source_sha256": "602425d9c99c774e2b4a31ac816313f3e64171a72ff34dcc6aa50a1c6b14ba6a",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/issue-to-pr-setup.md",
+        "references/state-schema.md",
+        "scripts/agent_conversation.py",
+        "scripts/github_client.py",
+        "scripts/main.py",
+        "scripts/worker.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-issue-triage",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "c8735cbaadb603c0ffdd03120ee369e997e982c4e379f585aa7938994b40f177",
+      "source_sha256": "d8a79d0cc8a089b5a70d7427f91cdb0c16678b8749316a86e4a99f3adbcc2452",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/github-issue-triage.md",
+        "scripts/agent_conversation.py",
+        "scripts/github_client.py",
+        "scripts/worker.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-pr-review",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "46a229d924e0017e85aa1854d4a48e0b4019eb361407b27cc5925a8e287ff051",
+      "source_sha256": "cf2aef3c871f8c1ad442ce770d37e5039dee7e7ee9321de05481011c18f0469d",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/github-pr-review.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-pr-reviewer",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "d6231c3f5bf63d98e27edbe3196314ce9dbd6ce15382a145a785d02b3fd7e9cc",
+      "source_sha256": "881316952c4c27d82f2d44a0f9452c159efe50a8f9c0de4f6908571b7679e8c6",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/pr-reviewer-setup.md",
+        "references/state-schema.md",
+        "references/windows.md",
+        "scripts/agent_conversation.py",
+        "scripts/github_client.py",
+        "scripts/main.py",
+        "scripts/worker.py",
+        "tests/test_main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "github-repo-monitor",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "2fe9eb15b1befdfb2d8539e5c4c397d3b0f0ad889c8204eac677c539b8cd90db",
+      "source_sha256": "8a51a228f4a372162d0f3545ac44a1ce7a7d6616fab0b00fbdcd19789a85e52c",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/github-monitor-poll.md",
+        "references/github-api.md",
+        "references/state-schema.md",
+        "references/windows.md",
+        "scripts/github_client.py",
+        "scripts/main.py",
+        "tests/test_main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "gitlab",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "f982aa92f8532f843574d8071b7e88b3b36b71f491f2359d56584c47129f028b",
+      "source_sha256": "214c4db1a10ec41b81549e5625312b7d686772fba1258379e30013e3789f7fd7",
+      "license": null,
+      "compatibility": null,
+      "category": "code-hosting",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["GITLAB_TOKEN"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "gitlab-issue-to-mr",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "54b40ec220e84fba060729ce5f043323f5b70eeebc09b21f0bfdc390bffb73a4",
+      "source_sha256": "95b4390e73cc3ba60be239a403a50f08c64185a804aeb58589c17806609e6738",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/issue-to-mr-setup.md",
+        "references/state-schema.md",
+        "scripts/main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["GITLAB_API_URL", "PROJECT_ID", "OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "incident-retrospective",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "c8be3b1f99785346d1ad3cd24e11764443d2b9d7909fc34bd199089848d29101",
+      "source_sha256": "bf99ca3938e3245be78cbb4638cbdea9d38f1f42ad051750a3a52bba92e953dc",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/incident-retro-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "iterate",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "72ab1f238403385c2b035f4cb126fd6f5056d8851e019ffb9b7df9bdfd6582fa",
+      "source_sha256": "58249391292da7a903f0e91483d959b78d405b77956c13f020df5eab7789495a",
+      "license": null,
+      "compatibility": null,
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/babysit.md",
+        "commands/iterate.md",
+        "commands/verify.md",
+        "references/heuristics.md",
+        "references/verification.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "jira-issue-to-pr",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "23731820ecb1b187d883a1e9312f99957544d9170de6fa84ba6f665f5398347c",
+      "source_sha256": "e5c143d6c0256e7cc1786716d358534701154ff86ea26495c8fa5eacf168ce26",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/setup.md",
+        "scripts/main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "jupyter",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "5334dc9ba0a16b11edb4cb518d95712d679112790f132ad92e06c15c6cc58006",
+      "source_sha256": "11f5663bd9bc329844217cb6d3bacc8f475169080f3d859a36d4d0973bd7128e",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "kubernetes",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "f9579337550818f54fea7496e9dfa9eb3a7eda840a6f1dacb024adf1c4dbd8b8",
+      "source_sha256": "e1c28130b212211c33138e0977e64dc57f368c42d6588e2bd173092cc9d4a96d",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "learn-from-code-review",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "8fda67e57c72e1cd79188470410c1cf03ee29b31e0e5d78fdc699ff39367b8de",
+      "source_sha256": "146a6ec99296501601c2918644cbca54a337cca3290d173ac5ce64a5c62db497",
+      "license": null,
+      "compatibility": null,
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/learn-from-reviews.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "linear",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "26bbb8fb81ebda99e048155f294fc83787d032ee6348de730817f930d8f1fe2b",
+      "source_sha256": "f0a509cc3268de2d716dce1b66de027c91b71d26ca330ab1a59363b169d2ae03",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "linear-triage",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "3843daaf9b69a26247bac977ec4c08dc8cb588cd14fc914e33e3b3ea91f75ada",
+      "source_sha256": "4a6dfb4a604c995879039bcffa65e38b18083faee57c08d9a8ab876ed5993e87",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/linear-triage-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "news-digest",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "c8165b62be01c1e087538846af0007fed0d19e320dd913a9aabe0fb9f5d46f26",
+      "source_sha256": "833aace23ab5b4a5fc44aec71962d1cc0ae88172c4c7659052b3c7f1ada9cf5c",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/news-digest-setup.md",
+        "references/state-schema.md",
+        "scripts/main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "notion",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "90ae62dd5e7ee6739b99f0b3cc75c8b11e6676e6ee907ee7ba2a9a002b9996e1",
+      "source_sha256": "2ae4b3833a31781501c64e50ecfdda7c1abff34cc33687b039737a2731ab7ac7",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["NOTION_INTEGRATION_KEY", "PARENT_PAGE_ID", "PAGE_ID"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "npm",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "52a6b6953bc6102580cdf67265189fea29673184949aea791c691ea1a3d66af5",
+      "source_sha256": "f29251d112f6ba935eed0b36ccae2696f9080bdeb7fd852846f729161f7e30f2",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "openhands-api",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "c72d0f6ae09542ce053916749dea147c61fa1de465d8c70639dab1aa335d3cba",
+      "source_sha256": "f0124b4e04066b3b575d7d11c93aaac16014df7e1eeaaff03383b1b26613259e",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/README.md",
+        "references/TROUBLESHOOTING.md",
+        "references/example_prompt.md",
+        "references/windows.md",
+        "scripts/openhands_api.py",
+        "scripts/openhands_api.ts"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": [
+          "LOCAL_AGENT_SERVER_URL",
+          "SESSION_API_KEY",
+          "CONVERSATION_JSON",
+          "CONVERSATION_ID",
+          "OPENHANDS_CLOUD_API_KEY",
+          "START_TASK_ID",
+          "APP_CONVERSATION_ID"
+        ]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "openhands-automation",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "a73db192f62c704e72139ba4488e326d32deb3fbe6a41890f3bf134182285df6",
+      "source_sha256": "b6201e8cd9900476cb14ccc60f92bcb3c3a61847a6bad3cb259d95f385e09a28",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/automation-create.md",
+        "references/ab-testing.md",
+        "references/custom-automation.md",
+        "references/security.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_API_KEY", "SESSION_API_KEY", "OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "openhands-enterprise-troubleshooting",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "985c72ca6f1c85060eb83aa31ef6069be901e743f22c6dc10f7f22b4927c29f3",
+      "source_sha256": "b7baa048b8fbcbb971dd0be8d96104689091b58304ffea276819ad0fabd51382",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/diagnostics.md",
+        "references/support-bundle-analysis.md",
+        "scripts/bundle_triage.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "openhands-sdk",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "0423220b9586a16b56f61977d2b58f5227e2ccc84e6989c3aaf702ee3f38991a",
+      "source_sha256": "665cddf9f069936d4f88ffbbbbd3232ca4b927f67f185e6f928cd7b8289631ec",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/sdk.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "pdflatex",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "9b9f6d8833f95f5ab21a807b5c561ed1ba214b6392ff28d798659a5e360644c3",
+      "source_sha256": "cf92e9e088dffea0c4849d85fa1d50697e1285f77896a3b03eec026ce61ff889",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "plain-english-content",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "e5cdcabfa0f4d22a6af11762d2fdb22c661f51629cb49c42dd26c8c1a2f667ee",
+      "source_sha256": "2ef939ec154a2555a1018233ab818a4b0c92b16668c747b1ad9886a567c04ca2",
+      "license": "MIT",
+      "compatibility": null,
+      "category": "writing",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "prd",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "ac6effb1b7accc76819baaeddd464f6c09a5c2e3ce700ad4c01768fbe4bacbcf",
+      "source_sha256": "5de2431f9ceb205f76978940b7c1c65e503bb9603410088b8af75bdf2749eb61",
+      "license": null,
+      "compatibility": null,
+      "category": "writing",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/prd.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "qa-changes",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "153962ec5c4752659ea6f2a2c5056ed2f9c27ab763317613827d99474a947897",
+      "source_sha256": "e4819ced02fce8f19436d2314eb8426e4b4d2519cefa41c000908b53c45ff971",
+      "license": null,
+      "compatibility": null,
+      "category": "other",
+      "files": ["README.md", "SKILL.md", "commands/qa-changes.md"],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "release-notes",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "e8870e86a9cec8152d5e5870e95e44b9ceadfb1c97c923353f5757854a5138ab",
+      "source_sha256": "5250f2d1aa52272a91f0b0469f6b52079d4931b8bf32784b559706c87b8aeffb",
+      "license": null,
+      "compatibility": null,
+      "category": "other",
+      "files": ["README.md", "SKILL.md", "commands/release-notes.md"],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "research-brief",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "55173757836d8feef196f73d3e174d7115392f38f3b7b94b33a6ef80dabc3410",
+      "source_sha256": "662a6bf42ec9964bfe9d7f996ffe0fb388fec3e7c955df473d4bd729cd8309e6",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/research-brief-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "security",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "f9064e6c525bc3d59aa7f17159bb983986feaca1a8af5aa90f32c511f83ecbd6",
+      "source_sha256": "887a8c46466e388665d4b6679a6d1fe02c6a79b527c38aed6a5a6291b6831fa3",
+      "license": null,
+      "compatibility": null,
+      "category": "code-quality",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "skill-creator",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "fe6d5ae9a843333cb569b2ad5b25743d3aa95539a6d82edc39ded38154776924",
+      "source_sha256": "651c6a4db39a16d3a58ee4559ec52209aefc097f58bfa32dd4a24ba4f285fbb2",
+      "license": null,
+      "compatibility": null,
+      "category": "agent-authoring",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "LICENSE.txt",
+        "README.md",
+        "SKILL.md",
+        "references/output-patterns.md",
+        "references/windows.md",
+        "references/workflows.md",
+        "scripts/init_skill.py",
+        "scripts/quick_validate.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "slack-channel-monitor",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "8c6654f2883fdb16115f4e4a3bc133826d1f0a2422fcc6aad313e0f5d46f64c7",
+      "source_sha256": "2699798becdf629b7a837bca297c91fe26fa486fdf2a3a80ca628c56463f3f40",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/slack-monitor-poll.md",
+        "references/slack-api.md",
+        "references/state-schema.md",
+        "references/windows.md",
+        "scripts/main.py"
+      ],
+      "needs": {
+        "shell": true,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "slack-standup-digest",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "bf461efdc122319cd3427658e3be7686affb5b842c4fde0a355e9022904aa86d",
+      "source_sha256": "58e779cdde7f0029d31df290f0d3a93600fa902ba077393b392a51cbd7e5e699",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/standup-digest-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["OPENHANDS_HOST"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "spark-version-upgrade",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "561e808092cfa62f0c03e634bb8e0d1db5c04e5fa5f6fe0e8b77dbe22a331dc6",
+      "source_sha256": "4351d37aec3b7b19cc52bba87aaa8c48c67c0ee4a50e73afcb175aeca4fe4762",
+      "license": "MIT",
+      "compatibility": "Requires Java 8+/11+/17+, Scala 2.12/2.13, Maven/Gradle/SBT, Apache Spark",
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": ["sparkVersion"]
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "ssh",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "1954bc512f1b5c689f55a8aafd1bbaf90f1dbdb615882989d012552faba21747",
+      "source_sha256": "ca7cca10ed32ca284afafecff35fa3218aa9baee1ed62ab415393adfe9817324",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/windows.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "swift-linux",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "1fe67fed5d6cae61cef4cb30be925628c2eb03160ce5b2f53b2f89846d1353a2",
+      "source_sha256": "e4c39d4cfd04335df7e6d6d799470143ac7e805d7a98ca9366f2867a65c80ccc",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "technical-writing",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "cf671176c13c85f52462335bfdd0f88b801c864affa5904fa0cde84396309062",
+      "source_sha256": "ddd627776d70161f3296dbbbb79c9592a9d89e4eab0622b9217eed648dae7b05",
+      "license": null,
+      "compatibility": null,
+      "category": "writing",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "theme-factory",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "de447402ddaf341eb684d7fc1259edd7b3de0fd03d178a1533a7a8b118a0f8f5",
+      "source_sha256": "c35893e221e28895c52143cc11bf30e41a44817796b39d4b15727dadc9796552",
+      "license": "Complete terms in LICENSE.txt",
+      "compatibility": null,
+      "category": "design",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "LICENSE.txt",
+        "README.md",
+        "SKILL.md",
+        "theme-showcase.pdf",
+        "themes/arctic-frost.md",
+        "themes/botanical-garden.md",
+        "themes/desert-rose.md",
+        "themes/forest-canopy.md",
+        "themes/golden-hour.md",
+        "themes/midnight-galaxy.md",
+        "themes/modern-minimalist.md",
+        "themes/ocean-depths.md",
+        "themes/sunset-boulevard.md",
+        "themes/tech-innovation.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "ticket-to-code-change",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "48384901a66a52c3e115c0d656a84abd897da164164e207af88c9c55d3cc06c8",
+      "source_sha256": "1d063f120e1238dadea3b1a59531373e249b815b772e1970e99fa0fea3cffcc2",
+      "license": null,
+      "compatibility": null,
+      "category": "automations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/ticket-to-code-change-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": false,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "upstream-fork-sync",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "463a8a9ee754c714481d4ee948d688ec1c826e36c593ae091bd32091a7abce0f",
+      "source_sha256": "c53faa66ce41f0846116b4463313e4a985024eccd6e6ec6d0603a869aee0186d",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "commands/upstream-fork-sync-setup.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "uv",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "6f4dc6d9f5d184931be640a5e4f46044a8b1cbf18f00c61e0f7de3310a80edb1",
+      "source_sha256": "e321822ec05752b5fd8b967f6bec30f0e9fd5d7d042aaf5a5d7002829d788315",
+      "license": null,
+      "compatibility": null,
+      "category": "environment",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md",
+        "references/README.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    },
+    {
+      "name": "vercel",
+      "origin": "npm:@openhands/extensions@0.22.1",
+      "version": "0.22.1",
+      "content_sha256": "672ec06b1159e8732a7398f5e60dca7200f70c752a7e2bc3419b57ffd50f1a81",
+      "source_sha256": "4060634017206b72caca6ad05195cd015a5309569d336cbc5b04dab263769b12",
+      "license": null,
+      "compatibility": null,
+      "category": "integrations",
+      "files": [
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".plugin/plugin.json",
+        "README.md",
+        "SKILL.md"
+      ],
+      "needs": {
+        "shell": false,
+        "network": true,
+        "files": true,
+        "browser": false,
+        "mcp": false,
+        "variables": []
+      },
+      "status": "compatible",
+      "adaptations": [],
+      "incompatibilities": []
+    }
+  ]
+}

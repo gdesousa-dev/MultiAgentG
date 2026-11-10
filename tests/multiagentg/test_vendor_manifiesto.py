@@ -145,6 +145,11 @@ CANVAS_MODIFICADOS = frozenset(
         # CSS propio: la escala de grises, los temas y los alias de color de
         # Tailwind (P-087: prettier corrió sobre todo el árbol).
         "src/tailwind.css",
+        # Skills públicas del catálogo de @openhands/extensions encapsuladas,
+        # validadas y adaptadas (P-050, P-085): el manifiesto que las describe,
+        # la adaptación de las capacidades retiradas y el generador del build.
+        "vite.config.ts",
+        "src/api/skills-service.ts",
     }
 )
 
@@ -167,6 +172,9 @@ CANVAS_PROPIOS = frozenset(
     {
         "LICENSE",
         "MANIFEST.sha256",
+        # El manifiesto de skills lo reescribe el build, así que su formato lo
+        # fija el generador y no el gate de prettier (P-050).
+        ".prettierignore",
         # Pantallas propias y sus tests.
         "src/api/mag-confirmaciones.ts",
         "src/hooks/query/use-confirmaciones.ts",
@@ -204,6 +212,15 @@ CANVAS_PROPIOS = frozenset(
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",
+        # Skills públicas encapsuladas y adaptadas (P-050, P-085): su manifiesto,
+        # la adaptación de las capacidades que este producto no ofrece, el
+        # generador del build y sus pruebas.
+        "scripts/build-public-skills-manifest.ts",
+        "src/api/skill-adapters.ts",
+        "src/api/skill-adapters.test.ts",
+        "src/api/public-skills-manifest.ts",
+        "src/api/public-skills-manifest.test.ts",
+        "src/manifests/public-skills-manifest.json",
     }
 )
 
