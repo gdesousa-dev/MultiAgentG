@@ -27,16 +27,13 @@ modo `preguntar`, `POST /api/mcp/test` con un servidor stdio `sh -c '…'` respo
 
 Lo que no se corta aquí, y por qué:
 
-- Los agentes ACP: `acp_command` llega en la petición de la conversación y sí habría
-  un punto donde cortarlo, pero es el comando con que la interfaz lanza la CLI del
-  agente elegido (Claude Code, Codex…), que ejecuta después sus propias
-  herramientas fuera de esta puerta. Pasarlo por la decisión de comandos pediría
-  confirmar cada arranque de un agente de código con `preguntar`: es decisión del
-  dueño (lista de proveedores conocidos, o la decisión de comandos solo para los
-  personalizados).
 - El contenedor Docker de cada conversación y el servidor VS Code: los lanza el
   servidor vendido con un comando que sale de su configuración, no de la
   petición; no hay comando de un cliente que cortar.
+- Los agentes ACP: su comando (`acp_command`) se corta, pero no aquí sino donde
+  nace la conversación, en `gate_ejecucion` → `acp_permitidos`: la lista cerrada
+  de proveedores aprobados lo admite sin preguntar y todo lo demás pasa por esta
+  misma puerta. Cortarlo aquí dejaría fuera `start_acp_conversation`.
 """
 
 import contextvars
@@ -46,6 +43,9 @@ from collections.abc import Mapping
 
 from multiagentg.application.hooks import Efecto, sentido_de_hook
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    ORIGEN_HOOK,
+    ORIGEN_MCP,
+    ORIGEN_SKILL,
     EjecucionNoAutorizada,
     autorizar_comando,
     modo_de_hook,
@@ -84,11 +84,19 @@ def comando_de_servidor_mcp(servidor) -> str | None:
 
 
 def autorizar_servidores_mcp(servidores: Mapping) -> None:
-    """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos."""
+    """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos.
+
+    Cada servidor stdio deja su confirmación en la bandeja con `ORIGEN_MCP`: la
+    decisión es la de la ruta bash, pero la interfaz dice de dónde viene.
+    """
     for servidor in servidores.values():
         comando = comando_de_servidor_mcp(servidor)
         if comando is not None:
-            autorizar_comando(comando, getattr(servidor, "cwd", None) or "")
+            autorizar_comando(
+                comando,
+                getattr(servidor, "cwd", None) or "",
+                origen=ORIGEN_MCP,
+            )
 
 
 def _envolver_prueba_mcp(modulo) -> None:
@@ -142,7 +150,9 @@ def _envolver_hooks(modulo) -> None:
                 if detenido is not None:
                     return detenido
             try:
-                autorizar_comando(hook.command, self.working_dir or "")
+                autorizar_comando(
+                    hook.command, self.working_dir or "", origen=ORIGEN_HOOK
+                )
             except EjecucionNoAutorizada as e:
                 return modulo.HookResult(
                     success=False,
@@ -181,7 +191,11 @@ def _envolver_skills(modulo) -> None:
     @functools.wraps(original)
     def _execute_inline_command(command, working_dir=None, *args, **kwargs):
         try:
-            autorizar_comando(command, str(working_dir) if working_dir else "")
+            autorizar_comando(
+                command,
+                str(working_dir) if working_dir else "",
+                origen=ORIGEN_SKILL,
+            )
         except EjecucionNoAutorizada as e:
             return f"[Error: comando de skill no ejecutado por la puerta: {e}]"
         return original(command, working_dir, *args, **kwargs)

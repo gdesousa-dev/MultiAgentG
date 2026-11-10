@@ -12,7 +12,8 @@ Tres decisiones propias del montaje:
   WebSocket), comparado en tiempo constante por `guardia.ClavesDeSesion`: la
   clave no entra por la URL de un WebSocket, el init diferido del vendor queda
   apagado y el CORS de las rutas del workspace es el del resto (solo loopback).
-  Sin modelo de cookies de sesión propio.
+  Host y Origin ajenos se rechazan además en HTTP y en el apretón de manos
+  (`guardia.HostOriginGuard`, P-059). Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
 
@@ -50,8 +51,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.agent_server.cookie_workspace import (
+    HardenedWorkspaceCookie,
+)
 from multiagentg.infrastructure.agent_server.guardia import (
     ClavesDeSesion,
+    HostOriginGuard,
     SinClaveEnLaUrl,
     instalar_filtro_de_logs,
 )
@@ -64,7 +69,6 @@ from multiagentg.infrastructure.automatizaciones import ConfigAutomatizaciones
 LOOPBACK_HOST = "127.0.0.1"
 WILDCARD_HOSTS = ("0.0.0.0", "::", "[::]")
 SESSION_API_KEY_HEADER = "X-Session-API-Key"
-WORKSPACE_SESSION_COOKIE = "oh_workspace_session_key"
 DEFAULT_PORT = 8082
 
 
@@ -231,47 +235,45 @@ def _get_version() -> str:
     return __version__
 
 
-def _state_dir_env_path() -> Path:
-    """`.env` del state dir: la misma convención que escribe el instalador.
-
-    Nunca el CWD: adoptar el `.env` de cualquier carpeta desde la que se
-    arranque el servidor sería una fuente de token silenciosa e impredecible.
-    """
-    override = os.environ.get("MULTIAGENTG_HOME")
-    base = Path(override).expanduser() if override else Path.home() / ".multiagentg"
-    return base / ".env"
-
-
-def _read_token_from_env() -> str | None:
-    for key in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY", "OH_SESSION_API_KEY"):
-        val = os.getenv(key)
-        if val:
-            return val.strip()
-    env_path = _state_dir_env_path()
-    if env_path.is_file():
-        try:
-            for line in env_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                if k in ("OH_SESSION_API_KEYS_0", "SESSION_API_KEY"):
-                    v = v.strip().strip('"').strip("'")
-                    if v:
-                        return v
-        except Exception:
-            pass
-    return None
-
-
 def _ensure_auth_token(token: str | None) -> str:
+    """The session token of this instance, always one: the given one or a new one.
+
+    P-075: the token no longer has a fallback in the state's `.env` nor in the
+    environment. It arrives by the private channel (`infrastructure/canal_token.py`),
+    and an app built by hand without one mints its own rather than adopting a
+    secret that is lying around somewhere.
+    """
     if token and token.strip():
         return token.strip()
-    env_token = _read_token_from_env()
-    if env_token:
-        return env_token
     return secrets.token_urlsafe(32)
+
+
+def _ensure_approval_token(approval: str | None, session: str) -> str:
+    """The approval credential of this instance: the given one or a new one.
+
+    Never the session token: if the launcher offered the same string, it gets a
+    fresh one instead, so the two credentials cannot collapse into one (the
+    owner asked for a credential *distinct* from the general token).
+    """
+    credencial = approval.strip() if approval else ""
+    if not credencial or credencial == session:
+        return secrets.token_urlsafe(32)
+    return credencial
+
+
+def _invalidar_aprobacion_al_cerrar(app) -> None:
+    """P-075: on close, nothing answers to the approval credential any more.
+
+    It lives in `app.state` and nowhere else, so closing the process already
+    kills it. This makes it explicit and testable: after the shutdown the state
+    has no credential, and the routes and the middleware read it from there at
+    request time, not from a closure.
+    """
+
+    def olvidar() -> None:
+        app.state.__dict__["approval_token"] = None
+
+    app.router.add_event_handler("shutdown", olvidar)
 
 
 def _build_vendor_config(
@@ -402,7 +404,19 @@ def _check_bearer_or_401(request, token) -> None:
     """Bearer + loopback nuestros o 401/403 (compartido v1 + brains)."""
     from fastapi import HTTPException
 
+    from multiagentg.infrastructure.api import aprobacion
+
     auth = request.headers.get("authorization")
+    veredicto = aprobacion.verdict(
+        aprobacion.credential(request.headers),
+        request.url.path,
+        token,
+        getattr(request.app.state, "approval_token", None),
+    )
+    if veredicto == aprobacion.OUT_OF_SCOPE:
+        # P-075: una credencial válida de este servidor, usada donde no le
+        # corresponde: 403 por alcance, no 401 por token equivocado.
+        raise HTTPException(status_code=403, detail=aprobacion.SCOPE_MESSAGE)
     try:
         check_request_security(
             request.client.host if request.client else None,
@@ -429,6 +443,13 @@ class _AuthAntesDelCuerpo:
     propias con cuerpo). Aquí la misma comprobación va antes; la de dentro del
     handler sigue como segunda capa. Solo mira las rutas que se le pasan (las
     propias), nunca las del vendor, que autentican con su clave de sesión.
+
+    La credencial de aprobación (P-075) se mira aquí para las rutas propias con
+    cuerpo —es la comprobación más temprana, antes de validar el cuerpo—, y en
+    los dos grupos de rutas que la admiten (`gate_ejecucion` y `/api/modos`).
+    El estado del servidor se lee en cada petición, no al construir el
+    middleware: la credencial se olvida al cerrar y eso tiene que notarse sin
+    reiniciar nada.
     """
 
     def __init__(self, app, rutas: list, token: str) -> None:
@@ -444,6 +465,10 @@ class _AuthAntesDelCuerpo:
 
         return any(ruta.matches(scope)[0] is Match.FULL for ruta in self.rutas)
 
+    def _aprobacion(self, scope):
+        estado = scope.get("app")
+        return getattr(getattr(estado, "state", None), "approval_token", None)
+
     async def __call__(self, scope, receive, send) -> None:
         if (
             scope["type"] == "http"
@@ -453,20 +478,36 @@ class _AuthAntesDelCuerpo:
             from fastapi.responses import JSONResponse
             from starlette.datastructures import Headers
 
+            from multiagentg.infrastructure.api import aprobacion
+
             cabeceras = Headers(scope=scope)
             cliente = scope.get("client")
-            try:
-                check_request_security(
-                    cliente[0] if cliente else None,
-                    cabeceras.get("host"),
-                    cabeceras.get("origin"),
-                    cabeceras.get("authorization"),
-                    self.token,
-                )
-            except SecurityError as e:
-                respuesta = JSONResponse(
-                    {"detail": e.detail}, status_code=e.status_code
-                )
+            ruta = scope.get("path", "")
+            veredicto = aprobacion.verdict(
+                aprobacion.credential(cabeceras),
+                ruta,
+                self.token,
+                self._aprobacion(scope),
+            )
+            rechazo: tuple[int, str] | None = None
+            if veredicto == aprobacion.OUT_OF_SCOPE:
+                # The approval credential outside its routes: a refusal for
+                # scope, here and not in the handler, so it cannot be reached
+                # by any other route with a body.
+                rechazo = (403, aprobacion.SCOPE_MESSAGE)
+            elif veredicto != aprobacion.APPROVAL:
+                try:
+                    check_request_security(
+                        cliente[0] if cliente else None,
+                        cabeceras.get("host"),
+                        cabeceras.get("origin"),
+                        cabeceras.get("authorization"),
+                        self.token,
+                    )
+                except SecurityError as e:
+                    rechazo = (e.status_code, e.detail)
+            if rechazo is not None:
+                respuesta = JSONResponse({"detail": rechazo[1]}, status_code=rechazo[0])
                 await respuesta(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -502,17 +543,24 @@ def _respuesta_de_hook(error):
     from multiagentg.application.brain_routing.router import HookPideConfirmacion
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
         CONFIRMACIONES,
+        ORIGEN_CEREBRO,
         EjecucionNoAutorizada,
     )
 
     if isinstance(error, HookPideConfirmacion):
-        clave = CONFIRMACIONES.pedir_operacion(error.operacion)
+        clave = CONFIRMACIONES.pedir_operacion(
+            error.operacion,
+            etiqueta=error.hook,
+            detalle={"hook": error.hook, "motivo": str(error)},
+        )
         return EjecucionNoAutorizada(
             409,
             {
                 "error": "requiere_confirmacion",
                 "hook": error.hook,
                 "confirmacion": clave,
+                "origen": ORIGEN_CEREBRO,
+                "huella": error.operacion,
                 "motivo": str(error),
                 "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
             },
@@ -567,6 +615,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
     from multiagentg.domain.failures import FailureKind
     from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
+    from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1, tope_del_entorno
     from multiagentg.infrastructure.brain_profiles.litellm_transport import (
         LiteLLMTransport,
     )
@@ -574,6 +623,12 @@ def _register_brain_v1_routes(app, token, db_path=None):
         BrainProfilesError,
         load_brain_profiles,
     )
+
+    # La contabilidad y el tope de `/v1` (P-053): uno por aplicación, como el
+    # límite de la bóveda, y escrito al registrar las rutas para que un tope mal
+    # escrito se vea al arrancar y no en la primera conversación.
+    uso = UsoV1(tope_del_entorno())
+    app.state.uso_v1 = uso
 
     class ChatCompletionRequest(BaseModel):
         model: str | None = None
@@ -607,6 +662,17 @@ def _register_brain_v1_routes(app, token, db_path=None):
             ],
         }
 
+    @app.get("/api/uso/v1")
+    async def uso_de_v1(request: Request):
+        """Lo que cada perfil ha contestado por `/v1` y el tope que lo acota.
+
+        Es la contabilidad que la decisión del owner pide centralizar: con
+        `/v1` como puerta única, lo que el agente gasta se lee aquí. Sin tope
+        escrito, `tope` es null y ninguna llamada se frena.
+        """
+        _require_bearer(request)
+        return {"tope": uso.maximo, "perfiles": uso.resumen()}
+
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
         from multiagentg.infrastructure.agent_server.mag_api import (
@@ -621,10 +687,15 @@ def _register_brain_v1_routes(app, token, db_path=None):
             return resolver_clave_con_boveda(request.app.state, perfil)
 
         salud = None
+        rankings = None
         if db_path is not None:
+            from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
             from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 
             salud = SaludSqlite(db_path)
+            # P-065: la banda en vigor sale de lo que `mag bench` midió; sin la
+            # base de datos, el router se queda con la de brains.toml.
+            rankings = RankingsSqlite(db_path)
         router = BrainRouter(
             store,
             LiteLLMTransport(),
@@ -632,6 +703,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
             hook_gate=TomlHookGate(),
             salud=salud,
             confirmaciones=gate_ejecucion.CONFIRMACIONES,
+            rankings=rankings,
         )
         # P-043: el hook de mensaje manda antes que el perfil. Su 403/409 no
         # puede salir después del 404 de un modelo desconocido ni del 500 de
@@ -658,6 +730,8 @@ def _register_brain_v1_routes(app, token, db_path=None):
                     + " no está definida"
                 ),
             )
+        # El tope se mira antes de llamar a ningún cerebro (P-053).
+        uso.exigir_cupo(profile.name)
         try:
             # La llamada al LLM es síncrona y puede durar minutos: fuera del
             # bucle, o el servidor entero se queda parado mientras tanto, y en
@@ -703,6 +777,9 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 status_code=502,
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
+        # Contestada: se cuenta en el perfil que respondió, que tras un salto
+        # de failover no es el que se pidió (P-053).
+        uso.contar(result.profile_name, result.responded_model)
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
         if result.band_drop:
             # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
@@ -978,13 +1055,32 @@ def _es_el_predeterminado(nombre: str) -> bool:
         return False
 
 
+def _destino_llm(app_state) -> tuple[int, str] | None:
+    """`(puerto, token)` por los que el agente llegará a `/v1`, o None.
+
+    Solo `mag server` lo sabe: `create_app_for_mag` fija el puerto y el token del
+    montaje. Sin ellos (una app creada a mano) el LLM del agente es el perfil
+    directo de siempre.
+    """
+    puerto = getattr(app_state, "puerto_propio", None)
+    token = getattr(app_state, "auth_token", None)
+    if not puerto or not token:
+        return None
+    return int(puerto), token
+
+
 def _sincronizar_llm_del_agente(request, perfil: str, modelo: str) -> str:
     """El cerebro elegido pasa a ser el LLM del agente (P-053); solo con vendor."""
     if not getattr(request.app.state, "vendor_available", False):
         return "sin servidor de agentes"
     from multiagentg.infrastructure.agent_server import llm_agente
 
-    return llm_agente.sincronizar(request.app.state.config, perfil, modelo)
+    return llm_agente.sincronizar(
+        request.app.state.config,
+        perfil,
+        modelo,
+        destino=_destino_llm(request.app.state),
+    )
 
 
 def _ui_construida(static_files_path: Path | None) -> bool:
@@ -1152,19 +1248,33 @@ def _servicio_de_automatizaciones(automatizaciones, token: str):
 def create_app(
     *,
     auth_token: str | None = None,
+    approval_token: str | None = None,
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
     config: object | None = None,
     static_files_path: Path | None = None,
     automatizaciones: ConfigAutomatizaciones | None = None,
+    puerto_propio: int | None = None,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag.
 
     `automatizaciones` monta además el servicio de automatizaciones (rutas bajo
     `/api/automation` y sus bucles); sin ello no hay nada de eso.
+
+    `puerto_propio` es el puerto por el que esta app se sirve, cuando se sabe
+    (`mag server` lo pasa). Con él, el LLM del agente apunta a `/v1` de mag y
+    sus llamadas se enrutan, se cuentan y se topan ahí (P-053); sin él, el LLM
+    es el perfil directo del cerebro de siempre.
+
+    `approval_token` es la credencial de aprobación (P-075): otra distinta del
+    token de sesión, con la que `/api/confirmaciones` y `/api/modos` admiten
+    además la general. Si no se da, el servidor acuña una propia por arranque:
+    nunca se guarda en disco, no se reutiliza entre arranques y se olvida al
+    cerrar (`infrastructure/api/aprobacion.py`).
     """
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
+    aprobacion = _ensure_approval_token(approval_token, token)
 
     if not VENDOR_AVAILABLE:
         from fastapi import FastAPI
@@ -1187,8 +1297,15 @@ def create_app(
             async def root():
                 return _server_info_payload(False)
 
+        # P-059: la misma guardia de Host y Origin que la rama con vendor: HTTP
+        # (y el apretón, si algún día hay sockets aquí), con la decisión única
+        # de api/security.py.
+        app.add_middleware(HostOriginGuard, puerto=puerto_propio)
         app.state.__dict__["auth_token"] = token
+        app.state.__dict__["approval_token"] = aprobacion
         app.state.__dict__["vendor_available"] = False
+        app.state.__dict__["puerto_propio"] = puerto_propio
+        _invalidar_aprobacion_al_cerrar(app)
         return app
 
     from fastapi import FastAPI
@@ -1225,7 +1342,9 @@ def create_app(
     _fijar_config_vendor(vendor_config)
     from multiagentg.infrastructure.agent_server import llm_agente
 
-    llm_agente.sembrar_si_vacio(vendor_config)
+    llm_agente.sembrar_si_vacio(
+        vendor_config, destino=(puerto_propio, token) if puerto_propio else None
+    )
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
@@ -1279,12 +1398,23 @@ def create_app(
         allow_origins=vendor_config.allow_cors_origins,
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
+    # Cookie, the same idea from our own layer (P-060): the vendored server
+    # sends `oh_workspace_session_key` with the session key inside, a ten-year
+    # `Max-Age` and `SameSite=None` (`auth_router.py:29,84-99`), and this
+    # middleware rewrites that `Set-Cookie`.
+    app.add_middleware(HardenedWorkspaceCookie)
     app.add_middleware(SinClaveEnLaUrl)
+    # P-059: la guardia de Host y Origin, la más afuera: rechaza antes de que el
+    # vendor autentique, en HTTP y en el apretón de manos de los WebSockets.
+    app.add_middleware(HostOriginGuard, puerto=puerto_propio)
     instalar_filtro_de_logs()
     _vendor_add_exception_handlers(app)
 
     app.state.__dict__["auth_token"] = token
+    app.state.__dict__["approval_token"] = aprobacion
     app.state.__dict__["vendor_available"] = True
+    app.state.__dict__["puerto_propio"] = puerto_propio
+    _invalidar_aprobacion_al_cerrar(app)
 
     return app
 
@@ -1320,6 +1450,7 @@ def create_app_for_mag(
     host: str | None,
     port: int,
     auth_token: str | None,
+    approval_token: str | None = None,
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
     static_files_path: Path | None = None,
@@ -1328,10 +1459,12 @@ def create_app_for_mag(
     mount = mount_for_mag(store, host=host, port=port, auth_token=auth_token)
     app = create_app(
         auth_token=mount.auth_token,
+        approval_token=approval_token,
         conversations_path=conversations_path,
         workspace_path=workspace_path,
         static_files_path=static_files_path,
         automatizaciones=_config_de_automatizaciones(mount, conversations_path),
+        puerto_propio=mount.port,
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount

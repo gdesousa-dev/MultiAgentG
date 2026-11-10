@@ -1,15 +1,20 @@
 // MultiAgentG: unified Preferences shell.
 // A sidebar of sections; entries reuse existing canvas pages by link and
 // embed OUR pages (brains, hooks, projects, appearance) inline.
+//
+// Every visible string of this screen lives in src/i18n/translation.json under
+// the MAG$* keys: the canvas's own i18n rule has no exemption for our files, so
+// the text is translated the same way the vendor's is.
 import React from "react";
 import { Link } from "react-router";
+import { useTranslation } from "react-i18next";
 import { Button, Input, Switch } from "@heroui/react";
 import MagBrains from "./mag-brains";
+import { I18nKey } from "#/i18n/declaration";
 import {
   AVAILABLE_COLOR_THEMES,
   applyColorTheme,
   persistColorTheme,
-  readPersistedColorTheme,
   type ColorThemeKey,
 } from "#/themes/color-themes";
 import {
@@ -41,24 +46,26 @@ type Seccion =
   | "server"
   | "about";
 
-const ENTRADAS: { id: Seccion; titulo: string }[] = [
-  { id: "general", titulo: "Preferences" },
-  { id: "appearance", titulo: "Appearance" },
-  { id: "providers", titulo: "Providers" },
-  { id: "models", titulo: "Models" },
-  { id: "extensions", titulo: "Extensions" },
-  { id: "hooks", titulo: "Hooks" },
-  { id: "projects", titulo: "Projects" },
-  { id: "shortcuts", titulo: "Shortcuts" },
-  { id: "modos", titulo: "Modos" },
-  { id: "permisos", titulo: "Permisos" },
-  { id: "investigar", titulo: "Investigar" },
-  { id: "login", titulo: "Login" },
-  { id: "github", titulo: "GitHub" },
-  { id: "comandos", titulo: "Comandos" },
-  { id: "deshacer", titulo: "Deshacer" },
-  { id: "server", titulo: "Server" },
-  { id: "about", titulo: "About" },
+// The sidebar order. The title of each entry is a translation key, like
+// everything else the screen shows.
+const ENTRADAS: { id: Seccion; titulo: I18nKey }[] = [
+  { id: "general", titulo: I18nKey.MAG$PREFERENCES },
+  { id: "appearance", titulo: I18nKey.MAG$APPEARANCE },
+  { id: "providers", titulo: I18nKey.MAG$PROVIDERS },
+  { id: "models", titulo: I18nKey.MAG$MODELS },
+  { id: "extensions", titulo: I18nKey.MAG$EXTENSIONS },
+  { id: "hooks", titulo: I18nKey.MAG$HOOKS },
+  { id: "projects", titulo: I18nKey.MAG$PROJECTS },
+  { id: "shortcuts", titulo: I18nKey.MAG$SHORTCUTS },
+  { id: "modos", titulo: I18nKey.MAG$MODES },
+  { id: "permisos", titulo: I18nKey.MAG$PERMISSIONS },
+  { id: "investigar", titulo: I18nKey.MAG$RESEARCH },
+  { id: "login", titulo: I18nKey.MAG$LOGIN },
+  { id: "github", titulo: I18nKey.MAG$GITHUB },
+  { id: "comandos", titulo: I18nKey.MAG$COMMANDS },
+  { id: "deshacer", titulo: I18nKey.MAG$UNDO },
+  { id: "server", titulo: I18nKey.MAG$SERVER },
+  { id: "about", titulo: I18nKey.MAG$ABOUT },
 ];
 
 interface Prefs {
@@ -75,12 +82,10 @@ interface HookFila {
 
 // Qué hace cada hook de verdad. Solo `pre_tool` se aplica (ruta bash y acciones
 // del agente); los otros tres se guardan pero nada los consulta todavía.
-const DESCRIPCION_HOOK: Record<string, string> = {
-  pre_tool:
-    "Antes de ejecutar un comando o una acción del agente. allow: pasa · deny: lo bloquea · ask: pide confirmación",
+const DESCRIPCION_HOOK: Record<string, I18nKey> = {
+  pre_tool: I18nKey.MAG$HOOK_PRE_TOOL_HELP,
 };
-const DESCRIPCION_HOOK_SIN_EFECTO =
-  "Se guarda, pero todavía no se aplica: no cambia nada al ejecutar";
+const DESCRIPCION_HOOK_SIN_EFECTO = I18nKey.MAG$HOOK_NO_EFFECT_HELP;
 
 interface Proyecto {
   name: string;
@@ -138,6 +143,7 @@ function Fila({
 }
 
 export default function MagPreferences() {
+  const { t } = useTranslation("openhands");
   const [token, setToken] = React.useState(magToken);
   const [seccion, setSeccion] = React.useState<Seccion>("general");
   const [prefs, setPrefs] = React.useState<Prefs | null>(null);
@@ -146,7 +152,10 @@ export default function MagPreferences() {
   const [worktrees, setWorktrees] = React.useState<Worktree[]>([]);
   const [servidor, setServidor] = React.useState<Record<string, unknown>>({});
   const [busqueda, setBusqueda] = React.useState("");
-  const [nuevoProyecto, setNuevoProyecto] = React.useState({ name: "", path: "" });
+  const [nuevoProyecto, setNuevoProyecto] = React.useState({
+    name: "",
+    path: "",
+  });
   const [nuevoWt, setNuevoWt] = React.useState({ project: "", branch: "" });
   const [modos, setModos] = React.useState<Modos | null>(null);
   const [reglas, setReglas] = React.useState<ReglaPermiso[]>([]);
@@ -155,12 +164,17 @@ export default function MagPreferences() {
     patron: "",
     veredicto: "ask",
   });
-  const [consulta, setConsulta] = React.useState(() => borrador("investigar-q"));
+  const [consulta, setConsulta] = React.useState(() =>
+    borrador("investigar-q"),
+  );
   const [hallazgos, setHallazgos] = React.useState<Hallazgo[]>([]);
   const [temas, setTemas] = React.useState<Tema[]>([]);
   const [actualizacion, setActualizacion] = React.useState("");
   const [colaLogs, setColaLogs] = React.useState("");
-  const [boveda, setBoveda] = React.useState({ existe: false, desbloqueada: false });
+  const [boveda, setBoveda] = React.useState({
+    existe: false,
+    desbloqueada: false,
+  });
   const [maestra, setMaestra] = React.useState("");
   // Aparte de `errores`: la bóveda enseña el suyo dentro de Login, junto a su
   // estado, y el desbloqueo fallido recarga la pantalla.
@@ -171,9 +185,9 @@ export default function MagPreferences() {
   const [listaComandos, setListaComandos] = React.useState<string[]>([]);
   const [proyectoUndo, setProyectoUndo] = React.useState("");
   const [mensajeUndo, setMensajeUndo] = React.useState("");
-  const [instants, setInstants] = React.useState<{ ref: string; mensaje: string }[]>(
-    [],
-  );
+  const [instants, setInstants] = React.useState<
+    { ref: string; mensaje: string }[]
+  >([]);
   // El fallo de cargar la pantalla no es de ninguna sección: sin esos datos no
   // hay nada que enseñar, así que se ve en todas hasta que una carga salga bien.
   const [errorCarga, setErrorCarga] = React.useState("");
@@ -194,13 +208,20 @@ export default function MagPreferences() {
       aplicarTema(p.appearance.theme);
       const h = (await magLlamada("/api/hooks")) as { hooks: HookFila[] };
       setHooks(h.hooks);
-      const pr = (await magLlamada("/api/projects")) as { projects: Proyecto[] };
+      const pr = (await magLlamada("/api/projects")) as {
+        projects: Proyecto[];
+      };
       setProyectos(pr.projects);
       const md = (await magLlamada("/api/modos")) as Modos;
       setModos(md);
-      const pm = (await magLlamada("/api/permisos")) as { reglas: ReglaPermiso[] };
+      const pm = (await magLlamada("/api/permisos")) as {
+        reglas: ReglaPermiso[];
+      };
       setReglas(pm.reglas);
-      const s = (await magLlamada("/api/server_info")) as Record<string, unknown>;
+      const s = (await magLlamada("/api/server_info")) as Record<
+        string,
+        unknown
+      >;
       setServidor(s);
       try {
         const l = (await magLlamada("/api/logs")) as { tail: string };
@@ -217,8 +238,8 @@ export default function MagPreferences() {
       } catch {
         setBoveda({ existe: false, desbloqueada: false });
       }
-      const t = (await magLlamada("/api/themes")) as { themes: Tema[] };
-      setTemas(t.themes);
+      const temas = (await magLlamada("/api/themes")) as { themes: Tema[] };
+      setTemas(temas.themes);
       try {
         const a = (await magLlamada("/api/actualizaciones")) as {
           hay_nueva: boolean;
@@ -228,15 +249,15 @@ export default function MagPreferences() {
         setActualizacion(
           a.estado === "ok"
             ? a.hay_nueva
-              ? `Hay nueva versión: ${a.remota}`
-              : "Estás al día."
-            : "Sin conexión para comprobar.",
+              ? t(I18nKey.MAG$UPDATE_AVAILABLE, { version: a.remota })
+              : t(I18nKey.MAG$UPDATE_UP_TO_DATE)
+            : t(I18nKey.MAG$UPDATE_OFFLINE),
         );
       } catch {
-        setActualizacion("Sin conexión para comprobar.");
+        setActualizacion(t(I18nKey.MAG$UPDATE_OFFLINE));
       }
     } catch (e) {
-      setErrorCarga(mensajeDeFallo(e, "fallo al cargar"));
+      setErrorCarga(mensajeDeFallo(e, t(I18nKey.MAG$FAILED_LOAD)));
     }
   }, [token]);
 
@@ -272,7 +293,7 @@ export default function MagPreferences() {
         aplicarTema(p.appearance.theme);
       },
       mostrarError,
-      "fallo al guardar las preferencias",
+      t(I18nKey.MAG$FAILED_SAVE_PREFERENCES),
     );
 
   // Lo tecleado deja de mandar en el campo cuando el servidor ya contestó, sea
@@ -309,19 +330,21 @@ export default function MagPreferences() {
         setWorktrees(w.worktrees);
       },
       mostrarError,
-      "fallo al listar los worktrees",
+      t(I18nKey.MAG$FAILED_LIST_WORKTREES),
     );
 
   if (!token) {
     return (
       <div className="flex flex-col gap-4 p-6 max-w-md">
-        <h1 className="text-xl font-semibold">Preferences</h1>
+        <h1 className="text-xl font-semibold">{t(I18nKey.MAG$PREFERENCES)}</h1>
         <p className="text-sm opacity-70">
-          Pega el token de <code>mag server</code> (solo esta pestaña).
+          {t(I18nKey.MAG$TOKEN_HINT_PREFIX)}
+          <code>{t(I18nKey.MAG$MAG_SERVER_CODE)}</code>
+          {t(I18nKey.MAG$TOKEN_HINT_SUFFIX)}
         </p>
         <Input
           type="password"
-          placeholder="token mag"
+          placeholder={t(I18nKey.MAG$TOKEN_PLACEHOLDER)}
           onChange={(e) => {
             saveMagToken(e.target.value);
             setToken(e.target.value);
@@ -334,17 +357,17 @@ export default function MagPreferences() {
   const errorSeccion = errores[seccion] ?? "";
   const texto = busqueda.toLowerCase();
   const entradas = ENTRADAS.filter((e) =>
-    e.titulo.toLowerCase().includes(texto),
+    t(e.titulo).toLowerCase().includes(texto),
   );
 
   return (
     <div className="flex gap-6 p-6">
       <div className="w-56 shrink-0">
         <Link to="/" className="text-sm underline">
-          ← Back to app
+          {t(I18nKey.MAG$BACK_TO_APP)}
         </Link>
         <Input
-          placeholder="Search"
+          placeholder={t(I18nKey.MAG$SEARCH)}
           value={busqueda}
           onChange={(e) => setBusqueda(e.target.value)}
           className="mt-4"
@@ -359,7 +382,7 @@ export default function MagPreferences() {
                 seccion === e.id ? "bg-default-200 font-medium" : ""
               }`}
             >
-              {e.titulo}
+              {t(e.titulo)}
             </button>
           ))}
         </div>
@@ -385,10 +408,12 @@ export default function MagPreferences() {
         )}
         {seccion === "general" && prefs && (
           <>
-            <h1 className="text-xl font-semibold">Preferences</h1>
+            <h1 className="text-xl font-semibold">
+              {t(I18nKey.MAG$PREFERENCES)}
+            </h1>
             <Fila
-              titulo="Auto-accept permissions"
-              descripcion="Permission requests will be automatically approved"
+              titulo={t(I18nKey.MAG$AUTO_ACCEPT)}
+              descripcion={t(I18nKey.MAG$AUTO_ACCEPT_HELP)}
               control={
                 <Switch
                   size="sm"
@@ -400,8 +425,8 @@ export default function MagPreferences() {
               }
             />
             <Fila
-              titulo="Wrap lines"
-              descripcion="Wrap long lines instead of scrolling horizontally"
+              titulo={t(I18nKey.MAG$WRAP_LINES)}
+              descripcion={t(I18nKey.MAG$WRAP_LINES_HELP)}
               control={
                 <Switch
                   size="sm"
@@ -413,8 +438,8 @@ export default function MagPreferences() {
               }
             />
             <Fila
-              titulo="Notifications"
-              descripcion="Surface server notices in the UI"
+              titulo={t(I18nKey.MAG$NOTIFICATIONS)}
+              descripcion={t(I18nKey.MAG$NOTIFICATIONS_HELP)}
               control={
                 <Switch
                   size="sm"
@@ -429,10 +454,12 @@ export default function MagPreferences() {
         )}
         {seccion === "appearance" && prefs && (
           <>
-            <h1 className="text-xl font-semibold">Appearance</h1>
+            <h1 className="text-xl font-semibold">
+              {t(I18nKey.MAG$APPEARANCE)}
+            </h1>
             <Fila
-              titulo="Theme"
-              descripcion="Dark, light, or system"
+              titulo={t(I18nKey.MAG$THEME)}
+              descripcion={t(I18nKey.MAG$THEME_HELP)}
               control={
                 <select
                   value={prefs.appearance.theme}
@@ -442,38 +469,53 @@ export default function MagPreferences() {
                     })
                   }
                 >
-                  <option value="dark">Dark</option>
-                  <option value="light">Light</option>
-                  <option value="auto">Auto</option>
+                  <option value="dark">{t(I18nKey.MAG$THEME_DARK)}</option>
+                  <option value="light">{t(I18nKey.MAG$THEME_LIGHT)}</option>
+                  <option value="auto">{t(I18nKey.MAG$THEME_AUTO)}</option>
                 </select>
               }
             />
-            <p className="mt-4 text-sm opacity-70">Palettes</p>
-            <p className="text-xs opacity-50">Custom (JSON de usuario/proyecto)</p>
+            <p className="mt-4 text-sm opacity-70">{t(I18nKey.MAG$PALETTES)}</p>
+            <p className="text-xs opacity-50">
+              {t(I18nKey.MAG$PALETTES_CUSTOM)}
+            </p>
             {temas
-              .filter((t) => t.origen !== "built-in")
-              .map((t) => (
-                <div key={t.name} className="flex items-center justify-between py-1">
+              .filter((tema) => tema.origen !== "built-in")
+              .map((tema) => (
+                <div
+                  key={tema.name}
+                  className="flex items-center justify-between py-1"
+                >
                   <span className="text-sm">
-                    {t.name} ({t.origen})
+                    {t(I18nKey.MAG$THEME_WITH_ORIGIN, {
+                      name: tema.name,
+                      origen: tema.origen,
+                    })}
                   </span>
-                  <Button size="sm" variant="flat" onPress={() => aplicarTemaJson(t)}>
-                    Apply
+                  <Button
+                    size="sm"
+                    variant="flat"
+                    onPress={() => aplicarTemaJson(tema)}
+                  >
+                    {t(I18nKey.MAG$APPLY)}
                   </Button>
                 </div>
               ))}
-            {AVAILABLE_COLOR_THEMES.map((t) => (
-              <div key={t.key} className="flex items-center justify-between py-1">
-                <span className="text-sm">{t.label}</span>
+            {AVAILABLE_COLOR_THEMES.map((tema) => (
+              <div
+                key={tema.key}
+                className="flex items-center justify-between py-1"
+              >
+                <span className="text-sm">{tema.label}</span>
                 <Button
                   size="sm"
                   variant="flat"
                   onPress={() => {
-                    applyColorTheme(t.key);
-                    persistColorTheme(t.key);
+                    applyColorTheme(tema.key);
+                    persistColorTheme(tema.key);
                   }}
                 >
-                  Apply
+                  {t(I18nKey.MAG$APPLY)}
                 </Button>
               </div>
             ))}
@@ -482,59 +524,73 @@ export default function MagPreferences() {
         {(seccion === "providers" || seccion === "models") && <MagBrains />}
         {seccion === "extensions" && (
           <>
-            <h1 className="text-xl font-semibold">Extensions</h1>
+            <h1 className="text-xl font-semibold">
+              {t(I18nKey.MAG$EXTENSIONS)}
+            </h1>
             <p className="text-sm opacity-70">
               <Link to="/apps" className="underline">
-                Extension hub
+                {t(I18nKey.MAG$EXTENSIONS_HUB)}
               </Link>{" "}
-              · <Link to="/mcp" className="underline">MCP</Link> ·{" "}
+              ·{" "}
+              <Link to="/mcp" className="underline">
+                {t(I18nKey.MAG$MCP)}
+              </Link>{" "}
+              ·{" "}
               <Link to="/skills" className="underline">
-                Skills
+                {t(I18nKey.MAG$SKILLS)}
               </Link>{" "}
-              · <Link to="/plugins" className="underline">Plugins</Link>
+              ·{" "}
+              <Link to="/plugins" className="underline">
+                {t(I18nKey.MAG$PLUGINS)}
+              </Link>
             </p>
           </>
         )}
         {seccion === "hooks" && (
           <>
-            <h1 className="text-xl font-semibold">Hooks</h1>
-            {hooks.map((h) => (
-              <Fila
-                key={h.name}
-                titulo={h.name}
-                descripcion={
-                  DESCRIPCION_HOOK[h.name] ?? DESCRIPCION_HOOK_SIN_EFECTO
-                }
-                control={
-                  <select
-                    value={h.mode}
-                    onChange={(e) => {
-                      const modo = e.target.value;
-                      void intentar(
-                        async () => {
-                          await magLlamada(`/api/hooks/${h.name}`, {
-                            method: "PATCH",
-                            body: JSON.stringify({ mode: modo }),
-                          });
-                          await recargar();
-                        },
-                        mostrarError,
-                        "fallo al cambiar el modo del hook",
-                      );
-                    }}
-                  >
-                    <option value="allow">allow</option>
-                    <option value="deny">deny</option>
-                    <option value="ask">ask</option>
-                  </select>
-                }
-              />
-            ))}
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$HOOKS)}</h1>
+            {hooks.map((h) => {
+              const claveHook = DESCRIPCION_HOOK[h.name];
+              return (
+                <Fila
+                  key={h.name}
+                  titulo={h.name}
+                  descripcion={
+                    claveHook !== undefined
+                      ? t(claveHook)
+                      : t(DESCRIPCION_HOOK_SIN_EFECTO)
+                  }
+                  control={
+                    <select
+                      value={h.mode}
+                      onChange={(e) => {
+                        const modo = e.target.value;
+                        void intentar(
+                          async () => {
+                            await magLlamada(`/api/hooks/${h.name}`, {
+                              method: "PATCH",
+                              body: JSON.stringify({ mode: modo }),
+                            });
+                            await recargar();
+                          },
+                          mostrarError,
+                          t(I18nKey.MAG$FAILED_CHANGE_HOOK_MODE),
+                        );
+                      }}
+                    >
+                      <option value="allow">{t(I18nKey.MAG$MODE_ALLOW)}</option>
+                      <option value="deny">{t(I18nKey.MAG$MODE_DENY)}</option>
+                      <option value="ask">{t(I18nKey.MAG$MODE_ASK)}</option>
+                    </select>
+                  }
+                />
+              );
+            })}
           </>
         )}
         {seccion === "projects" && (
           <>
-            <h1 className="text-xl font-semibold">Projects</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$PROJECTS)}</h1>
             {proyectos.map((p) => (
               <div key={p.name} className="border-b py-2">
                 <strong className="text-sm">{p.name}</strong>
@@ -544,7 +600,7 @@ export default function MagPreferences() {
                   className="text-xs underline"
                   onClick={() => void verWorktrees(p.name)}
                 >
-                  Worktrees
+                  {t(I18nKey.MAG$WORKTREES)}
                 </button>
               </div>
             ))}
@@ -555,14 +611,14 @@ export default function MagPreferences() {
             ))}
             <div className="mt-4 flex gap-2">
               <Input
-                placeholder="nombre"
+                placeholder={t(I18nKey.MAG$PROJECT_NAME_PLACEHOLDER)}
                 value={nuevoProyecto.name}
                 onChange={(e) =>
                   setNuevoProyecto({ ...nuevoProyecto, name: e.target.value })
                 }
               />
               <Input
-                placeholder="ruta local"
+                placeholder={t(I18nKey.MAG$PROJECT_PATH_PLACEHOLDER)}
                 value={nuevoProyecto.path}
                 onChange={(e) =>
                   setNuevoProyecto({ ...nuevoProyecto, path: e.target.value })
@@ -580,23 +636,23 @@ export default function MagPreferences() {
                       await recargar();
                     },
                     mostrarError,
-                    "fallo al añadir el proyecto",
+                    t(I18nKey.MAG$FAILED_ADD_PROJECT),
                   )
                 }
               >
-                Add
+                {t(I18nKey.MAG$ADD)}
               </Button>
             </div>
             <div className="mt-2 flex gap-2">
               <Input
-                placeholder="proyecto"
+                placeholder={t(I18nKey.MAG$WORKTREE_PROJECT_PLACEHOLDER)}
                 value={nuevoWt.project}
                 onChange={(e) =>
                   setNuevoWt({ ...nuevoWt, project: e.target.value })
                 }
               />
               <Input
-                placeholder="rama worktree"
+                placeholder={t(I18nKey.MAG$WORKTREE_BRANCH_PLACEHOLDER)}
                 value={nuevoWt.branch}
                 onChange={(e) =>
                   setNuevoWt({ ...nuevoWt, branch: e.target.value })
@@ -614,24 +670,26 @@ export default function MagPreferences() {
                       await recargar();
                     },
                     mostrarError,
-                    "fallo al crear el worktree",
+                    t(I18nKey.MAG$FAILED_CREATE_WORKTREE),
                   )
                 }
               >
-                Create
+                {t(I18nKey.MAG$CREATE)}
               </Button>
             </div>
           </>
         )}
         {seccion === "server" && (
           <>
-            <h1 className="text-xl font-semibold">Server</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$SERVER)}</h1>
             <pre className="text-xs opacity-70">
               {JSON.stringify(servidor, null, 2)}
             </pre>
-            <h2 className="mt-4 text-sm font-semibold">Logs</h2>
+            <h2 className="mt-4 text-sm font-semibold">
+              {t(I18nKey.MAG$LOGS)}
+            </h2>
             <pre className="max-h-64 overflow-auto text-xs opacity-70">
-              {colaLogs || "(sin arranques registrados)"}
+              {colaLogs || t(I18nKey.MAG$NO_STARTUPS_LOGGED)}
             </pre>
             <button
               type="button"
@@ -639,14 +697,21 @@ export default function MagPreferences() {
               onClick={() =>
                 void (async () => {
                   if (!magToken()) {
-                    mostrarError("pega el token mag primero (sección Login).");
+                    mostrarError(t(I18nKey.MAG$TOKEN_FIRST_WARNING));
                     return;
                   }
                   let zip: Blob;
                   try {
                     zip = await magDescarga("/api/diagnostico");
                   } catch (e) {
-                    mostrarError(`diagnóstico: ${mensajeDeFallo(e, "fallo")}`);
+                    mostrarError(
+                      t(I18nKey.MAG$DIAGNOSTIC_RESULT, {
+                        reason: mensajeDeFallo(
+                          e,
+                          t(I18nKey.MAG$GENERIC_FAILURE),
+                        ),
+                      }),
+                    );
                     return;
                   }
                   const url = URL.createObjectURL(zip);
@@ -658,24 +723,22 @@ export default function MagPreferences() {
                 })()
               }
             >
-              Descargar diagnóstico (zip)
+              {t(I18nKey.MAG$DOWNLOAD_DIAGNOSTIC)}
             </button>
           </>
         )}
         {seccion === "deshacer" && (
           <>
-            <h1 className="text-xl font-semibold">Deshacer</h1>
-            <p className="text-sm opacity-70">
-              Instantáneas git del proyecto. Restaurar vuelve al estado exacto.
-            </p>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$UNDO)}</h1>
+            <p className="text-sm opacity-70">{t(I18nKey.MAG$UNDO_INTRO)}</p>
             <div className="mt-2 flex gap-2">
               <Input
-                placeholder="proyecto"
+                placeholder={t(I18nKey.MAG$WORKTREE_PROJECT_PLACEHOLDER)}
                 value={proyectoUndo}
                 onChange={(e) => setProyectoUndo(e.target.value)}
               />
               <Input
-                placeholder="mensaje foto"
+                placeholder={t(I18nKey.MAG$UNDO_MESSAGE_PLACEHOLDER)}
                 value={mensajeUndo}
                 onChange={(e) => setMensajeUndo(e.target.value)}
               />
@@ -687,7 +750,8 @@ export default function MagPreferences() {
                         method: "POST",
                         body: JSON.stringify({
                           project: proyectoUndo,
-                          mensaje: mensajeUndo || "turno",
+                          mensaje:
+                            mensajeUndo || t(I18nKey.MAG$UNDO_DEFAULT_MESSAGE),
                         }),
                       });
                       const l = (await magLlamada(
@@ -698,11 +762,11 @@ export default function MagPreferences() {
                       setInstants(l.instantaneas);
                     },
                     mostrarError,
-                    "fallo al hacer la foto",
+                    t(I18nKey.MAG$FAILED_SNAPSHOT),
                   )
                 }
               >
-                Foto
+                {t(I18nKey.MAG$SNAPSHOT)}
               </Button>
               <Button
                 variant="flat"
@@ -717,15 +781,18 @@ export default function MagPreferences() {
                       setInstants(l.instantaneas);
                     },
                     mostrarError,
-                    "fallo al listar las instantáneas",
+                    t(I18nKey.MAG$FAILED_LIST_SNAPSHOTS),
                   )
                 }
               >
-                Listar
+                {t(I18nKey.MAG$LIST_SNAPSHOTS)}
               </Button>
             </div>
             {instants.map((ins) => (
-              <div key={ins.ref} className="flex items-center justify-between border-b py-1">
+              <div
+                key={ins.ref}
+                className="flex items-center justify-between border-b py-1"
+              >
                 <span className="font-mono text-xs">
                   {ins.ref} {ins.mensaje}
                 </span>
@@ -750,11 +817,11 @@ export default function MagPreferences() {
                         setInstants(l.instantaneas);
                       },
                       mostrarError,
-                      "fallo al restaurar la instantánea",
+                      t(I18nKey.MAG$FAILED_RESTORE_SNAPSHOT),
                     )
                   }
                 >
-                  Restaurar
+                  {t(I18nKey.MAG$RESTORE_SNAPSHOT)}
                 </button>
               </div>
             ))}
@@ -762,13 +829,13 @@ export default function MagPreferences() {
         )}
         {seccion === "login" && (
           <>
-            <h1 className="text-xl font-semibold">Login</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$LOGIN)}</h1>
             <p className="text-sm opacity-70">
               {boveda.existe
                 ? boveda.desbloqueada
-                  ? "Bóveda desbloqueada."
-                  : "Bóveda creada: pega tu maestra."
-                : "Sin bóveda: crea tu maestra (mínimo 8 caracteres)."}
+                  ? t(I18nKey.MAG$VAULT_UNLOCKED)
+                  : t(I18nKey.MAG$VAULT_CREATED)
+                : t(I18nKey.MAG$VAULT_ABSENT)}
             </p>
             {errorBoveda !== "" && (
               <p
@@ -782,7 +849,7 @@ export default function MagPreferences() {
             <div className="mt-2 flex gap-2">
               <Input
                 type="password"
-                placeholder="maestra"
+                placeholder={t(I18nKey.MAG$VAULT_MASTER_PLACEHOLDER)}
                 value={maestra}
                 onChange={(e) => setMaestra(e.target.value)}
               />
@@ -799,11 +866,11 @@ export default function MagPreferences() {
                         await recargar();
                       },
                       setErrorBoveda,
-                      "fallo al crear la bóveda",
+                      t(I18nKey.MAG$FAILED_CREATE_VAULT),
                     )
                   }
                 >
-                  Crear
+                  {t(I18nKey.MAG$VAULT_CREATE_BUTTON)}
                 </Button>
               )}
               {boveda.existe && !boveda.desbloqueada && (
@@ -819,13 +886,13 @@ export default function MagPreferences() {
                           setMaestra("");
                         },
                         setErrorBoveda,
-                        "maestra incorrecta",
+                        t(I18nKey.MAG$VAULT_WRONG_MASTER),
                       );
                       await recargar();
                     })()
                   }
                 >
-                  Desbloquear
+                  {t(I18nKey.MAG$VAULT_UNLOCK_BUTTON)}
                 </Button>
               )}
               {boveda.desbloqueada && (
@@ -839,11 +906,11 @@ export default function MagPreferences() {
                         await recargar();
                       },
                       setErrorBoveda,
-                      "fallo al bloquear la bóveda",
+                      t(I18nKey.MAG$FAILED_LOCK_VAULT),
                     )
                   }
                 >
-                  Bloquear
+                  {t(I18nKey.MAG$VAULT_LOCK_BUTTON)}
                 </Button>
               )}
             </div>
@@ -851,13 +918,13 @@ export default function MagPreferences() {
         )}
         {seccion === "github" && (
           <>
-            <h1 className="text-xl font-semibold">GitHub</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$GITHUB)}</h1>
             <p className="text-sm opacity-70">
-              Sin backend: autoriza en github.com y el token queda en tu bóveda.
+              {t(I18nKey.MAG$GITHUB_NO_BACKEND)}
             </p>
             <div className="mt-2 flex gap-2">
               <Input
-                placeholder="client_id (OAuth App) o vacío si hay env"
+                placeholder={t(I18nKey.MAG$GITHUB_CLIENT_ID_PLACEHOLDER)}
                 value={ghCid}
                 onChange={(e) => setGhCid(e.target.value)}
               />
@@ -871,15 +938,18 @@ export default function MagPreferences() {
                       })) as Record<string, string>;
                       setGhPaso(p);
                       setGhStatus(
-                        `Abre ${p.verification_uri} y mete ${p.user_code}`,
+                        t(I18nKey.MAG$GITHUB_STARTED, {
+                          url: p.verification_uri,
+                          code: p.user_code,
+                        }),
                       );
                     },
                     mostrarError,
-                    "fallo al iniciar la autorización de GitHub",
+                    t(I18nKey.MAG$FAILED_START_GITHUB),
                   )
                 }
               >
-                Empezar
+                {t(I18nKey.MAG$GITHUB_START)}
               </Button>
               <Button
                 onPress={() =>
@@ -894,16 +964,18 @@ export default function MagPreferences() {
                       })) as Record<string, unknown>;
                       setGhStatus(
                         r.pendiente
-                          ? "Pendiente: autoriza y reintenta."
-                          : `Conectado como ${String(r.login ?? "")}.`,
+                          ? t(I18nKey.MAG$GITHUB_PENDING)
+                          : t(I18nKey.MAG$GITHUB_CONNECTED, {
+                              login: String(r.login ?? ""),
+                            }),
                       );
                     },
                     mostrarError,
-                    "fallo al comprobar la autorización de GitHub",
+                    t(I18nKey.MAG$FAILED_CHECK_GITHUB),
                   )
                 }
               >
-                Ya autoricé
+                {t(I18nKey.MAG$GITHUB_ALREADY)}
               </Button>
             </div>
             {ghStatus !== "" && <p className="text-sm">{ghStatus}</p>}
@@ -911,10 +983,13 @@ export default function MagPreferences() {
         )}
         {seccion === "comandos" && (
           <>
-            <h1 className="text-xl font-semibold">Comandos</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$COMMANDS)}</h1>
             <p className="text-sm opacity-70">
-              Custom (/test…) + <code>init</code>. Se ejecutan con{" "}
-              <code>mag comando run</code>.
+              {t(I18nKey.MAG$COMMANDS_HINT_PREFIX)}
+              <code>{t(I18nKey.MAG$COMMANDS_INIT_CODE)}</code>
+              {t(I18nKey.MAG$COMMANDS_HINT_MIDDLE)}
+              <code>{t(I18nKey.MAG$COMMANDS_RUN_CODE)}</code>
+              {t(I18nKey.MAG$COMMANDS_HINT_SUFFIX)}
             </p>
             <Button
               size="sm"
@@ -928,11 +1003,11 @@ export default function MagPreferences() {
                     setListaComandos(r.comandos);
                   },
                   mostrarError,
-                  "fallo al recargar los comandos",
+                  t(I18nKey.MAG$FAILED_RELOAD_COMMANDS),
                 )
               }
             >
-              Recargar
+              {t(I18nKey.MAG$COMMANDS_RELOAD)}
             </Button>
             {listaComandos.map((c) => (
               <div key={c} className="border-b py-1 text-sm">
@@ -943,13 +1018,13 @@ export default function MagPreferences() {
         )}
         {seccion === "investigar" && (
           <>
-            <h1 className="text-xl font-semibold">Investigar</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$RESEARCH)}</h1>
             <p className="text-sm opacity-70">
-              Requiere TAVILY_API_KEY en el servidor.
+              {t(I18nKey.MAG$RESEARCH_REQUIRES_KEY)}
             </p>
             <div className="mt-2 flex gap-2">
               <Input
-                placeholder="qué investigamos"
+                placeholder={t(I18nKey.MAG$RESEARCH_QUERY_PLACEHOLDER)}
                 value={consulta}
                 onChange={(e) => {
                   setConsulta(e.target.value);
@@ -967,11 +1042,11 @@ export default function MagPreferences() {
                       setHallazgos(r.resultados);
                     },
                     mostrarError,
-                    "fallo al investigar",
+                    t(I18nKey.MAG$FAILED_RESEARCH),
                   )
                 }
               >
-                Buscar
+                {t(I18nKey.MAG$RESEARCH_SEARCH)}
               </Button>
             </div>
             {hallazgos.map((h) => (
@@ -985,13 +1060,13 @@ export default function MagPreferences() {
         )}
         {seccion === "modos" && modos && (
           <>
-            <h1 className="text-xl font-semibold">Modos</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$MODES)}</h1>
             <Fila
-              titulo="Agente"
+              titulo={t(I18nKey.MAG$AGENT)}
               descripcion={
                 modos.puede_ejecutar
-                  ? "build: ejecuta"
-                  : "plan: propone, no ejecuta (solo lectura; se aplica a los comandos y a las acciones del agente)"
+                  ? t(I18nKey.MAG$AGENT_BUILD_HELP)
+                  : t(I18nKey.MAG$AGENT_PLAN_HELP)
               }
               control={
                 <select
@@ -1007,18 +1082,24 @@ export default function MagPreferences() {
                         await recargar();
                       },
                       mostrarError,
-                      "fallo al cambiar el modo del agente",
+                      t(I18nKey.MAG$FAILED_CHANGE_AGENT_MODE),
                     );
                   }}
                 >
-                  <option value="plan">plan</option>
-                  <option value="build">build</option>
+                  <option value="plan">
+                    {t(I18nKey.MAG$AGENT_PLAN_OPTION)}
+                  </option>
+                  <option value="build">
+                    {t(I18nKey.MAG$AGENT_BUILD_OPTION)}
+                  </option>
                 </select>
               }
             />
             <Fila
-              titulo="Permisos"
-              descripcion={`preguntar: todo pide · automático: pide lo riesgoso · bypass: nada pide. Se aplica a los comandos (ruta bash) y a las acciones del agente, también en conversaciones ya abiertas. Política vendor equivalente: ${modos.politica_vendor ?? ""}`}
+              titulo={t(I18nKey.MAG$PERMISSIONS)}
+              descripcion={t(I18nKey.MAG$PERMISSIONS_DESC, {
+                policy: modos.politica_vendor ?? "",
+              })}
               control={
                 <select
                   value={modos.permission}
@@ -1033,13 +1114,19 @@ export default function MagPreferences() {
                         await recargar();
                       },
                       mostrarError,
-                      "fallo al cambiar el modo de permisos",
+                      t(I18nKey.MAG$FAILED_CHANGE_PERMISSION_MODE),
                     );
                   }}
                 >
-                  <option value="preguntar">preguntar</option>
-                  <option value="automatico">automático</option>
-                  <option value="bypass">bypass</option>
+                  <option value="preguntar">
+                    {t(I18nKey.MAG$PERMISSION_ASK_OPTION)}
+                  </option>
+                  <option value="automatico">
+                    {t(I18nKey.MAG$PERMISSION_AUTO_OPTION)}
+                  </option>
+                  <option value="bypass">
+                    {t(I18nKey.MAG$PERMISSION_BYPASS_OPTION)}
+                  </option>
                 </select>
               }
             />
@@ -1047,15 +1134,11 @@ export default function MagPreferences() {
         )}
         {seccion === "permisos" && (
           <>
-            <h1 className="text-xl font-semibold">Permisos</h1>
+            <h1 className="text-xl font-semibold">
+              {t(I18nKey.MAG$PERMISSIONS)}
+            </h1>
             <p className="text-sm opacity-70">
-              Gana la última coincidente; sin coincidencia, ask. deny: se
-              niega siempre, también con bypass · allow: no pide confirmación
-              (solo un comando simple y nunca uno de riesgo alto) · ask: lo
-              que decida el modo. bash gobierna los comandos (la ruta bash y el
-              terminal del agente); read y edit, lo que el agente lee y
-              escribe, tanto con el editor de ficheros como con el terminal;
-              las reglas de otras herramientas no se aplican todavía.
+              {t(I18nKey.MAG$PERMISSIONS_INTRO)}
             </p>
             {reglas.map((r, i) => (
               <div key={i} className="flex items-center gap-2 border-b py-1">
@@ -1077,13 +1160,13 @@ export default function MagPreferences() {
                         setReglas(g.reglas);
                       },
                       mostrarError,
-                      "fallo al cambiar el veredicto de la regla",
+                      t(I18nKey.MAG$FAILED_CHANGE_RULE_VERDICT),
                     );
                   }}
                 >
-                  <option value="allow">allow</option>
-                  <option value="ask">ask</option>
-                  <option value="deny">deny</option>
+                  <option value="allow">{t(I18nKey.MAG$MODE_ALLOW)}</option>
+                  <option value="ask">{t(I18nKey.MAG$MODE_ASK)}</option>
+                  <option value="deny">{t(I18nKey.MAG$MODE_DENY)}</option>
                 </select>
                 <button
                   type="button"
@@ -1100,24 +1183,24 @@ export default function MagPreferences() {
                         setReglas(g.reglas);
                       },
                       mostrarError,
-                      "fallo al quitar la regla",
+                      t(I18nKey.MAG$FAILED_REMOVE_RULE),
                     )
                   }
                 >
-                  Quitar
+                  {t(I18nKey.MAG$REMOVE_RULE)}
                 </button>
               </div>
             ))}
             <div className="mt-2 flex gap-2">
               <Input
-                placeholder="herramienta"
+                placeholder={t(I18nKey.MAG$TOOL_PLACEHOLDER)}
                 value={nuevaRegla.herramienta}
                 onChange={(e) =>
                   setNuevaRegla({ ...nuevaRegla, herramienta: e.target.value })
                 }
               />
               <Input
-                placeholder="patrón (ej. winget install *)"
+                placeholder={t(I18nKey.MAG$PATTERN_PLACEHOLDER)}
                 value={nuevaRegla.patron}
                 onChange={(e) =>
                   setNuevaRegla({ ...nuevaRegla, patron: e.target.value })
@@ -1139,20 +1222,22 @@ export default function MagPreferences() {
                       });
                     },
                     mostrarError,
-                    "fallo al añadir la regla",
+                    t(I18nKey.MAG$FAILED_ADD_RULE),
                   )
                 }
               >
-                Añadir
+                {t(I18nKey.MAG$ADD_RULE)}
               </Button>
             </div>
           </>
         )}
         {seccion === "shortcuts" && prefs && (
           <>
-            <h1 className="text-xl font-semibold">Shortcuts</h1>
+            <h1 className="text-xl font-semibold">
+              {t(I18nKey.MAG$SHORTCUTS)}
+            </h1>
             <p className="text-sm opacity-70">
-              Formato: ctrl, shift, alt + tecla (ej. ctrl+shift+l).
+              {t(I18nKey.MAG$SHORTCUTS_FORMAT)}
             </p>
             {Object.entries(prefs.shortcuts).map(([accion, combo]) => (
               <div
@@ -1188,10 +1273,11 @@ export default function MagPreferences() {
         )}
         {seccion === "about" && (
           <>
-            <h1 className="text-xl font-semibold">About</h1>
+            <h1 className="text-xl font-semibold">{t(I18nKey.MAG$ABOUT)}</h1>
             <p className="text-sm opacity-70">
-              MultiAgentG {(servidor.version as string) ?? ""} · sin telemetría ·
-              loopback + auth siempre.
+              {t(I18nKey.MAG$ABOUT_LINE, {
+                version: (servidor.version as string) ?? "",
+              })}
             </p>
             <p className="text-sm opacity-70">{actualizacion}</p>
           </>

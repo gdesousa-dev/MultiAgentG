@@ -111,6 +111,12 @@ def _entorno_de_la_corrida(
     entorno["PYTHONUTF8"] = "1"
     # Solo habla con el servidor, por loopback: ningún proxy del usuario por medio.
     entorno["NO_PROXY"] = entorno["no_proxy"] = "127.0.0.1,localhost,::1"
+    # P-075: el lanzador marca el proceso como no volcable en Linux, y para eso
+    # necesita `multiagentg`. Instalado ya está en el path; desde un checkout de
+    # fuentes, el `src` que lo contiene se añade detrás del vendor.
+    raiz = Path(__file__).resolve().parents[3]
+    if (raiz / "multiagentg").is_dir():
+        entorno["PYTHONPATH"] = os.pathsep.join([entorno["PYTHONPATH"], str(raiz)])
     entorno.update(entorno_de_la_corrida)
     return entorno
 

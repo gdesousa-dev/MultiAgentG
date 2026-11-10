@@ -1,9 +1,11 @@
 //! El motor: dónde está, cómo se lanza y cómo se sabe que está listo.
 //!
 //! El motor es `mag server` como proceso hijo sin ventana. El shell le elige un
-//! puerto libre y un token aleatorio, y entrega ese token solo a la ventana
-//! (script de inicialización) y al hijo (entorno): nunca va en un fichero, en
-//! la línea de órdenes ni en el HTML que sirve el servidor.
+//! puerto libre y dos credenciales aleatorias —el token de sesión y la de
+//! aprobación— y las entrega por el canal privado: una tubería en la entrada
+//! estándar del hijo (P-075). El token de sesión llega además a la ventana
+//! (script de inicialización); ninguna de las dos viaja por un fichero, por la
+//! línea de órdenes, por el entorno del hijo ni por lo que el servidor imprime.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -89,18 +91,25 @@ pub fn puerto_libre() -> std::io::Result<u16> {
 }
 
 /// El script que corre el webview antes que la página. Solo actúa en el origen
-/// del motor: la ventana puede navegar a otros sitios y el token no debe
-/// llegar a ninguno.
-pub fn script_de_inicio(token: &str, origen: &str) -> String {
-    let token = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+/// del motor: la ventana puede navegar a otros sitios y las credenciales no
+/// deben llegar a ninguno.
+///
+/// P-075: `session` es el token general, que abre todo; `approval` es la
+/// credencial de aprobación, distinta y de alcance mínimo —solo la bandeja de
+/// confirmaciones y los modos—, así que lo que la página guarda para aprobar no
+/// es lo que la página guarda para hablar con el agente.
+pub fn script_de_inicio(session: &str, approval: &str, origen: &str) -> String {
+    let session = serde_json::to_string(session).unwrap_or_else(|_| "\"\"".to_string());
+    let approval = serde_json::to_string(approval).unwrap_or_else(|_| "\"\"".to_string());
     let origen = serde_json::to_string(origen).unwrap_or_else(|_| "\"\"".to_string());
     format!(
         "(function () {{\n\
          try {{\n\
          if (window.location.origin !== {origen}) return;\n\
-         window.__AGENT_CANVAS_SESSION_API_KEY__ = {token};\n\
+         window.__AGENT_CANVAS_SESSION_API_KEY__ = {session};\n\
+         window.__AGENT_CANVAS_APPROVAL_KEY__ = {approval};\n\
          window.__AGENT_CANVAS_DO_NOT_TRACK__ = true;\n\
-         window.sessionStorage.setItem(\"{CLAVE_TOKEN_PANTALLAS}\", {token});\n\
+         window.sessionStorage.setItem(\"{CLAVE_TOKEN_PANTALLAS}\", {session});\n\
          }} catch (e) {{}}\n\
          }})();"
     )
@@ -163,9 +172,28 @@ pub fn esperar_listo(hijo: &mut Child, puerto: u16, plazo: Duration) -> Espera {
     Espera::SinRespuesta
 }
 
-/// Lanza `mag server` sin ventana, con el token en el entorno del hijo y su
-/// salida en `registro`.
-pub fn lanzar(motor: &Motor, puerto: u16, token: &str, registro: &Path) -> std::io::Result<Child> {
+/// Lanza `mag server` sin ventana, con el token y la credencial de aprobación
+/// en el canal privado (una tubería en su entrada estándar) y su salida en
+/// `registro`.
+///
+/// P-075: la decisión del dueño de 2026-11-07 saca el token de sesión del disco,
+/// del entorno, de argv, de los scripts visibles de la página y de los
+/// registros. Lo que queda es este canal: el hijo nace con una tubería en su
+/// entrada estándar, aquí se escribe el marco (`mag-canal-v1 {"token":…,
+/// "approval":…}`) y se cierra. El servidor lo lee una sola vez al arrancar y el
+/// canal deja de existir, así que no hay nada que leer después ni por otro
+/// proceso.
+///
+/// En Windows y en Linux la primitiva es la misma —`Stdio::piped()`, una tubería
+/// anónima cuyo extremo de escritura se entrega al padre— porque el descriptor
+/// no viaja por argv ni por el entorno: es el que todo proceso ya tiene.
+pub fn lanzar(
+    motor: &Motor,
+    puerto: u16,
+    token: &str,
+    aprobacion: &str,
+    registro: &Path,
+) -> std::io::Result<Child> {
     let salida: File = OpenOptions::new()
         .create(true)
         .append(true)
@@ -180,7 +208,6 @@ pub fn lanzar(motor: &Motor, puerto: u16, token: &str, registro: &Path) -> std::
             "--port",
             &puerto.to_string(),
         ])
-        .env("MAG_AUTH_TOKEN", token)
         .env("DO_NOT_TRACK", "1")
         .env("PYTHONUTF8", "1")
         .env("PYTHONUNBUFFERED", "1")
@@ -192,7 +219,7 @@ pub fn lanzar(motor: &Motor, puerto: u16, token: &str, registro: &Path) -> std::
             "no_proxy",
             sin_proxy_en_loopback(std::env::var("no_proxy").ok()),
         )
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(salida))
         .stderr(Stdio::from(errores));
     if let Some(repo) = &motor.repo {
@@ -203,7 +230,37 @@ pub fn lanzar(motor: &Motor, puerto: u16, token: &str, registro: &Path) -> std::
         use std::os::windows::process::CommandExt;
         orden.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    orden.spawn()
+    let mut hijo = orden.spawn()?;
+    if let Some(canal) = hijo.stdin.take() {
+        // El marco se escribe antes de esperar al motor: si la escritura
+        // fallara, el hijo se quedaría sin token y habría que decirlo, no
+        // colgarse en la espera.
+        if let Err(e) = escribir_marco(canal, token, aprobacion) {
+            let _ = hijo.kill();
+            let _ = hijo.wait();
+            return Err(e);
+        }
+    }
+    Ok(hijo)
+}
+
+/// El marco del canal privado, tal como lo lee `infrastructure/canal_token.py`.
+pub fn marco_del_canal(token: &str, aprobacion: &str) -> String {
+    let token = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    let aprobacion = serde_json::to_string(aprobacion).unwrap_or_else(|_| "\"\"".to_string());
+    format!("mag-canal-v1 {{\"token\":{token},\"approval\":{aprobacion}}}\n")
+}
+
+/// Escribe el marco y cierra el canal: lo efímero es el cierre.
+fn escribir_marco<W: std::io::Write>(
+    mut canal: W,
+    token: &str,
+    aprobacion: &str,
+) -> std::io::Result<()> {
+    canal.write_all(marco_del_canal(token, aprobacion).as_bytes())?;
+    canal.flush()?;
+    drop(canal);
+    Ok(())
 }
 
 /// `NO_PROXY` con el loopback añadido, sin repetir lo que ya estaba.
@@ -338,7 +395,7 @@ mod pruebas {
 
     #[test]
     fn el_script_de_inicio_solo_actua_en_el_origen_del_motor() {
-        let script = script_de_inicio("abc123", "http://127.0.0.1:5000");
+        let script = script_de_inicio("abc123", "aprobacion-x", "http://127.0.0.1:5000");
         let guarda = script.find("window.location.origin !== \"http://127.0.0.1:5000\"");
         let clave = script.find("__AGENT_CANVAS_SESSION_API_KEY__");
         assert!(guarda.is_some() && clave.is_some());
@@ -348,12 +405,47 @@ mod pruebas {
         );
         assert!(script.contains("__AGENT_CANVAS_DO_NOT_TRACK__ = true"));
         assert!(script.contains("sessionStorage.setItem(\"mag-brain-token\", \"abc123\")"));
+        // P-075: la credencial de aprobación es otra y va aparte.
+        assert!(script.contains("__AGENT_CANVAS_APPROVAL_KEY__ = \"aprobacion-x\""));
     }
 
     #[test]
     fn el_script_de_inicio_escapa_lo_que_no_es_seguro() {
-        let script = script_de_inicio("a\"b\\c</script>", "http://127.0.0.1:1");
+        let script = script_de_inicio("a\"b\\c</script>", "p\"q", "http://127.0.0.1:1");
         assert!(script.contains(r#""a\"b\\c</script>""#));
+        assert!(script.contains(r#""p\"q""#));
+    }
+
+    #[test]
+    fn el_marco_del_canal_lleva_las_dos_credenciales() {
+        // Tal como lo lee `infrastructure/canal_token.py`: una línea, marcada,
+        // con el token de sesión y la credencial de aprobación.
+        let marco = marco_del_canal("sesion", "aprobacion");
+        assert_eq!(
+            marco,
+            "mag-canal-v1 {\"token\":\"sesion\",\"approval\":\"aprobacion\"}\n"
+        );
+    }
+
+    #[test]
+    fn el_marco_del_canal_escapa_las_comillas() {
+        let marco = marco_del_canal("a\"b", "c\\d");
+        assert_eq!(
+            marco,
+            "mag-canal-v1 {\"token\":\"a\\\"b\",\"approval\":\"c\\\\d\"}\n"
+        );
+    }
+
+    #[test]
+    fn el_marco_se_escribe_y_el_canal_se_cierra() {
+        // Lo que ve el hijo: el marco entero, y nada más (el cierre es el fin
+        // del canal, no una tubería que queda abierta).
+        let mut destino: Vec<u8> = Vec::new();
+        escribir_marco(&mut destino, "sesion", "aprobacion").unwrap();
+        assert_eq!(
+            destino,
+            marco_del_canal("sesion", "aprobacion").as_bytes()
+        );
     }
 
     /// Un servidor mínimo que contesta una vez con `respuesta`.

@@ -5,6 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAG_TOKEN_KEY } from "./mag-api";
 import MagPreferences from "./mag-preferences";
 
+// The screen's visible text comes from the translation keys now (P-087), so the
+// tests resolve the real translations instead of reading the keys back.
+vi.mock("react-i18next", async (importOriginal) => {
+  const original = await importOriginal<typeof import("react-i18next")>();
+  const { tDePrueba, i18nDePrueba } = await import("./mag-test-i18n");
+  return {
+    ...original,
+    useTranslation: () => ({
+      t: tDePrueba,
+      i18n: i18nDePrueba,
+    }),
+  };
+});
+
 // La bóveda limita los intentos de desbloqueo: tras 5 fallos responde 429 con
 // `Retry-After` (P-056). La pantalla de Login tiene que decirlo con el tiempo
 // de espera, y el mensaje no puede desaparecer cuando la pantalla se recarga.

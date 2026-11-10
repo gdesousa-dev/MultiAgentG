@@ -8,6 +8,7 @@ import os
 import platform
 import sys
 from collections.abc import MutableMapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from multiagentg import __version__
@@ -60,10 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     server_parser.add_argument("--data-dir", type=Path, default=None)
-    # P-092: sin flag de token. El token de sesión solo entra por la variable de
-    # entorno MAG_AUTH_TOKEN o por el fichero protegido del estado
-    # (`mag secreto guardar MAG_AUTH_TOKEN`): por la línea de órdenes queda a la
-    # vista de `ps -o args=` y de `/proc/<pid>/cmdline`.
+    # P-092: sin flag de token. P-075: el token de sesión entra por el canal
+    # privado, una tubería en la entrada estándar con un marco `mag-canal-v1`
+    # (`infrastructure/canal_token.py`); no queda en disco, en el entorno, en
+    # argv ni en los scripts ni en los registros. El entorno MAG_AUTH_TOKEN solo
+    # se acepta en compatibilidad con lanzadores antiguos.
     server_parser.add_argument(
         "--app",
         action="store_true",
@@ -126,9 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
             "medición; si ninguna tarea obtiene respuesta, el modelo queda "
             "'no medido'. Las llamadas a herramienta se piden como JSON en el "
             "texto. La tarea que pide una función solo mira su forma, salvo con "
-            "--ejecutar-codigo. El resultado solo se "
-            "imprime y se guarda en el informe: no cambia brains.toml ni la "
-            "escalera."
+            "--ejecutar-codigo. El resultado se imprime, se guarda en el informe "
+            "y se registra en model_rankings con source='bench', que es de donde "
+            "el router y `mag ladder` leen la banda (P-065). No cambia brains.toml "
+            "ni la banda manual que declara."
         ),
     )
     bench_parser.add_argument(
@@ -171,10 +174,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     ladder_parser = subparsers.add_parser(
-        "ladder", help="Mostrar escalera de modelos por bandas."
+        "ladder",
+        help="Mostrar escalera de modelos por bandas.",
+        description=(
+            "Enseña, por cada perfil de brains.toml, la banda que está en vigor "
+            "y de dónde sale: la medición que `mag bench` registró en "
+            "model_rankings (con su fecha y la versión del benchmark), o la banda "
+            "manual de brains.toml cuando no hay medición válida, con el motivo "
+            "de esa caída (P-065). Es la misma decisión que toma el router."
+        ),
     )
     ladder_parser.add_argument(
         "--band", choices=["S", "A", "B", "C", "all"], default="all"
+    )
+    ladder_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml y mag.db (por defecto el del doctor).",
     )
 
     health_parser = subparsers.add_parser(
@@ -486,27 +502,45 @@ def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
     return False
 
 
-def _token_de_arranque(entorno: MutableMapping[str, str]) -> str | None:
-    """El token pedido, solo del entorno o del fichero protegido (P-092).
+def _credenciales_del_canal(
+    entorno: MutableMapping[str, str], stream
+) -> tuple[str | None, str | None]:
+    """The session token and the approval credential, from the private channel.
 
-    El flag `--auth-token` se retiró: un token por la línea de órdenes queda
-    visible en `ps -o args=` y en `/proc/<pid>/cmdline`, que `prctl` no cubre.
-    Las dos fuentes que quedan las prepara `_persistencia_vendor`, que corre
-    antes: la variable de entorno de quien lanza el servidor y las claves
-    guardadas en el estado (`<estado>/secretos/claves/MAG_AUTH_TOKEN.bin`), que
-    `cargar_claves` pone en el entorno.
+    P-075 (owner's decision of 2026-11-07): the session token leaves disk, the
+    state's `.env`, the environment, argv, the page-visible scripts and the logs.
+    Whoever launches the server writes one frame into a pipe on its standard
+    input and closes it; here it is read exactly once
+    (`infrastructure/canal_token.py`). A pipe is the only accepted form: what
+    arrives from a redirected file or from a console is not a channel.
 
-    Se lee una vez y nadie más lo necesita en el proceso (el vendor, el sidecar y
-    la puerta reciben el token ya leído): lo que el servidor lance después,
-    servidores MCP, hooks o la terminal del agente, heredaría el entorno entero
-    y con él el token. No borra el bloque inicial del entorno que muestra
-    `/proc/<pid>/environ`: de eso se encarga `proceso_privado.no_volcable`.
-    Vacío cuenta como ausente.
+    The environment stays only as compatibility with launchers outside this
+    repository: the installer's smoke and `scripts/verify.py` used to put it
+    there and they now hand it over by the channel (P-075), so what is left is a
+    hand-made launcher of the owner's. The token is taken out of the environment
+    the moment it is read, so no child inherits it, and every start that uses it
+    says so out loud.
     """
-    return entorno.pop("MAG_AUTH_TOKEN", None) or None
+    from multiagentg.infrastructure import canal_token
+
+    token, aprobacion = canal_token.read()
+    if token:
+        return token, aprobacion
+    heredado = entorno.pop("MAG_AUTH_TOKEN", None) or None
+    if heredado:
+        stream.write(
+            "Aviso: el token de sesión viajó por la variable de entorno "
+            "MAG_AUTH_TOKEN. Ese transporte quedó fuera (P-075): entregarlo por "
+            "el canal privado, una tubería en la entrada estándar, no deja rastro "
+            "en disco ni en la lista de procesos.\n"
+        )
+        return heredado, aprobacion
+    return None, aprobacion
 
 
 def _run_server(args: argparse.Namespace, stream) -> int:
+    from multiagentg.infrastructure import canal_token
+
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
@@ -539,16 +573,24 @@ def _run_server(args: argparse.Namespace, stream) -> int:
 
     from multiagentg.infrastructure.api.server import ServerConfig as LegacyConfig
 
-    # P-092: entorno o fichero protegido, nunca la línea de órdenes. Sin token en
-    # ningún sitio no se arranca con uno generado en silencio (que dejaría /v1
-    # inusable, P-016): se dice dónde ponerlo.
-    auth_token = _token_de_arranque(os.environ)
+    # P-075: el token de sesión entra por el canal privado (una tubería en la
+    # entrada estándar) y la credencial de aprobación viaja en el mismo marco.
+    # Solo si no hay canal se acepta el entorno, en compatibilidad con lanzadores
+    # ajenos a este repositorio, y se avisa. Sin token en ningún sitio no se
+    # arranca con uno generado en silencio (que dejaría /v1 inusable, P-016): se
+    # dice por dónde entregarlo.
+    try:
+        auth_token, aprobacion = _credenciales_del_canal(os.environ, stream)
+    except canal_token.ChannelError as e:
+        stream.write(f"Error: el canal privado del token no se pudo leer: {e}\n")
+        return 1
     if not auth_token:
         stream.write(
-            "Error: sin token de sesión. Da uno por la variable de entorno "
-            "MAG_AUTH_TOKEN (export MAG_AUTH_TOKEN=...; nunca por la línea de "
-            "órdenes) o guárdalo protegido en el estado con "
-            "`mag secreto guardar MAG_AUTH_TOKEN` (P-092).\n"
+            "Error: sin token de sesión. Entrégalo por el canal privado —una "
+            "tubería en la entrada estándar, que es como lo hace la ventana del "
+            "producto— o, solo en compatibilidad con lanzadores antiguos, por la "
+            "variable de entorno MAG_AUTH_TOKEN; nunca por la línea de órdenes "
+            "ni por el disco del estado (P-075).\n"
         )
         return 1
     try:
@@ -622,6 +664,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             host=mount.host,
             port=mount.port,
             auth_token=mount.auth_token,
+            approval_token=aprobacion,
             conversations_path=conversations_path,
             workspace_path=workspace_path,
             static_files_path=static_dir,
@@ -791,11 +834,14 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         transporte_acotado,
     )
     from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
     if args.timeout <= 0:
         stream.write("Error: --timeout debe ser mayor que 0.\n")
         return 2
     state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    rankings = RankingsSqlite(base / "mag.db")
     try:
         tienda = load_brain_profiles(state)
     except BrainProfilesError as exc:
@@ -843,6 +889,7 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
             tasks=tareas,
             timeout_s=args.timeout,
             on_task=por_tarea,
+            rankings=rankings,
         )
     )
     sin_medir = 0
@@ -865,23 +912,84 @@ def _run_bench(args: argparse.Namespace, stream) -> int:
         stream.write(f"Error: no se pudo guardar {args.output}: {exc}\n")
         return 1
     stream.write(f"Resultados guardados en {args.output}\n")
+    if rankings.error is not None:
+        # La medición quedó en el informe, pero el router no la leerá: sin la
+        # fila en model_rankings la banda sigue siendo la de brains.toml.
+        stream.write(
+            f"Aviso: no se pudo registrar la medición en {rankings.ruta} "
+            f"({rankings.error}); la escalera sigue con la banda de brains.toml.\n"
+        )
+        return 1
+    if any(r.measured for r in resultados):
+        stream.write(
+            "Medición registrada en la escalera; `mag ladder` enseña la banda en vigor.\n"
+        )
     return 1 if sin_medir else 0
 
 
 def _run_ladder(args: argparse.Namespace, stream) -> int:
-    from multiagentg.application.ladder import SEED_RANKINGS, sort_by_intelligence
+    from multiagentg.application.ladder import (
+        VIGENCIA_MEDICION_MS,
+        en_vigor_por_perfil,
+        sort_by_intelligence,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
-    rankings = list(SEED_RANKINGS)
-    if args.band != "all":
-        rankings = [r for r in rankings if r.band == args.band]
-
-    sorted_r = sort_by_intelligence(rankings)
-    stream.write(f"{'Model':<40} {'Band':<12} {'Score':<8} {'Source'}\n")
-    stream.write("-" * 80 + "\n")
-    for r in sorted_r:
-        score = f"{r.score:.1f}" if r.score is not None else "unmeasured"
-        stream.write(f"{r.model_ref:<40} {r.band:<12} {score:<8} {r.source}\n")
+    state = Path(args.state_dir) if args.state_dir else None
+    base = state or doctor.default_state_dir()
+    try:
+        tienda = load_brain_profiles(state)
+    except BrainProfilesError as exc:
+        stream.write(f"Error: {exc}\n")
+        stream.write(
+            "Conecta un cerebro con: mag brain connect <nombre> --base-url <url>\n"
+        )
+        return 1
+    rankings = RankingsSqlite(base / "mag.db")
+    mediciones = rankings.cargar()
+    if rankings.error is not None:
+        stream.write(
+            f"Aviso: no se pudo leer el registro de mediciones de {rankings.ruta} "
+            f"({rankings.error}); se muestra la banda de brains.toml.\n"
+        )
+    vigentes = {
+        v.perfil: v
+        for v in en_vigor_por_perfil(tienda.profiles, mediciones)
+        if args.band == "all" or v.band == args.band
+    }
+    ordenados = sort_by_intelligence([v.a_ranking() for v in vigentes.values()])
+    cabecera = (
+        f"{'Model':<26} {'Band':<12} {'Score':<7} {'Source':<8} "
+        f"{'Measured (UTC)':<17} {'Bench':<6} Why"
+    )
+    stream.write(cabecera + "\n")
+    stream.write("-" * len(cabecera) + "\n")
+    for ranking in ordenados:
+        vigente = vigentes[ranking.model_ref]
+        puntuacion = f"{vigente.score:.1f}" if vigente.score is not None else "-"
+        fecha = _fecha_de_medicion(vigente.measured_at) if vigente.measured_at else "-"
+        fila = (
+            f"{vigente.ref:<26} {vigente.band:<12} {puntuacion:<7} "
+            f"{vigente.source:<8} {fecha:<17} {vigente.bench_version or '-':<6} "
+            f"{vigente.motivo}"
+        )
+        stream.write(fila.rstrip() + "\n")
+    if not ordenados:
+        stream.write("(ningún perfil con modelos activos en brains.toml)\n")
+    stream.write(
+        f"Una medición vale {VIGENCIA_MEDICION_MS // (24 * 60 * 60 * 1000)} días; "
+        f"pasados, manda la banda manual de brains.toml.\n"
+    )
     return 0
+
+
+def _fecha_de_medicion(medido_ms: int) -> str:
+    """La fecha de una medición, en UTC y legible (nada de epoch ms)."""
+    return datetime.fromtimestamp(medido_ms / 1000, tz=UTC).strftime("%Y-%m-%d %H:%M")
 
 
 def _run_health(args: argparse.Namespace, stream) -> int:
@@ -1319,6 +1427,7 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
         LiteLLMTransport,
     )
     from multiagentg.infrastructure.brain_profiles.profiles import resolve_api_key
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
 
     try:
         resultado = BrainRouter(
@@ -1326,6 +1435,9 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
             LiteLLMTransport(),
             key_resolver=resolve_api_key,
             hook_gate=TomlHookGate(base_estado),
+            rankings=RankingsSqlite(
+                (base_estado or doctor.default_state_dir()) / "mag.db"
+            ),
         ).chat([{"role": "user", "content": prompt}])
     except Exception as e:
         stream.write(f"Error ejecutando: {e}\n")
@@ -1451,12 +1563,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
     if extra and getattr(args, "command", "") == "server":
-        # P-092: el token dejó de admitirse por la línea de órdenes. Se contesta
-        # dónde va el secreto en lugar de un "unrecognized arguments" pelado.
+        # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
+        # sacó además del disco y del entorno. Se contesta por dónde va el
+        # secreto en lugar de un "unrecognized arguments" pelado.
         sys.stdout.write(
             f"Error: {extra[0]!r} no se admite: el token de sesión viaja solo por "
-            "la variable de entorno MAG_AUTH_TOKEN o por el fichero protegido "
-            "del estado (`mag secreto guardar MAG_AUTH_TOKEN`).\n"
+            "el canal privado, una tubería en la entrada estándar con un marco "
+            "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
+            "entrega la ventana del producto.\n"
         )
         return 2
     if extra:

@@ -43,12 +43,24 @@ Los demás sitios donde el servidor vendido lanza un comando por orden de un
 cliente (servidores MCP stdio, hooks de comando) se cortan en `gate_superficies`,
 con esta misma decisión y estas mismas confirmaciones. Los mensajes de las
 conversaciones van por `gate_mensajes`: `pre_message` antes de que salgan hacia
-el agente y `post_message` cuando la respuesta ya llegó (P-043).
+el agente y `post_message` cuando la respuesta ya llegó (P-043). El comando de un
+agente ACP (`acp_command` de la conversación) se corta donde nace la conversación,
+con la lista cerrada de `acp_permitidos` por delante: lo que el manifiesto de la
+aplicación aprueba se lanza sin preguntar y lo demás pasa por esta puerta.
 
 Cómo se responde en una conversación: lo denegado se marca como bloqueado y el
 agente lo lee como un rechazo con su motivo; lo que hay que confirmar deja la
 conversación en `waiting_for_confirmation`, que es lo que la interfaz pinta con
 sus botones de aceptar y rechazar (`.../events/respond_to_confirmation`).
+
+La bandeja de confirmaciones (P-044): toda confirmación pendiente —la de la ruta
+bash, la de un servidor MCP, la de un hook de comando, la de un comando en línea
+de una skill y la de un mensaje— nace en UNA sola lista, `Confirmaciones`, con el
+mismo id, el mismo uso único y la misma caducidad. Cada una guarda de dónde viene
+(`origen`), qué se confirma (`operacion`), su `contexto` y la `huella` de sus
+argumentos, y `GET /api/confirmaciones` las enumera para que la interfaz las
+enseñe y las resuelva (aprobar o denegar) sin que quien llama sea un cliente de
+API: la pantalla es la misma para todos los orígenes.
 """
 
 import functools
@@ -56,8 +68,8 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -71,8 +83,16 @@ from multiagentg.application.command_gate import (
     decidir_recursos,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
-from multiagentg.application.hooks import HOOKS_ANTERIORES
+from multiagentg.application.hooks import (
+    HOOKS_ANTERIORES,
+    huella_de_operacion,
+)
 from multiagentg.domain.risk import SecurityRisk
+from multiagentg.domain.risk.mcp import (
+    NombreMcpInvalido,
+    nombre_mcp,
+    servidor_y_herramienta,
+)
 from multiagentg.domain.risk.modes import (
     AgentMode,
     PermissionMode,
@@ -82,7 +102,6 @@ from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
-    SecurityError,
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
@@ -91,6 +110,16 @@ from multiagentg.infrastructure.automatizaciones import politica as politica_de_
 CADUCIDAD_S = 300.0
 #: Cuántas confirmaciones pendientes se recuerdan como máximo.
 MAXIMO_PENDIENTES = 256
+
+#: De dónde nace cada confirmación pendiente. Es lo que la bandeja enseña de su
+#: origen, y lo único que distingue a una superficie de otra: la maquinaria (id,
+#: uso único, caducidad, huella de argumentos) es la misma para todas.
+ORIGEN_BASH = "bash"
+ORIGEN_MCP = "mcp"
+ORIGEN_HOOK = "hook"
+ORIGEN_SKILL = "skill"
+ORIGEN_MENSAJE = "mensaje"
+ORIGEN_CEREBRO = "cerebro"
 
 _MARCA = "_mag_puerta_de_ejecucion"
 
@@ -164,6 +193,16 @@ class _Pendiente:
     cwd: str
     caduca: float
     aprobada: bool = False
+    #: La superficie que la pidió (`ORIGEN_*`).
+    origen: str = ORIGEN_BASH
+    #: Lo que se confirma, en texto: el comando o el punto del turno.
+    operacion: str = ""
+    #: De dónde sale: el directorio del comando o la conversación del mensaje.
+    contexto: str = ""
+    #: El hash estable de los argumentos que se aprobaron.
+    huella: str = ""
+    #: Lo demás que la bandeja enseña: riesgo, modo, motivo, hook.
+    detalle: dict = field(default_factory=dict)
 
 
 class Confirmaciones:
@@ -173,6 +212,11 @@ class Confirmaciones:
     la siguiente petición igual (mismo comando y mismo `cwd`) la consume. Se
     pierden al reiniciar el servidor, y es lo correcto: una confirmación no debe
     sobrevivir a quien la pidió.
+
+    Es la bandeja única (P-044): todas las superficies piden aquí, y cada
+    pendiente sabe de dónde viene (`origen`), qué se confirma (`operacion`), su
+    `contexto` y la `huella` de sus argumentos, que es lo que `pendientes()`
+    devuelve para que la interfaz las liste y las resuelva.
     """
 
     def __init__(
@@ -186,15 +230,34 @@ class Confirmaciones:
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
 
-    def _podar(self) -> None:
+    def _podar_caducadas(self) -> None:
+        """Fuera las que ya caducaron. Es lo único que hace falta al mirar."""
         ahora = self._reloj()
         for clave in [k for k, p in self._pendientes.items() if p.caduca <= ahora]:
             del self._pendientes[clave]
+
+    def _podar(self) -> None:
+        self._podar_caducadas()
         while len(self._pendientes) >= self._maximo:
             del self._pendientes[next(iter(self._pendientes))]
 
-    def pedir(self, comando: str, cwd: str) -> str:
-        """El id de la confirmación pendiente de este comando (la crea si falta)."""
+    def pedir(
+        self,
+        comando: str,
+        cwd: str = "",
+        *,
+        origen: str = ORIGEN_BASH,
+        etiqueta: str = "",
+        contexto: str = "",
+        huella: str = "",
+        detalle: dict | None = None,
+    ) -> str:
+        """The id of this command's pending confirmation (it creates it if absent).
+
+        `origen`, `etiqueta`, `contexto` and `huella` are what the tray shows:
+        they do not change the identity of the confirmation, which is still
+        (command, cwd), and they are filled in the first time it is asked for.
+        """
         self._podar()
         for clave, pendiente in self._pendientes.items():
             mismo = (pendiente.comando, pendiente.cwd) == (comando, cwd)
@@ -202,19 +265,45 @@ class Confirmaciones:
                 return clave
         clave = secrets.token_urlsafe(16)
         self._pendientes[clave] = _Pendiente(
-            comando, cwd, self._reloj() + self._caducidad_s
+            comando,
+            cwd,
+            self._reloj() + self._caducidad_s,
+            origen=origen,
+            operacion=etiqueta or comando,
+            contexto=contexto or cwd,
+            huella=huella,
+            detalle=dict(detalle or {}),
         )
         return clave
 
-    def pedir_operacion(self, operacion: str) -> str:
-        """El id de la confirmación pendiente de esta operación (la crea si falta).
+    def pedir_operacion(
+        self,
+        operacion: str,
+        *,
+        origen: str = ORIGEN_MENSAJE,
+        etiqueta: str = "pre_message",
+        contexto: str = "",
+        detalle: dict | None = None,
+    ) -> str:
+        """The id of this operation's pending confirmation (it creates it if absent).
 
-        Una operación no es un comando: es la huella de lo que se va a aprobar
-        (herramienta, argumentos y contexto, ver `application.hooks`). La
-        maquinaria es la misma —id que no se adivina, un solo uso, cinco
-        minutos— porque una confirmación no depende de qué es lo que se confirma.
+        An operation is not a command: it is the fingerprint of what is going to
+        be approved (tool, arguments and context, see `application.hooks`). The
+        machinery is the same —an id that cannot be guessed, one use, five
+        minutes— because a confirmation does not depend on what is confirmed.
+        The fingerprint is stored as `huella` —it is what ties the approval to
+        those arguments— and `etiqueta` is what the tray shows in its place
+        (`pre_message`, the hook point that asks today).
         """
-        return self.pedir(operacion, "")
+        return self.pedir(
+            operacion,
+            "",
+            origen=origen,
+            etiqueta=etiqueta,
+            contexto=contexto,
+            huella=operacion,
+            detalle=detalle,
+        )
 
     def aprobar(self, clave: str) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó."""
@@ -225,6 +314,18 @@ class Confirmaciones:
         pendiente.aprobada = True
         pendiente.caduca = self._reloj() + self._caducidad_s
         return True
+
+    def rechazar(self, clave: str) -> bool:
+        """Discards a pending one: False if it does not exist or already expired.
+
+        Denying is not the opposite of approving on the same object: an approval
+        is consumed by the request it authorizes, and a denial simply removes
+        the pending one from the tray, so the operation keeps asking the next
+        time it is attempted (with a new id) instead of being remembered as
+        refused.
+        """
+        self._podar()
+        return self._pendientes.pop(clave, None) is not None
 
     def consumir(self, comando: str, cwd: str) -> bool:
         """Gasta una aprobación vigente de este comando en este `cwd`, si hay."""
@@ -245,6 +346,41 @@ class Confirmaciones:
         argumentos— no gasta esta aprobación.
         """
         return self.consumir(operacion, "")
+
+    def pendientes(self) -> list[dict]:
+        """The tray: every confirmation still waiting for an answer.
+
+        One entry per pending one, with the same fields the 409 that asked for
+        it carried (risk, mode, reason) plus its id, origin, operation, context,
+        argument fingerprint and the two routes that resolve it. The ones
+        already approved are not listed: they are not waiting for anyone, they
+        are waiting to be spent by the request they authorize.
+        """
+        self._podar_caducadas()
+        bandeja = []
+        for clave, pendiente in self._pendientes.items():
+            if pendiente.aprobada:
+                continue
+            bandeja.append(
+                {
+                    "id": clave,
+                    "origen": pendiente.origen,
+                    "operacion": pendiente.operacion,
+                    "contexto": pendiente.contexto,
+                    "huella": pendiente.huella,
+                    **pendiente.detalle,
+                    "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
+                    "confirmar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/{clave}",
+                    },
+                    "denegar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/{clave}/denegar",
+                    },
+                }
+            )
+        return bandeja
 
 
 CONFIRMACIONES = Confirmaciones()
@@ -271,9 +407,24 @@ def _detalle(decision: Decision, contexto: ContextoDePuerta, comando: str) -> di
 
 
 def autorizar_comando(
-    comando: str, cwd: str, confirmaciones: Confirmaciones | None = None
+    comando: str,
+    cwd: str,
+    confirmaciones: Confirmaciones | None = None,
+    *,
+    sin_supervision: bool = False,
+    origen: str = ORIGEN_BASH,
 ) -> None:
-    """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado."""
+    """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado.
+
+    `sin_supervision` es para quien no tiene a nadie delante que pueda confirmar
+    (una corrida de automatización): lo que pediría confirmación se deniega en el
+    acto, con el motivo de la política de corridas, en vez de quedarse esperando
+    una respuesta que no va a llegar.
+
+    `origen` is the surface that asks (bash route, MCP server, command hook,
+    skill command). It changes nothing of the decision: what changes is where
+    the pending confirmation comes from, which is what the tray shows.
+    """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     contexto = leer_contexto()
     decision = decidir_comando(comando, contexto, cwd or None)
@@ -282,14 +433,33 @@ def autorizar_comando(
     detalle = _detalle(decision, contexto, comando)
     if decision.accion is Accion.DENEGAR:
         raise EjecucionNoAutorizada(403, {"error": "comando_denegado", **detalle})
+    if sin_supervision:
+        raise EjecucionNoAutorizada(
+            403,
+            {
+                "error": "comando_denegado",
+                **detalle,
+                "motivo": politica_de_corridas.MOTIVO_SIN_SUPERVISION,
+            },
+        )
     if confirmaciones.consumir(comando, cwd):
         return
-    clave = confirmaciones.pedir(comando, cwd)
+    huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
+    clave = confirmaciones.pedir(
+        comando,
+        cwd,
+        origen=origen,
+        contexto=cwd,
+        huella=huella,
+        detalle=detalle,
+    )
     raise EjecucionNoAutorizada(
         409,
         {
             "error": "requiere_confirmacion",
             "confirmacion": clave,
+            "origen": origen,
+            "huella": huella,
             **detalle,
             "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
         },
@@ -311,8 +481,26 @@ def _envolver_bash(servicio) -> None:
     servicio.start_bash_command = start_bash_command
 
 
-def autenticar_peticion(request: Request, token: str) -> None:
-    """Bearer nuestro o la clave de sesión del vendor, más loopback."""
+def autenticar_peticion(
+    request: Request, token: str, aprobacion: str | None = None
+) -> None:
+    """Bearer nuestro o la clave de sesión del vendor, más loopback.
+
+    P-075: con la credencial de aprobación dada, la bandeja admite también esa,
+    que no es el token general y solo cubre estas rutas
+    (`infrastructure/api/aprobacion.py`). Sin ella, el comportamiento es el de
+    siempre: único token de sesión.
+    """
+    from multiagentg.infrastructure.api.security import SecurityError
+
+    if aprobacion is not None:
+        from multiagentg.infrastructure.api.aprobacion import authorize_request
+
+        try:
+            authorize_request(request, token, aprobacion)
+            return
+        except SecurityError as e:
+            raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     autorizacion = request.headers.get("authorization")
     if not autorizacion:
         clave = request.headers.get("x-session-api-key")
@@ -331,14 +519,44 @@ def autenticar_peticion(request: Request, token: str) -> None:
 
 
 def _registrar_rutas(app, token: str) -> None:
+    """The tray's surface: list it, approve an entry, deny another (P-044).
+
+    The three routes hang from the same list, so whatever the interface
+    resolves here is what the API client that got the 409 resolves with the
+    same `POST` it has always had: one tray, one id, one approval.
+    """
+
+    @app.get("/api/confirmaciones")
+    async def listar_confirmaciones(request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        return {"pendientes": CONFIRMACIONES.pendientes()}
+
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
-        autenticar_peticion(request, token)
+        autenticar_peticion(request, token, _aprobacion_de(request))
         if not CONFIRMACIONES.aprobar(confirmacion):
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"aprobada": True, "caduca_en_s": int(CADUCIDAD_S)}
+
+    @app.post("/api/confirmaciones/{confirmacion}/denegar")
+    async def denegar_confirmacion(confirmacion: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        if not CONFIRMACIONES.rechazar(confirmacion):
+            raise HTTPException(
+                status_code=404, detail="confirmación desconocida o caducada"
+            )
+        return {"denegada": True}
+
+
+def _aprobacion_de(request: Request) -> str | None:
+    """The approval credential of this server, read from the state per request.
+
+    P-075: read live, not from a closure, because the shutdown forgets it and
+    the routes must stop admitting it at once.
+    """
+    return getattr(request.app.state, "approval_token", None)
 
 
 # --- Las acciones del agente -------------------------------------------------
@@ -426,17 +644,99 @@ def _riesgo_declarado(accion) -> SecurityRisk:
         return SecurityRisk.UNKNOWN
 
 
+def _definicion_mcp(herramientas, tool_name):
+    """The tool definition if it comes from an MCP server, or None.
+
+    The vendor marks its MCP tools with the definition the server returned
+    (`mcp_tool`, see `openhands.sdk.mcp.tool.MCPToolDefinition`); the built-in
+    ones have none. It is read by attribute and not by type so that the vendor
+    is not imported here: this module loads and is tested without it.
+    """
+    definicion = herramientas.get(tool_name) if herramientas else None
+    return definicion if getattr(definicion, "mcp_tool", None) is not None else None
+
+
+def _servidores_del_cliente(definicion) -> tuple[str, ...]:
+    """The MCP servers that the tool's client has configured.
+
+    The vendor opens ONE client for every server of the conversation
+    (`create_mcp_tools`), and it is that client's transport which knows their
+    names. If the chain breaks at any link —a client with a single transport, a
+    provider of its own— there is no telling which server the tool came from,
+    and without a server there is no MCP name for a rule to name.
+    """
+    cliente = getattr(getattr(definicion, "executor", None), "client", None)
+    config = getattr(getattr(cliente, "transport", None), "config", None)
+    servidores = getattr(config, "mcpServers", None) or {}
+    return tuple(str(nombre) for nombre in servidores)
+
+
+def identidad_mcp_de_accion(herramientas, accion) -> str | None:
+    """`mcp:<server>:<tool>` of the tool of an action, if it has one.
+
+    `domain.risk.mcp.nombre_mcp` builds it, and that is the only place where the
+    format exists: a rule of `permisos.toml` names the tool with it, and the
+    decision is shown with it (the reason the agent reads and the confirmation
+    JSON, which is what the UI sees). If it cannot be built —the tool is not
+    MCP, its server is unknown, or its name does not fit the format— None is
+    returned: the action is decided the way it was decided before, without a
+    rule by name, and never with a broken name.
+    """
+    definicion = _definicion_mcp(herramientas, getattr(accion, "tool_name", ""))
+    if definicion is None:
+        return None
+    servidores = _servidores_del_cliente(definicion)
+    if not servidores:
+        return None
+    partes = servidor_y_herramienta(
+        str(getattr(definicion.mcp_tool, "name", "")), servidores
+    )
+    if partes is None:
+        return None
+    try:
+        return nombre_mcp(*partes)
+    except NombreMcpInvalido:
+        return None
+
+
+def _argumentos_de_mcp(accion) -> str:
+    """The arguments of the call, against which the pattern is tested.
+
+    As with `bash` (the command) and with `read`/`edit` (the path), the pattern
+    of `permisos.toml` looks at the input of the tool; here those are its
+    arguments, as JSON with the keys sorted, so that a pattern can talk about
+    their content (the pattern `*"/etc/*` of a rule naming a file server's
+    tool).
+    """
+    datos = getattr(accion.action, "data", None)
+    if isinstance(datos, Mapping):
+        return json.dumps(dict(datos), sort_keys=True, ensure_ascii=False, default=str)
+    return "" if datos is None else str(datos)
+
+
+def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
+    """`(identity, arguments)` of an MCP action, for the permission rules.
+
+    It is the same mechanism the `read`/`edit` paths use —`(tool, input)`, the
+    last matching rule winning— with the MCP identity as the tool name: there is
+    no parallel mechanism for MCP.
+    """
+    identidad = identidad_mcp_de_accion(herramientas, accion)
+    return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
-    """La decisión para una acción del agente (un `ActionEvent` del vendor).
+    """The decision for an action of the agent (an `ActionEvent` of the vendor).
 
-    Un comando de la herramienta `terminal` pasa por la MISMA decisión que la
-    ruta bash, así que un comando se trata igual venga de donde venga; una tecla
-    para el proceso en marcha (`is_input`) no es un comando. Las herramientas con
-    ruta (editor de ficheros, `grep`, `glob`, `apply_patch`) la aportan a las
-    reglas `read`/`edit`. El resto solo dependen de los modos, del hook y de si
-    se declaran de solo lectura.
+    A command of the `terminal` tool goes through the SAME decision as the bash
+    route, so a command is treated the same wherever it comes from; a keystroke
+    for the running process (`is_input`) is not a command. The tools with a path
+    (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
+    rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
+    rule of `permisos.toml` can name them. The rest depend only on the modes, on
+    the hook and on whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -445,6 +745,9 @@ def decidir_accion(
             return decidir_entrada(contexto)
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
+    recurso_mcp = _recurso_de_mcp(herramientas, accion)
+    if recurso_mcp is not None:
+        recursos = (*recursos, recurso_mcp)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
@@ -575,7 +878,16 @@ def _herramientas_del_agente(request) -> list[str] | None:
 
 
 def _envolver_conversaciones(servicio) -> None:
-    """Las conversaciones nuevas heredan del modo activo la política mínima."""
+    """Las conversaciones nuevas heredan del modo activo la política mínima.
+
+    Aquí se decide también el comando ACP de la petición (`acp_permitidos`).
+    """
+    # Import tardío: `acp_permitidos` usa esta misma puerta para todo lo que no
+    # está en su lista cerrada.
+    from multiagentg.infrastructure.agent_server.acp_permitidos import (
+        autorizar_conversacion_acp,
+    )
+
     for nombre in ("start_conversation", "start_acp_conversation"):
         original = getattr(servicio, nombre)
         if getattr(original, _MARCA, False):
@@ -584,6 +896,10 @@ def _envolver_conversaciones(servicio) -> None:
         def envolver(original):
             @functools.wraps(original)
             async def arrancar(self, request):
+                # El comando ACP de la petición se decide ANTES de crear nada: si
+                # no está en la lista cerrada (`acp_permitidos`) pasa por esta
+                # misma puerta y responde 403 o 409 sin lanzar el agente.
+                autorizar_conversacion_acp(request)
                 carpeta = getattr(
                     getattr(request, "workspace", None), "working_dir", None
                 )

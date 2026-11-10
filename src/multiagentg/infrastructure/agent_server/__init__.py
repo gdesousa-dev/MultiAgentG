@@ -19,13 +19,15 @@ from multiagentg.infrastructure.agent_server.agent_server import (
     LOOPBACK_HOST,
     SESSION_API_KEY_HEADER,
     VENDOR_AVAILABLE,
-    WORKSPACE_SESSION_COOKIE,
     AgentServerMount,
     EpochStore,
     create_app,
     create_app_for_mag,
     mount_for_mag,
     resolve_bind_host,
+)
+from multiagentg.infrastructure.agent_server.cookie_workspace import (
+    WORKSPACE_SESSION_COOKIE,
 )
 
 __all__ = [

@@ -110,6 +110,7 @@ struct Arranque {
     motor: motor::Motor,
     puerto: u16,
     token: String,
+    aprobacion: String,
     origen: String,
     dir_logs: PathBuf,
     vivo: Compartido,
@@ -124,7 +125,7 @@ fn arrancar(a: Arranque) {
         &format!("motor: {:?}, puerto {}", a.motor, a.puerto),
     );
 
-    let mut hijo = match motor::lanzar(&a.motor, a.puerto, &a.token, &registro) {
+    let mut hijo = match motor::lanzar(&a.motor, a.puerto, &a.token, &a.aprobacion, &registro) {
         Ok(hijo) => hijo,
         Err(e) => {
             let detalle = format!("No se pudo lanzar «{}»: {e}.", a.motor.python);
@@ -242,6 +243,9 @@ fn main() {
         move |app: &mut tauri::App| -> Result<(), Box<dyn std::error::Error>> {
             let puerto = motor::puerto_libre()?;
             let token = motor::token_aleatorio()?;
+            // P-075: la credencial de aprobación es otra, de alcance mínimo
+            // (bandeja de confirmaciones y modos) y también por arranque.
+            let aprobacion = motor::token_aleatorio()?;
             let origen = format!("http://{}:{}", motor::HOST, puerto);
 
             let origen_navegacion = origen.clone();
@@ -250,7 +254,7 @@ fn main() {
                     .title("MultiAgentG")
                     .inner_size(1280.0, 800.0)
                     .min_inner_size(900.0, 600.0)
-                    .initialization_script(motor::script_de_inicio(&token, &origen))
+                    .initialization_script(motor::script_de_inicio(&token, &aprobacion, &origen))
                     .on_navigation(move |url| navegacion_permitida(url, &origen_navegacion))
                     .build()?;
             let carga = ventana.url()?;
@@ -262,6 +266,7 @@ fn main() {
                 motor,
                 puerto,
                 token,
+                aprobacion,
                 origen,
                 dir_logs: dir_logs.clone(),
                 vivo: vivo.clone(),

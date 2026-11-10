@@ -64,6 +64,12 @@ PARCHEADOS = frozenset(
         "automation/storage/local.py",
         "automation/storage/s3.py",
         "automation/telemetry.py",
+        # La sonda de PowerShell espera 30 s en vez de 5 (P-104): el alias de la
+        # Microsoft Store tarda más de eso en arrancar en frío en una máquina
+        # cargada, y la sonda descartaba el PowerShell que sí servía, con lo que
+        # la terminal se creaba con otro shell o sin ella. Su prueba es
+        # test_vendor_terminal.py.
+        "tools/terminal/terminal/factory.py",
     }
 )
 
@@ -77,6 +83,12 @@ CANVAS_MODIFICADOS = frozenset(
         # del 2026-10-01 el lock se actualiza solo en lo vulnerable y sin saltos
         # mayores (`npm audit fix` y versiones fijadas en `package.json`).
         "package-lock.json",
+        # Prettier del canvas: `endOfLine: auto` para que un clon de Windows con
+        # `core.autocrlf=true`, que es con el que trabajan el runner y los
+        # puestos, no falle línea por línea (P-087).
+        ".prettierrc.json",
+        # El gate del canvas corrió prettier sobre todo el árbol (P-087).
+        "src/api/README.md",
         "src/components/features/command-menu/command-menu-items.tsx",
         "src/components/features/command-menu/command-menu.tsx",
         "src/components/features/onboarding/steps/choose-agent-step.tsx",
@@ -87,8 +99,7 @@ CANVAS_MODIFICADOS = frozenset(
         "src/root.tsx",
         "src/routes.ts",
         "src/routes/llm-settings.tsx",
-        "src/themes/color-themes.ts",
-        # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
+        "src/themes/color-themes.ts",  # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
         "src/api/agent-server-adapter.test.ts",
         "src/api/agent-server-adapter.ts",
         "src/api/canvas-ui-client-tool.ts",
@@ -124,12 +135,21 @@ CANVAS_MODIFICADOS = frozenset(
         # y su puerta `AUTOMATIONS_SERVICE_PRESENT`) y la lista «Getting started»
         # propone programar tareas pero no unirse a la comunidad de Slack.
         "src/components/features/sidebar/sidebar-onboarding-checklist.constants.ts",
+        "src/components/features/sidebar/sidebar-rail-body.tsx",
         "src/components/features/sidebar/use-sidebar-onboarding-checklist.ts",
         "src/hooks/query/use-automation-health.ts",
         "src/hooks/query/use-automation-sdk-version.ts",
         "src/hooks/query/use-automations.ts",
         "src/hooks/use-sync-automation-telemetry-consent.ts",
         "src/manifests/automation-interface.ts",
+        # CSS propio: la escala de grises, los temas y los alias de color de
+        # Tailwind (P-087: prettier corrió sobre todo el árbol).
+        "src/tailwind.css",
+        # Skills públicas del catálogo de @openhands/extensions encapsuladas,
+        # validadas y adaptadas (P-050, P-085): el manifiesto que las describe,
+        # la adaptación de las capacidades retiradas y el generador del build.
+        "vite.config.ts",
+        "src/api/skills-service.ts",
     }
 )
 
@@ -152,11 +172,19 @@ CANVAS_PROPIOS = frozenset(
     {
         "LICENSE",
         "MANIFEST.sha256",
+        # El manifiesto de skills lo reescribe el build, así que su formato lo
+        # fija el generador y no el gate de prettier (P-050).
+        ".prettierignore",
         # Pantallas propias y sus tests.
+        "src/api/mag-confirmaciones.ts",
+        "src/hooks/query/use-confirmaciones.ts",
+        "src/hooks/query/use-preguntar.test.tsx",
         "src/routes/mag-api.test.ts",
         "src/routes/mag-api.ts",
         "src/routes/mag-brains.test.tsx",
         "src/routes/mag-brains.tsx",
+        "src/routes/mag-confirmaciones.test.tsx",
+        "src/routes/mag-confirmaciones.tsx",
         "src/routes/mag-preferences.test.tsx",
         "src/routes/mag-preferences.tsx",
         "src/routes/mag-shortcuts.ts",
@@ -177,9 +205,22 @@ CANVAS_PROPIOS = frozenset(
         "src/services/telemetry-opted-out.test.ts",
         # Test de la puerta de las automatizaciones y de la lista de bienvenida.
         "src/hooks/query/automation-con-servicio.test.tsx",
+        # Traducciones reales para los tests de las pantallas mag-* y el test
+        # que vigila que no vuelva un literal sin traducir (P-087).
+        "src/routes/mag-literales.test.ts",
+        "src/routes/mag-test-i18n.ts",
         # Generado por `npm run make-i18n`; los locales los vigila
         # test_vendor_canvas_i18n.py.
         "src/i18n/declaration.ts",
+        # Skills públicas encapsuladas y adaptadas (P-050, P-085): su manifiesto,
+        # la adaptación de las capacidades que este producto no ofrece, el
+        # generador del build y sus pruebas.
+        "scripts/build-public-skills-manifest.ts",
+        "src/api/skill-adapters.ts",
+        "src/api/skill-adapters.test.ts",
+        "src/api/public-skills-manifest.ts",
+        "src/api/public-skills-manifest.test.ts",
+        "src/manifests/public-skills-manifest.json",
     }
 )
 

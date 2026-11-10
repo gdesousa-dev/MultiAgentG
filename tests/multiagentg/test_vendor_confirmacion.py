@@ -172,7 +172,11 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     salida["conversacion_fichero"] = existe("ocho.txt")
 
     # 12. El socket de eventos de bash (el de la interfaz) también.
-    with c.websocket_connect("/sockets/bash-events", headers=SESION) as ws:
+    # P-059: la guardia de Host y Origin exige un Host de loopback, que es el
+    # que manda cualquier cliente real; `websocket_connect` arma `testserver`.
+    with c.websocket_connect(
+        "/sockets/bash-events", headers={**SESION, "host": "127.0.0.1"}
+    ) as ws:
         ws.send_json({"command": "echo hola > nueve.txt", "cwd": str(trabajo)})
         evento = ws.receive_json()
     salida["socket_evento"] = evento

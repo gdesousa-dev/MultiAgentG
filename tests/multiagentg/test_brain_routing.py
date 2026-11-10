@@ -254,6 +254,80 @@ def test_fallo_queda_anotado_con_retry_after(store_two_profiles):
     assert anotado.last_error == "limite"
 
 
+def test_la_banda_en_vigor_sale_de_la_medicion_p065(store_two_profiles):
+    """P-065: el ladder del router se construye con la banda que está en vigor, no
+    con la que declara brains.toml. Aquí los dos perfiles declaran A y la medición
+    de uno de ellos lo baja a C: es la que ordena el failover."""
+    import time
+
+    from multiagentg.application.ladder.ranking import Band
+    from multiagentg.application.ladder.vigencia import fila_de_bench
+
+    class Rankings:
+        def __init__(self, filas):
+            self.filas = filas
+
+        def cargar(self):
+            return list(self.filas)
+
+        def guardar(self, ranking):
+            self.filas.append(ranking)
+            return True
+
+    router = BrainRouter(
+        store_two_profiles,
+        FakeTransport({}),
+        rankings=Rankings(
+            [
+                fila_de_bench(
+                    "local/qwen3:8b",
+                    band=Band.C,
+                    score=10.0,
+                    measured_at=int(time.time() * 1000),
+                )
+            ]
+        ),
+    )
+    assert {r.model_ref: r.band for r in router.ladder.rankings} == {
+        "local": Band.C,
+        "local2": Band.A,
+    }
+    # Sin almacén de rankings, la banda manual es la de siempre.
+    sin_rankings = BrainRouter(store_two_profiles, FakeTransport({}))
+    assert {r.model_ref: r.band for r in sin_rankings.ladder.rankings} == {
+        "local": Band.A,
+        "local2": Band.A,
+    }
+    assert {r.source for r in sin_rankings.ladder.rankings} == {"manual"}
+
+
+def test_una_medicion_de_otro_modelo_no_cambia_la_banda_p065(store_two_profiles):
+    """Compatible es el mismo modelo: una fila de `local/otro` no aplica a `local`,
+    cuyo modelo configurado es `qwen3:8b`."""
+    import time
+
+    from multiagentg.application.ladder.ranking import Band
+    from multiagentg.application.ladder.vigencia import fila_de_bench
+
+    class Rankings:
+        def cargar(self):
+            return [
+                fila_de_bench(
+                    "local/otro",
+                    band=Band.S,
+                    score=99.0,
+                    measured_at=int(time.time() * 1000),
+                )
+            ]
+
+        def guardar(self, ranking):
+            return True
+
+    router = BrainRouter(store_two_profiles, FakeTransport({}), rankings=Rankings())
+    assert [r.band for r in router.ladder.rankings] == [Band.A, Band.A]
+    assert {r.source for r in router.ladder.rankings} == {"manual"}
+
+
 def test_default_profile_used_without_model(store_two_profiles):
     router = BrainRouter(store_two_profiles, FakeTransport({"local": ("ok", "hola")}))
     result = router.chat([{"role": "user", "content": "hi"}])

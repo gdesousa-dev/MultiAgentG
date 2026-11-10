@@ -12,6 +12,10 @@ import {
 } from "#/constants/acp-providers";
 import { getAgentServerClientOptions } from "./agent-server-client-options";
 import {
+  publicSkillMetadata,
+  publicSkillRecord,
+} from "./public-skills-manifest";
+import {
   getCachedAgentServerInfo,
   isAgentServerToolAvailable,
 } from "./agent-server-compatibility";
@@ -780,6 +784,13 @@ interface BundledSkill {
   is_agentskills_format: true;
   license?: string;
   compatibility?: string;
+  /**
+   * The manifest record of a public skill (P-050): origin, version, hash, the
+   * capabilities it needs and what P-085's adaptation did to it. The SDK's
+   * `Skill` model already carries `metadata` as its extensible field, so the
+   * record needs no model of its own on the wire.
+   */
+  metadata?: Record<string, string>;
 }
 
 /**
@@ -789,6 +800,10 @@ interface BundledSkill {
  *
  * The SDK discriminates triggers via `{ type: "keyword", keywords: [...] }`.
  * Skills with no triggers get `trigger: null` (always-active / on-demand).
+ *
+ * `SKILLS_CATALOG` is the adapted catalog the build resolves this import to
+ * (P-085), and each entry travels with its manifest record so the backend
+ * knows where it came from and what it is allowed to start.
  */
 function buildBundledSkills(): BundledSkill[] {
   return SKILLS_CATALOG.map((entry) => {
@@ -804,6 +819,9 @@ function buildBundledSkills(): BundledSkill[] {
       ? `${__EXTENSIONS_SKILLS_DIR__}/${entry.name}/SKILL.md`
       : "public";
 
+    const record = publicSkillRecord(entry.name);
+    const incompatibilities = record?.incompatibilities ?? [];
+
     return {
       name: entry.name,
       content: entry.content,
@@ -812,7 +830,11 @@ function buildBundledSkills(): BundledSkill[] {
       description: entry.description ?? null,
       is_agentskills_format: true as const,
       ...(entry.license ? { license: entry.license } : {}),
-      ...(entry.compatibility ? { compatibility: entry.compatibility } : {}),
+      compatibility:
+        [entry.compatibility, ...incompatibilities]
+          .filter(Boolean)
+          .join(" — ") || undefined,
+      ...(record ? { metadata: publicSkillMetadata(record) } : {}),
     };
   });
 }

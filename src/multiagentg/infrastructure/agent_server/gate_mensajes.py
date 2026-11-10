@@ -31,6 +31,7 @@ from multiagentg.application.hooks import (
 )
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     CONFIRMACIONES,
+    ORIGEN_MENSAJE,
     EjecucionNoAutorizada,
     modo_de_hook,
 )
@@ -79,13 +80,20 @@ def revisar_pre_mensaje(message, contexto: str = "", confirmaciones=None) -> Non
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     if confirmaciones.consumir_operacion(operacion):
         return
-    clave = confirmaciones.pedir_operacion(operacion)
+    clave = confirmaciones.pedir_operacion(
+        operacion,
+        origen=ORIGEN_MENSAJE,
+        contexto=contexto,
+        detalle={"hook": "pre_message", "motivo": sentido.motivo},
+    )
     raise EjecucionNoAutorizada(
         409,
         {
             "error": "requiere_confirmacion",
             "hook": "pre_message",
             "confirmacion": clave,
+            "origen": ORIGEN_MENSAJE,
+            "huella": operacion,
             "motivo": sentido.motivo,
             "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
         },

@@ -273,6 +273,11 @@ allowed-unresolved-imports = [
     "openhands.agent_server.file_router",
     "openhands.sdk.git.utils",
     "openhands.sdk.skills.utils",
+    # ACP registry of the vendor (P-040): `acp_permitidos` reads the closed list
+    # of approved providers from it, for the same reason as the rest of
+    # `openhands.*`.
+    "openhands.sdk.settings.acp_install_catalog",
+    "openhands.sdk.settings.acp_providers",
     # Servicio de automatizaciones vendido (vendor/openhands/automation), por la misma
     # razón que el resto de `openhands.*`.
     "openhands.automation",

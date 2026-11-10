@@ -177,7 +177,8 @@ export const COLOR_THEMES: Record<ColorThemeKey, ColorThemeDefinition> = {
 
   "openhands-neo": {
     label: "MultiAgentG-Neo",
-    scale: NEUTRAL_SCALE,    heroui: NEUTRAL_HEROUI,
+    scale: NEUTRAL_SCALE,
+    heroui: NEUTRAL_HEROUI,
     tokens: NEO_WHITE_BUTTON_TOKENS,
   },
 

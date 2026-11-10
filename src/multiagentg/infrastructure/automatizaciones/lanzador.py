@@ -16,12 +16,24 @@ hacer solo:
 - ejecuta `main.py` como `__main__`.
 
 Lo que sale por la salida estándar y de errores va al registro de la corrida.
+
+Antes de ejecutar el guion, el proceso se marca como no volcable en Linux
+(P-075): la corrida lleva en su entorno la clave con la que llama al servidor
+(`SESSION_API_KEY`, `backend.build_env_vars`) y otro proceso del mismo usuario
+—el agente, con un camino armado al ejecutar— no debería poder leerla de
+`/proc/<pid>/environ`. Es la defensa que `mag server` ya aplica a sí mismo
+(ADR-0046), aquí en el proceso que sí hereda esa variable.
 """
 
 import importlib
 import os
 import runpy
 import sys
+
+try:  # `multiagentg` está en el path del producto; en un checkout se le añade.
+    from multiagentg.infrastructure.proceso_privado import no_volcable
+except ImportError:  # pragma: no cover - camino sin el paquete importable
+    no_volcable = None
 
 #: El orden que evita el ciclo del SDK vendido (medido al montar el servidor).
 _ORDEN = (
@@ -58,4 +70,6 @@ def principal(argumentos: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if no_volcable is not None:
+        no_volcable()
     sys.exit(principal(sys.argv[1:]))

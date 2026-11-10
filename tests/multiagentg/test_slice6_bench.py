@@ -30,7 +30,7 @@ from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
     transporte_acotado,
 )
-from tests.multiagentg.plazos import RETENCION_S, EjecutorHolgado
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S, RETENCION_S, EjecutorHolgado
 from tests.multiagentg.servidor_falso import (
     Respuesta,
     ServidorFalso,
@@ -288,7 +288,17 @@ def test_max_tokens_de_la_suite_es_el_de_la_tarea_mas_larga() -> None:
 
 
 def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() -> None:
-    """Servidor con cinco comportamientos: bien, mal, 500, colgado y caído."""
+    """Servidor con cinco comportamientos: bien, mal, 500, colgado y caído.
+
+    The hung task is scored by the transport's own 2 s deadline, which is what
+    this measures. The bench guard behind it is only a safety net (P-102, rule 2
+    of `plazos.py`), so it runs with `PLAZO_HOLGADO_S`: in CI run 42412080997 the
+    guard's 3 s (`timeout_s * _HOLGURA_GUARDA`, `application/bench/bench.py`) cut
+    `tool-1` — which answers correctly — because the loaded runner spent that
+    long in litellm's startup before the request was even sent, and the task was
+    scored `sin respuesta en 2 s` with 3010 ms measured. litellm's own 2 s never
+    fired there; locally that deadline cuts a retained read at 2.05 s.
+    """
     tareas = get_suite()[:5]
     por_prompt = {t.prompt: t for t in tareas}
     orden = [t.prompt for t in tareas]
@@ -328,10 +338,13 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
 
     with ServidorFalso(responder=responder) as srv:
         perfil = BrainProfile("p", "openai_compatible", srv.url, "modelo-a", "B", "")
+        # The 2 s is the transport's deadline and this is what the test measures:
+        # `tool-4` must be scored by a timeout. The bench guard is the safety net
+        # (P-102, rule 2 of `plazos.py`), so it runs holgado and decides no pass.
         transporte = transporte_acotado(timeout_s=2.0, max_tokens=max_tokens_suite())
         inicio = time.monotonic()
         resultado = asyncio.run(
-            BenchSuite(transporte, tareas, timeout_s=2.0).run_all(
+            BenchSuite(transporte, tareas, timeout_s=PLAZO_HOLGADO_S).run_all(
                 BenchTarget("p/modelo-a", perfil)
             )
         )
@@ -341,10 +354,14 @@ def test_por_http_real_los_fallos_y_timeouts_puntuan_cero_sin_tumbar_el_bench() 
     assert not por_id["tool-2"].passed and por_id["tool-2"].error is None
     assert por_id["tool-3"].error is not None and "500" in por_id["tool-3"].error
     assert por_id["tool-4"].error is not None
+    # The hung task is scored by the transport's deadline, never by the guard:
+    # "sin respuesta en N s" is the guard's message (`application/bench/bench.py`).
+    assert "sin respuesta" not in (por_id["tool-4"].error or "")
     assert por_id["tool-5"].passed
     assert resultado.passed == 2 and resultado.errors == 2
     assert resultado.total_score == pytest.approx(2 / 5) and resultado.band == "C"
-    # La tarea colgada se cortó a los 2 s con el servidor reteniendo su respuesta.
+    # The hung task was cut by the transport's 2 s while the server held its
+    # answer: the guard is still there behind it, but it is not what scores.
     assert duracion < RETENCION_S
     assert len(srv.chats()) == 5
     cuerpo = srv.chats()[0].cuerpo
@@ -390,3 +407,36 @@ def test_el_ranking_del_bench_va_en_la_escala_de_las_semillas() -> None:
     )
     ordenados = sort_by_intelligence([*SEED_RANKINGS, medido])
     assert ordenados[0].model_ref == "medido/perfecto"
+
+
+def test_lo_medido_se_registra_y_lo_no_medido_no(tmp_path) -> None:
+    """P-065: `save_rankings` deja en `model_rankings` lo que se midió de verdad, con
+    la banda decidida por `band_for` y la versión del bench. Un resultado
+    `unmeasured` no se registra: nadie contestó, y escribir una banda que no se ha
+    ganado borraría la configuración manual que debe seguir en vigor."""
+    from multiagentg.application.bench.bench import (
+        BenchResult,
+        TaskResult,
+        save_rankings,
+    )
+    from multiagentg.application.ladder.ranking import Band
+    from multiagentg.application.ladder.vigencia import BENCH_VERSION
+    from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
+
+    medido = BenchResult(
+        "p/m",
+        1.0,
+        "S",
+        [TaskResult("t1", TaskCategory.REASONING, True, 1.0, 1)],
+        measured_at=1_800_000_000_000,
+    )
+    sin_medir = BenchResult(
+        "p/otro", None, "unmeasured", [], source="unmeasured", note="nadie contestó"
+    )
+    rankings = RankingsSqlite(tmp_path / "mag.db")
+    assert save_rankings([medido, sin_medir], rankings) == []
+    [fila] = rankings.todas()
+    assert fila.model_ref == "p/m" and fila.band is Band.S
+    assert fila.score == 100.0 and fila.measured_at == 1_800_000_000_000
+    assert fila.source == "bench"
+    assert json.loads(fila.notes)["bench_version"] == BENCH_VERSION

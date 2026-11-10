@@ -1,7 +1,7 @@
 """Puerto de transporte LLM + router por perfiles con failover por bandas."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from multiagentg.application.brain_routing.hooks import HookGate
 from multiagentg.application.brain_routing.transport import (
@@ -22,7 +22,11 @@ from multiagentg.application.ladder.health import (
     ProviderHealth,
     failure_to_health_update,
 )
-from multiagentg.application.ladder.ranking import Band, ModelRanking
+from multiagentg.application.ladder.ranking import Band
+from multiagentg.application.ladder.vigencia import (
+    RankingsStore,
+    rankings_de_perfiles,
+)
 from multiagentg.domain.brain import BrainProfile, modelos_activos
 from multiagentg.domain.failures import FailureKind
 
@@ -78,6 +82,28 @@ class RouterResult:
     tool_calls: tuple[ToolCall, ...] = ()
 
 
+#: El prefijo con que un cliente LiteLLM nombra al perfil que apunta a este
+#: servidor (`openai/<perfil>`). El agente llega así, y el router tiene que
+#: quitarlo o el nombre no resuelve ningún cerebro.
+PREFIJO_LITELLM = "openai/"
+
+
+def partir_modelo(model: str | None) -> tuple[str | None, str | None]:
+    """(`<perfil>`, `<modelo>` o None) del nombre con el que se pide un cerebro.
+
+    Acepta las tres formas que llegan a `/v1`: el perfil solo (`uno`), con el
+    prefijo del cliente (`openai/uno`, lo que manda el agente) y con el modelo
+    elegido dentro del perfil (`openai/uno/llama3.2:3b`). Nada (o espacios)
+    significa «el perfil predeterminado».
+    """
+    crudo = (model or "").strip()
+    if not crudo:
+        return None, None
+    nombre = crudo.removeprefix(PREFIJO_LITELLM)
+    perfil, _, modelo = nombre.partition("/")
+    return perfil, (modelo or None)
+
+
 class BrainRouter:
     """Elige perfil por model/defecto y vuelca al siguiente de la banda si falla.
 
@@ -85,6 +111,11 @@ class BrainRouter:
     BEFORE_ANY. El router se crea por petición con un Ladder fresco: el
     failover agota hasta 3 intentos dentro de la petición; la memoria de
     salud entre peticiones queda fuera de esta v1 (explícito, no olvido).
+
+    La banda de cada perfil sale de `rankings_de_perfiles` (P-065): la medición
+    que `mag bench` registró en `model_rankings`, si es de este modelo y no ha
+    caducado; si no, la que declara `brains.toml`, que nunca se sobreescribe en
+    silencio. `mag ladder` enseña esa misma decisión.
     """
 
     def __init__(
@@ -96,6 +127,7 @@ class BrainRouter:
         hook_gate=None,
         salud=None,
         confirmaciones=None,
+        rankings: RankingsStore | None = None,
     ):
         self.store = store
         self.transport = transport
@@ -109,16 +141,9 @@ class BrainRouter:
         self.last_profile: BrainProfile | None = None
         if ladder is None:
             salud_previa = dict(salud.cargar()) if salud is not None else {}
+            mediciones = list(rankings.cargar()) if rankings is not None else []
             ladder = Ladder(
-                rankings=[
-                    ModelRanking(
-                        model_ref=p.name,
-                        band=Band(p.band),
-                        source="manual",
-                    )
-                    for p in store.profiles.values()
-                    if modelos_activos(p)
-                ],
+                rankings=rankings_de_perfiles(store.profiles, mediciones),
                 health=salud_previa,
                 hop_policy=HopPolicy.TURN_BOUNDARY,
                 max_attempts_per_request=3,
@@ -126,7 +151,9 @@ class BrainRouter:
         self.ladder = ladder
 
     def resolve(self, model):
-        name = model if model else self.store.default_profile
+        name, _model = partir_modelo(model)
+        if name is None:
+            name = self.store.default_profile
         try:
             perfil = self.store.profiles[name]
         except KeyError as e:
@@ -178,6 +205,9 @@ class BrainRouter:
             # 404 de un modelo desconocido ni del 500 de una clave que falta.
             self.comprobar_pre_message(messages, model)
         profile = self.resolve(model)
+        _nombre, modelo = partir_modelo(model)
+        if modelo is not None:
+            profile = replace(profile, model=modelo)
         attempt, hopped = 1, False
         band_drop, from_band, to_band = False, None, None
         while True:
