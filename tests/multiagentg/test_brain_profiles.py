@@ -168,3 +168,36 @@ def test_limites_invalidos_son_error(tmp_path, linea):
     (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
     with pytest.raises(BrainProfilesError, match=r"timeout_s|max_tokens"):
         load_brain_profiles(tmp_path)
+
+
+def test_perfil_sin_ventana_declarada_no_la_inventa(tmp_path):
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE, encoding="utf-8")
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.contexto_tokens is None
+
+
+def test_la_ventana_declarada_se_lee(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        _PERFIL_BASE + "contexto_tokens = 131072\n", encoding="utf-8"
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.contexto_tokens == 131072
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "contexto_tokens = 4095\n",
+        "contexto_tokens = 0\n",
+        "contexto_tokens = -1\n",
+        "contexto_tokens = 1.5\n",
+        'contexto_tokens = "grande"\n',
+        "contexto_tokens = true\n",
+    ],
+)
+def test_ventana_invalida_es_error(tmp_path, linea):
+    """La ventana que el servidor vendido rechazaría al construir su LLM es un
+    error del perfil, no un perfil que arranca sin LLM de agente (P-119)."""
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
+    with pytest.raises(BrainProfilesError, match="contexto_tokens"):
+        load_brain_profiles(tmp_path)
