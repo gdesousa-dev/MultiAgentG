@@ -37,6 +37,7 @@ def _rueda(tmp_path) -> Path:
         cwd=str(RAIZ),
         capture_output=True,
         text=True,
+        errors="replace",
         check=False,
         timeout=900,
     )

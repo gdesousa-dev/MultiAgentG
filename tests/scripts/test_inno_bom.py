@@ -33,6 +33,8 @@ def _commits_del_iss() -> list[str]:
         cwd=str(RAIZ),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     return [x for x in salida.stdout.splitlines() if x.strip()]
