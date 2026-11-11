@@ -101,7 +101,8 @@ dedicated user of step 1. The dedicated user stays as the stricter alternative.
   2026-10-01) and there is the `if:` of `tests.yml`. **If the repo goes public or
   a collaborator joins, the runner is unregistered first.**
 - **Unregistering:** `Unregister-ScheduledTask mag-runner`, stop the
-  `Runner.Listener`/`Runner.Worker` of `D:\ci\runners\mag`, ask for the removal
+  `Runner.Listener`/`Runner.Worker` of `D:\ci\runners\mag` (`.\scripts\runner-listeners.ps1` lists which
+  Listeners are this installation's, by path: P-107), ask for the removal
   token (`.../actions/runners/remove-token`), pass it through
   `ACTIONS_RUNNER_INPUT_TOKEN` to `config.cmd remove` and delete the folder
   (unregistering through that variable has not been tested yet; if it fails, `gh api -X
@@ -178,3 +179,27 @@ If none of the three shows anything, the machine is free and the CI may start. I
  task starts the runner before the owner profile loads its PATH, so the user WindowsApps folder (where the pwsh alias lives) is not in it. Two things keep pwsh reachable, both in force since 2026-10-28:
 . scripts/instalar-runner.ps1 prepends Git bin AND the WindowsApps folder of the user to the task PATH (its test requires it). This applies to every new install of the runner.
 . The registered task PATH could not be changed without the owner password (schtasks /change asks for it), so the runner .env at D:/ci/runners/mag/.env carries the full PATH with those two folders first. The runner reads .env when it starts, so after changing it the runner has to be restarted (schtasks /end and /run on the task), and a .env PATH line replaces the whole PATH for the jobs: keep it complete.
+  That restart is not a remedy for the ghost state either: with duplicate Listeners, /End only ends the task's own process tree and the duplicates survive it. See the next section.
+
+## The ghost state: several Listeners, not one dead one (P-107, 2026-11-11)
+
+GitHub shows the runner `busy: true, status: online` with no `Runner.Worker` doing any work, the `_diag` log frozen for more than an hour and the machine idle? The runner is not dead, and running the task again makes it worse: the ghost state is **several `Runner.Listener.exe` processes competing for the same runner session** (`A session for this runner already exists ... Sleeping for 30 seconds before retry`). Each `schtasks /Run /TN mag-runner` stacks one Listener more, because `schtasks /End` only terminates the task's own process tree.
+
+The probe lists them and ends nothing:
+
+```powershell
+.\scripts\runner-listeners.ps1                                # this installation: D:\ci\runners\mag
+.\scripts\runner-listeners.ps1 -Directorio D:\ci\runners\mag
+```
+
+For every Listener it prints the pid, when it started, its executable path and which installation it belongs to. Exit codes: `0` with 0 or 1 Listener of this installation, `1` with two or more of them (the ghost state), `2` when a Listener's path cannot be read from here, so a duplicate of this installation cannot be ruled out. The classification is **by executable path, never by process name**: this PC hosts the runners of several of the owner's repos (claude, web, bot, app, equity, mag), and only the ones under `-Directorio` are this installation's problem.
+
+Leaving exactly one Listener:
+
+1. `schtasks /End /TN mag-runner`: it ends the task's own process tree, nothing else.
+2. End the duplicate Listeners of `D:\ci\runners\mag`. From a session that can (see below), or let the installer do it: `scripts\instalar-runner.ps1` cleans them **before registering** with the functions of `scripts\runner-listeners.ps1`, selected by installation directory — the oldest Listener, the one holding the session, stays — never touching another repo's runner, and reporting the pids it could not end instead of failing. The probe tells you which ones are this installation's when you do it by hand.
+3. `schtasks /Run /TN mag-runner`: now the single Listener takes the session and the queue moves.
+
+`schtasks /End` plus `/Run` alone **does not work** while the duplicates of another principal live: they survive the `/End` and keep holding the session, so the runner stays busy with no job. Ending them from an unelevated session answers `Access is denied`: that is an elevated shell (owner) action, and P-107 records the pids waiting for it. A reboot also clears them, and it is the other owner-side remedy.
+
+Reinstalling leaves a single operating instance: with `.runner` present the registration is kept (P-098) and the cleanup still runs before it, so reinstalling an already-installed runner ends its duplicate Listeners too. `.\scripts\instalar-runner.ps1 -Quitar` does not clean them: after it, check the probe.
