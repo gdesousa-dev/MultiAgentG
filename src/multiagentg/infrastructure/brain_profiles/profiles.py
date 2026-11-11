@@ -5,8 +5,10 @@ HTTP API (Ollama exposes one at ``/v1``). ``kind = "arena"`` is rejected
 until an Arena API exists. API keys resolve only from the environment,
 never from disk.
 
-Each profile may set ``timeout_s`` (seconds to wait for one call) and
-``max_tokens`` (cap on generated tokens); the defaults are in
+Each profile may set ``timeout_s`` (seconds to wait for one call),
+``max_tokens`` (cap on generated tokens) and ``contexto_tokens`` (the brain's
+input context window, which the vendored agent server needs to condense a long
+conversation in time, P-119); the defaults are in
 ``multiagentg.domain.brain``.
 """
 
@@ -18,6 +20,7 @@ from pathlib import Path
 from multiagentg.application.ladder.ranking import Band
 from multiagentg.domain.brain import (
     BRAIN_KINDS,
+    CONTEXTO_MINIMO,
     MAX_TOKENS_DEFECTO,
     MODEL_STATUS,
     PROFILE_NAME,
@@ -113,6 +116,7 @@ def _parse_profile(entry: object) -> BrainProfile:
         models=_parse_models(name, entry.get("models", [])),
         timeout_s=_parse_timeout(name, entry.get("timeout_s", TIMEOUT_S_DEFECTO)),
         max_tokens=_parse_max_tokens(name, entry.get("max_tokens", MAX_TOKENS_DEFECTO)),
+        contexto_tokens=_parse_contexto(name, entry.get("contexto_tokens")),
     )
 
 
@@ -128,6 +132,28 @@ def _parse_max_tokens(perfil: str, raw: object) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
         raise BrainProfilesError(
             f"perfil {perfil!r}: max_tokens debe ser un entero mayor que 0"
+        )
+    return raw
+
+
+def _parse_contexto(perfil: str, raw: object) -> int | None:
+    """La ventana de contexto declarada, o None si el perfil no la declara.
+
+    Un declarada por debajo de `CONTEXTO_MINIMO` es un error con su motivo: el
+    servidor vendido rechaza esa ventana al construir su LLM, así que el perfil
+    se quedaría sin LLM de agente en vez de compactar antes (P-119).
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: contexto_tokens debe ser un entero de tokens"
+        )
+    if raw < CONTEXTO_MINIMO:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: contexto_tokens={raw} es menor que el mínimo "
+            f"de {CONTEXTO_MINIMO} que acepta el servidor de agentes; súbelo o "
+            "quita la clave y el perfil se queda sin ventana declarada"
         )
     return raw
 
