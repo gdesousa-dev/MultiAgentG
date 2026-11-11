@@ -16,6 +16,10 @@ Tres decisiones propias del montaje:
   (`guardia.HostOriginGuard`, P-059). Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
+- la sesión viva (P-118) en un registro propio, `sesion.json`, junto a lo que el
+  servidor ya guarda: la conversación en la que está el usuario y la bandeja de
+  confirmaciones pendientes, que es lo que hace que cerrar la app y volver a
+  abrirla continúe en el mismo sitio. El token de sesión no está ahí.
 
 Montaje completo:
 
@@ -51,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.agent_server import sesion_viva
 from multiagentg.infrastructure.agent_server.cookie_workspace import (
     HardenedWorkspaceCookie,
 )
@@ -571,9 +576,10 @@ def _respuesta_de_hook(error):
     )
 
 
-def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
-    """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
+def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -> None:
+    """/v1, cerebros, `mag_api` y la sesión, con su auth antes que el cuerpo."""
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+    from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
 
     propias: list = []
     # Primero el middleware y luego las rutas: `register_mag_api` añade el tope
@@ -583,6 +589,8 @@ def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
     _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
     _register_brains_routes(app, token)
     register_mag_api(app, token)
+    if sesion is not None:
+        registrar_rutas(app, token, sesion)
     propias.extend(app.router.routes[antes:])
 
 
@@ -1102,7 +1110,7 @@ async def _raiz_hacia_la_ui():
     return RedirectResponse(url="/static/", status_code=302)
 
 
-def _mount_own_static(app, static_files_path: Path | None) -> bool:
+def _mount_own_static(app, static_files_path: Path | None, sesion=None) -> bool:
     """Sirve el build de Canvas con fallback SPA.
 
     `StaticFiles(html=True)` solo resuelve índices de directorio: recargar
@@ -1110,6 +1118,11 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     La subclase sirve index.html ante cualquier 404 dentro del montaje.
     Registrado DESPUÉS de las rutas (propias y vendidas): solo responde a
     lo que nadie reclamó.
+
+    Con `sesion`, la raíz de la interfaz reanuda (P-118): si hay una conversación
+    viva, `/static/` lleva a su ruta en lugar de a la pantalla de inicio, que es
+    lo que hace que abrir la app sea continuar donde se cerró. Sin sesión, o con
+    el registro vacío, se sirve el índice de siempre.
     """
     if static_files_path is None or not _ui_construida(static_files_path):
         return False
@@ -1122,6 +1135,14 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
             if path == "index.html":
                 # Un enlace viejo al fichero: su ruta de cliente es `/static/`.
                 return RedirectResponse(url="/static/", status_code=307)
+            if path in ("", ".") and sesion is not None:
+                # La raíz del montaje: `/static/` entra como `""` o como `"."`
+                # según cómo la normalice el montaje (las dos, medidas en test).
+                conversacion = sesion.conversacion()
+                if conversacion:
+                    return RedirectResponse(
+                        url=f"/static/conversations/{conversacion}", status_code=302
+                    )
             try:
                 return await super().get_response(path, scope)
             except HTTPException as exc:
@@ -1275,6 +1296,11 @@ def create_app(
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
     aprobacion = _ensure_approval_token(approval_token, token)
+    # La sesión viva (P-118): se lee del disco antes de montar nada, porque dos
+    # cosas del arranque la usan —la ruta que la enseña y la interfaz, que
+    # reanuda en la conversación que dejó abierta— y la bandeja se rellena con
+    # lo que la ejecución anterior tenía pendiente.
+    sesion = sesion_viva.abrir(conversations_path)
 
     if not VENDOR_AVAILABLE:
         from fastapi import FastAPI
@@ -1285,10 +1311,10 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _registrar_rutas_propias(app, token, conversations_path)
+        _registrar_rutas_propias(app, token, conversations_path, sesion)
         _register_server_info(app, vendor_disponible=False)
 
-        ui_built = _mount_own_static(app, static_files_path)
+        ui_built = _mount_own_static(app, static_files_path, sesion=sesion)
         if ui_built:
             app.get("/")(_raiz_hacia_la_ui)
         else:
@@ -1373,14 +1399,14 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _registrar_rutas_propias(app, token, conversations_path)
+    _registrar_rutas_propias(app, token, conversations_path, sesion)
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
         instalar_gate_ejecucion,
     )
 
-    instalar_gate_ejecucion(app, token)
+    instalar_gate_ejecucion(app, token, sesion)
     _vendor_add_api_routes(app)
     if servicio is not None:
         servicio.incluir_rutas(app)
@@ -1389,7 +1415,7 @@ def create_app(
     )
 
     _vendor_setup_static_files(app, vendor_config)
-    _mount_own_static(app, static_files_path)
+    _mount_own_static(app, static_files_path, sesion=sesion)
     # CORS: la política de localhost del vendor para TODAS las rutas. No su
     # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
     # origen con credenciales: una web ajena podría leer los ficheros (P-022).
