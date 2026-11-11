@@ -11,7 +11,10 @@ instalador o en «Cerebros».
 Cuándo se escribe en los ajustes del vendor:
 
 - al arrancar el servidor, solo si el vendor no tiene ninguna clave de LLM ni
-  perfil activo (un LLM ya configurado a mano no se pisa);
+  perfil activo (un LLM ya configurado a mano no se pisa), y tampoco cuando su
+  LLM sigue siendo el ejemplo que el propio vendor publica: ese valor no es una
+  configuración de nadie, es la de fábrica que llega con la config vendida
+  (P-110);
 - al conectar un cerebro que pasa a ser el predeterminado y al elegir otro con
   `/api/brains/use` (son acciones explícitas del usuario sobre mag).
 
@@ -132,6 +135,60 @@ def _llm(perfil: BrainProfile, destino, modelo: str | None = None):
     return llm_enrutado(perfil, puerto, token, modelo)
 
 
+def _modelo_del_ejemplo() -> str | None:
+    """El modelo del ejemplo de petición que el vendor publica, o `None`.
+
+    Vive en `START_CONVERSATION_EXAMPLES` (`openhands.agent_server.
+    conversation_router`), que es donde el vendor documenta cómo se le manda una
+    conversación: `your-model-provider/your-model-name`. No es el valor por
+    defecto de ningún campo del vendor, así que no hay una constante suya que
+    copiar: se lee de su propio ejemplo, y si el ejemplo cambia la señal cambia
+    con él en lugar de quedarse apuntando a una cadena vieja.
+
+    Devuelve `None` si el vendor no está (el módulo se carga y se prueba sin él)
+    o si la forma del ejemplo deja de ser la esperada: sin señal no hay
+    placeholder que reconocer, y la siembra se decide con las de siempre.
+    """
+    try:
+        from openhands.agent_server.conversation_router import (
+            START_CONVERSATION_EXAMPLES,
+        )
+
+        modelo = START_CONVERSATION_EXAMPLES[0]["agent"]["llm"]["model"]
+    except Exception:
+        return None
+    return modelo if isinstance(modelo, str) and modelo.strip() else None
+
+
+def _es_el_ejemplo_del_vendor(modelo: str) -> bool:
+    """True si este LLM es el ejemplo que el vendor publica, no una elección.
+
+    `your-model-provider/your-model-name` no lo pone nadie a propósito: es el
+    valor con el que la config vendida arranca, y con él el agente no contesta
+    a ningún cerebro porque litellm no le encuentra proveedor (P-110). Todo lo
+    demás —un modelo con proveedor, un nombre sin proveedor apuntado por
+    `base_url` a un servidor propio— es una decisión que se respeta.
+    """
+    ejemplo = _modelo_del_ejemplo()
+    return ejemplo is not None and modelo.strip() == ejemplo.strip()
+
+
+def _ya_configurado(ajustes) -> bool:
+    """True si el vendor tiene un LLM que alguien eligió a propósito.
+
+    Las señales de siempre: una clave presente, o un perfil activado a mano en
+    el canvas. Ninguna de las dos basta cuando el modelo es el ejemplo del
+    vendor: la config vendida llega con ese LLM y con clave puesta, así que sin
+    esta distinción la siembra respondía «ya configurado» y el cerebro de
+    `brains.toml` no llegaba nunca al agente (P-110).
+    """
+    con_senal = ajustes.llm_api_key_is_set or ajustes.active_profile is not None
+    if not con_senal:
+        return False
+    llm = getattr(ajustes.agent_settings, "llm", None)
+    return not _es_el_ejemplo_del_vendor(getattr(llm, "model", "") or "")
+
+
 def _aplicar(
     config, nombre: str, llm: dict[str, str | int], *, solo_sin_llm: bool
 ) -> bool:
@@ -152,9 +209,7 @@ def _aplicar(
 
     def actualizar(ajustes):
         nonlocal escrito
-        if solo_sin_llm and (
-            ajustes.llm_api_key_is_set or ajustes.active_profile is not None
-        ):
+        if solo_sin_llm and _ya_configurado(ajustes):
             return ajustes
         campos = {**llm, "api_key": SecretStr(str(llm["api_key"]))}
         nuevo = ajustes.agent_settings.llm.model_copy(update=campos)
@@ -174,8 +229,13 @@ def _aplicar(
 
 def sembrar_si_vacio(config, state_dir: Path | None = None, destino=None) -> str:
     """Al arrancar: el cerebro predeterminado pasa a ser el LLM del agente si el
-    vendor aún no tiene ninguna clave. No lanza: un fallo aquí no debe impedir
-    arrancar el servidor."""
+    vendor aún no tiene un LLM elegido. No lanza: un fallo aquí no debe impedir
+    arrancar el servidor.
+
+    «No tenerlo» es no tener clave ni perfil activo, y también seguir con el
+    ejemplo que el vendor publica por modelo: con ese LLM ningún cerebro
+    contesta, así que dejarlo no respeta ninguna decisión de nadie (P-110).
+    """
     try:
         almacen = load_brain_profiles(state_dir)
     except BrainProfilesError:
