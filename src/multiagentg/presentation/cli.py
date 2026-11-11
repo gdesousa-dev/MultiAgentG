@@ -451,8 +451,19 @@ def _vendor_dir(anchor: Path | None = None) -> Path | None:
     """Raíz vendor con el SDK vendido, si está materializada.
 
     Puro y sin imports del vendor (testeable sin tenerlo).
+
+    Dos sitios, en orden: el `vendor/` de la raíz de un checkout de fuentes (lo
+    que ve el instalador, que clona y hace `uv sync` dentro del clon) y el
+    `multiagentg/_vendor/` que la rueda empaqueta dentro de sí
+    (`pyproject.toml`, `[tool.hatch.build.targets.wheel.force-include]`), que es
+    lo que ve una instalación por `pip install`. Sin el segundo, la rueda
+    arrancaba sin el servidor del agente y `/api/*` daba 404.
     """
     base = Path(anchor) if anchor is not None else Path(__file__)
+    raiz_paquete = base.resolve().parents[1]
+    empaquetado = raiz_paquete / "_vendor"
+    if (empaquetado / "openhands").is_dir():
+        return empaquetado
     for parent in base.resolve().parents:
         candidate = parent / "vendor"
         if (candidate / "openhands").is_dir():
