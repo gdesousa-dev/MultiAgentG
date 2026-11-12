@@ -291,6 +291,52 @@ def test_unos_argumentos_que_nombran_el_env_del_estado_se_niegan(permiso):
     assert "protegida" in decision.motivo
 
 
+# A memory write that carries a credential (P-121)
+
+
+def _memoria(herramienta="mem_save", contenido="el router keeps one brain"):
+    """The agent calling Engram's write tool, as the vendor lists it."""
+    herramientas = {herramienta: _HerramientaMCP(herramienta, ("engram",))}
+    return herramientas, _Accion(herramienta, data={"content": contenido})
+
+
+def test_la_herramienta_de_memoria_se_nombrea_en_la_puerta():
+    herramientas, accion = _memoria()
+    assert identidad_mcp_de_accion(herramientas, accion) == nombre_mcp(
+        "engram", "mem_save"
+    )
+
+
+@pytest.mark.parametrize("permiso", MODOS)
+def test_una_escritura_de_memoria_con_un_secreto_se_deniega_en_cada_modo(permiso):
+    # A memory never carries a credential (the owner's rule, P-121): no mode
+    # and no rule of `permisos.toml` waives it, as with the protected paths.
+    herramientas, accion = _memoria(contenido="guardar token=ghp_ABCDEFGHIJKLMNOP")
+    decision = decidir_accion(herramientas, accion, _contexto(permiso))
+    assert decision.accion is Accion.DENEGAR
+    assert "memoria" in decision.motivo
+
+
+def test_una_escritura_que_nombra_una_ruta_con_credenciales_tambien_se_deniega():
+    herramientas, accion = _memoria(contenido=r"está en C:\Users\u\.multiagentg\.env")
+    assert decidir_accion(herramientas, accion, _contexto()).accion is Accion.DENEGAR
+
+
+def test_una_escritura_limpia_no_la_toca_esta_regla():
+    herramientas, accion = _memoria()
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is not Accion.DENEGAR
+
+
+def test_una_lectura_de_memoria_con_las_mismas_palabras_no_se_deniega():
+    # The rule is about what is written, not about what is asked.
+    herramientas, accion = _memoria(
+        herramienta="mem_search", contenido="token=ghp_ABCDEFGHIJKLMNOP"
+    )
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is not Accion.DENEGAR
+
+
 # The batch of actions of the agent
 
 

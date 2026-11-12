@@ -8,6 +8,7 @@ plan pide avisar en la sesión, no en un log.
 
 from multiagentg.application.brain_routing.router import BrainRouter, RouterResult
 from multiagentg.application.brain_routing.transport import (
+    Completion,
     TextChunk,
     TransportFailure,
 )
@@ -29,7 +30,7 @@ class TransporteGuiado:
         self.calls.append(profile.name)
         if profile.name in self.fallan:
             raise TransportFailure(FailureKind.UPSTREAM, f"cae {profile.name}")
-        return [TextChunk(self.texto)]
+        return Completion((TextChunk(self.texto),))
 
 
 def _tienda(*perfiles):

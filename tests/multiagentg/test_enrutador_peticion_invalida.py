@@ -10,6 +10,7 @@ import pytest
 
 from multiagentg.application.brain_routing.router import BrainRouter
 from multiagentg.application.brain_routing.transport import (
+    Completion,
     TextChunk,
     TransportFailure,
 )
@@ -42,7 +43,7 @@ class Guion:
         self.llamadas.append(profile.name)
         if profile.name == "a":
             raise TransportFailure(self.fallo, "400 del proveedor")
-        return [TextChunk("respondió b")]
+        return Completion((TextChunk("respondió b"),))
 
 
 def test_invalid_request_no_salta_al_siguiente_cerebro(almacen):

@@ -19,7 +19,7 @@ from multiagentg.application.bench.checks import (
 )
 from multiagentg.application.bench.ejecutor import ResultadoEjecucion
 from multiagentg.application.bench.suite import BenchTask, TaskCategory
-from multiagentg.application.brain_routing.transport import TextChunk
+from multiagentg.application.brain_routing.transport import Completion, TextChunk
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.ejecutor_python import EjecutorPythonLocal
 from tests.multiagentg.plazos import MARGEN_S, EjecutorHolgado
@@ -308,7 +308,7 @@ class _Responde:
         self.responder = responder
 
     def complete(self, profile, messages, api_key, *, tools=None):
-        return [TextChunk(self.responder(messages[-1]["content"]))]
+        return Completion((TextChunk(self.responder(messages[-1]["content"])),))
 
 
 def _corre(suite: BenchSuite):

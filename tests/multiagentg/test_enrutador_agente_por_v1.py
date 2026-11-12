@@ -12,11 +12,11 @@ de verdad:
   vendor por debajo (`model`, `api_base`, `api_key`, sin reintentos), contra
   servidores falsos de verdad, uno por cerebro, pasando por nuestro `/v1`.
 
-La contabilidad es de llamadas contestadas por perfil y el tope, también: no hay
-precios por modelo en el repo (solo las claves del catálogo de litellm, que
-`brain_discovery` usa para adivinar el proveedor de un nombre:
-`infrastructure/brain_discovery/discovery.py:22`) y el transporte no devuelve
-`usage` (`litellm_transport.py:80-83`), así que no hay dinero que medir.
+La contabilidad es de llamadas contestadas por perfil y el tope, también: desde
+P-115 el transporte además devuelve el `usage` del proveedor, así que el dinero
+se mide allí donde un perfil declara su precio (los tokens y el dinero de cada
+llamada están en `test_p115_uso_y_dinero.py`). Ninguno de los dos perfiles de
+aquí declara precio, así que esta contabilidad es de llamadas.
 """
 
 import json
@@ -258,8 +258,9 @@ def test_una_conversacion_con_el_cerebro_elegido_caido_cae_al_siguiente_de_su_ba
 def test_las_llamadas_del_agente_quedan_contadas_por_perfil(tmp_path, monkeypatch):
     """Contabilidad: cada llamada contestada queda contada por perfil.
 
-    No hay precios por modelo en el repo ni `usage` en la respuesta del
-    transporte, así que se cuenta la llamada, que es lo único medible hoy.
+    El transporte ya devuelve el `usage` (P-115), así que estas llamadas
+    también guardan sus tokens; ninguno de los dos perfiles declara precio,
+    así que su dinero es null y lo que se comprueba aquí es la llamada.
     """
     estado = _estado(tmp_path, monkeypatch)
     with (
