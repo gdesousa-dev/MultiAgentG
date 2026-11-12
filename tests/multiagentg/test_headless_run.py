@@ -1,0 +1,335 @@
+"""`mag run`: la corrida headless corre el bucle real del agente (P-111).
+
+Se prueba de extremo a extremo con el vendor y un modelo falso (un servidor
+HTTP compatible con OpenAI que pide ejecutar `ls` con la herramienta
+`terminal` y, cuando ve el resultado, contesta «hecho»), igual que hace
+`test_vendor_conversacion.py` con las conversaciones del servidor. Lo único
+falso es quién contesta: el bucle, la puerta de ejecución y la terminal son los
+de verdad.
+
+Tres corridas, cada una en su proceso (el vendor se importa una vez y sus
+singletons son globales, como en el servidor):
+
+- **finish**: la corrida acaba `finished`, la salida legible por máquina lo
+  dice, y el listado del repo llegó al modelo por una observación de la
+  herramienta `terminal`: el bucle corrió y la puerta dejó pasar el comando.
+- **blocked**: con el modo `preguntar` la puerta pide confirmación, y en una
+  corrida sin nadie delante la deniega con el motivo de la política de
+  corridas: la observación que ve el agente es el rechazo, no el listado.
+- **sin prompt**: sin palabras en argv y con la entrada estándar vacía, la
+  orden acaba con error en vez de quedarse esperando.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+RAIZ = Path(__file__).resolve().parents[2]
+
+CASOS = ("finish", "blocked", "sin_prompt")
+
+SONDA = r"""
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from multiagentg.presentation import cli
+
+datos = Path(sys.argv[1])
+caso = sys.argv[2]
+trabajo = datos / "repo"
+(trabajo / "src").mkdir(parents=True)
+(trabajo / "src" / "main.py").write_text("print('hola')\n", encoding="utf-8")
+estado = datos / "estado"
+estado.mkdir(parents=True)
+
+
+class Falso(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        largo = int(self.headers.get("Content-Length", 0))
+        cuerpo = json.loads(self.rfile.read(largo) or b"{}")
+        with open(datos / "llamadas.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(cuerpo, ensure_ascii=False) + "\n")
+        mensajes = cuerpo.get("messages", [])
+        ultimo_usuario = max(
+            (i for i, m in enumerate(mensajes) if m.get("role") == "user"), default=-1
+        )
+        con_resultado = any(
+            m.get("role") == "tool" for m in mensajes[ultimo_usuario:]
+        )
+        if not con_resultado:
+            mensaje = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "terminal",
+                            "arguments": json.dumps({"command": "ls"}),
+                        },
+                    }
+                ],
+            }
+            fin = "tool_calls"
+        else:
+            mensaje = {"role": "assistant", "content": "hecho"}
+            fin = "stop"
+        respuesta = json.dumps(
+            {
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "falso",
+                "choices": [
+                    {"index": 0, "message": mensaje, "finish_reason": fin}
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(respuesta)))
+        self.end_headers()
+        self.wfile.write(respuesta)
+
+
+servidor = ThreadingHTTPServer(("127.0.0.1", 0), Falso)
+servidor.daemon_threads = True
+threading.Thread(target=servidor.serve_forever, daemon=True).start()
+(estado / "brains.toml").write_text(
+    'default_profile = "falso"\n'
+    "[[profiles]]\n"
+    'name = "falso"\n'
+    'kind = "openai_compatible"\n'
+    f'base_url = "http://127.0.0.1:{servidor.server_address[1]}/v1"\n'
+    'model = "modelo-falso"\n'
+    'band = "A"\n'
+    'api_key_env = ""\n',
+    encoding="utf-8",
+)
+
+argv = ["run", "--state-dir", str(estado), "--repo", str(trabajo)]
+if caso == "blocked":
+    argv += ["--permission", "preguntar", "--json"]
+else:
+    argv += ["--json"]
+if caso != "sin_prompt":
+    argv += ["lista", "src/"]
+codigo = cli.main(argv)
+
+tool_text = ""
+if (datos / "llamadas.jsonl").exists():
+    llamadas = [
+        json.loads(line)
+        for line in (datos / "llamadas.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    for mensaje in reversed(llamadas[-1].get("messages", []) if llamadas else []):
+        if mensaje.get("role") == "tool":
+            contenido = mensaje.get("content")
+            tool_text = (
+                " ".join(
+                    b.get("text", "")
+                    for b in contenido
+                    if isinstance(b, dict)
+                )
+                if isinstance(contenido, list)
+                else str(contenido)
+            )
+            break
+
+print("RESULTADO " + json.dumps({"rc": codigo, "tool_text": tool_text[:400]}))
+"""
+
+
+@pytest.fixture(scope="module", params=CASOS)
+def salida(tmp_path_factory, request):
+    if sys.platform != "win32" and shutil.which("tmux") is None:
+        pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
+    caso = request.param
+    tmp = tmp_path_factory.mktemp(f"headless-{caso}")
+    home = tmp / "home"
+    home.mkdir()
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
+    entorno["MULTIAGENTG_HOME"] = str(tmp / "estado")
+    entorno["HOME"] = str(home)
+    entorno["USERPROFILE"] = str(home)
+    entorno.pop("OH_PERSISTENCE_DIR", None)
+    proceso = subprocess.run(
+        [sys.executable, "-c", SONDA, str(tmp), caso],
+        cwd=tmp,
+        env=entorno,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=900,
+        stdin=subprocess.DEVNULL,
+    )
+    lineas = [x for x in proceso.stdout.splitlines() if x.startswith("RESULTADO ")]
+    assert lineas, proceso.stdout[-2000:] + proceso.stderr[-3000:]
+    datos = json.loads(lineas[-1][len("RESULTADO ") :])
+    return caso, proceso, datos
+
+
+def _json_de(proceso) -> dict:
+    for linea in proceso.stdout.splitlines():
+        if linea.startswith("{"):
+            return json.loads(linea)
+    return {}
+
+
+def test_la_corrida_acaba_finished_y_contesta(salida):
+    caso, proceso, datos = salida
+    if caso != "finish":
+        pytest.skip("otra corrida del módulo")
+    resultado = _json_de(proceso)
+    assert datos["rc"] == 0
+    assert resultado["ok"] is True
+    assert resultado["status"] == "finished"
+    assert resultado["blocked"] == []
+    assert resultado["messages"], "el agente dejó al menos un mensaje"
+    # El listado llegó al modelo por una observación de la herramienta
+    # `terminal`: el bucle corrió de verdad, con herramienta y todo. La salida
+    # es la del shell del sistema (pwsh en Windows), por eso se busca el
+    # nombre del directorio y no una columna concreta.
+    assert "src" in datos["tool_text"]
+    assert "Action rejected" not in datos["tool_text"]
+
+
+def test_la_puerta_deniega_sin_nadie_delante(salida):
+    caso, proceso, datos = salida
+    if caso != "blocked":
+        pytest.skip("otra corrida del módulo")
+    resultado = _json_de(proceso)
+    assert resultado["permission"] == "preguntar"
+    motivos = " ".join(resultado["blocked"])
+    assert "sin nadie delante" in motivos
+    assert "automatico" in motivos
+    # Lo que el agente vio fue el rechazo, no el listado: no se ejecutó nada.
+    assert "Action rejected" in datos["tool_text"]
+    assert "LastWriteTime" not in datos["tool_text"]
+
+
+def test_sin_prompt_no_se_queda_esperando(salida):
+    caso, proceso, datos = salida
+    if caso != "sin_prompt":
+        pytest.skip("otra corrida del módulo")
+    assert datos["rc"] == 1
+    assert "prompt" in proceso.stdout
+
+
+def test_el_modo_guardado_se_restaura(tmp_path_factory):
+    """La corrida escribe el modo en el estado mientras corre, no para siempre.
+
+    Sin `--permission`, el modo guardado se respeta; si ese es `preguntar`,
+    que pide confirmaciones, la corrida usa `automatico` (el modo que la
+    política de corridas sin supervisión nombra para trabajar sin nadie
+    delante). El `prefs.toml` que eso escribe se vuelve a dejar como estaba,
+    para que un `mag run` no cambie el modo que ve el canvas.
+    """
+    from multiagentg.infrastructure.agent_server.headless import (
+        _permission_for_run,
+        _permission_of_run,
+    )
+
+    raiz = tmp_path_factory.mktemp("prefs-check")
+    previo = os.environ.get("MULTIAGENTG_HOME")
+    os.environ["MULTIAGENTG_HOME"] = str(raiz)
+    try:
+        # Sin prefs.toml el estado está en `preguntar` (el defecto del
+        # producto): la corrida usa `automatico` y lo dice.
+        usado, guardado = _permission_of_run("")
+        assert (usado, guardado) == ("automatico", "preguntar")
+        prefs = raiz / "prefs.toml"
+        with _permission_for_run(usado):
+            assert prefs.exists()
+        # El fichero no existía: la corrida se lo lleva al acabar.
+        assert not prefs.exists()
+
+        # Con el modo guardado en `automatico` se respeta tal cual, y el
+        # fichero queda con los bytes de antes.
+        original = '[agent]\nmode = "build"\npermission = "automatico"\n'
+        prefs.write_text(original, encoding="utf-8")
+        usado, guardado = _permission_of_run("")
+        assert (usado, guardado) == ("automatico", "automatico")
+        with _permission_for_run(usado):
+            assert "automatico" in prefs.read_text(encoding="utf-8")
+        assert prefs.read_text(encoding="utf-8") == original
+    finally:
+        if previo is None:
+            os.environ.pop("MULTIAGENTG_HOME", None)
+        else:
+            os.environ["MULTIAGENTG_HOME"] = previo
+
+
+def test_los_codigos_de_salida_dicen_como_acabo():
+    """El código de salida es el resultado legible por máquina de siempre."""
+    from multiagentg.infrastructure.agent_server.headless import RunResult
+
+    def resultado(status: str = "finished", timed_out: bool = False) -> RunResult:
+        return RunResult(
+            status=status,
+            text="",
+            conversation_id="x",
+            messages=(),
+            blocked=(),
+            permission="automatico",
+            stored_permission="preguntar",
+            timed_out=timed_out,
+        )
+
+    assert resultado().exit_code() == 0
+    assert resultado().ok is True
+    assert resultado(status="waiting_for_confirmation").exit_code() == 3
+    assert resultado(status="error").exit_code() == 4
+    assert resultado(status="stuck").exit_code() == 4
+    assert resultado(timed_out=True).exit_code() == 5
+    assert resultado(timed_out=True).ok is False
+
+
+def test_el_prompt_viene_de_argv_o_de_stdin():
+    """Las palabras de argv se juntan; sin ellas, la entrada estándar entera."""
+    from multiagentg.infrastructure.agent_server.headless import (
+        HeadlessNotReady,
+        prompt_of,
+    )
+
+    assert prompt_of(["lista", "src/"]) == "lista src/"
+
+    class Entrada:
+        def __init__(self, tty: bool) -> None:
+            self._tty = tty
+
+        def isatty(self) -> bool:
+            return self._tty
+
+        def read(self) -> str:
+            return "  lista src/\n"
+
+    previo = sys.stdin
+    sys.stdin = Entrada(tty=False)
+    try:
+        assert prompt_of([]) == "lista src/"
+        sys.stdin = Entrada(tty=True)
+        with pytest.raises(HeadlessNotReady):
+            prompt_of([])
+    finally:
+        sys.stdin = previo

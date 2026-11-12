@@ -30,6 +30,20 @@ agente nombra a su cerebro y quien encamina, vuelca de banda, cuenta y topa es
 perfil directo de siempre.
 
 El vendor se importa de forma perezosa: el módulo se carga y se prueba sin él.
+
+La compactación de contexto (P-119):
+
+El bucle del agente ya sabe resumir: el servidor vendido trae un condensador
+que, cuando la conversación se acerca a la ventana del modelo, resume los
+eventos antiguos con una llamada al propio LLM del agente —que enrutada por
+`/v1` es una llamada más por la puerta— y conserva el original: el evento de
+resumen queda en la conversación y los eventos resumidos siguen guardados. Lo
+que faltaba es que el condensador sepa cuál es la ventana: sin
+`max_input_tokens` el LLM enrutado (`openai/<perfil>`) es un modelo que litellm
+no conoce, su ventana efectiva queda en None y el único disparador que queda es
+el de número de eventos (240), que para una ventana pequeña llega siempre
+tarde: la sesión muere contra la pared del modelo. Por eso el perfil declara
+`contexto_tokens` y aquí se traslada al LLM del vendor.
 """
 
 import logging
@@ -58,14 +72,27 @@ SIN_CEREBROS = "sin cerebros"
 LOOPBACK = "127.0.0.1"
 
 
+def _ventana(perfil: BrainProfile) -> dict[str, int | None]:
+    """La ventana de contexto declarada, como campo del LLM del vendor.
+
+    Se escribe siempre, también cuando el perfil no la declara (None): el LLM
+    sembrado se construye sobre el anterior, así que omitirla dejaría puesta la
+    ventana del cerebro que se acaba de cambiar (P-119). None devuelve el
+    vendor a lo que litellm sepa del modelo, que es lo que había antes.
+    """
+    return {"max_input_tokens": perfil.contexto_tokens}
+
+
 def llm_del_perfil(
     perfil: BrainProfile, modelo: str | None = None
-) -> dict[str, str | int]:
+) -> dict[str, str | int | None]:
     """Los campos de `agent_settings.llm` que corresponden a un cerebro.
 
     Además del modelo, la dirección y la clave lleva los topes del perfil: lo
     que el perfil limita en `/v1` (`max_tokens`, `timeout_s`) limita también al
-    agente.
+    agente, y su ventana de contexto declarada (`contexto_tokens`) es la que el
+    condensador del vendor usa para resumir antes de que la conversación pase
+    de la ventana (P-119).
 
     Es el perfil *directo*: el agente habla con el cerebro, sin `/v1` por medio.
     Es lo que se siembra cuando el servidor no tiene puerto propio conocido (una
@@ -73,11 +100,12 @@ def llm_del_perfil(
     del owner de enrutar al agente (P-053).
     """
     nombre = modelo or perfil.model
-    llm: dict[str, str | int] = {
+    llm: dict[str, str | int | None] = {
         "model": nombre if "/" in nombre else f"openai/{nombre}",
         "api_key": resolve_api_key(perfil) or NO_KEY_SENTINEL,
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
+        **_ventana(perfil),
     }
     if perfil.base_url:
         llm["base_url"] = perfil.base_url
@@ -89,7 +117,7 @@ def llm_enrutado(
     puerto: int,
     token: str,
     modelo: str | None = None,
-) -> dict[str, str | int]:
+) -> dict[str, str | int | None]:
     """Los campos de `agent_settings.llm` que apuntan al cerebro por `/v1`.
 
     Decisión del owner (P-053): «Todas las llamadas del agente deben pasar por
@@ -106,7 +134,8 @@ def llm_enrutado(
       el resto de rutas propias, y el canvas da por configurado el LLM solo si
       el perfil activo tiene clave;
     - los topes del cerebro siguen limitando al agente (`max_output_tokens`,
-      `timeout`);
+      `timeout`), y su ventana declarada llega como `max_input_tokens`, que es
+      el disco que dispara la compactación (P-119);
     - `num_retries` a cero: los reintentos son del router. Los cinco que trae el
       cliente del vendor multiplicaban cada fallo por capas sin que el router ni
       el ledger de salud lo supieran, que es lo que P-053 anotó.
@@ -119,6 +148,7 @@ def llm_enrutado(
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
         "num_retries": 0,
+        **_ventana(perfil),
     }
 
 
@@ -190,7 +220,7 @@ def _ya_configurado(ajustes) -> bool:
 
 
 def _aplicar(
-    config, nombre: str, llm: dict[str, str | int], *, solo_sin_llm: bool
+    config, nombre: str, llm: dict[str, str | int | None], *, solo_sin_llm: bool
 ) -> bool:
     """Guarda el LLM como perfil del vendor y lo activa. `False` si no hizo falta.
 
