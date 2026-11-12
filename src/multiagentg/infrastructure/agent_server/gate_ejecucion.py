@@ -106,6 +106,7 @@ from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
 
 if TYPE_CHECKING:
     from multiagentg.infrastructure.agent_server.sesion_viva import SesionViva
@@ -840,6 +841,20 @@ def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
     return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
 
 
+def _recurso_de_web(accion) -> tuple[str, str] | None:
+    """`(webfetch, url)` of an action of the web tool, for the permission rules.
+
+    It is one of ours, so its identity is its own name and not `mcp:...`, and it
+    has a single operand, so that operand is what the pattern is tested against:
+    a rule `webfetch *example.com*` allows that site, a `webfetch * deny` denies
+    every one. The mechanism is the one MCP already uses, not a second one.
+    """
+    if getattr(accion, "tool_name", "") != _WEB:
+        return None
+    url = getattr(accion.action, "url", None)
+    return (_WEB, url) if isinstance(url, str) and url else None
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -850,8 +865,9 @@ def decidir_accion(
     for the running process (`is_input`) is not a command. The tools with a path
     (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
     rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
-    rule of `permisos.toml` can name them. The rest depend only on the modes, on
-    the hook and on whether they declare themselves read-only.
+    rule of `permisos.toml` can name them, and so does our own web tool
+    (`webfetch`, P-117) with its URL. The rest depend only on the modes, on the
+    hook and on whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -863,6 +879,9 @@ def decidir_accion(
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+    recurso_web = _recurso_de_web(accion)
+    if recurso_web is not None:
+        recursos = (*recursos, recurso_web)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))

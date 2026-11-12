@@ -1402,10 +1402,17 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.webfetch_tool import (
+        install as install_webfetch,
+    )
     from multiagentg.infrastructure.git_seguro import (
         instalar_git_sin_config_ejecutable,
     )
 
+    # La herramienta web del agente (P-117), en el registro del vendor: la misma
+    # vía que usan las suyas. Va antes de la tolerancia para que la lista de
+    # herramientas registradas que ésta consulta ya la lleve.
+    install_webfetch()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
