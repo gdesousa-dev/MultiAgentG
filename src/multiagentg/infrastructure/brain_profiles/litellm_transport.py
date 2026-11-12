@@ -6,10 +6,12 @@ import litellm
 import openai
 
 from multiagentg.application.brain_routing.transport import (
+    Completion,
     LLMTransport,
     TextChunk,
     ToolCall,
     TransportFailure,
+    Usage,
 )
 from multiagentg.domain.failures import FailureKind
 
@@ -77,9 +79,12 @@ class LiteLLMTransport(LLMTransport):
             response = self.complete_fn(**kwargs)
         except openai.APIError as e:
             raise _fallo_de(e) from e
-        return (
-            TextChunk(_text_of(choice), _tool_calls_of(choice))
-            for choice in _choices_of(response)
+        return Completion(
+            tuple(
+                TextChunk(_text_of(choice), _tool_calls_of(choice))
+                for choice in _choices_of(response)
+            ),
+            _uso_de(response),
         )
 
 
@@ -113,6 +118,94 @@ def _choices_of(response):
     if isinstance(response, dict):
         return response.get("choices", [])
     return getattr(response, "choices", []) or []
+
+
+def _campo_de(objeto, nombre: str):
+    """El campo de un objeto o de un dict, o None si no está."""
+    if objeto is None:
+        return None
+    if isinstance(objeto, dict):
+        return objeto.get(nombre)
+    return getattr(objeto, nombre, None)
+
+
+def _entero_de(objeto, *nombres) -> int | None:
+    """El primero de esos campos que sea un entero; None si ninguno lo es.
+
+    Un campo que existe pero no es entero (None, un float, texto) se salta en
+    vez de convertirse: copiar lo que el proveedor dijo es una cosa, y deducir
+    un número que no mandó es otra (P-115).
+    """
+    for nombre in nombres:
+        valor = _campo_de(objeto, nombre)
+        if isinstance(valor, bool) or not isinstance(valor, int):
+            continue
+        return valor
+    return None
+
+
+def _detalles_de(uso, *nombres):
+    """El primero de esos sub-objetos (`prompt_tokens_details`, etc.)."""
+    for nombre in nombres:
+        detalle = _campo_de(uso, nombre)
+        if isinstance(detalle, dict) or detalle is not None:
+            return detalle
+    return None
+
+
+def _primero(*valores) -> int | None:
+    """El primero que no sea None (un 0 contado es un valor, no una ausencia)."""
+    for valor in valores:
+        if valor is not None:
+            return valor
+    return None
+
+
+def _uso_de(response) -> Usage | None:
+    """Lo que el proveedor contó de esta respuesta, o None si no contó nada.
+
+    Dos proveedores no escriben el mismo uso: `prompt_tokens`/`completion_tokens`
+    son el nombre de la API de chat y `input_tokens`/`output_tokens` el de la de
+    respuestas, y los tokens servidos de caché, escritos en caché y de
+    razonamiento viven en `prompt_tokens_details`/`completion_tokens_details`
+    (OpenAI) o en campos propios planos (`cache_read_input_tokens`,
+    `cache_creation_input_tokens`, `reasoning_tokens`, Anthropic). Se leen las
+    dos formas y gana la primera que trae un entero.
+
+    Lo que no se lee en ninguna no se inventa: un campo ausente se queda ausente
+    en el `Usage`. Un uso cuyos campos son todos cero tampoco es un uso: el
+    cliente de openai que litellm lleva dentro rellena `prompt_tokens = 0` y
+    sus hermanos cuando el proveedor no manda el campo (medido: un servidor
+    que no contesta `usage` llega aquí como 0/0/0), y un cero se lee como
+    «el proveedor contó cero». Como nadie contó nada, el `Usage` es None --que
+    es exactamente lo que había antes de que este campo existiera.
+    """
+    uso = _campo_de(response, "usage")
+    if uso is None:
+        return None
+    entrada = _detalles_de(uso, "prompt_tokens_details", "input_tokens_details")
+    salida = _detalles_de(uso, "completion_tokens_details", "output_tokens_details")
+    usage = Usage(
+        prompt_tokens=_entero_de(uso, "prompt_tokens", "input_tokens"),
+        completion_tokens=_entero_de(uso, "completion_tokens", "output_tokens"),
+        total_tokens=_entero_de(uso, "total_tokens"),
+        cache_read_tokens=_primero(
+            _entero_de(entrada, "cached_tokens"),
+            _entero_de(uso, "cache_read_input_tokens"),
+        ),
+        cache_write_tokens=_primero(
+            _entero_de(entrada, "cache_creation_tokens"),
+            _entero_de(uso, "cache_creation_input_tokens"),
+        ),
+        reasoning_tokens=_primero(
+            _entero_de(salida, "reasoning_tokens"),
+            _entero_de(uso, "reasoning_tokens"),
+        ),
+    )
+    contado = usage.payload()
+    if not contado or not any(contado.values()):
+        return None
+    return usage
 
 
 def _text_of(choice):

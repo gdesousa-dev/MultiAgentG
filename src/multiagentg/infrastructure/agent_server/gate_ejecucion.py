@@ -95,6 +95,7 @@ from multiagentg.application.hooks import (
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
+    SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
     servidor_y_herramienta,
@@ -105,12 +106,14 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
 
 if TYPE_CHECKING:
     from multiagentg.infrastructure.agent_server.sesion_viva import SesionViva
@@ -1031,6 +1034,54 @@ def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
     return (_PREGUNTA, pregunta) if isinstance(pregunta, str) and pregunta else None
 
 
+#: The tools that write a memory (Engran's `mem_save` and the one that stores a
+#: prompt). What they write leaves the product and cannot be cleaned afterwards,
+#: which is why their arguments are read before the call (P-121).
+_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+
+
+def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
+    """The denial of a memory write that carries a credential, or None.
+
+    A memory never contains a token, a key or a path with credentials
+    (owner's rule, P-121): that is decided HERE, before the call reaches the
+    server, and it is unconditional —as with a protected path, no mode and no
+    rule of `permisos.toml` waives it. The adapter refuses its own writes the
+    same way (`infrastructure/engram/adaptador.py`); this is the agent's own
+    MCP call, which does not go through it.
+    """
+    if recurso is None:
+        return None
+    identidad, argumentos = recurso
+    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
+    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+        return None
+    vistos = hallazgos(argumentos)
+    if not vistos:
+        return None
+    return Decision(
+        Accion.DENEGAR,
+        SecurityRisk.HIGH,
+        "una memoria no puede llevar "
+        + " or ".join(vistos)
+        + ": guarda la decisión sin la credencial",
+    )
+
+
+def _recurso_de_web(accion) -> tuple[str, str] | None:
+    """`(webfetch, url)` of an action of the web tool, for the permission rules.
+
+    It is one of ours, so its identity is its own name and not `mcp:...`, and it
+    has a single operand, so that operand is what the pattern is tested against:
+    a rule `webfetch *example.com*` allows that site, a `webfetch * deny` denies
+    every one. The mechanism is the one MCP already uses, not a second one.
+    """
+    if getattr(accion, "tool_name", "") != _WEB:
+        return None
+    url = getattr(accion.action, "url", None)
+    return (_WEB, url) if isinstance(url, str) and url else None
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -1041,9 +1092,10 @@ def decidir_accion(
     for the running process (`is_input`) is not a command. The tools with a path
     (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
     rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
-    rule of `permisos.toml` can name them, and so does our own question tool
-    (`pregunta`, P-123) with its question. The rest depend only on the modes, on
-    the hook and on whether they declare themselves read-only.
+    rule of `permisos.toml` can name them, and so do our own question tool
+    (`pregunta`, P-123) with its question and our own web tool (`webfetch`,
+    P-117) with its URL. The rest depend only on the modes, on the hook and on
+    whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -1053,11 +1105,17 @@ def decidir_accion(
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
+    negativa = _negativa_de_memoria(recurso_mcp)
+    if negativa is not None:
+        return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
     recurso_pregunta = _recurso_de_pregunta(accion)
     if recurso_pregunta is not None:
         recursos = (*recursos, recurso_pregunta)
+    recurso_web = _recurso_de_web(accion)
+    if recurso_web is not None:
+        recursos = (*recursos, recurso_web)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
