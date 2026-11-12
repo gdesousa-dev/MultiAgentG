@@ -366,7 +366,7 @@ def run(
 
 def _run_conversation(
     *,
-    llm: dict[str, str | int],
+    llm: dict[str, str | int | None],
     prompt: str,
     trabajo: Path,
     estado: Path,
