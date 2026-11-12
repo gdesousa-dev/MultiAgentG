@@ -12,7 +12,11 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from multiagentg.application.brain_routing.transport import TextChunk, TransportFailure
+from multiagentg.application.brain_routing.transport import (
+    Completion,
+    TextChunk,
+    TransportFailure,
+)
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
@@ -378,7 +382,7 @@ def test_v1_chat_band_drop_se_publica_en_la_respuesta(tmp_path, monkeypatch):
         # Solo cae local: fuerza un salto a remoto, que sí responde.
         if profile.name == "local":
             raise TransportFailure(FailureKind.UPSTREAM, "cae local")
-        return [TextChunk("hola desde remoto")]
+        return Completion((TextChunk("hola desde remoto"),))
 
     monkeypatch.setattr(LiteLLMTransport, "complete", complete)
     app = create_app(auth_token="t")

@@ -620,6 +620,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.domain.brain import price_of
     from multiagentg.domain.failures import FailureKind
     from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
@@ -675,11 +676,24 @@ def _register_brain_v1_routes(app, token, db_path=None):
         """Lo que cada perfil ha contestado por `/v1` y el tope que lo acota.
 
         Es la contabilidad que la decisión del owner pide centralizar: con
-        `/v1` como puerta única, lo que el agente gasta se lee aquí. Sin tope
+        `/v1` como puerta única, lo que el agente gasta se lee aquí. `perfiles`
+        lleva por perfil las llamadas, el último modelo, los tokens que el
+        proveedor contó (campo a campo, sin sumar lo que no se contó) y el
+        dinero, que solo aparece si el perfil declara un precio; `llamadas` es
+        cada llamada con sus tokens, y `totales` la suma de todas. Sin tope
         escrito, `tope` es null y ninguna llamada se frena.
+
+        La contabilidad por conversación no está aquí sino donde el servidor
+        vendido la guarda ya (el `stats` de cada conversación, que la interfaz
+        enseña): esta ruta es lo que la puerta `/v1` vio, por perfil.
         """
         _require_bearer(request)
-        return {"tope": uso.maximo, "perfiles": uso.resumen()}
+        return {
+            "tope": uso.maximo,
+            "perfiles": uso.resumen(),
+            "llamadas": uso.llamadas(),
+            "totales": uso.totales(),
+        }
 
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
@@ -786,8 +800,17 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
         # Contestada: se cuenta en el perfil que respondió, que tras un salto
-        # de failover no es el que se pidió (P-053).
-        uso.contar(result.profile_name, result.responded_model)
+        # de failover no es el que se pidió (P-053), con lo que el proveedor
+        # contó de la llamada (P-115). El dinero sale del precio que ESE perfil
+        # declara para ESE modelo; sin precio declarado hay tokens y nada más,
+        # y así se dice en `/api/uso/v1`.
+        respondio = router.last_profile or profile
+        uso.contar(
+            result.profile_name,
+            result.responded_model,
+            result.usage,
+            price_of(respondio, result.responded_model),
+        )
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
         if result.band_drop:
             # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
@@ -801,6 +824,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
             "created": int(time.time()),
             "model": result.responded_model,
         }
+        # P-115: el uso del proveedor viaja en la respuesta, como en la API
+        # OpenAI. Lo que el proveedor no contó no se escribe: sin uso no hay
+        # campo, y un campo a medio llenar vale más que una suma inventada.
+        if result.usage is not None and result.usage.payload():
+            completion["usage"] = result.usage.payload()
         # Las llamadas nativas viajan en `message.tool_calls`, como en la API
         # OpenAI (P-066): no como texto dentro de `content`.
         llamadas = _tool_calls_v1(result.tool_calls)
