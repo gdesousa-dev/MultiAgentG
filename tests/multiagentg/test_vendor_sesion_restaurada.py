@@ -22,6 +22,12 @@ conversation that stops waiting for a confirmation, leaves a bash command
 waiting in the tray, closes the process, opens a second one against the same
 data dir and reports what it finds; the assertions below are the requirement.
 
+The two runs share one data dir for the whole pytest run, and each result is
+computed once and read by every worker that gets a test: `tmp_path_factory` is
+per worker under xdist, so a folder taken from one worker is invisible to the
+rest. It is the rule `test_vendor_git.py` follows (P-102); without it, a worker
+that receives only tests of the second run found no data dir at all.
+
 The session token never crosses that boundary: it travels by the private channel
 (P-075) and is born and forgotten with each run, and nothing in `sesion.json` is
 it.
@@ -34,6 +40,9 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests.multiagentg.compartido import una_vez_por_ejecucion
+from tests.multiagentg.plazos import MARGEN_S
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -283,6 +292,32 @@ print("RESULTADO " + json.dumps(salida))
 """
 
 
+#: What one probe costs at most: the subprocess runs with a 900 s cap
+#: (`_correr`), and the shared wait is worth more than that (P-102).
+PLAZO_SONDA_S = 900.0
+
+
+def _raiz_de_la_ejecucion(tmp_path_factory) -> Path:
+    """The folder all the workers of this pytest run share.
+
+    `tmp_path_factory` is per worker under xdist (`popen-gwN`), so a folder
+    taken from it belongs to that worker alone: the second run would not find
+    there the data dir the first one wrote. The numbered dir of the run is the
+    one they all see —the same rule `test_vendor_git.py` follows (P-102)— and
+    without xdist there are no other workers, so it is already that one.
+    """
+    base = tmp_path_factory.getbasetemp()
+    if os.environ.get("PYTEST_XDIST_TESTRUNUID") is None:
+        return base
+    return base.parent
+
+
+def _datos(tmp_path_factory) -> Path:
+    """The data dir the two probes share: the first one leaves it on disk, the
+    second one finds it there fresh —which is what a restart is."""
+    return _raiz_de_la_ejecucion(tmp_path_factory) / "p118-datos"
+
+
 def _correr(sonda: str, datos: Path):
     entorno = dict(os.environ)
     entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
@@ -310,8 +345,14 @@ def _correr(sonda: str, datos: Path):
 def primera(tmp_path_factory):
     if sys.platform != "win32" and _sin_tmux():
         pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
-    datos = tmp_path_factory.mktemp("p118-primera")
-    return _correr(PRIMERA, datos)
+    # Una vez por ejecución (P-102): con xdist, cada worker que recibe un test
+    # de este módulo montaría la suya, y el directorio de esta primera corrida
+    # vive en `tmp_path_factory`, que es propio de cada worker.
+    return una_vez_por_ejecucion(
+        _raiz_de_la_ejecucion(tmp_path_factory) / "p118-primera",
+        lambda: _correr(PRIMERA, _datos(tmp_path_factory)),
+        PLAZO_SONDA_S + MARGEN_S,
+    )
 
 
 def _sin_tmux() -> bool:
@@ -321,10 +362,20 @@ def _sin_tmux() -> bool:
 
 
 @pytest.fixture(scope="module")
-def segunda(tmp_path_factory):
-    """The second run: a new process against the very same data dir."""
-    datos = tmp_path_factory.getbasetemp() / "p118-primera0"
-    return _correr(SEGUNDA, datos)
+def segunda(tmp_path_factory, primera):
+    """The second run: a new process against the very same data dir.
+
+    It needs the first one even when a test only asks for this fixture: with no
+    first run there is no data dir to resume from, and this probe would be
+    measuring a restart of nothing. The two probes mutate the shared dir (the
+    second one answers the confirmation that was open), so each result is
+    computed once and every worker reads that one (P-102).
+    """
+    return una_vez_por_ejecucion(
+        _raiz_de_la_ejecucion(tmp_path_factory) / "p118-segunda",
+        lambda: _correr(SEGUNDA, _datos(tmp_path_factory)),
+        PLAZO_SONDA_S + MARGEN_S,
+    )
 
 
 def test_la_conversacion_queda_esperando_confirmacion(primera):
