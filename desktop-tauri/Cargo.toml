@@ -1,6 +1,10 @@
 [package]
 name = "multiagentg-desktop"
-version = "6.2.77"
+<<<<<<< Updated upstream
+version = "6.2.79"
+=======
+version = "6.2.79"
+>>>>>>> Stashed changes
 edition = "2021"
 
 [build-dependencies]

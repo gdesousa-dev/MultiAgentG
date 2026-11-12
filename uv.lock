@@ -1730,7 +1730,11 @@ wheels = [
 
 [[package]]
 name = "multiagentg"
-version = "6.2.77"
+<<<<<<< Updated upstream
+version = "6.2.79"
+=======
+version = "6.2.79"
+>>>>>>> Stashed changes
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },

@@ -4,7 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.77"
+<<<<<<< Updated upstream
+version = "6.2.79"
+=======
+version = "6.2.79"
+>>>>>>> Stashed changes
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"

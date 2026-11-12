@@ -8,7 +8,11 @@ body:
     attributes:
       label: Versión
       description: Ejecuta `mag version --verbose` e incluye la versión de MultiAgentG.
-      placeholder: "6.2.77"
+<<<<<<< Updated upstream
+      placeholder: "6.2.79"
+=======
+      placeholder: "6.2.79"
+>>>>>>> Stashed changes
     validations:
       required: true
 
