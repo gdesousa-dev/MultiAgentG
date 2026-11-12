@@ -191,6 +191,8 @@ def test_sin_poder_leer_el_ejemplo_manda_la_clave(monkeypatch):
     _ejemplo_del_vendor(monkeypatch, None)
     ajustes = _ajustes("your-model-provider/your-model-name", clave="sk-verdadera")
     assert _ya_configurado(ajustes) is True
+
+
 def test_la_ventana_declarada_llega_al_llm_del_agente():
     """P-119: sin ella el condensador del vendor no dispara por tokens."""
     llm = llm_del_perfil(_perfil(contexto_tokens=131072))
