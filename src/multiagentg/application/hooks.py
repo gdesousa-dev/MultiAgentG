@@ -118,8 +118,11 @@ class Aprobaciones(Protocol):
 
     Vive en `infrastructure.agent_server.gate_ejecucion` (memoria, reloj y
     caducidad); aquí solo se pide el puerto, porque `application` no guarda nada
-    que sobreviva al proceso. La implementación es la misma que usa la ruta
-    bash: una aprobación por operación, de un solo uso y con caducidad.
+    que sobreviva al proceso. Lo que la ejecución anterior dejó pendiente sí
+    sobrevive, desde P-118, pero lo guarda la infraestructura: la sesión lo
+    espeja para que la bandeja vuelva a enseñarlo. La implementación es la misma
+    que usa la ruta bash: una aprobación por operación, de un solo uso y con
+    caducidad.
     """
 
     def pedir_operacion(self, operacion: str) -> str: ...

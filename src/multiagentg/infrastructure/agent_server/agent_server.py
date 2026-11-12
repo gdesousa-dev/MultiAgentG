@@ -16,6 +16,10 @@ Tres decisiones propias del montaje:
   (`guardia.HostOriginGuard`, P-059). Sin modelo de cookies de sesión propio.
 - una sola base SQL nuestra (epoch/cursor). Lo vendido persiste en ficheros
   JSON (FileStore) y convive con SqliteStore.
+- la sesión viva (P-118) en un registro propio, `sesion.json`, junto a lo que el
+  servidor ya guarda: la conversación en la que está el usuario y la bandeja de
+  confirmaciones pendientes, que es lo que hace que cerrar la app y volver a
+  abrirla continúe en el mismo sitio. El token de sesión no está ahí.
 
 Montaje completo:
 
@@ -51,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.agent_server import sesion_viva
 from multiagentg.infrastructure.agent_server.cookie_workspace import (
     HardenedWorkspaceCookie,
 )
@@ -571,9 +576,10 @@ def _respuesta_de_hook(error):
     )
 
 
-def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
-    """/v1, cerebros y `mag_api`, con su auth antes que la validación del cuerpo."""
+def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -> None:
+    """/v1, cerebros, `mag_api` y la sesión, con su auth antes que el cuerpo."""
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
+    from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
 
     propias: list = []
     # Primero el middleware y luego las rutas: `register_mag_api` añade el tope
@@ -583,6 +589,8 @@ def _registrar_rutas_propias(app, token: str, conversations_path) -> None:
     _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
     _register_brains_routes(app, token)
     register_mag_api(app, token)
+    if sesion is not None:
+        registrar_rutas(app, token, sesion)
     propias.extend(app.router.routes[antes:])
 
 
@@ -612,6 +620,7 @@ def _register_brain_v1_routes(app, token, db_path=None):
         UnknownProfileError,
     )
     from multiagentg.application.brain_routing.transport import TransportFailure
+    from multiagentg.domain.brain import price_of
     from multiagentg.domain.failures import FailureKind
     from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
@@ -667,11 +676,24 @@ def _register_brain_v1_routes(app, token, db_path=None):
         """Lo que cada perfil ha contestado por `/v1` y el tope que lo acota.
 
         Es la contabilidad que la decisión del owner pide centralizar: con
-        `/v1` como puerta única, lo que el agente gasta se lee aquí. Sin tope
+        `/v1` como puerta única, lo que el agente gasta se lee aquí. `perfiles`
+        lleva por perfil las llamadas, el último modelo, los tokens que el
+        proveedor contó (campo a campo, sin sumar lo que no se contó) y el
+        dinero, que solo aparece si el perfil declara un precio; `llamadas` es
+        cada llamada con sus tokens, y `totales` la suma de todas. Sin tope
         escrito, `tope` es null y ninguna llamada se frena.
+
+        La contabilidad por conversación no está aquí sino donde el servidor
+        vendido la guarda ya (el `stats` de cada conversación, que la interfaz
+        enseña): esta ruta es lo que la puerta `/v1` vio, por perfil.
         """
         _require_bearer(request)
-        return {"tope": uso.maximo, "perfiles": uso.resumen()}
+        return {
+            "tope": uso.maximo,
+            "perfiles": uso.resumen(),
+            "llamadas": uso.llamadas(),
+            "totales": uso.totales(),
+        }
 
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
@@ -778,8 +800,17 @@ def _register_brain_v1_routes(app, token, db_path=None):
                 detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
             ) from e
         # Contestada: se cuenta en el perfil que respondió, que tras un salto
-        # de failover no es el que se pidió (P-053).
-        uso.contar(result.profile_name, result.responded_model)
+        # de failover no es el que se pidió (P-053), con lo que el proveedor
+        # contó de la llamada (P-115). El dinero sale del precio que ESE perfil
+        # declara para ESE modelo; sin precio declarado hay tokens y nada más,
+        # y así se dice en `/api/uso/v1`.
+        respondio = router.last_profile or profile
+        uso.contar(
+            result.profile_name,
+            result.responded_model,
+            result.usage,
+            price_of(respondio, result.responded_model),
+        )
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
         if result.band_drop:
             # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
@@ -793,6 +824,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
             "created": int(time.time()),
             "model": result.responded_model,
         }
+        # P-115: el uso del proveedor viaja en la respuesta, como en la API
+        # OpenAI. Lo que el proveedor no contó no se escribe: sin uso no hay
+        # campo, y un campo a medio llenar vale más que una suma inventada.
+        if result.usage is not None and result.usage.payload():
+            completion["usage"] = result.usage.payload()
         # Las llamadas nativas viajan en `message.tool_calls`, como en la API
         # OpenAI (P-066): no como texto dentro de `content`.
         llamadas = _tool_calls_v1(result.tool_calls)
@@ -1102,7 +1138,7 @@ async def _raiz_hacia_la_ui():
     return RedirectResponse(url="/static/", status_code=302)
 
 
-def _mount_own_static(app, static_files_path: Path | None) -> bool:
+def _mount_own_static(app, static_files_path: Path | None, sesion=None) -> bool:
     """Sirve el build de Canvas con fallback SPA.
 
     `StaticFiles(html=True)` solo resuelve índices de directorio: recargar
@@ -1110,6 +1146,11 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
     La subclase sirve index.html ante cualquier 404 dentro del montaje.
     Registrado DESPUÉS de las rutas (propias y vendidas): solo responde a
     lo que nadie reclamó.
+
+    Con `sesion`, la raíz de la interfaz reanuda (P-118): si hay una conversación
+    viva, `/static/` lleva a su ruta en lugar de a la pantalla de inicio, que es
+    lo que hace que abrir la app sea continuar donde se cerró. Sin sesión, o con
+    el registro vacío, se sirve el índice de siempre.
     """
     if static_files_path is None or not _ui_construida(static_files_path):
         return False
@@ -1122,6 +1163,14 @@ def _mount_own_static(app, static_files_path: Path | None) -> bool:
             if path == "index.html":
                 # Un enlace viejo al fichero: su ruta de cliente es `/static/`.
                 return RedirectResponse(url="/static/", status_code=307)
+            if path in ("", ".") and sesion is not None:
+                # La raíz del montaje: `/static/` entra como `""` o como `"."`
+                # según cómo la normalice el montaje (las dos, medidas en test).
+                conversacion = sesion.conversacion()
+                if conversacion:
+                    return RedirectResponse(
+                        url=f"/static/conversations/{conversacion}", status_code=302
+                    )
             try:
                 return await super().get_response(path, scope)
             except HTTPException as exc:
@@ -1275,6 +1324,11 @@ def create_app(
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
     aprobacion = _ensure_approval_token(approval_token, token)
+    # La sesión viva (P-118): se lee del disco antes de montar nada, porque dos
+    # cosas del arranque la usan —la ruta que la enseña y la interfaz, que
+    # reanuda en la conversación que dejó abierta— y la bandeja se rellena con
+    # lo que la ejecución anterior tenía pendiente.
+    sesion = sesion_viva.abrir(conversations_path)
 
     if not VENDOR_AVAILABLE:
         from fastapi import FastAPI
@@ -1285,10 +1339,10 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _registrar_rutas_propias(app, token, conversations_path)
+        _registrar_rutas_propias(app, token, conversations_path, sesion)
         _register_server_info(app, vendor_disponible=False)
 
-        ui_built = _mount_own_static(app, static_files_path)
+        ui_built = _mount_own_static(app, static_files_path, sesion=sesion)
         if ui_built:
             app.get("/")(_raiz_hacia_la_ui)
         else:
@@ -1355,10 +1409,17 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.webfetch_tool import (
+        install as install_webfetch,
+    )
     from multiagentg.infrastructure.git_seguro import (
         instalar_git_sin_config_ejecutable,
     )
 
+    # La herramienta web del agente (P-117), en el registro del vendor: la misma
+    # vía que usan las suyas. Va antes de la tolerancia para que la lista de
+    # herramientas registradas que ésta consulta ya la lleve.
+    install_webfetch()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
@@ -1380,14 +1441,14 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _registrar_rutas_propias(app, token, conversations_path)
+    _registrar_rutas_propias(app, token, conversations_path, sesion)
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
         instalar_gate_ejecucion,
     )
 
-    instalar_gate_ejecucion(app, token)
+    instalar_gate_ejecucion(app, token, sesion)
     _vendor_add_api_routes(app)
     if servicio is not None:
         servicio.incluir_rutas(app)
@@ -1396,7 +1457,7 @@ def create_app(
     )
 
     _vendor_setup_static_files(app, vendor_config)
-    _mount_own_static(app, static_files_path)
+    _mount_own_static(app, static_files_path, sesion=sesion)
     # CORS: la política de localhost del vendor para TODAS las rutas. No su
     # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
     # origen con credenciales: una web ajena podría leer los ficheros (P-022).
