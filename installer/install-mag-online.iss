@@ -15,11 +15,7 @@
 ;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
 ; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
-<<<<<<< Updated upstream
 #define AppVersion "6.2.79"
-=======
-#define AppVersion "6.2.79"
->>>>>>> Stashed changes
 
 ; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
 ; desarrollo sigue la rama principal.

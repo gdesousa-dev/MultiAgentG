@@ -1812,11 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "multiagentg-desktop"
-<<<<<<< Updated upstream
 version = "6.2.79"
-=======
-version = "6.2.79"
->>>>>>> Stashed changes
 dependencies = [
  "getrandom 0.3.4",
  "serde",
