@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.76"
+version = "6.2.77"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -263,6 +263,11 @@ allowed-unresolved-imports = [
     "openhands.sdk.agent",
     "openhands.sdk.llm",
     "openhands.sdk.tool",
+    # The registry of tools and the conversation state: the web tool of the agent
+    # (P-117) is registered with the same `register_tool` the vendored tools use,
+    # and its `create` takes the conversation state as they do.
+    "openhands.sdk.tool.registry",
+    "openhands.sdk.conversation",
     "openhands.sdk.event",
     "openhands.agent_server",
     "openhands.agent_server.api",
@@ -271,6 +276,10 @@ allowed-unresolved-imports = [
     "openhands.agent_server.bash_service",
     "openhands.agent_server.conversation_service",
     "openhands.agent_server.persistence",
+    # El ejemplo de petición que el vendor publica (`your-model-provider/
+    # your-model-name`): `llm_agente` lo lee para reconocer el LLM de fábrica
+    # que llega con la config vendida y no confundirlo con una elección (P-110).
+    "openhands.agent_server.conversation_router",
     "openhands.agent_server.server_details_router",
     "openhands.agent_server.mcp_router",
     "openhands.sdk.conversation.state",

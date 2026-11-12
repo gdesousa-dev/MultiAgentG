@@ -13,6 +13,12 @@ aplica, para que valgan para las dos puertas (P-083):
 
 El loopback y las redes privadas siguen permitidos: Ollama en esta máquina, o en
 otra del LAN por http, es el caso normal.
+
+Lo que sale a la web en nombre del agente es otra cosa (P-117) y tiene su propia
+restricción, `motivo_de_bloqueo_web`: a esa sí se le veta el loopback. No es un
+segundo sitio donde se decida a qué se sale —es esta misma función con una lista
+más de redes—, porque dos validaciones de destinos acaban diciendo cosas
+distintas sobre la misma dirección.
 """
 
 import ipaddress
@@ -28,6 +34,20 @@ _ENLACE_LOCAL = (
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("fd00:ec2::254/128"),
 )
+
+# Direcciones de esta máquina. La sonda de cerebros las NECESITA: Ollama en el
+# loopback, `mag health` contra un servidor local, es el caso normal del producto.
+# Una herramienta que sale a la web en nombre del agente, no: lo que escucha en el
+# loopback habla con quien está sentado en la máquina, y el puerto que tiene
+# abierto otra aplicación —la base de datos del proyecto, el panel de un router—
+# no es la web.
+_LOOPBACK = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+)
+
+# Lo que no alcanza la herramienta web del agente (P-117).
+_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK)
 
 
 def _resolver(host: str, puerto: int) -> list[str]:
@@ -70,15 +90,29 @@ def direcciones(url: str) -> list[Direccion]:
     return encontradas
 
 
-def bloqueo_de(destinos: list[Direccion]) -> str:
-    """Por qué no se sale a estas direcciones ('' si se puede)."""
+def _frase(ip: Direccion) -> str:
+    """El porqué de una dirección vetada, con su dirección."""
+    if any(ip in red for red in _LOOPBACK):
+        return (
+            f"{ip} es una dirección de esta máquina (loopback): la herramienta web "
+            "del agente no sale a servicios locales, solo a direcciones públicas"
+        )
+    return (
+        f"{ip} es una dirección de enlace local (en la nube, el servicio de "
+        "metadatos): no se sale a ella"
+    )
+
+
+def bloqueo_de(destinos: list[Direccion], *, redes: tuple = _ENLACE_LOCAL) -> str:
+    """Por qué no se sale a estas direcciones ('' si se puede).
+
+    `redes` es la lista de redes vetadas. La de por defecto es la de la sonda de
+    cerebros, que sale al loopback y al LAN sin problemas; lo que sale a la web
+    en nombre del agente pasa `_DEL_AGENTE` (P-117).
+    """
     for ip in destinos:
-        if any(ip in red for red in _ENLACE_LOCAL):
-            return (
-                f"destino no permitido: {ip} es una dirección de enlace local "
-                "(en la nube, el servicio de metadatos). Usa la dirección del "
-                "servidor de modelos, en esta máquina o en tu red."
-            )
+        if any(ip in red for red in redes):
+            return f"destino no permitido: {_frase(ip)}"
     return ""
 
 
@@ -92,6 +126,17 @@ def motivo_de_bloqueo(base_url: str) -> str:
     pero deja lanzar una petición GET a ciegas.
     """
     return bloqueo_de(direcciones(base_url))
+
+
+def motivo_de_bloqueo_web(url: str) -> str:
+    """Por qué el agente no sale a esta URL ('' si se puede).
+
+    Es `motivo_de_bloqueo` con el loopback también vetado (P-117): lo que escucha
+    en esta máquina no es la web. Se resuelve el host, no se lee el texto de la
+    URL, así que un nombre que apunte al loopback se veta igual que la dirección
+    escrita.
+    """
+    return bloqueo_de(direcciones(url), redes=_DEL_AGENTE)
 
 
 def clave_iria_en_claro(base_url: str, destinos: list[Direccion]) -> bool:

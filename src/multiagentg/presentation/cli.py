@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, deshacer, formato, env)."""
+brain, comando, run, deshacer, formato, env)."""
 
 import argparse
 import asyncio
@@ -367,6 +367,45 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
     init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
     init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+
+    headless_parser = subparsers.add_parser(
+        "run",
+        help="Corrida headless del agente: prompt de argv o de stdin, con la "
+        "puerta de ejecución (P-111).",
+    )
+    headless_parser.add_argument(
+        "prompt",
+        nargs="*",
+        help="El prompt. Si se omite, se lee entero de la entrada estándar: "
+        'echo "lista src/" | mag run.',
+    )
+    headless_parser.add_argument(
+        "--repo", default=".", help="Repo de trabajo de la corrida."
+    )
+    headless_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml, prefs y gate (por defecto el del doctor).",
+    )
+    headless_parser.add_argument(
+        "--permission",
+        choices=["preguntar", "automatico", "bypass"],
+        default="",
+        help="Modo de permisos de la corrida. Por defecto el guardado en el "
+        "estado, y «automatico» si ese es «preguntar»: una corrida sin nadie "
+        "delante no puede confirmar.",
+    )
+    headless_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600.0,
+        help="Segundos máximos de la corrida (por defecto 600).",
+    )
+    headless_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Salida legible por máquina: un objeto JSON con el resultado.",
+    )
 
     deshacer_parser = subparsers.add_parser(
         "deshacer", help="Undo total del repo (instantáneas git)."
@@ -1376,6 +1415,67 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
     return 2
 
 
+def _run_headless(args: argparse.Namespace, stream) -> int:
+    """`mag run`: la corrida headless del agente (P-111).
+
+    El prompt viene de argv o de la entrada estándar; la corrida monta la
+    conversación que `/api/conversations` vende, la corre entera con la puerta
+    de ejecución y responde con el texto del agente (o un objeto JSON con
+    `--json`), más un código de salida que dice cómo acabó.
+    """
+    # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
+    # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
+    # de ese import, igual que en `_run_server`.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+    from multiagentg.infrastructure.agent_server.headless import (
+        HeadlessNotReady,
+        prompt_of,
+        run,
+    )
+
+    try:
+        prompt = prompt_of(args.prompt)
+    except HeadlessNotReady as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if not prompt:
+        stream.write("Error: el prompt está vacío.\n")
+        return 1
+    try:
+        resultado = run(
+            prompt,
+            repo=args.repo,
+            state_dir=args.state_dir or None,
+            permission=args.permission,
+            timeout_s=args.timeout,
+        )
+    except HeadlessNotReady as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if args.json:
+        stream.write(resultado.as_json() + "\n")
+    else:
+        stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
+    if resultado.permission != resultado.stored_permission:
+        # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
+        # dice en voz alta en vez de cambiarlo en silencio.
+        sys.stderr.write(
+            f"Aviso: corrida sin nadie delante con el modo «{resultado.permission}» "
+            f"(el estado tiene «{resultado.stored_permission}»); fíjalo con "
+            "--permission o cámbialo con PUT /api/modos.\n"
+        )
+    if resultado.timed_out:
+        sys.stderr.write(
+            f"Aviso: la corrida superó {args.timeout:g} s y se interrumpió; "
+            f"la conversación {resultado.conversation_id} sigue en el canvas.\n"
+        )
+    for motivo in resultado.blocked:
+        sys.stderr.write(f"Aviso: la puerta rechazó una acción: {motivo}\n")
+    return resultado.exit_code()
+
+
 def _run_comando(args: argparse.Namespace, stream) -> int:
     from pathlib import Path as _Ruta
 
@@ -1614,6 +1714,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_brain(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
+    if args.command == "run":
+        return _run_headless(args, sys.stdout)
     if args.command == "deshacer":
         return _run_deshacer(args, sys.stdout)
     if args.command == "formato":
