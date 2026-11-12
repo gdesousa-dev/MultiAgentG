@@ -15,30 +15,33 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from multiagentg.domain.brain import BrainModel, BrainProfile
-from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
+from multiagentg.infrastructure.agent_server.llm_agente import (
+    llm_del_perfil,
+    llm_enrutado,
+)
 
 RAIZ = Path(__file__).resolve().parents[2]
 
 
 def _perfil(**cambios) -> BrainProfile:
-    base = {
-        "name": "ollama",
-        "kind": "local",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "model": "qwen3:8b",
-        "band": "B",
-        "api_key_env": "",
-        "models": (BrainModel("qwen3:8b", True, "active", "vivo"),),
-        "timeout_s": 300.0,
-        "max_tokens": 4096,
-    }
-    base.update(cambios)
-    return BrainProfile(**base)
+    base = BrainProfile(
+        name="ollama",
+        kind="local",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen3:8b",
+        band="B",
+        api_key_env="",
+        models=(BrainModel("qwen3:8b", True, "active", "vivo"),),
+        timeout_s=300.0,
+        max_tokens=4096,
+    )
+    return replace(base, **cambios)
 
 
 def test_un_cerebro_local_sin_clave_usa_la_convencion_inerte():
@@ -77,6 +80,27 @@ def test_los_topes_del_perfil_limitan_al_agente():
 
 def test_un_perfil_sin_direccion_no_lleva_base_url():
     assert "base_url" not in llm_del_perfil(_perfil(base_url=""))
+
+
+def test_la_ventana_declarada_llega_al_llm_del_agente():
+    """P-119: sin ella el condensador del vendor no dispara por tokens."""
+    llm = llm_del_perfil(_perfil(contexto_tokens=131072))
+    assert llm["max_input_tokens"] == 131072
+
+
+def test_sin_ventana_declarada_no_se_inventa_una():
+    assert llm_del_perfil(_perfil())["max_input_tokens"] is None
+
+
+def test_la_ventana_llega_tambien_al_perfil_enrutado():
+    llm = llm_enrutado(_perfil(contexto_tokens=65536), 4321, "t" * 32)
+    assert llm["max_input_tokens"] == 65536
+    assert llm["base_url"] == "http://127.0.0.1:4321/v1"
+
+
+def test_el_perfil_enrutado_sin_ventana_no_lleva_el_campo():
+    llm = llm_enrutado(_perfil(), 4321, "t" * 32)
+    assert llm["max_input_tokens"] is None
 
 
 SONDA = r"""

@@ -22,6 +22,7 @@ precios por modelo en el repo (solo las claves del catálogo de litellm, que
 import json
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 
 from fastapi.testclient import TestClient
 
@@ -38,19 +39,18 @@ TOKEN = "t"
 
 
 def _perfil(**cambios) -> BrainProfile:
-    base = {
-        "name": "ollama",
-        "kind": "local",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "model": "qwen3:8b",
-        "band": "A",
-        "api_key_env": "",
-        "models": (BrainModel("qwen3:8b", True, "active", "vivo"),),
-        "timeout_s": 120.0,
-        "max_tokens": 2048,
-    }
-    base.update(cambios)
-    return BrainProfile(**base)
+    base = BrainProfile(
+        name="ollama",
+        kind="local",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen3:8b",
+        band="A",
+        api_key_env="",
+        models=(BrainModel("qwen3:8b", True, "active", "vivo"),),
+        timeout_s=120.0,
+        max_tokens=2048,
+    )
+    return replace(base, **cambios)
 
 
 def _estado(tmp_path, monkeypatch):
