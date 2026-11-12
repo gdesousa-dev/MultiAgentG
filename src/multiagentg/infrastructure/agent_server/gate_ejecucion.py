@@ -71,6 +71,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request
 
@@ -106,6 +107,10 @@ from multiagentg.infrastructure.api.security import (
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
 
+if TYPE_CHECKING:
+    from multiagentg.infrastructure.agent_server.sesion_viva import SesionViva
+
+
 #: Cuánto vale una confirmación sin usar, en segundos.
 CADUCIDAD_S = 300.0
 #: Cuántas confirmaciones pendientes se recuerdan como máximo.
@@ -120,6 +125,17 @@ ORIGEN_HOOK = "hook"
 ORIGEN_SKILL = "skill"
 ORIGEN_MENSAJE = "mensaje"
 ORIGEN_CEREBRO = "cerebro"
+
+#: Every origin the tray has. Restoring an unknown one from disk would put
+#: something in the interface that this server cannot resolve (P-118).
+ORIGENES = (
+    ORIGEN_BASH,
+    ORIGEN_MCP,
+    ORIGEN_HOOK,
+    ORIGEN_SKILL,
+    ORIGEN_MENSAJE,
+    ORIGEN_CEREBRO,
+)
 
 _MARCA = "_mag_puerta_de_ejecucion"
 
@@ -209,9 +225,15 @@ class Confirmaciones:
     """Las confirmaciones pedidas y aprobadas, en memoria y de un solo uso.
 
     Una pendiente se identifica por un id que no se adivina; aprobarla la marca y
-    la siguiente petición igual (mismo comando y mismo `cwd`) la consume. Se
-    pierden al reiniciar el servidor, y es lo correcto: una confirmación no debe
-    sobrevivir a quien la pidió.
+    la siguiente petición igual (mismo comando y mismo `cwd`) la consume.
+
+    Lo aprobado no sobrevive al proceso que la pidió: una aprobación es una
+    autorización de un solo uso, y dejarla guardada permitiría ejecutar algo sin
+    que nadie lo confirmara después de un reinicio. Lo que sigue esperando
+    respuesta sí se guarda (P-118): la sesión continúa donde estaba, con las
+    mismas preguntas abiertas, y quien las hizo sigue debiendo la respuesta.
+    `dump()`/`restaurar()` son ese espejo, y `al_cambiar` el aviso con el que el
+    montaje lo escribe.
 
     Es la bandeja única (P-044): todas las superficies piden aquí, y cada
     pendiente sabe de dónde viene (`origen`), qué se confirma (`operacion`), su
@@ -224,11 +246,19 @@ class Confirmaciones:
         caducidad_s: float = CADUCIDAD_S,
         maximo: int = MAXIMO_PENDIENTES,
         reloj: Callable[[], float] = time.monotonic,
+        al_cambiar: Callable[[], None] | None = None,
     ) -> None:
         self._caducidad_s = caducidad_s
         self._maximo = maximo
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
+        # El espejo en disco (P-118): se llamas después de cada cambio. No es
+        # parte de la puerta, por eso el montaje lo pone cuando tiene sesión.
+        self.al_cambiar = al_cambiar
+
+    def _avisar(self) -> None:
+        if self.al_cambiar is not None:
+            self.al_cambiar()
 
     def _podar_caducadas(self) -> None:
         """Fuera las que ya caducaron. Es lo único que hace falta al mirar."""
@@ -274,6 +304,7 @@ class Confirmaciones:
             huella=huella,
             detalle=dict(detalle or {}),
         )
+        self._avisar()
         return clave
 
     def pedir_operacion(
@@ -313,6 +344,7 @@ class Confirmaciones:
             return False
         pendiente.aprobada = True
         pendiente.caduca = self._reloj() + self._caducidad_s
+        self._avisar()
         return True
 
     def rechazar(self, clave: str) -> bool:
@@ -325,6 +357,7 @@ class Confirmaciones:
         refused.
         """
         self._podar()
+        self._avisar()
         return self._pendientes.pop(clave, None) is not None
 
     def consumir(self, comando: str, cwd: str) -> bool:
@@ -336,6 +369,7 @@ class Confirmaciones:
                 cwd,
             ):
                 del self._pendientes[clave]
+                self._avisar()
                 return True
         return False
 
@@ -346,6 +380,87 @@ class Confirmaciones:
         argumentos— no gasta esta aprobación.
         """
         return self.consumir(operacion, "")
+
+    def dump(self) -> list[dict]:
+        """El espejo de la bandeja para el fichero de sesión (P-118).
+
+        Es lo mismo que `pendientes()` enseña, más el `cwd` y el comando crudo
+        que hacen falta para restaurarla: sin ellos no se podría comprobar que
+        la siguiente petición igual es igual. Las aprobadas no van: son de un
+        solo uso y no deben sobrevivir a quien las dio.
+        """
+        self._podar_caducadas()
+        return [
+            {
+                "id": clave,
+                "origen": pendiente.origen,
+                "comando": pendiente.comando,
+                "cwd": pendiente.cwd,
+                "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
+                "operacion": pendiente.operacion,
+                "contexto": pendiente.contexto,
+                "huella": pendiente.huella,
+                "detalle": dict(pendiente.detalle),
+            }
+            for clave, pendiente in self._pendientes.items()
+            if not pendiente.aprobada
+        ]
+
+    def restaurar(self, entradas) -> int:
+        """Recrea lo que otra ejecución dejó pendiente; dice cuántas entraron.
+
+        Vuelven con el mismo id, porque de eso se trata: la interfaz ya las
+        enseñaba con ese id y las rutas de `confirmar`/`denegar` apuntan a él.
+        La caducidad se mide desde ahora, con lo que le quedaba guardado: una que
+        se pasó de plazo mientras la app estaba cerrada no se restaura.
+        """
+        self._podar_caducadas()
+        puestas = 0
+        if not isinstance(entradas, list | tuple):
+            return 0
+        for entrada in entradas:
+            pendiente = self._pendiente_restaurada(entrada)
+            if pendiente is None:
+                continue
+            self._pendientes[pendiente[0]] = pendiente[1]
+            puestas += 1
+        self._podar()
+        return puestas
+
+    def _pendiente_restaurada(self, entrada) -> tuple[str, _Pendiente] | None:
+        """Una entrada del fichero como `_Pendiente`, o None si no sirve."""
+        if not isinstance(entrada, dict):
+            return None
+        clave = entrada.get("id")
+        comando = entrada.get("comando")
+        origen = entrada.get("origen")
+        if not isinstance(clave, str) or not clave or len(clave) > 128:
+            return None
+        if any(separador in clave for separador in "/\\"):
+            return None
+        if not isinstance(comando, str) or not comando:
+            return None
+        if origen not in ORIGENES:
+            return None
+        restante = entrada.get("caduca_en_s")
+        if isinstance(restante, bool) or not isinstance(restante, int | float):
+            return None
+        if restante <= 0:
+            return None
+        detalle = entrada.get("detalle")
+        return (
+            clave,
+            _Pendiente(
+                comando,
+                str(entrada.get("cwd", "")),
+                self._reloj() + float(restante),
+                origen=origen,
+                operacion=str(entrada.get("operacion", comando)),
+                contexto=str(entrada.get("contexto", "")),
+                huella=str(entrada.get("huella", "")),
+                detalle=dict(detalle) if isinstance(detalle, dict) else {},
+            ),
+        )
 
     def pendientes(self) -> list[dict]:
         """The tray: every confirmation still waiting for an answer.
@@ -877,10 +992,57 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
+# --- La sesión viva (P-118) --------------------------------------------------
+
+# La sesión de este servidor, si el montaje la puso. Los envoltorios de abajo
+# cuelgan de clases del vendor, que son únicas por proceso y no saben de la app,
+# así que la sesión se alcanza como las demás piezas propias del montaje: una
+# para todo el proceso. Sin ella no se marca nada, y el comportamiento es el de
+# siempre.
+_SESION: "SesionViva | None" = None
+
+
+def instalar_sesion_viva(sesion) -> None:
+    """La sesión que este montaje restaura y escribe (P-118)."""
+    global _SESION
+    _SESION = sesion
+
+
+def marcar_conversacion_viva(conversacion: str, espacio: str = "") -> None:
+    """`conversacion` es en la que está el usuario a partir de ahora."""
+    if _SESION is not None:
+        _SESION.marcar_conversacion(conversacion, espacio)
+
+
+def olvidar_conversacion_viva() -> None:
+    """La conversación viva desapareció: la sesión ya no apunta a ninguna."""
+    if _SESION is not None:
+        _SESION.olvidar_conversacion()
+
+
+def conectar_bandeja_a_la_sesion() -> None:
+    """La bandeja se restaura de la sesión y la sesión la refleja (P-118).
+
+    Va en los dos sentidos y en este orden: primero se rellena con lo que dejó
+    la ejecución anterior (con los mismos ids, que es de lo que se trata), y
+    después cada cambio se escribe. El espejo es la bandeja, no al revés: si no
+    se puede escribir el fichero, la confirmación sigue funcionando. Lo que no
+    sirve para restaurar —un origen que no existe, una ya caducada— lo descarta
+    la propia bandeja (`restaurar`).
+    """
+    if _SESION is None:
+        return
+    sesion = _SESION
+    CONFIRMACIONES.restaurar(sesion.pendientes())
+    CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
+
+
 def _envolver_conversaciones(servicio) -> None:
     """Las conversaciones nuevas heredan del modo activo la política mínima.
 
-    Aquí se decide también el comando ACP de la petición (`acp_permitidos`).
+    Aquí se decide también el comando ACP de la petición (`acp_permitidos`), y
+    aquí se marca la conversación como la viva (P-118): la que el usuario acaba
+    de abrir es en la que está, así que el siguiente arranque continúa ahí.
     """
     # Import tardío: `acp_permitidos` usa esta misma puerta para todo lo que no
     # está en su lista cerrada.
@@ -913,24 +1075,50 @@ def _envolver_conversaciones(servicio) -> None:
                     request = request.model_copy(
                         update={"confirmation_policy": politica}
                     )
-                return await original(self, request)
+                info = await original(self, request)
+                marcar_conversacion_viva(
+                    str(getattr(info, "id", "") or ""), str(carpeta or "")
+                )
+                return info
 
             setattr(arrancar, _MARCA, True)
             return arrancar
 
         setattr(servicio, nombre, envolver(original))
 
+    borrar = getattr(servicio, "delete_conversation", None)
+    if borrar is not None and not getattr(borrar, _MARCA, False):
 
-def instalar_gate_ejecucion(app, token: str) -> None:
+        @functools.wraps(borrar)
+        async def borrar_conversacion(self, conversation_id):
+            borrada = await borrar(self, conversation_id)
+            # La sesión no puede apuntar a una conversación que ya no existe:
+            # el siguiente arranque iría a un 404.
+            if borrada:
+                olvidar_conversacion_viva()
+            return borrada
+
+        setattr(borrar_conversacion, _MARCA, True)
+        servicio.delete_conversation = borrar_conversacion
+
+
+def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     """Engancha la puerta en el servidor vendido y abre la ruta de confirmación.
 
     Se llama una vez desde `create_app`, con el vendor ya importado. Es
     idempotente: montar dos apps en el mismo proceso no envuelve dos veces.
+
+    `sesion` es la sesión viva (P-118). Con ella, lo que el usuario abre aquí
+    queda registrado y la bandeja se restaura de lo que la ejecución anterior
+    dejó pendiente.
     """
     from openhands.agent_server.bash_service import BashEventService
     from openhands.agent_server.conversation_service import ConversationService
     from openhands.sdk.agent import Agent
 
+    if sesion is not None:
+        instalar_sesion_viva(sesion)
+        conectar_bandeja_a_la_sesion()
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)

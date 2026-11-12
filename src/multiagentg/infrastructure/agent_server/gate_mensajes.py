@@ -33,6 +33,7 @@ from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     CONFIRMACIONES,
     ORIGEN_MENSAJE,
     EjecucionNoAutorizada,
+    marcar_conversacion_viva,
     modo_de_hook,
 )
 
@@ -60,6 +61,17 @@ def _contexto(servicio) -> str:
     """La conversación, para que una aprobación no valga en otra."""
     almacenada = getattr(servicio, "stored", None)
     return str(getattr(almacenada, "id", "") or "")
+
+
+def _espacio(servicio) -> str:
+    """El directorio de trabajo de la conversación, si se sabe.
+
+    No cambia la decisión de nada: es lo que la sesión guarda para poder contar
+    dónde estaba el usuario (P-118).
+    """
+    almacenada = getattr(servicio, "stored", None)
+    espacio = getattr(almacenada, "workspace", None)
+    return str(getattr(espacio, "working_dir", "") or "")
 
 
 def revisar_pre_mensaje(message, contexto: str = "", confirmaciones=None) -> None:
@@ -126,8 +138,13 @@ def _envolver_mensajes(modulo) -> None:
 
     @functools.wraps(original)
     async def send_message(self, message, run=False, _from_goal_loop=False):
-        revisar_pre_mensaje(message, _contexto(self))
+        conversacion, espacio = _contexto(self), _espacio(self)
+        revisar_pre_mensaje(message, conversacion)
         resultado = await original(self, message, run, _from_goal_loop)
+        # El mensaje entró: esta es la conversación en la que está el usuario
+        # (P-118). Se marca después, no antes, para que una que la puerta
+        # rechazó no se convierta en la sesión.
+        marcar_conversacion_viva(conversacion, espacio)
         if run:
             # Con `run` el turno se ejecuta: la respuesta ya se recibió y
             # `post_message` puede detener su entrega. Sin él solo se añade el
