@@ -1345,6 +1345,13 @@ def create_app(
     llm_agente.sembrar_si_vacio(
         vendor_config, destino=(puerto_propio, token) if puerto_propio else None
     )
+    # P-121: Engram, if it is configured, joins the agent's MCP servers —the
+    # same door the agent already uses for every external capability— and with
+    # nothing configured nothing happens. It never raises: memory is a
+    # capability, not a dependency.
+    from multiagentg.infrastructure.engram.siembra import sembrar
+
+    sembrar(vendor_config)
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
