@@ -750,6 +750,17 @@ def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
     return ()
 
 
+def rutas_editadas(accion) -> tuple[str, ...]:
+    """Las rutas que una acción del agente ESCRIBE, no las que solo lee.
+
+    Es `_recursos_de` filtrado a las de escritura (el editor de ficheros y
+    `apply_patch`). Lo comparten la puerta —qué se puede tocar antes de que
+    pase— y el formato tras la escritura —qué se formatea después (P-116)—, para
+    que no haya dos listas de ficheros que puedan discrepar.
+    """
+    return tuple(ruta for tipo, ruta in _recursos_de(accion) if tipo == "edit")
+
+
 def _riesgo_declarado(accion) -> SecurityRisk:
     """El riesgo que el modelo declaró para la acción, en la escala del dominio."""
     bruto = getattr(accion, "security_risk", None)
@@ -1133,3 +1144,11 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
 
     instalar_gate_mensajes()
     instalar_gate_superficies()
+
+    # Formato tras cada escritura del agente (P-116): el mismo formateador de
+    # `mag formato`, en el punto posterior del turno que `post_tool` gobierna.
+    from multiagentg.infrastructure.agent_server.formato_tras_escritura import (
+        instalar_formato_tras_escritura,
+    )
+
+    instalar_formato_tras_escritura()
