@@ -25,10 +25,8 @@ def test_un_fallo_del_proveedor_llega_una_sola_vez(estado, esperado):
     with ServidorFalso(responder=lambda prompt: Respuesta(estado=estado)) as servidor:
         perfil = BrainProfile("l", "local", servidor.url, "m", "A", "")
         with pytest.raises(TransportFailure) as caught:
-            list(
-                LiteLLMTransport().complete(
-                    perfil, [{"role": "user", "content": "hi"}], None
-                )
+            LiteLLMTransport().complete(
+                perfil, [{"role": "user", "content": "hi"}], None
             )
         assert caught.value.kind is esperado
         assert len(servidor.chats()) == 1
@@ -41,9 +39,7 @@ def test_la_llamada_pide_cero_reintentos_al_cliente():
         visto.update(kwargs)
         return {"choices": [{"message": {"content": "hola"}}]}
 
-    list(
-        LiteLLMTransport(complete_fn=falso).complete(
-            BrainProfile("l", "local", "http://127.0.0.1:1/v1", "m", "A", ""), [], None
-        )
+    LiteLLMTransport(complete_fn=falso).complete(
+        BrainProfile("l", "local", "http://127.0.0.1:1/v1", "m", "A", ""), [], None
     )
     assert visto["max_retries"] == 0

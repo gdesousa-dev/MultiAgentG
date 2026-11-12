@@ -24,7 +24,11 @@ from multiagentg.application.bench import (
     run_bench,
 )
 from multiagentg.application.bench.bench import TaskCategory
-from multiagentg.application.brain_routing.transport import TextChunk, TransportFailure
+from multiagentg.application.brain_routing.transport import (
+    Completion,
+    TextChunk,
+    TransportFailure,
+)
 from multiagentg.domain.brain import BrainModel, BrainProfile
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.transporte_acotado import (
@@ -64,10 +68,10 @@ class Transporte:
             try:
                 nativas = json.loads(texto)
             except ValueError:
-                return [TextChunk(texto)]
+                return Completion((TextChunk(texto),))
             if isinstance(nativas, list):
-                return [TextChunk(texto, tool_calls=tuple(nativas))]
-        return [TextChunk(texto)]
+                return Completion((TextChunk(texto, tool_calls=tuple(nativas)),))
+        return Completion((TextChunk(texto),))
 
 
 def _referencias():
