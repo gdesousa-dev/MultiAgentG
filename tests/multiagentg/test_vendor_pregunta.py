@@ -469,7 +469,7 @@ def test_expirada_es_un_error_y_la_pregunta_sale_de_la_bandeja(resultado):
 
 def test_una_pregunta_mal_formada_se_contesta_con_el_motivo(resultado):
     assert resultado["mal_formada_error"] is True
-    assert "al menos 2 opciones" in resultado["mal_formada_texto"]
+    assert "at least 2 distinct options" in resultado["mal_formada_texto"]
     assert resultado["mal_formada_bandeja"] == []
 
 
@@ -506,7 +506,7 @@ def test_la_pregunta_entra_en_la_bandeja_con_sus_opciones(resultado):
     assert resultado["fila_opciones"] == OPCIONES
     assert 0 < resultado["fila_plazo"] <= 300
     assert len(resultado["fila_huella"]) == 32
-    assert resultado["fila_contexto"].startswith("conversación ")
+    assert resultado["fila_contexto"].startswith("conversation ")
 
 
 def test_una_opcion_ajena_y_un_cuerpo_sin_opcion_no_responden_nada(resultado):

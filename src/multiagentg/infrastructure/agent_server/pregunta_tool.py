@@ -147,13 +147,13 @@ def _opciones_validas(opciones: Sequence[str]) -> tuple[list[str], str]:
     for opcion in opciones:
         texto = opcion.strip() if isinstance(opcion, str) else ""
         if not texto or len(texto) > MAX_OPCION:
-            return [], "cada opción debe ser un texto no vacío y corto"
+            return [], "every option must be a short, non-empty label"
         if texto not in limpias:
             limpias.append(texto)
     if len(limpias) < MIN_OPCIONES:
-        return [], f"una pregunta necesita al menos {MIN_OPCIONES} opciones distintas"
+        return [], f"a question needs at least {MIN_OPCIONES} distinct options"
     if len(limpias) > MAX_OPCIONES:
-        return [], f"una pregunta no puede tener más de {MAX_OPCIONES} opciones"
+        return [], f"a question cannot carry more than {MAX_OPCIONES} options"
     return limpias, ""
 
 
@@ -199,7 +199,7 @@ class PreguntaExecutor(ToolExecutor[PreguntaAction, PreguntaObservation]):
         if action.contexto.strip():
             return action.contexto.strip()
         conversacion = getattr(conversation, "id", None)
-        return f"conversación {conversacion}" if conversacion else ""
+        return f"conversation {conversacion}" if conversacion else ""
 
     def _esperar(self, pregunta: str) -> tuple[str, str]:
         """`(state, answer)` of this question, waiting no longer than its expiry.
@@ -247,9 +247,9 @@ class PreguntaExecutor(ToolExecutor[PreguntaAction, PreguntaObservation]):
         pregunta = action.pregunta.strip()
         opciones, fallo = _opciones_validas(action.opciones)
         if not pregunta:
-            fallo = "la pregunta no puede estar vacía"
+            fallo = "the question cannot be empty"
         elif len(pregunta) > MAX_PREGUNTA:
-            fallo = f"la pregunta no puede pasar de {MAX_PREGUNTA} caracteres"
+            fallo = f"the question cannot pass {MAX_PREGUNTA} characters"
         if fallo:
             return PreguntaObservation.from_text(text=fallo, is_error=True)
 
