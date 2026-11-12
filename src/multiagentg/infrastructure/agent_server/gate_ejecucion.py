@@ -90,6 +90,7 @@ from multiagentg.application.hooks import (
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
+    SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
     servidor_y_herramienta,
@@ -100,6 +101,7 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
@@ -841,6 +843,40 @@ def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
     return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
 
 
+#: The tools that write a memory (Engran's `mem_save` and the one that stores a
+#: prompt). What they write leaves the product and cannot be cleaned afterwards,
+#: which is why their arguments are read before the call (P-121).
+_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+
+
+def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
+    """The denial of a memory write that carries a credential, or None.
+
+    A memory never contains a token, a key or a path with credentials
+    (owner's rule, P-121): that is decided HERE, before the call reaches the
+    server, and it is unconditional —as with a protected path, no mode and no
+    rule of `permisos.toml` waives it. The adapter refuses its own writes the
+    same way (`infrastructure/engram/adaptador.py`); this is the agent's own
+    MCP call, which does not go through it.
+    """
+    if recurso is None:
+        return None
+    identidad, argumentos = recurso
+    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
+    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+        return None
+    vistos = hallazgos(argumentos)
+    if not vistos:
+        return None
+    return Decision(
+        Accion.DENEGAR,
+        SecurityRisk.HIGH,
+        "una memoria no puede llevar "
+        + " or ".join(vistos)
+        + ": guarda la decisión sin la credencial",
+    )
+
+
 def _recurso_de_web(accion) -> tuple[str, str] | None:
     """`(webfetch, url)` of an action of the web tool, for the permission rules.
 
@@ -877,6 +913,9 @@ def decidir_accion(
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
+    negativa = _negativa_de_memoria(recurso_mcp)
+    if negativa is not None:
+        return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
     recurso_web = _recurso_de_web(accion)
