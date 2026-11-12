@@ -137,7 +137,7 @@ def _vendor_root() -> Path | None:
 
     Same contract as `cli._vendor_dir`: the `_vendor` the wheel packs inside
     itself first, then the `vendor/` of a source checkout. It lives here and
-    not imported from the CLI because `presentation` is the layer ABOVE this
+    kept here, and not reached from `presentation`, because that layer sits ABOVE this
     one (R2 of `mag capas`), and a local copy of a two-candidate search is
     cheaper than an import that points upwards.
     """
