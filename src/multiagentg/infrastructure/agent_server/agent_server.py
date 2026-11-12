@@ -1374,10 +1374,17 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.pregunta_tool import (
+        install as install_pregunta,
+    )
     from multiagentg.infrastructure.git_seguro import (
         instalar_git_sin_config_ejecutable,
     )
 
+    # The question tool of the agent (P-123), in the vendor's registry: the
+    # same way its own tools are registered. It goes before the tolerance so
+    # that the list of registered tools that one consults already carries it.
+    install_pregunta()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
