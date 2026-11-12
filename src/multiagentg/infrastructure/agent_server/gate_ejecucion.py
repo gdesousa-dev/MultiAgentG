@@ -61,6 +61,11 @@ mismo id, el mismo uso único y la misma caducidad. Cada una guarda de dónde vi
 argumentos, y `GET /api/confirmaciones` las enumera para que la interfaz las
 enseñe y las resuelva (aprobar o denegar) sin que quien llama sea un cliente de
 API: la pantalla es la misma para todos los orígenes.
+
+La pregunta del agente (P-123) viaja por esa misma bandeja: la herramienta
+`pregunta` pide aquí su confirmación con su origen propio y sus opciones, y se
+responde con la opción elegida —nunca con una aprobación sin opción, que sería
+un bypass silencioso de la elección que el agente pidió.
 """
 
 import functools
@@ -68,7 +73,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -125,6 +130,10 @@ ORIGEN_HOOK = "hook"
 ORIGEN_SKILL = "skill"
 ORIGEN_MENSAJE = "mensaje"
 ORIGEN_CEREBRO = "cerebro"
+#: The `pregunta` tool of the agent (P-123): a question with options, asked
+#: through this same tray, so its answer has the same id, the same single use
+#: and the same expiry as every other confirmation.
+ORIGEN_PREGUNTA = "pregunta"
 
 #: Every origin the tray has. Restoring an unknown one from disk would put
 #: something in the interface that this server cannot resolve (P-118).
@@ -135,6 +144,7 @@ ORIGENES = (
     ORIGEN_SKILL,
     ORIGEN_MENSAJE,
     ORIGEN_CEREBRO,
+    ORIGEN_PREGUNTA,
 )
 
 _MARCA = "_mag_puerta_de_ejecucion"
@@ -217,6 +227,13 @@ class _Pendiente:
     contexto: str = ""
     #: El hash estable de los argumentos que se aprobaron.
     huella: str = ""
+    #: Las opciones de una pregunta del agente (`pregunta`, P-123). Vacías en
+    #: cualquier otro origen: una pregunta no es una acción sí/no, es una
+    #: elección entre las opciones que trae.
+    opciones: tuple[str, ...] = ()
+    #: La opción elegida, cuando la pregunta ya fue respondida. Vacía mientras
+    #: espera respuesta: sin opción elegida no hay respuesta que gastar.
+    respuesta: str = ""
     #: Lo demás que la bandeja enseña: riesgo, modo, motivo, hook.
     detalle: dict = field(default_factory=dict)
 
@@ -281,12 +298,15 @@ class Confirmaciones:
         contexto: str = "",
         huella: str = "",
         detalle: dict | None = None,
+        opciones: Sequence[str] = (),
     ) -> str:
         """The id of this command's pending confirmation (it creates it if absent).
 
         `origen`, `etiqueta`, `contexto` and `huella` are what the tray shows:
         they do not change the identity of the confirmation, which is still
         (command, cwd), and they are filled in the first time it is asked for.
+        `opciones` are the options of a question (P-123): they are also filled
+        in the first time, because the pending one is created once.
         """
         self._podar()
         for clave, pendiente in self._pendientes.items():
@@ -303,6 +323,7 @@ class Confirmaciones:
             contexto=contexto or cwd,
             huella=huella,
             detalle=dict(detalle or {}),
+            opciones=tuple(opciones),
         )
         self._avisar()
         return clave
@@ -335,6 +356,102 @@ class Confirmaciones:
             huella=operacion,
             detalle=detalle,
         )
+
+    def pedir_pregunta(
+        self,
+        pregunta: str,
+        opciones: Sequence[str],
+        *,
+        contexto: str = "",
+        huella: str = "",
+    ) -> str:
+        """The id of this question's pending confirmation (P-123).
+
+        A question is not an operation and not a command: it is a choice
+        between options, so what identifies it is its own text and what it
+        carries is its options. The machinery is the same one —an id that
+        cannot be guessed, one use, five minutes— because a confirmation does
+        not depend on what is confirmed, and it enters the ONE tray (P-044),
+        with its own origin, so the interface paints it where it paints the
+        rest.
+        """
+        return self.pedir(
+            pregunta,
+            "",
+            origen=ORIGEN_PREGUNTA,
+            etiqueta=pregunta,
+            contexto=contexto,
+            huella=huella,
+            opciones=opciones,
+        )
+
+    def es_pregunta(self, clave: str) -> bool:
+        """True if this id is a question: it has options to choose from."""
+        self._podar()
+        pendiente = self._pendientes.get(clave)
+        return pendiente is not None and bool(pendiente.opciones)
+
+    def conocida(self, clave: str) -> bool:
+        """True if this id is still in the tray, whatever its state."""
+        self._podar()
+        return clave in self._pendientes
+
+    def pregunta_pendiente(self, operacion: str) -> str:
+        """The id of the question with this exact text, still unanswered.
+
+        Empty text is not a question and matches nothing: an unanswered
+        question is one with options and no chosen option yet.
+        """
+        self._podar()
+        for clave, pendiente in self._pendientes.items():
+            if (
+                not pendiente.aprobada
+                and pendiente.opciones
+                and pendiente.comando == operacion
+            ):
+                return clave
+        return ""
+
+    def responder(self, clave: str, opcion: str) -> bool:
+        """Records the answer of a question: the option its asker gets back.
+
+        False if there is no such pending question, or if the option does not
+        belong to THIS question: the answer of another question cannot close
+        this one (P-123), so nothing is recorded and nothing is consumed.
+        Answering is not approving: it is choosing, and the chosen option is
+        what the tool that asked reads afterwards.
+        """
+        self._podar()
+        pendiente = self._pendientes.get(clave)
+        if pendiente is None or not pendiente.opciones:
+            return False
+        if opcion not in pendiente.opciones:
+            return False
+        pendiente.aprobada = True
+        pendiente.respuesta = opcion
+        pendiente.caduca = self._reloj() + self._caducidad_s
+        self._avisar()
+        return True
+
+    def consumir_respuesta(self, operacion: str) -> str:
+        """The answer of this question, spent; empty if there is none.
+
+        Only an ANSWERED question is spent, and only the one of this exact
+        question: another question's answer never closes this one. Spending
+        removes it, like every other single use: the answer is read once.
+        """
+        self._podar()
+        for clave, pendiente in self._pendientes.items():
+            if (
+                pendiente.aprobada
+                and pendiente.opciones
+                and pendiente.respuesta
+                and pendiente.comando == operacion
+            ):
+                del self._pendientes[clave]
+                self._avisar()
+                return pendiente.respuesta
+        return ""
 
     def aprobar(self, clave: str) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó."""
@@ -400,6 +517,7 @@ class Confirmaciones:
                 "operacion": pendiente.operacion,
                 "contexto": pendiente.contexto,
                 "huella": pendiente.huella,
+                "opciones": list(pendiente.opciones),
                 "detalle": dict(pendiente.detalle),
             }
             for clave, pendiente in self._pendientes.items()
@@ -448,6 +566,7 @@ class Confirmaciones:
         if restante <= 0:
             return None
         detalle = entrada.get("detalle")
+        opciones = entrada.get("opciones")
         return (
             clave,
             _Pendiente(
@@ -459,6 +578,9 @@ class Confirmaciones:
                 contexto=str(entrada.get("contexto", "")),
                 huella=str(entrada.get("huella", "")),
                 detalle=dict(detalle) if isinstance(detalle, dict) else {},
+                opciones=tuple(opcion for opcion in opciones if isinstance(opcion, str))
+                if isinstance(opciones, list | tuple)
+                else (),
             ),
         )
 
@@ -469,7 +591,10 @@ class Confirmaciones:
         it carried (risk, mode, reason) plus its id, origin, operation, context,
         argument fingerprint and the two routes that resolve it. The ones
         already approved are not listed: they are not waiting for anyone, they
-        are waiting to be spent by the request they authorize.
+        are waiting to be spent by the request they authorize. A question
+        (P-123) carries, in addition, its `opciones`: with them the interface
+        paints one button per option instead of approve/deny, because that is
+        the only way it can be answered.
         """
         self._podar_caducadas()
         bandeja = []
@@ -484,6 +609,11 @@ class Confirmaciones:
                     "contexto": pendiente.contexto,
                     "huella": pendiente.huella,
                     **pendiente.detalle,
+                    **(
+                        {"opciones": list(pendiente.opciones)}
+                        if pendiente.opciones
+                        else {}
+                    ),
                     "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
                     "confirmar": {
                         "metodo": "POST",
@@ -649,6 +779,8 @@ def _registrar_rutas(app, token: str) -> None:
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
         autenticar_peticion(request, token, _aprobacion_de(request))
+        if CONFIRMACIONES.es_pregunta(confirmacion):
+            return await _responder_pregunta(confirmacion, request)
         if not CONFIRMACIONES.aprobar(confirmacion):
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
@@ -663,6 +795,47 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+
+async def _opcion_de_la_respuesta(request: Request) -> str | None:
+    """The chosen option of the body, or None if it does not carry one.
+
+    An empty body is not an error: the same route approves what is not a
+    question, and those requests have always come without one.
+    """
+    try:
+        cuerpo = await request.json()
+    except ValueError:
+        return None
+    if not isinstance(cuerpo, dict):
+        return None
+    opcion = cuerpo.get("opcion")
+    return opcion if isinstance(opcion, str) and opcion else None
+
+
+async def _responder_pregunta(confirmacion: str, request: Request) -> dict:
+    """Answers a question with the chosen option (P-123).
+
+    A question is never approved without an option: an approval with no answer
+    would be a silent bypass of the choice the agent asked for. An option that
+    is not this question's answers nothing, so the answer of another question
+    cannot close this one.
+    """
+    opcion = await _opcion_de_la_respuesta(request)
+    if opcion is None:
+        raise HTTPException(
+            status_code=400,
+            detail="una pregunta se responde con una de sus opciones",
+        )
+    if not CONFIRMACIONES.responder(confirmacion, opcion):
+        if not CONFIRMACIONES.conocida(confirmacion):
+            raise HTTPException(
+                status_code=404, detail="confirmación desconocida o caducada"
+            )
+        raise HTTPException(
+            status_code=400, detail="esa no es una opción de esta pregunta"
+        )
+    return {"respondida": True, "opcion": opcion, "caduca_en_s": int(CADUCIDAD_S)}
 
 
 def _aprobacion_de(request: Request) -> str | None:
@@ -693,6 +866,9 @@ _TERMINAL = "terminal"
 _EDITOR = "file_editor"
 _BUSQUEDAS = frozenset({"grep", "glob"})
 _PARCHE = "apply_patch"
+#: The question tool of the agent (P-123): the name its rule of `permisos.toml`
+#: names it by, the same way `webfetch` names the web tool.
+_PREGUNTA = "pregunta"
 #: Las rutas que nombra un parche: lo que crea, cambia, borra o mueve.
 _RUTAS_DEL_PARCHE = re.compile(
     r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+?)[ \t]*$",
@@ -840,6 +1016,21 @@ def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
     return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
 
 
+def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
+    """`(pregunta, question)` of an action of the question tool, for the rules (P-123).
+
+    It is one of ours, so its identity is its own name and not `mcp:...`: a rule
+    `pregunta * deny` stops the agent from asking anything and one naming a
+    question (`pregunta *contraseña*`) stops that one, with the same mechanism
+    `webfetch` uses for its URL —the operand of the tool, which is what the
+    pattern is tested against.
+    """
+    if getattr(accion, "tool_name", "") != _PREGUNTA:
+        return None
+    pregunta = getattr(accion.action, "pregunta", None)
+    return (_PREGUNTA, pregunta) if isinstance(pregunta, str) and pregunta else None
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -850,7 +1041,8 @@ def decidir_accion(
     for the running process (`is_input`) is not a command. The tools with a path
     (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
     rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
-    rule of `permisos.toml` can name them. The rest depend only on the modes, on
+    rule of `permisos.toml` can name them, and so does our own question tool
+    (`pregunta`, P-123) with its question. The rest depend only on the modes, on
     the hook and on whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
@@ -863,6 +1055,9 @@ def decidir_accion(
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+    recurso_pregunta = _recurso_de_pregunta(accion)
+    if recurso_pregunta is not None:
+        recursos = (*recursos, recurso_pregunta)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
