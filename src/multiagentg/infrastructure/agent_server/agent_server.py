@@ -577,7 +577,13 @@ def _respuesta_de_hook(error):
 
 
 def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -> None:
-    """/v1, cerebros, `mag_api` y la sesión, con su auth antes que el cuerpo."""
+    """/v1, cerebros, `mag_api`, la sesión y export/import de una conversación.
+
+    Las primeras llevan su auth (Bearer nuestro + loopback) antes que el cuerpo;
+    las de export/import (P-113) se registran al final y se autentican con la
+    credencial de la superficie de conversaciones, que es la que tienen sus
+    clientes.
+    """
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
     from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
 
@@ -592,6 +598,16 @@ def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -
     if sesion is not None:
         registrar_rutas(app, token, sesion)
     propias.extend(app.router.routes[antes:])
+    # P-113: export/import de una conversación. Van después de `propias` a
+    # propósito: se autentican solas (clave de sesión o Bearer, como toda la
+    # superficie de `/api/conversations/`) y leen el cuerpo crudo, así que el
+    # middleware de Bearer-antes-del-cuerpo no debe rechazar a quien llama con
+    # la clave de sesión del vendor.
+    from multiagentg.infrastructure.agent_server.exportacion import (
+        registrar_rutas as _registrar_exportacion,
+    )
+
+    _registrar_exportacion(app, token, conversations_path)
 
 
 def _db_junto_a(conversations_path) -> Path | None:
