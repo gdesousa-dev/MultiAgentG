@@ -265,18 +265,17 @@ class BenchSuite:
         (P-066); una tarea sin herramientas no lo manda.
         """
         mensajes = [{"role": "user", "content": task.prompt}]
-        # La respuesta del transporte es un iterable de un solo uso: se consume
-        # una vez y de ella salen el texto y las llamadas (P-066). Recorrerla
-        # dos veces daba el texto bien y las llamadas vacías, porque el
-        # generador ya estaba agotado.
-        trozos = list(
-            self.transport.complete(
-                target.profile,
-                mensajes,
-                target.api_key,
-                tools=list(task.tools) or None,
-            )
+        # La respuesta del transporte trae los chunks y, además, lo que el
+        # proveedor contó de la llamada (P-115). De los chunks salen el texto
+        # y las llamadas (P-066): recorrerlos dos veces daba el texto bien y
+        # las llamadas vacías, porque el generador ya estaba agotado.
+        respuesta = self.transport.complete(
+            target.profile,
+            mensajes,
+            target.api_key,
+            tools=list(task.tools) or None,
         )
+        trozos = respuesta.chunks
         return (
             "".join(t.text for t in trozos),
             [tc for t in trozos for tc in t.tool_calls],

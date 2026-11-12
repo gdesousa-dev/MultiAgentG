@@ -51,6 +51,12 @@ class Respuesta:
     estado: int = 200
     retraso_s: float = 0.0
     tool_calls: tuple[dict[str, object], ...] = ()
+    #: Lo que el proveedor falso cuenta en `usage` (P-115). None es el uso
+    #: pequeño de siempre (prompt, completion y total); un dict viaja tal cual,
+    #: así cada test declara los campos que le importan y comprueba que los
+    #: que no están no se inventan; `{}` es un proveedor que no dice nada de
+    #: tokens, que también existe.
+    uso: dict[str, object] | None = None
 
 
 @dataclass(slots=True)
@@ -217,6 +223,13 @@ class ServidorFalso:
                 if respuesta.estado != 200:
                     self._enviar(respuesta.estado, b'{"error": "fallo simulado"}')
                     return
+                uso = respuesta.uso
+                if uso is None:
+                    uso = {
+                        "prompt_tokens": 1,
+                        "completion_tokens": 1,
+                        "total_tokens": 2,
+                    }
                 completado = {
                     "id": "chatcmpl-falso",
                     "object": "chat.completion",
@@ -239,12 +252,9 @@ class ServidorFalso:
                             ),
                         }
                     ],
-                    "usage": {
-                        "prompt_tokens": 1,
-                        "completion_tokens": 1,
-                        "total_tokens": 2,
-                    },
                 }
+                if uso:
+                    completado["usage"] = uso
                 self._enviar(200, json.dumps(completado).encode())
 
         self._http = _Servidor(("127.0.0.1", 0), Manejador)

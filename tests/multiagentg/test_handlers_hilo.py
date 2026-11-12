@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from multiagentg.application.brain_routing.transport import TextChunk
+from multiagentg.application.brain_routing.transport import Completion, TextChunk
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 
@@ -44,7 +44,7 @@ def _chat(monkeypatch, tmp_path, marca):
 
     def complete(self, profile, messages, api_key, *, tools=None):
         marca()
-        return [TextChunk("hola")]
+        return Completion((TextChunk("hola"),))
 
     monkeypatch.setattr(LiteLLMTransport, "complete", complete)
     return (
