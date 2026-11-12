@@ -9,6 +9,7 @@ import {
   aprobarConfirmacion,
   denegarConfirmacion,
   listarConfirmaciones,
+  responderConfirmacion,
 } from "#/api/mag-confirmaciones";
 import { magToken } from "#/routes/mag-api";
 
@@ -47,5 +48,13 @@ export function useResolverConfirmaciones() {
     onSuccess: alResolver,
   });
 
-  return { aprobar, denegar };
+  // Answering a question is resolving it like approving: the list is asked
+  // again, which is what takes the answered one off the screen.
+  const responder = useMutation({
+    mutationFn: ({ id, opcion }: { id: string; opcion: string }) =>
+      responderConfirmacion(id, opcion),
+    onSuccess: alResolver,
+  });
+
+  return { aprobar, denegar, responder };
 }

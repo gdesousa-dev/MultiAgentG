@@ -10,7 +10,7 @@ import { magLlamada } from "#/routes/mag-api";
 
 export interface ConfirmacionPendiente {
   id: string;
-  /** Which surface asked: bash, mcp, hook, skill, mensaje or cerebro. */
+  /** Which surface asked: bash, mcp, hook, skill, mensaje, cerebro or pregunta. */
   origen: string;
   /** What is being confirmed, in text: the command or the turn point. */
   operacion: string;
@@ -18,6 +18,12 @@ export interface ConfirmacionPendiente {
   contexto: string;
   /** Stable fingerprint of the approved arguments. */
   huella: string;
+  /**
+   * The options of a question of the agent (`pregunta`): with them the tray
+   * offers one button per option instead of approve/deny, because that is the
+   * only way it can be answered.
+   */
+  opciones?: string[];
   hook?: string;
   comando?: string;
   riesgo?: string;
@@ -54,5 +60,21 @@ export async function aprobarConfirmacion(id: string): Promise<void> {
 export async function denegarConfirmacion(id: string): Promise<void> {
   await magLlamada(`/api/confirmaciones/${encodeURIComponent(id)}/denegar`, {
     method: "POST",
+  });
+}
+
+/**
+ * Answers a question of the agent with the chosen option: the same route an
+ * approval uses, with the option in the body. It is not an approval —a
+ * question is never approved without an option— and the answer of another
+ * question answers nothing here.
+ */
+export async function responderConfirmacion(
+  id: string,
+  opcion: string,
+): Promise<void> {
+  await magLlamada(`/api/confirmaciones/${encodeURIComponent(id)}`, {
+    method: "POST",
+    body: JSON.stringify({ opcion }),
   });
 }
