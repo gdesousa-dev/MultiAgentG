@@ -253,7 +253,13 @@ def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
         exc.close()
         raise FetchError(_status_reason(int(exc.code))) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
-        raise FetchError(f"the page did not answer: {sonda._describir(exc)}") from exc
+        # `_describir` phrases a timeout in Spanish because it is the probe's
+        # own message; the tool speaks English, so its reason is translated
+        # here rather than reformulated in the probe.
+        reason = sonda._describir(exc)
+        if isinstance(exc, TimeoutError):
+            reason = "deadline reached"
+        raise FetchError(f"the page did not answer: {reason}") from exc
     return Page(
         url=url,
         status=status,

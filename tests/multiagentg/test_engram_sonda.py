@@ -17,8 +17,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S, PLAZO_PROCESO_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 
+#: The wait the fake Engram gets, from `plazos.py` rather than a number of our
+#: own: a deadline set by hand is what made this suite fail on a loaded runner,
+#: where starting Python and the MCP handshake took more than the 20 s it asked.
+ESPERA_S = PLAZO_HOLGADO_S
 #: A fake Engram: Engram's three tools, Engram's documented failure (a write on
 #: an unregistered session), and a store of its own in a JSON file.
 ENGRAM_FALSO = """
@@ -82,6 +88,8 @@ import os
 import sys
 from pathlib import Path
 
+ESPERA_S = %(espera_s)s
+
 datos = Path(sys.argv[1])
 almacen = datos / "almacen.json"
 marca = datos / "sesion.json"
@@ -91,7 +99,7 @@ servidor_falso = str(datos / "engram_falso.py")
 
 os.environ["MAG_ENGRAM_COMANDO"] = sys.executable
 os.environ["MAG_ENGRAM_ARGUMENTOS"] = json.dumps([servidor_falso, str(almacen), str(marca)])
-os.environ["MAG_ENGRAM_ESPERA_S"] = "20"
+os.environ["MAG_ENGRAM_ESPERA_S"] = str(ESPERA_S)
 
 from multiagentg.infrastructure.engram import ConfigEngram, MemoriaEngram
 
@@ -200,14 +208,19 @@ def _sondear(guion: str, nombre: str, tmp_path: Path) -> dict:
         if variable.startswith("MAG_ENGRAM"):
             entorno.pop(variable)
     resultado = subprocess.run(
-        [sys.executable, "-c", guion % {"falso": ENGRAM_FALSO}, str(datos)],
+        [
+            sys.executable,
+            "-c",
+            guion % {"falso": ENGRAM_FALSO, "espera_s": str(ESPERA_S)},
+            str(datos),
+        ],
         cwd=cwd,
         env=entorno,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=300,
+        timeout=PLAZO_PROCESO_S,
     )
     lineas = [
         linea for linea in resultado.stdout.splitlines() if linea.startswith("SONDA ")
