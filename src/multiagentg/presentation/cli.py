@@ -1,9 +1,10 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, deshacer, formato, env)."""
+brain, comando, run, deshacer, formato, env, secreto, conversacion)."""
 
 import argparse
 import asyncio
+import json
 import os
 import platform
 import sys
@@ -465,6 +466,32 @@ def build_parser() -> argparse.ArgumentParser:
     secreto_sub.add_parser(
         "lista", help="Nombres de las claves guardadas (nunca valores)."
     )
+
+    conversacion_parser = subparsers.add_parser(
+        "conversacion",
+        help="Exportar o importar una conversación (P-113), sin secretos.",
+    )
+    conversacion_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor); las conversaciones "
+        "viven en <estado>/conversations.",
+    )
+    conversacion_sub = conversacion_parser.add_subparsers(dest="conversacion_cmd")
+    exportar_parser = conversacion_sub.add_parser(
+        "export", help="Exportar una conversación a un fichero JSON."
+    )
+    exportar_parser.add_argument("id", help="Id de la conversación (UUID).")
+    exportar_parser.add_argument(
+        "--salida",
+        type=Path,
+        default=None,
+        help="Fichero de salida (por defecto conversacion-<id>.json).",
+    )
+    importar_parser = conversacion_sub.add_parser(
+        "import", help="Importar una conversación de un fichero exportado."
+    )
+    importar_parser.add_argument("fichero", type=Path, help="Fichero a importar.")
 
     return parser
 
@@ -1670,6 +1697,61 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_conversacion(args: argparse.Namespace, stream) -> int:
+    """Exporta o importa una conversación de la persistencia del servidor (P-113).
+
+    Trabaja sobre los ficheros que el servidor ya escribe (`<estado>/conversations`),
+    no sobre una copia: no hace falta.token ni servidor en marcha, que es lo que
+    permite mover o respaldar una conversación con un script. El fichero de
+    exportación nunca lleva una clave; lo que no sea de este formato se rechaza
+    con su motivo.
+    """
+    from multiagentg.infrastructure import doctor
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    conversaciones = estado / "conversations"
+    # El vendido en el path, como en `mag server`: con él, la importación valida
+    # además con los modelos del servidor, que son los que deciden si lo
+    # importado se carga.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+
+    from multiagentg.infrastructure.agent_server import exportacion
+
+    try:
+        if args.conversacion_cmd == "export":
+            documento = exportacion.exportar(conversaciones, args.id)
+            salida = args.salida or Path(f"conversacion-{documento['id']}.json")
+            if salida.parent and not salida.parent.exists():
+                salida.parent.mkdir(parents=True, exist_ok=True)
+            salida.write_text(
+                json.dumps(documento, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            stream.write(
+                f"exportada {documento['id']} a {salida} "
+                f"({len(documento['eventos'])} eventos, sin secretos).\n"
+            )
+            return 0
+        if args.conversacion_cmd == "import":
+            documento = exportacion.leer_fichero(args.fichero)
+            carpeta = exportacion.importar(conversaciones, documento)
+            stream.write(
+                f"importada {carpeta} en {conversaciones} "
+                f"({len(documento['eventos'])} eventos).\n"
+            )
+            return 0
+    except exportacion.ErrorDeFormato as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    except OSError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag conversacion {export,import}\n")
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
@@ -1724,6 +1806,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_env(args, sys.stdout)
     if args.command == "secreto":
         return _run_secreto(args, sys.stdout)
+    if args.command == "conversacion":
+        return _run_conversacion(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
