@@ -509,7 +509,8 @@ def build_parser() -> argparse.ArgumentParser:
         dest="args",
         action="append",
         default=[],
-        help="Argumento del stdio (repetible).",
+        help="Argumento del stdio (repetible). Si empieza por '-' escríbelo con "
+        "igual (--arg=-y): suelto, argparse lo leería como otra opción.",
     )
     add_parser.add_argument(
         "--autorizacion",

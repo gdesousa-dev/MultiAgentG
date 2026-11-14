@@ -474,6 +474,43 @@ def test_el_cli_escribe_el_mismo_manifiesto(tmp_path, sonda):
     )
 
 
+def test_el_cli_configura_un_stdio_con_sus_argumentos(tmp_path):
+    """A stdio server, with the argument that starts with a hyphen written
+    the way argparse can read it, lands in the vendor's manifest."""
+    estado = tmp_path / "estado"
+    estado.mkdir()
+    alta = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "multiagentg.presentation.cli",
+            "mcp",
+            "--state-dir",
+            str(estado),
+            "add",
+            "local",
+            "--comando",
+            "python",
+            "--arg=-m",
+            "--arg=http.server",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env=_entorno_cli(),
+        timeout=300,
+    )
+    assert alta.returncode == 0, alta.stdout + alta.stderr
+    assert "local" in alta.stdout
+    ajustes = (estado / "agente" / "settings.json").read_text(encoding="utf-8")
+    manifest = json.loads(ajustes)["agent_settings"]["mcp_config"]["local"]
+    assert manifest["command"] == "python"
+    assert manifest["args"] == ["-m", "http.server"]
+    assert manifest["transport"] == "stdio"
+
+
 def test_el_cli_rechaza_un_destino_privado(tmp_path):
     """The same refusal from the CLI: the link-local address the product
     vetoes is not written anywhere."""
