@@ -109,6 +109,12 @@ dependencies = [
     "jmespath>=1.0,<2.0.0",
     "cachetools>=7.0.5,<8.0.0",
     "pyyaml>=6,<7.0.0",
+    # La interfaz de terminal (`mag tui`, P-112): el territorio de consola que
+    # el CLI de argparse y el canvas no cubren, para conducir el agente desde
+    # un servidor o por ssh. Es la ÚNICA dependencia nueva que aporta: habla
+    # con el mismo servidor que el canvas (`create_app`) por loopback, sin red
+    # propia. El techo es la siguiente mayor, como en el resto de rangos.
+    "textual>=8.2.8,<9.0.0",
 ]
 
 [project.scripts]

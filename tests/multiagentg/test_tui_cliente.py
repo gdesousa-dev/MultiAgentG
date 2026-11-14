@@ -1,0 +1,348 @@
+"""The terminal client of the agent server, without the canvas (P-112).
+
+Four things are proven here, all of them on the decision the client owns:
+
+- **Only loopback.** The destination is admitted or refused before any socket
+  exists, with the same decision the server's own middleware makes
+  (`security.host_allowed`): a LAN address, a remote name, another scheme or a
+  wildcard never reaches the network.
+- **The session key is read, never written.** It comes out of the environment
+  and leaves it as it is read, and no message of this module can carry it:
+  the error says which variable is missing, never its value.
+- **The transcript is the server's.** The events become messages only in the
+  shape the server writes them, and an action of the agent is not a message.
+- **The question of the agent is one more entry of the tray (P-123).** It
+   arrives with its `opciones` and it is answered through the tray's own
+   route with the option in the body: no second mechanism, and no approval
+   without a choice.
+
+The last tests still open a socket: a minimal HTTP server on 127.0.0.1 that
+records what the client sent, which is how the two headers, the refusal to
+put the key anywhere but a header and the option of a question are checked.
+Everything else here is pure.
+"""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
+
+import pytest
+
+from multiagentg.infrastructure.agent_server import tui_client
+
+# --- Only loopback ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "esperado"),
+    [
+        ("http://127.0.0.1:8082", "http://127.0.0.1:8082"),
+        ("http://127.0.0.1", "http://127.0.0.1"),
+        ("http://localhost:9999", "http://localhost:9999"),
+        ("http://[::1]:8082", "http://[::1]:8082"),
+        ("  http://127.0.0.1:8082/  ", "http://127.0.0.1:8082"),
+    ],
+)
+def test_una_direccion_de_loopback_se_admite(url, esperado):
+    assert tui_client.asegurar_loopback(url) == esperado
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://192.168.1.10:8082",
+        "http://servidor.del.usuario:8082",
+        "http://0.0.0.0:8082",
+        "https://127.0.0.1:8082",
+        "ftp://127.0.0.1",
+        "file:///etc/passwd",
+        "http://usuario:clave@127.0.0.1:8082",
+        "no-es-una-url",
+    ],
+)
+def test_una_direccion_que_no_es_de_loopback_se_rechaza(url):
+    # The refusal happens before any socket: it is a ValueError of this
+    # module, not a connection error.
+    with pytest.raises(ValueError):
+        tui_client.asegurar_loopback(url)
+
+
+def test_el_cliente_no_se_construye_contra_otro_host():
+    with pytest.raises(ValueError):
+        tui_client.ClienteTui("http://servidor.remoto:8082", "t" * 32)
+
+
+# --- The key is read, never written ----------------------------------------------
+
+
+def test_la_clave_se_lee_del_entorno_y_sale_de_el():
+    entorno = {"MAG_AUTH_TOKEN": "clave-de-la-prueba", "OTRA": "x"}
+    clave = tui_client.token_de_entorno(entorno)
+    assert clave == "clave-de-la-prueba"
+    # Sale del entorno: nada que este proceso lance después la hereda.
+    assert "MAG_AUTH_TOKEN" not in entorno
+    assert entorno == {"OTRA": "x"}
+
+
+def test_sin_clave_se_dice_que_falta_y_nunca_el_valor():
+    with pytest.raises(tui_client.SinToken) as exc:
+        tui_client.token_de_entorno({})
+    mensaje = str(exc.value)
+    assert "MAG_AUTH_TOKEN" in mensaje
+    assert "canal privado" in mensaje
+    # El mensaje nunca puede llevar el valor: no lo tenemos ni lo inventamos.
+    assert "clave-de" not in mensaje
+
+
+def test_una_clave_vacia_no_sirve():
+    with pytest.raises(tui_client.SinToken):
+        tui_client.token_de_entorno({"MAG_AUTH_TOKEN": "   "})
+
+
+# --- The transcript is the server's -----------------------------------------------
+
+
+def _evento(rol: str, texto: str, kind: str = "MessageEvent") -> dict:
+    return {
+        "kind": kind,
+        "llm_message": {"role": rol, "content": [{"type": "text", "text": texto}]},
+    }
+
+
+def test_los_mensajes_de_la_transcripcion_salen_de_los_eventos():
+    eventos = [
+        {"kind": "ActionEvent", "tool_name": "terminal"},
+        _evento("user", "lista src/"),
+        _evento("system", "instrucción que no es del usuario ni del agente"),
+        _evento("assistant", "listado"),
+        _evento("assistant", "   "),
+        {"kind": "MessageEvent", "llm_message": {"role": "user", "content": "texto"}},
+    ]
+    assert tui_client.mensajes_de_eventos(eventos) == [
+        {"role": "user", "text": "lista src/"},
+        {"role": "assistant", "text": "listado"},
+    ]
+
+
+def test_un_mensaje_con_varios_bloques_se_junta():
+    evento = {
+        "kind": "MessageEvent",
+        "llm_message": {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "uno"},
+                {"type": "image_url", "image_url": {"url": "x"}},
+                {"type": "text", "text": "dos"},
+            ],
+        },
+    }
+    assert tui_client.mensajes_de_eventos([evento]) == [
+        {"role": "assistant", "text": "unodos"}
+    ]
+
+
+# --- What the client puts on the wire ---------------------------------------------
+
+
+def test_el_cliente_manda_las_dos_cabeceras_y_nada_mas():
+    """The two headers the server admits, the key in neither a URL nor a body.
+
+    The vendored routes authenticate with `X-Session-API-Key` (the canvas's
+    own convention) and our own with `Authorization: Bearer`; both carry the
+    same session key, so the client sends the two and never has to know which
+    family a route belongs to.
+    """
+    vistos: dict[str, object] = {}
+
+    class Sonda(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self):
+            vistos["ruta"] = self.path
+            vistos["clave"] = self.headers.get("x-session-api-key")
+            vistos["bearer"] = self.headers.get("authorization")
+            vistos["origin"] = self.headers.get("origin")
+            vistos["cookie"] = self.headers.get("cookie")
+            cuerpo = json.dumps({"title": "MultiAgentG Agent Server"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Sonda)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            info = cliente.informacion()
+        assert info["title"] == "MultiAgentG Agent Server"
+        assert vistos["ruta"] == "/api/server_info"
+        assert vistos["clave"] == "clave-de-la-prueba"
+        assert vistos["bearer"] == "Bearer clave-de-la-prueba"
+        # Sin cookies de sesión propias y sin Origin: el loopback y la clave
+        # son la autenticación, como en el canvas.
+        assert vistos["origin"] is None
+        assert vistos["cookie"] is None
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def test_un_error_del_servidor_llega_como_error_con_su_detalle():
+    class Rechaza(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self):
+            cuerpo = json.dumps({"detail": "comando_denegado"}).encode()
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Rechaza)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with (
+            tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente,
+            pytest.raises(tui_client.ErrorTui) as exc,
+        ):
+            cliente.informacion()
+        assert exc.value.status_code == 403
+        assert "comando_denegado" in exc.value.detalle
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+# --- The question of the agent (P-123) ------------------------------------------
+
+
+class _BandejaConPregunta(BaseHTTPRequestHandler):
+    """A server with ONE question in the tray, which answers are recorded."""
+
+    vistos: ClassVar[dict[str, object]] = {}
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def _json(self, codigo: int, cuerpo: dict) -> None:
+        datos = json.dumps(cuerpo).encode()
+        self.send_response(codigo)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(datos)))
+        self.end_headers()
+        self.wfile.write(datos)
+
+    def do_GET(self):
+        if self.path.startswith("/api/confirmaciones"):
+            self._json(
+                200,
+                {
+                    "pendientes": [
+                        {
+                            "id": "p" * 32,
+                            "origen": "pregunta",
+                            "operacion": "¿Seguimos con el plan A o con el B?",
+                            "opciones": ["plan A", "plan B"],
+                            "caduca_en_s": 300,
+                            "confirmar": {
+                                "metodo": "POST",
+                                "ruta": "/api/confirmaciones/" + "p" * 32,
+                            },
+                        }
+                    ]
+                },
+            )
+        else:
+            self._json(404, {"detail": "no está"})
+
+    def do_POST(self):
+        largo = int(self.headers.get("Content-Length", 0))
+        crudo = self.rfile.read(largo) or b"{}"
+        type(self).vistos["ruta"] = self.path
+        type(self).vistos["cuerpo"] = json.loads(crudo)
+        type(self).vistos["clave"] = self.headers.get("x-session-api-key")
+        self._json(200, {"respondida": True, "opcion": "plan B"})
+
+
+def test_la_pregunta_se_ve_en_la_bandeja_con_sus_opciones():
+    class Bandeja(_BandejaConPregunta):
+        vistos: ClassVar[dict[str, object]] = {}
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Bandeja)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            pendientes = cliente.bandeja()
+        assert len(pendientes) == 1
+        assert pendientes[0]["origen"] == "pregunta"
+        assert pendientes[0]["opciones"] == ["plan A", "plan B"]
+        assert "opciones" in pendientes[0]
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def test_la_pregunta_se_responde_con_la_opcion_elegida_y_nada_mas():
+    class Bandeja(_BandejaConPregunta):
+        vistos: ClassVar[dict[str, object]] = {}
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Bandeja)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            cliente.responder_pregunta("p" * 32, "plan B")
+        # The ONE route of the tray, with the option in the body: no second
+        # mechanism, and no `accept` —approving without choosing is not an
+        # answer (P-123).
+        assert Bandeja.vistos["ruta"] == "/api/confirmaciones/" + "p" * 32
+        assert Bandeja.vistos["cuerpo"] == {"opcion": "plan B"}
+        assert Bandeja.vistos["clave"] == "clave-de-la-prueba"
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def test_una_pregunta_sin_opcion_la_rechaza_el_servidor_y_llega_como_error():
+    class Rechaza(_BandejaConPregunta):
+        vistos: ClassVar[dict[str, object]] = {}
+
+        def do_POST(self):
+            type(self).vistos["cuerpo"] = {}
+            self._json(
+                400, {"detail": "una pregunta se responde con una de sus opciones"}
+            )
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Rechaza)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with (
+            tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente,
+            pytest.raises(tui_client.ErrorTui) as exc,
+        ):
+            cliente.responder_pregunta("p" * 32, "")
+        assert exc.value.status_code == 400
+        assert "opciones" in exc.value.detalle
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
