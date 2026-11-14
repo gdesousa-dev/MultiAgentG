@@ -35,8 +35,14 @@ PREFS_DEFECTO = {
     },
     "notifications": {"enabled": True},
     "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
-    "agent": {"mode": "build", "permission": "preguntar", "definition": ""},
+    "agent": {"mode": "build", "permission": "preguntar"},
 }
+
+#: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
+#: default is a contract another revision compares (P-118), so a key can be
+#: valid —written, read and validated— without being announced in it.
+#: `agent.definition` (P-125) is the one today.
+CLAVES_SIN_DEFECTO = {"agent": ("definition",)}
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
 
@@ -74,15 +80,35 @@ def _guardar_toml(ruta: Path, doc) -> None:
         raise MagApiError(f"no se puede escribir {ruta.name}: {exc}") from exc
 
 
-def leer_prefs() -> dict:
-    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+def _claves_validas(seccion: str) -> tuple[str, ...]:
+    """The keys a section accepts: the ones in the default plus the ones valid
+    without a value in it (`CLAVES_SIN_DEFECTO`)."""
+    return tuple(PREFS_DEFECTO[seccion]) + CLAVES_SIN_DEFECTO.get(seccion, ())
+
+
+def _proyectar(doc) -> dict:
+    """The sections of the document, with the default where it says nothing.
+
+    A key valid without an announced value (`agent.definition`, P-125) comes
+    out only when the document has it: the default is a contract another
+    revision compares (P-118), so no key is invented for it.
+    """
     salida = {}
     for seccion, valores in PREFS_DEFECTO.items():
         bloque = doc.get(seccion, {})
-        salida[seccion] = {
+        seccion_salida = {
             clave: bloque.get(clave, valor) for clave, valor in valores.items()
         }
+        for clave in CLAVES_SIN_DEFECTO.get(seccion, ()):
+            if clave in bloque:
+                seccion_salida[clave] = bloque[clave]
+        salida[seccion] = seccion_salida
     return salida
+
+
+def leer_prefs() -> dict:
+    """The stored preferences, with the defaults where nothing is stored."""
+    return _proyectar(_leer_toml(_base() / "prefs.toml", PREFS_DEFECTO))
 
 
 def guardar_prefs(parche: dict) -> dict:
@@ -102,15 +128,10 @@ def guardar_prefs(parche: dict) -> dict:
             bloque = tomlkit.table()
             doc[seccion] = bloque
         for clave, valor in valores.items():
-            if clave not in PREFS_DEFECTO[seccion]:
+            if clave not in _claves_validas(seccion):
                 raise MagApiError(f"clave desconocida: {seccion}.{clave}")
             bloque[clave] = valor
-    nuevo = {}
-    for seccion, valores in PREFS_DEFECTO.items():
-        bloque = doc.get(seccion, {})
-        nuevo[seccion] = {
-            clave: bloque.get(clave, valor) for clave, valor in valores.items()
-        }
+    nuevo = _proyectar(doc)
     _validar_prefs(nuevo)
     _guardar_toml(_base() / "prefs.toml", doc)
     return nuevo

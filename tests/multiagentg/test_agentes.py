@@ -229,6 +229,12 @@ def test_el_nombre_del_agente_se_valida_en_prefs(estado):
         mag_api.guardar_prefs({"agent": {"definition": "Revisor"}})
 
 
+def test_la_definicion_no_se_anuncia_en_el_valor_por_defecto(estado):
+    """The default is a contract another revision compares (P-118): the key is
+    valid once set, and it is not invented where nothing was ever set."""
+    assert "definition" not in mag_api.leer_prefs()["agent"]
+
+
 # --- The gate reads the definition --------------------------------------------
 
 
