@@ -394,7 +394,15 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Modo de permisos de la corrida. Por defecto el guardado en el "
         "estado, y «automatico» si ese es «preguntar»: una corrida sin nadie "
-        "delante no puede confirmar.",
+        "delante no puede confirmar. Con --agent, el modo de la definición del "
+        "agente manda salvo que lo fijes aquí.",
+    )
+    headless_parser.add_argument(
+        "--agent",
+        default="",
+        help="Agente declarado en agents.toml con el que corre la corrida "
+        "(P-125): su cerebro, su modo, sus reglas y sus herramientas. Uno que "
+        "no está declarado ahí no corre.",
     )
     headless_parser.add_argument(
         "--timeout",
@@ -1476,6 +1484,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             repo=args.repo,
             state_dir=args.state_dir or None,
             permission=args.permission,
+            agent=args.agent,
             timeout_s=args.timeout,
         )
     except HeadlessNotReady as e:
@@ -1484,6 +1493,8 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
     if args.json:
         stream.write(resultado.as_json() + "\n")
     else:
+        if resultado.agent:
+            stream.write(f"(agente declarado: {resultado.agent})\n")
         stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
     if resultado.permission != resultado.stored_permission:
         # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
