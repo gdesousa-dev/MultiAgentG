@@ -911,3 +911,90 @@ def register_mag_api(app, token) -> None:
         if parche:
             actual = _o_400(guardar_prefs, parche)["agent"]
         return {"agent": actual["mode"], "permission": actual["permission"]}
+
+    # --- MCP: servidores remotos configurados desde el producto (P-126) -------
+    #
+    # El mismo manifiesto que lee el SDK vendido (`agent_settings.mcp_config`),
+    # escrito por la misma puerta que siembra el producto sus propios
+    # servidores (`infrastructure/mcp/configuracion.py`). El secreto viaja en
+    # la petición —como la clave de `/api/brains/connect`— y nunca en la
+    # respuesta: lo que se devuelve es el nombre, el destino y la estrategia.
+
+    class McpBody(BaseModel):
+        nombre: str = ""
+        url: str = ""
+        transporte: str = ""
+        comando: str = ""
+        args: list[str] = []
+        autorizacion: str = ""
+        secreto: str = ""
+        header: str = ""
+        usuario: str = ""
+        client_id: str = ""
+        scopes: str = ""
+        descripcion: str = ""
+
+    def _mcp_estado(request: Request) -> Path:
+        """La carpeta de estado cuyos ajustes del vendor lee ESTE servidor.
+
+        `OH_PERSISTENCE_DIR` es `<estado>/agente` (P-027): su padre es el
+        estado, que es donde vive la clave que cifra los secretos. Sin ella
+        (un montaje a mano), el estado del doctor.
+        """
+        import os
+
+        persistencia = os.environ.get("OH_PERSISTENCE_DIR")
+        if persistencia:
+            return Path(persistencia).resolve().parent
+        return _base()
+
+    def _o_400_mcp(fn, *args):
+        from multiagentg.infrastructure.mcp import configuracion
+
+        try:
+            return fn(*args)
+        except configuracion.McpInvalida as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/mcp")
+    async def mcp_get(request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        servidores = _o_400_mcp(
+            configuracion.listar,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidores": [vista.como_diccionario() for vista in servidores]}
+
+    @app.post("/api/mcp")
+    async def mcp_post(request: Request, body: McpBody):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        peticion = _o_400_mcp(configuracion.peticion_del_cuerpo, body.model_dump())
+        vista = _o_400_mcp(
+            configuracion.anadir,
+            peticion,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidor": vista.como_diccionario()}
+
+    @app.delete("/api/mcp/{nombre}")
+    async def mcp_delete(nombre: str, request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        borrado = _o_400_mcp(
+            configuracion.quitar,
+            nombre,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        if not borrado:
+            raise HTTPException(
+                status_code=404, detail=f"el servidor {nombre!r} no estaba configurado"
+            )
+        return {"borrado": nombre}
