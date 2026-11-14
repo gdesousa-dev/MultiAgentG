@@ -186,7 +186,13 @@ if sonda is None:
 cliente = tui_client.ClienteTui(BASE, TOKEN)
 crudo = httpx.Client(base_url=BASE, timeout=30, trust_env=False, headers=SESION)
 
-FINALES = ("finished", "error", "stuck", "idle")
+# `idle` no está a propósito: es el estado de una conversación que todavía no ha
+# empezado su turno, no su final (el `is_terminal` del SDK lo deja fuera, con el
+# aviso de que contarlo daría falsos positivos). Una conversación recién creada
+# con su mensaje ya corriendo pasa por ahí antes de `running`, así que esperarla
+# como si fuera el final resuelve la espera en mitad del arranque: en la carga
+# del runner la puerta todavía no había preguntado.
+FINALES = ("finished", "error", "stuck")
 
 
 # --- El cliente, exactamente como lo usa la interfaz --------------------------
@@ -393,6 +399,12 @@ async def interfaz() -> None:
         salida["pregunta_creada"] = r.status_code
         cid2 = str(r.json().get("id", ""))
         salida["preguntar_estado"] = await esperar_estado_de(pilot, cid2, plazo)
+        # La puerta frena el ACTO de preguntar: mientras espera la confirmación
+        # la bandeja no tiene todavía la pregunta, que entrará después de que
+        # la persona la conteste.
+        salida["preguntar_sin_bandeja"] = not any(
+            p.get("origen") == "pregunta" for p in app.pendientes
+        )
         # La persona abre esa conversación en la lista: flechas y Enter. La lista
         # se actualiza desde el servidor cada segundo: se espera a que la
         # conversación nueva esté en pantalla antes de elegirla.
@@ -559,6 +571,8 @@ def test_la_puerta_gobierna_el_acto_de_preguntar(resultado):
     assert resultado["pregunta_creada"] in (200, 201)
     assert resultado["preguntar_estado"] == "waiting_for_confirmation"
     assert resultado["pantalla_espera_2"] == "en_pantalla"
+    # Frenado el acto, la pregunta todavía no está en la bandeja.
+    assert resultado["preguntar_sin_bandeja"] is True
 
 
 def test_la_conversacion_se_abre_desde_la_lista(resultado):
