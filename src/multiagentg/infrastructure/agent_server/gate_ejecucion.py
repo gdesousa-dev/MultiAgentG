@@ -1,10 +1,10 @@
 """Cablea la puerta de ejecución en el servidor vendido (P-021).
 
 `application.command_gate` decide; aquí se lee la configuración de verdad
-(`prefs.toml`, `permisos.toml`, `hooks.toml` del directorio de estado) y se
-corta la ejecución ANTES de que ocurra. Nada de esto toca `vendor/`: se engancha
-en tiempo de ejecución al único sitio por el que pasa todo comando de la ruta
-bash vendida.
+(`prefs.toml`, `permisos.toml`, `hooks.toml` y, con un agente declarado,
+`agents.toml`, del directorio de estado) y se corta la ejecución ANTES de que
+ocurra. Nada de esto toca `vendor/`: se engancha en tiempo de ejecución al
+único sitio por el que pasa todo comando de la ruta bash vendida.
 
 Dónde se corta y por qué ahí:
 
@@ -160,19 +160,52 @@ def leer_contexto() -> ContextoDePuerta:
     `/api/hooks` valga ya en la siguiente orden, sin reiniciar. Si un fichero
     está corrupto o dice algo que no existe, se falla hacia el lado que pide
     confirmar: preguntar, las reglas por defecto y el hook en `ask`.
+
+    Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
+    una entrada de `agents.toml`, y es ESA definición la que gobierna la
+    decisión —su modo, su modo de permisos y SUS reglas, no las de
+    `permisos.toml`—, porque un agente no obtiene más permisos que los que su
+    definición declara. Uno que no está declarado, o un manifiesto que no
+    resuelve, no corre con nada: el contexto vuelve marcado
+    (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
+    mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
+    siguen siendo del producto: solo pueden hacer más estricta la decisión.
     """
     try:
         agente_y_permiso = mag_api.leer_prefs()["agent"]
         agente = AgentMode(agente_y_permiso["mode"])
         permiso = PermissionMode(agente_y_permiso["permission"])
+        definicion = str(agente_y_permiso.get("definition", "") or "")
     except mag_api.MagApiError, KeyError, TypeError, ValueError:
         agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
+        definicion = ""
     try:
         reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
     except mag_api.MagApiError, TypeError:
         reglas = REGLAS_DEFECTO
     pre_tool = modo_de_hook("pre_tool")
     protegidas, variables = _rutas_y_variables()
+    if definicion:
+        try:
+            defn = mag_api.leer_agentes()[definicion]
+        except mag_api.MagApiError, KeyError:
+            return ContextoDePuerta(
+                agente=agente,
+                permiso=permiso,
+                reglas=reglas,
+                pre_tool=pre_tool,
+                rutas_protegidas=protegidas,
+                variables=variables,
+                agente_no_declarado=definicion,
+            )
+        return ContextoDePuerta(
+            agente=defn.mode,
+            permiso=defn.permission,
+            reglas=tuple(defn.reglas),
+            pre_tool=pre_tool,
+            rutas_protegidas=protegidas,
+            variables=variables,
+        )
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
