@@ -11,6 +11,11 @@ import re
 import subprocess
 from pathlib import Path
 
+from multiagentg.domain.agent_def import (
+    AgentDefinition,
+    AgentDefinitionError,
+    definicion,
+)
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
 
@@ -30,7 +35,7 @@ PREFS_DEFECTO = {
     },
     "notifications": {"enabled": True},
     "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
-    "agent": {"mode": "build", "permission": "preguntar"},
+    "agent": {"mode": "build", "permission": "preguntar", "definition": ""},
 }
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
@@ -129,6 +134,13 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("agent.mode debe ser plan o build")
     if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
         raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
+    definicion = actual["agent"].get("definition", "")
+    if not isinstance(definicion, str) or (
+        definicion and _NOMBRE.fullmatch(definicion) is None
+    ):
+        raise MagApiError(
+            "agent.definition debe ser un nombre de agente (a-z, 0-9, _ o -) o vacío"
+        )
 
 
 def leer_hooks(base: Path | None = None) -> list[dict[str, str]]:
@@ -299,6 +311,155 @@ def guardar_permisos(reglas: list) -> list[dict[str, str]]:
     doc["reglas"] = lista
     _guardar_toml(_base() / "permisos.toml", doc)
     return leer_permisos()
+
+
+def _almacen_de_cerebros(base):
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        return load_brain_profiles(base or _base())
+    except BrainProfilesError as exc:
+        raise MagApiError(f"brains.toml no da un cerebro utilizable: {exc}") from exc
+
+
+def _definicion_valida(entrada, base) -> AgentDefinition:
+    """A raw agent table, validated and checked against the brain registry.
+
+    The pure validation is `domain.agent_def.definicion`; the brain is not ours
+    to invent, so the named profile must exist in `brains.toml` and, if the agent
+    names a model, it must be one of that profile's active ones
+    (`modelos_activos`). The model is never stored here: it is read from the
+    registry when it runs.
+    """
+    try:
+        defn = definicion(entrada)
+    except AgentDefinitionError as exc:
+        raise MagApiError(str(exc)) from exc
+    from multiagentg.domain.brain import modelos_activos
+
+    almacen = _almacen_de_cerebros(base)
+    perfil = almacen.profiles.get(defn.brain)
+    if perfil is None:
+        raise MagApiError(
+            f"agente {defn.name!r}: el cerebro {defn.brain!r} no está declarado "
+            "en brains.toml"
+        )
+    if defn.model is not None and defn.model not in modelos_activos(perfil):
+        raise MagApiError(
+            f"agente {defn.name!r}: el modelo {defn.model!r} no es un modelo "
+            f"activo del cerebro {defn.brain!r}"
+        )
+    return defn
+
+
+def leer_agentes(base=None) -> dict[str, AgentDefinition]:
+    """The declared agents of `agents.toml`, keyed by name, validated.
+
+    A malformed file, an unknown field or an agent whose brain or model does not
+    resolve is refused with its reason (`MagApiError`), not accepted "to see what
+    happens". With no `[[agents]]` the manifest is simply empty: nobody has
+    authored an agent yet.
+    """
+    doc = _leer_toml((base or _base()) / "agents.toml", {})
+    for clave in doc:
+        if clave != "agents":
+            raise MagApiError(f"clave desconocida en agents.toml: {clave!r}")
+    crudas = doc.get("agents", None)
+    if crudas is None:
+        return {}
+    if not isinstance(crudas, list):
+        raise MagApiError("agents debe ser una lista de tablas [[agents]]")
+    agentes: dict[str, AgentDefinition] = {}
+    for entrada in crudas:
+        defn = _definicion_valida(entrada, base)
+        if defn.name in agentes:
+            raise MagApiError(f"agente duplicado: {defn.name!r}")
+        agentes[defn.name] = defn
+    return agentes
+
+
+def _agente_como_diccionario(defn: AgentDefinition) -> dict:
+    return {
+        "name": defn.name,
+        "brain": defn.brain,
+        "model": defn.model,
+        "mode": defn.mode.value,
+        "permission": defn.permission.value,
+        "tools": list(defn.tools),
+        "reglas": [
+            {
+                "herramienta": regla.herramienta,
+                "patron": regla.patron,
+                "veredicto": regla.veredicto,
+            }
+            for regla in defn.reglas
+        ],
+    }
+
+
+def guardar_agentes(definiciones: list, base=None) -> list[dict]:
+    """Write the manifest. Every agent is validated (and its brain resolved)
+    before anything is written; the file is only re-read to echo what landed."""
+    import tomlkit
+
+    if not isinstance(definiciones, list):
+        raise MagApiError("agents debe ser una lista de tablas [[agents]]")
+    validadas = [_definicion_valida(entrada, base) for entrada in definiciones]
+    nombres = [defn.name for defn in validadas]
+    if len(nombres) != len(set(nombres)):
+        raise MagApiError("agents.toml repetiría un nombre de agente")
+    doc = _leer_toml((base or _base()) / "agents.toml", {})
+    lista = tomlkit.aot()
+    for defn in validadas:
+        fila = tomlkit.table()
+        fila["name"] = defn.name
+        fila["brain"] = defn.brain
+        if defn.model is not None:
+            fila["model"] = defn.model
+        fila["mode"] = defn.mode.value
+        fila["permission"] = defn.permission.value
+        if defn.tools:
+            fila["tools"] = list(defn.tools)
+        if defn.reglas:
+            reglas = tomlkit.aot()
+            for regla in defn.reglas:
+                fila_regla = tomlkit.table()
+                fila_regla["herramienta"] = regla.herramienta
+                fila_regla["patron"] = regla.patron
+                fila_regla["veredicto"] = regla.veredicto
+                reglas.append(fila_regla)
+            fila["reglas"] = reglas
+        lista.append(fila)
+    doc["agents"] = lista
+    _guardar_toml((base or _base()) / "agents.toml", doc)
+    return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
+
+
+def modelo_de_agente(nombre: str, destino=None, base=None) -> dict:
+    """The LLM fields of a declared agent: its brain's model, from the registry.
+
+    The model is not stored in the agent: it is the profile `defn.brain` of
+    `brains.toml` translated by the SAME `llm_agente` the server uses to seed the
+    agent's LLM. `destino` is `(puerto, token)` of our own server to route the
+    call through `/v1`, or None for the direct profile (as in a headless run).
+    An undeclared agent is refused with its reason.
+    """
+    defn = leer_agentes(base).get(nombre)
+    if defn is None:
+        raise MagApiError(f"agente {nombre!r} no está declarado en agents.toml")
+    perfil = _almacen_de_cerebros(base).profiles[defn.brain]
+    from multiagentg.infrastructure.agent_server.llm_agente import (
+        llm_del_perfil,
+        llm_enrutado,
+    )
+
+    if destino is None:
+        return llm_del_perfil(perfil, defn.model)
+    puerto, token = destino
+    return llm_enrutado(perfil, puerto, token, defn.model)
 
 
 def leer_projects() -> list[dict[str, str]]:
