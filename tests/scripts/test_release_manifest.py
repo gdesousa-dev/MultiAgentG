@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-ARTIFACT_NAME = "setup-MultiAgentG-online-6.2.91.exe"
+ARTIFACT_NAME = "setup-MultiAgentG-online-6.2.97.exe"
 PAYLOAD = b"MultiAgentG release bundle payload\n" * 37
 
 
