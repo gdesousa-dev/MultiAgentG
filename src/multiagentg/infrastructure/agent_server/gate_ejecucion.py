@@ -1,10 +1,10 @@
 """Cablea la puerta de ejecución en el servidor vendido (P-021).
 
 `application.command_gate` decide; aquí se lee la configuración de verdad
-(`prefs.toml`, `permisos.toml`, `hooks.toml` del directorio de estado) y se
-corta la ejecución ANTES de que ocurra. Nada de esto toca `vendor/`: se engancha
-en tiempo de ejecución al único sitio por el que pasa todo comando de la ruta
-bash vendida.
+(`prefs.toml`, `permisos.toml`, `hooks.toml` y, con un agente declarado,
+`agents.toml`, del directorio de estado) y se corta la ejecución ANTES de que
+ocurra. Nada de esto toca `vendor/`: se engancha en tiempo de ejecución al
+único sitio por el que pasa todo comando de la ruta bash vendida.
 
 Dónde se corta y por qué ahí:
 
@@ -66,6 +66,17 @@ La pregunta del agente (P-123) viaja por esa misma bandeja: la herramienta
 `pregunta` pide aquí su confirmación con su origen propio y sus opciones, y se
 responde con la opción elegida —nunca con una aprobación sin opción, que sería
 un bypass silencioso de la elección que el agente pidió.
+
+El permitir siempre (P-119): una aprobación de la bandeja puede recordarse a
+propósito (`POST /api/confirmaciones/<id>` con `{"recordar": true}`), y queda
+guardada donde los permisos ya viven —`permisos.toml`, vía `mag_api`— atada a la
+huella de la operación que la bandeja ya calcula. No es un bypass silencioso: lo
+recordado se ve en la misma pantalla que la bandeja (`recordadas` en
+`GET /api/confirmaciones`), caduca, y se olvida desde ella
+(`POST .../recordadas/<huella>/olvidar`), que devuelve el comportamiento de
+antes. Y no amplía el alcance de lo aprobado: la comparación es por huella
+exacta, así que la misma operación con otros argumentos tiene otra huella y
+vuelve a preguntar.
 """
 
 import functools
@@ -91,6 +102,8 @@ from multiagentg.application.command_gate import (
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.application.hooks import (
     HOOKS_ANTERIORES,
+    MemoriaDeAprobaciones,
+    Recordada,
     huella_de_operacion,
 )
 from multiagentg.domain.risk import SecurityRisk
@@ -160,19 +173,52 @@ def leer_contexto() -> ContextoDePuerta:
     `/api/hooks` valga ya en la siguiente orden, sin reiniciar. Si un fichero
     está corrupto o dice algo que no existe, se falla hacia el lado que pide
     confirmar: preguntar, las reglas por defecto y el hook en `ask`.
+
+    Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
+    una entrada de `agents.toml`, y es ESA definición la que gobierna la
+    decisión —su modo, su modo de permisos y SUS reglas, no las de
+    `permisos.toml`—, porque un agente no obtiene más permisos que los que su
+    definición declara. Uno que no está declarado, o un manifiesto que no
+    resuelve, no corre con nada: el contexto vuelve marcado
+    (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
+    mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
+    siguen siendo del producto: solo pueden hacer más estricta la decisión.
     """
     try:
         agente_y_permiso = mag_api.leer_prefs()["agent"]
         agente = AgentMode(agente_y_permiso["mode"])
         permiso = PermissionMode(agente_y_permiso["permission"])
+        definicion = str(agente_y_permiso.get("definition", "") or "")
     except mag_api.MagApiError, KeyError, TypeError, ValueError:
         agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
+        definicion = ""
     try:
         reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
     except mag_api.MagApiError, TypeError:
         reglas = REGLAS_DEFECTO
     pre_tool = modo_de_hook("pre_tool")
     protegidas, variables = _rutas_y_variables()
+    if definicion:
+        try:
+            defn = mag_api.leer_agentes()[definicion]
+        except mag_api.MagApiError, KeyError:
+            return ContextoDePuerta(
+                agente=agente,
+                permiso=permiso,
+                reglas=reglas,
+                pre_tool=pre_tool,
+                rutas_protegidas=protegidas,
+                variables=variables,
+                agente_no_declarado=definicion,
+            )
+        return ContextoDePuerta(
+            agente=defn.mode,
+            permiso=defn.permission,
+            reglas=tuple(defn.reglas),
+            pre_tool=pre_tool,
+            rutas_protegidas=protegidas,
+            variables=variables,
+        )
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -216,6 +262,40 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     return (str(estado / ".env"), *RUTAS_DE_PROCESO), tuple(variables)
 
 
+class _MemoriaEnPermisos:
+    """Las aprobaciones recordadas en `permisos.toml`, donde viven los permisos.
+
+    Es la implementación por defecto del puerto de `application.hooks`: ni la
+    bandeja ni `application` guardan nada, solo este adaptador habla con
+    `mag_api`. Lo vigente se mide con el reloj de pared —el mismo con el que se
+    escribió la caducidad—, y un `permisos.toml` corrupto no recuerda nada: la
+    puerta falla hacia preguntar, nunca hacia aprobar sin que nadie lo pida.
+    """
+
+    def recordadas(self) -> list[Recordada]:
+        try:
+            guardadas = mag_api.leer_recordadas()
+        except mag_api.MagApiError:
+            return []
+        ahora = time.time()
+        return [fila for fila in guardadas if float(fila.get("caduca", 0)) > ahora]
+
+    def recordar(self, entrada: Recordada) -> Recordada:
+        return mag_api.recordar_operacion(
+            str(entrada.get("huella", "")),
+            str(entrada.get("operacion", "")),
+            str(entrada.get("origen", "")),
+            str(entrada.get("contexto", "")),
+            float(entrada.get("segundos", mag_api.VIGENCIA_RECORDADA_S)),
+        )
+
+    def olvidar(self, huella: str) -> bool:
+        try:
+            return mag_api.olvidar_recordada(huella)
+        except mag_api.MagApiError:
+            return False
+
+
 @dataclass(slots=True)
 class _Pendiente:
     comando: str
@@ -255,6 +335,14 @@ class Confirmaciones:
     `dump()`/`restaurar()` son ese espejo, y `al_cambiar` el aviso con el que el
     montaje lo escribe.
 
+    Desde P-119 una aprobación puede recordarse a propósito, con
+    `aprobar(clave, recordar=True)`: queda guardada donde los permisos ya viven
+    (`permisos.toml`, vía `mag_api`), atada a la huella de la operación que la
+    bandeja ya calcula, y se consulta en `consumir`/`consumir_operacion` SIN
+    gastarse: recordar no es un bypass silencioso —lo recordado caduca, se
+    enseña en la misma pantalla que la bandeja (`recordadas()`) y se olvida con
+    `olvidar_recordada()`, que devuelve el comportamiento de antes.
+
     Es la bandeja única (P-044): todas las superficies piden aquí, y cada
     pendiente sabe de dónde viene (`origen`), qué se confirma (`operacion`), su
     `contexto` y la `huella` de sus argumentos, que es lo que `pendientes()`
@@ -267,6 +355,7 @@ class Confirmaciones:
         maximo: int = MAXIMO_PENDIENTES,
         reloj: Callable[[], float] = time.monotonic,
         al_cambiar: Callable[[], None] | None = None,
+        memoria: MemoriaDeAprobaciones | None = None,
     ) -> None:
         self._caducidad_s = caducidad_s
         self._maximo = maximo
@@ -275,6 +364,9 @@ class Confirmaciones:
         # El espejo en disco (P-118): se llamas después de cada cambio. No es
         # parte de la puerta, por eso el montaje lo pone cuando tiene sesión.
         self.al_cambiar = al_cambiar
+        # Dónde se leen y se escriben las aprobaciones recordadas (P-119). Sin
+        # él no se recuerda ninguna: la bandeja funciona como siempre.
+        self._memoria = memoria if memoria is not None else _MemoriaEnPermisos()
 
     def _avisar(self) -> None:
         if self.al_cambiar is not None:
@@ -456,16 +548,70 @@ class Confirmaciones:
                 return pendiente.respuesta
         return ""
 
-    def aprobar(self, clave: str) -> bool:
-        """Marca la confirmación como aprobada; False si no existe o caducó."""
+    def aprobar(self, clave: str, recordar: bool = False) -> bool:
+        """Marca la confirmación como aprobada; False si no existe o caducó.
+
+        Con `recordar=True` (P-119) la aprobación queda además guardada donde
+        los permisos ya viven, atada a la huella de la operación: la siguiente
+        petición idéntica no vuelve a preguntar. Recordar no amplía el alcance
+        —la huella manda— ni calla la aprobación: se ve con `recordadas()`,
+        caduca, y `olvidar_recordada()` la deshace. Si guardarla falla —un
+        `permisos.toml` corrupto, por ejemplo— falla la aprobación ENTERA con su
+        motivo: nunca se aprueba en silencio sin haber podido recordar.
+        """
         self._podar()
         pendiente = self._pendientes.get(clave)
         if pendiente is None:
             return False
+        if recordar and pendiente.huella:
+            self._memoria.recordar(
+                {
+                    "huella": pendiente.huella,
+                    "operacion": pendiente.operacion,
+                    "origen": pendiente.origen,
+                    "contexto": pendiente.contexto,
+                }
+            )
         pendiente.aprobada = True
         pendiente.caduca = self._reloj() + self._caducidad_s
         self._avisar()
         return True
+
+    def recordadas(self) -> list[dict]:
+        """Las aprobaciones recordadas y vigentes, para la misma pantalla (P-119).
+
+        Es lo que la bandeja enseña junto a las pendientes, con su misma forma:
+        la huella que las ata a la operación, su caducidad en segundos y la ruta
+        para olvidarlas. Sin ellas, recordar sería un bypass silencioso —algo
+        aprobado que nadie ve seguir pasando—.
+        """
+        bandeja = []
+        for fila in self._memoria.recordadas():
+            huella = str(fila.get("huella", ""))
+            bandeja.append(
+                {
+                    "huella": huella,
+                    "operacion": str(fila.get("operacion", "")),
+                    "origen": str(fila.get("origen", "")),
+                    "contexto": str(fila.get("contexto", "")),
+                    "caduca_en_s": max(
+                        0, int(float(fila.get("caduca", 0)) - time.time())
+                    ),
+                    "olvidar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/recordadas/{huella}/olvidar",
+                    },
+                }
+            )
+        return bandeja
+
+    def olvidar_recordada(self, huella: str) -> bool:
+        """Olvida una aprobación recordada; False si no había ninguna con esa huella.
+
+        Revocar devuelve el comportamiento de antes sin dejar estado fantasma:
+        la operación vuelve a preguntar con un id nuevo, como siempre.
+        """
+        return self._memoria.olvidar(huella)
 
     def rechazar(self, clave: str) -> bool:
         """Discards a pending one: False if it does not exist or already expired.
@@ -480,8 +626,15 @@ class Confirmaciones:
         self._avisar()
         return self._pendientes.pop(clave, None) is not None
 
-    def consumir(self, comando: str, cwd: str) -> bool:
-        """Gasta una aprobación vigente de este comando en este `cwd`, si hay."""
+    def consumir(self, comando: str, cwd: str, huella: str = "") -> bool:
+        """Gasta una aprobación vigente de este comando en este `cwd`, si hay.
+
+        Sin ninguna en la bandeja, se consulta lo recordado (P-119) por su
+        `huella`: si está, la petición pasa sin volver a preguntar. Recordada no
+        se gasta —sigue vigente hasta su caducidad o hasta que se olvide—, y no
+        amplía nada: la huella es la de la operación aprobada, así que unos
+        argumentos distintos tienen otra huella y vuelven a preguntar.
+        """
         self._podar()
         for clave, pendiente in self._pendientes.items():
             if pendiente.aprobada and (pendiente.comando, pendiente.cwd) == (
@@ -491,15 +644,25 @@ class Confirmaciones:
                 del self._pendientes[clave]
                 self._avisar()
                 return True
-        return False
+        return self._recordada(huella)
 
     def consumir_operacion(self, operacion: str) -> bool:
         """Gasta una aprobación vigente de esta operación, si hay.
 
         La comparación es exacta: otra operación —aunque sea la misma con otros
-        argumentos— no gasta esta aprobación.
+        argumentos— no gasta esta aprobación. Lo recordado (P-119) se reconoce
+        igual de estricto: la operación ES su huella, así que la misma operación
+        con otros argumentos tiene otra huella y no está recordada.
         """
-        return self.consumir(operacion, "")
+        if self.consumir(operacion, ""):
+            return True
+        return self._recordada(operacion)
+
+    def _recordada(self, huella: str) -> bool:
+        """True si esta huella tiene una aprobación recordada y vigente (P-119)."""
+        if not huella:
+            return False
+        return any(str(fila.get("huella", "")) == huella for fila in self.recordadas())
 
     def dump(self) -> list[dict]:
         """El espejo de la bandeja para el fichero de sesión (P-118).
@@ -690,9 +853,9 @@ def autorizar_comando(
                 "motivo": politica_de_corridas.MOTIVO_SIN_SUPERVISION,
             },
         )
-    if confirmaciones.consumir(comando, cwd):
-        return
     huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
+    if confirmaciones.consumir(comando, cwd, huella):
+        return
     clave = confirmaciones.pedir(
         comando,
         cwd,
@@ -769,26 +932,43 @@ def autenticar_peticion(
 def _registrar_rutas(app, token: str) -> None:
     """The tray's surface: list it, approve an entry, deny another (P-044).
 
-    The three routes hang from the same list, so whatever the interface
-    resolves here is what the API client that got the 409 resolves with the
-    same `POST` it has always had: one tray, one id, one approval.
+    The routes hang from the same list, so whatever the interface resolves here
+    is what the API client that got the 409 resolves with the same `POST` it has
+    always had: one tray, one id, one approval. Since P-119 the same `POST`
+    accepts `{"recordar": true}` —the allow-always, bound to the operation's
+    fingerprint— and the listing also returns `recordadas`, so what was
+    remembered is seen in the same screen and can be forgotten from it.
     """
 
     @app.get("/api/confirmaciones")
     async def listar_confirmaciones(request: Request):
         autenticar_peticion(request, token, _aprobacion_de(request))
-        return {"pendientes": CONFIRMACIONES.pendientes()}
+        return {
+            "pendientes": CONFIRMACIONES.pendientes(),
+            "recordadas": CONFIRMACIONES.recordadas(),
+        }
 
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
         autenticar_peticion(request, token, _aprobacion_de(request))
         if CONFIRMACIONES.es_pregunta(confirmacion):
             return await _responder_pregunta(confirmacion, request)
-        if not CONFIRMACIONES.aprobar(confirmacion):
+        recordar = await _recordar_de(request)
+        try:
+            aprobada = CONFIRMACIONES.aprobar(confirmacion, recordar=recordar)
+        except mag_api.MagApiError as e:
+            # No se pudo guardar lo recordado (un `permisos.toml` corrupto, por
+            # ejemplo): se dice por qué y no se aprueba a medias.
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not aprobada:
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
             )
-        return {"aprobada": True, "caduca_en_s": int(CADUCIDAD_S)}
+        return {
+            "aprobada": True,
+            "recordada": recordar,
+            "caduca_en_s": int(CADUCIDAD_S),
+        }
 
     @app.post("/api/confirmaciones/{confirmacion}/denegar")
     async def denegar_confirmacion(confirmacion: str, request: Request):
@@ -798,6 +978,37 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+    @app.post("/api/confirmaciones/recordadas/{huella}/olvidar")
+    async def olvidar_recordada(huella: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        try:
+            mag_api.huella_valida(huella)
+        except mag_api.MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not CONFIRMACIONES.olvidar_recordada(huella):
+            raise HTTPException(
+                status_code=400,
+                detail="no hay ninguna aprobación recordada con esa huella",
+            )
+        return {"olvidada": True}
+
+
+async def _recordar_de(request: Request) -> bool:
+    """True if the approval body asks to remember it (`{"recordar": true}`).
+
+    An empty body is not an error: the same route approves what is not asked to
+    be remembered, and those requests have always come without one. Anything
+    that is not that flag is False: remembering is the exception, and it is
+    asked for explicitly.
+    """
+    try:
+        cuerpo = await request.json()
+    except ValueError:
+        return False
+    if not isinstance(cuerpo, dict):
+        return False
+    return cuerpo.get("recordar") is True
 
 
 async def _opcion_de_la_respuesta(request: Request) -> str | None:

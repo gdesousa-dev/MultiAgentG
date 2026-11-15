@@ -248,6 +248,45 @@ def test_un_cifrado_fernet_se_enmascara_al_exportar(tmp_path):
     assert exportado["estado"]["agent"]["llm"]["api_key"] == exportacion.MARCA
 
 
+def _plantar(tmp_path, api_key, texto):
+    """A conversation folder as the vendored server writes it on disk.
+
+    The files are written by hand, not through `importar` (which masks on the
+    way in), so what is under test is the mask of the export itself.
+    """
+    carpeta = tmp_path / "conversations" / ID
+    (carpeta / "events").mkdir(parents=True)
+    (carpeta / "meta.json").write_text(
+        json.dumps({"id": "3210c06b-af27-4686-8860-decf109c7342"}), encoding="utf-8"
+    )
+    (carpeta / "base_state.json").write_text(
+        json.dumps({"agent": {"llm": {"api_key": api_key}}}), encoding="utf-8"
+    )
+    evento = _evento("11111111-1111-4111-8111-111111111111", texto)
+    nombre = f"event-00000-{evento['id']}.json"
+    (carpeta / "events" / nombre).write_text(json.dumps(evento), encoding="utf-8")
+
+
+def test_un_token_fernet_dentro_de_un_texto_se_enmascara_al_exportar(tmp_path):
+    """A Fernet token is credential material wherever it sits: the export
+    masks it also inside a longer string, not only as the whole value."""
+    token = "gAAAAA" + "A" * 60 + "=="
+    _plantar(tmp_path, token, "registro: " + token)
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+    assert exportado["estado"]["agent"]["llm"]["api_key"] == exportacion.MARCA
+    texto = exportado["eventos"][0]["llm_message"]["content"][0]["text"]
+    assert texto == exportacion.MARCA
+    assert "gAAAAA" not in json.dumps(exportado)
+
+
+def test_una_clave_que_no_es_texto_no_se_exporta(tmp_path):
+    """The verification walks after the mask: a credential field that is not
+    text fails the export instead of being written."""
+    _plantar(tmp_path, {"valor": "gAAAAA" + "A" * 60}, "hola")
+    with pytest.raises(exportacion.ErrorDeFormato, match="no puede viajar"):
+        exportacion.exportar(tmp_path / "conversations", ID)
+
+
 def test_un_contendor_de_secretos_se_enmascara_entero(tmp_path):
     documento = _documento()
     documento["estado"]["agent"]["mcp_config"] = {

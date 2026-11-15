@@ -12,7 +12,11 @@ How the run is put together, and what each piece already was:
 - the brain comes from `brains.toml` of the state directory and is translated
   to the agent's LLM by `llm_agente.llm_del_perfil` —the same direct profile
   the server seeds when it has no own port to route through. Nothing else on
-  the network is touched: no `/v1` hop, no second socket.
+  the network is touched: no `/v1` hop, no second socket. When the run names a
+  declared agent (`--agent`, P-125), the brain is the one the agent's
+  definition names in `agents.toml` and the model is resolved by
+  `mag_api.modelo_de_agente` over the SAME registry (`BrainProfile`), never
+  stored in the agent.
 - the conversation is `POST /api/conversations` of that same app, with the
   tool set the canvas asks for (`terminal`, `file_editor`, `task_tracker`) and
   the prompt as the initial message with `run: true`. From there the vendored
@@ -21,7 +25,7 @@ How the run is put together, and what each piece already was:
   no listening socket, no loopback HTTP, no port. The only network of the run
   is the brain's.
 
-Two decisions of the run, both taken from what the product already does:
+Three decisions of the run, all taken from what the product already does:
 
 - **Nobody is in front of it.** A headless run cannot answer the confirmation
   tray, so its workspace is registered as an unsupervised run space
@@ -38,7 +42,18 @@ Two decisions of the run, both taken from what the product already does:
   when the state says `preguntar`. `--permission` fixes the mode of the run
   explicitly; whatever is used is written in the run's own state directory and
   restored when the run ends, so a one-shot run does not change the setting
-  the canvas shows.
+  the canvas shows. A DECLARED agent is the exception (P-125): its definition
+  already carries its permission mode, and substituting `preguntar` for
+  `automatico` would give it more than it declares, so a run of a declared
+  agent uses exactly what its definition says unless `--permission` says
+  otherwise.
+- **The declared agent.** `--agent` names an entry of `agents.toml`. An agent
+  that is not declared there —or a manifest that does not resolve— never runs:
+  it would run with permissions nobody declared, so the run refuses with its
+  reason before touching the vendor. While the run lasts, its definition is
+  the one the gate reads (`agent.definition` in `prefs.toml`, restored like the
+  mode), so its mode, its permission mode and ITS rules decide every action,
+  and its tool set is narrowed to what it declares.
 
 The exit code says how the run ended: 0 finished, 3 the gate is waiting for a
 confirmation, 4 error or stuck, 5 the timeout was reached (the conversation is
@@ -56,6 +71,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from multiagentg.domain.agent_def import AgentDefinition
+from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure import doctor
 
 #: The agent's tool set: the one the canvas asks for a code agent
@@ -99,6 +116,9 @@ class RunResult:
     permission: str
     stored_permission: str
     timed_out: bool = False
+    #: The declared agent of the run (P-125), or empty when it ran with no
+    #: definition of its own, with the product's stored settings.
+    agent: str = ""
 
     @property
     def ok(self) -> bool:
@@ -126,6 +146,7 @@ class RunResult:
                 "messages": list(self.messages),
                 "blocked": list(self.blocked),
                 "permission": self.permission,
+                "agent": self.agent,
                 "timed_out": self.timed_out,
             },
             ensure_ascii=False,
@@ -196,7 +217,75 @@ def _stored_permission() -> str:
         return "preguntar"
 
 
-def _permission_of_run(requested: str) -> tuple[str, str]:
+def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
+    """The declared definition of the run's agent, or the refusal with its reason.
+
+    An agent that is not in `agents.toml` —or a manifest that does not resolve—
+    never runs (P-125): it would run with permissions nobody declared, so the
+    refusal carries its reason and happens before anything is mounted. The
+    validation is not repeated here: `mag_api.leer_agentes` already refuses a
+    malformed manifest, an unknown field and a brain or model that does not
+    resolve, each with its reason.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    try:
+        agentes = mag_api.leer_agentes(estado)
+    except mag_api.MagApiError as exc:
+        raise HeadlessNotReady(
+            f"agents.toml no da un agente utilizable: {exc}"
+        ) from None
+    defn = agentes.get(nombre)
+    if defn is None:
+        raise HeadlessNotReady(f"el agente {nombre!r} no está declarado en agents.toml")
+    return defn
+
+
+def _herramientas_de_la_corrida(
+    declarado: AgentDefinition | None,
+) -> tuple[str, ...]:
+    """The run's tool set, narrowed to what the agent declares (P-125).
+
+    With no declared `tools` the run keeps its own set, as always. With one,
+    the agent gets its declaration ∩ the run's set and nothing else: a declared
+    agent never gets more than it declares. If it declares none of the run's
+    tools it has no way to work here, and that is refused with its reason
+    instead of silently widening the declaration.
+    """
+    if declarado is None or not declarado.tools:
+        return TOOLS
+    propias = tuple(nombre for nombre in TOOLS if nombre in declarado.tools)
+    if not propias:
+        raise HeadlessNotReady(
+            "la definición del agente no declara ninguna herramienta de la "
+            "corrida (" + ", ".join(TOOLS) + ")"
+        )
+    return propias
+
+
+def _llm_de_la_corrida(
+    declarado: AgentDefinition | None, perfil: BrainProfile, estado: Path
+) -> dict:
+    """The agent's LLM for this run: the declared agent's brain, or the default one.
+
+    With a declared agent, its definition names the brain profile and,
+    optionally, one of its active models; `mag_api.modelo_de_agente` resolves
+    both over the registry (`BrainProfile` is the single source of truth) with
+    the same translation the server seeds the agent's LLM with. Without one,
+    the stored default profile, as before.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    if declarado is None:
+        from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
+
+        return dict(llm_del_perfil(perfil))
+    return dict(mag_api.modelo_de_agente(declarado.name, base=estado))
+
+
+def _permission_of_run(
+    requested: str, declarado: AgentDefinition | None = None
+) -> tuple[str, str]:
     """`(used, stored)` permission of the run.
 
     The requested one wins. Without one, the stored mode is used, except
@@ -204,30 +293,39 @@ def _permission_of_run(requested: str) -> tuple[str, str]:
     action would be denied (`MOTIVO_SIN_SUPERVISION` names `automatico` as the
     mode for work with nobody in front of it). The stored value comes back so
     the caller can say what changed.
+
+    A declared agent (P-125) does not get that substitution: its definition
+    already says which mode it runs with, and `automatico` would be more than
+    it declares. Its own mode is used unless the run asks for another one.
     """
     stored = _stored_permission()
     if requested:
         return requested, stored
+    if declarado is not None:
+        return declarado.permission.value, stored
     if stored == "preguntar":
         return "automatico", stored
     return stored, stored
 
 
 @contextmanager
-def _permission_for_run(permission: str) -> Iterator[None]:
-    """The permission mode of the state directory holds only while the run does.
+def _permission_for_run(permission: str, definicion: str = "") -> Iterator[None]:
+    """The permission mode —and the declared agent— of the state directory holds
+    only while the run does.
 
-    The gate reads the mode from `prefs.toml` on every decision, so the run
-    writes it there (the same file `/api/modos` writes) and puts back exactly
-    the bytes that were there when it ends. A run interrupted by a kill leaves
-    the run's mode behind: the alternative, a second gate path just for this
-    command, is the loop of one that this whole module avoids.
+    The gate reads the mode and the agent from `prefs.toml` on every decision,
+    so the run writes them there (the same file `/api/modos` writes) and puts
+    back exactly the bytes that were there when it ends. A run interrupted by a
+    kill leaves the run's mode behind: the alternative, a second gate path just
+    for this command, is the loop of one that this whole module avoids.
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
     ruta = doctor.default_state_dir() / "prefs.toml"
     previo = ruta.read_bytes() if ruta.exists() else None
-    mag_api.guardar_prefs({"agent": {"permission": permission}})
+    mag_api.guardar_prefs(
+        {"agent": {"permission": permission, "definition": definicion}}
+    )
     try:
         yield
     finally:
@@ -294,13 +392,20 @@ def run(
     repo: str = ".",
     state_dir: str | Path | None = None,
     permission: str = "",
+    agent: str = "",
     timeout_s: float = TIMEOUT_S,
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
+    `agent` names an entry of `agents.toml` (P-125). With one, the run is THAT
+    agent: its brain's model, its mode, its permission mode, its rules and its
+    tools, or it does not run at all —an agent that is not declared there is
+    refused with its reason before anything is mounted.
+
     Raises `HeadlessNotReady` when the run cannot start (no brains.toml, no
-    vendored server, a workspace that is not a directory, an empty prompt):
-    the message says what is missing and the caller answers with exit code 1.
+    vendored server, a workspace that is not a directory, an empty prompt, an
+    agent that is not declared): the message says what is missing and the
+    caller answers with exit code 1.
     """
     _vendor_on_path()
     from multiagentg.infrastructure.agent_server import agent_server
@@ -317,6 +422,12 @@ def run(
 
     estado = Path(state_dir).expanduser() if state_dir else doctor.default_state_dir()
     _prepare_environment(estado)
+
+    # The declared agent is resolved BEFORE the vendor is even looked for
+    # (P-125): an agent that is not in `agents.toml` must be refused with its
+    # reason wherever the vendor is, and the refusal cannot depend on it.
+    definicion = agent.strip()
+    declarado = _agente_declarado(definicion, estado) if definicion else None
 
     if not agent_server.VENDOR_AVAILABLE:
         detalle = agent_server._vendor_error or "sin detalle"
@@ -338,19 +449,18 @@ def run(
         raise HeadlessNotReady(f"sin cerebros configurados en {estado}: {e}") from None
     perfil = almacen.profiles[almacen.default_profile]
 
-    permiso, guardado = _permission_of_run(permission)
+    permiso, guardado = _permission_of_run(permission, declarado)
     try:
         prompt_completo = reglas_del_repo(trabajo) + texto
     except Exception:
         prompt_completo = texto
 
-    from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
-
-    llm = dict(llm_del_perfil(perfil))
+    llm = _llm_de_la_corrida(declarado, perfil, estado)
+    herramientas = _herramientas_de_la_corrida(declarado)
 
     politica.registrar_raiz_de_corridas(trabajo)
     try:
-        with _permission_for_run(permiso):
+        with _permission_for_run(permiso, definicion):
             return _run_conversation(
                 llm=llm,
                 prompt=prompt_completo,
@@ -359,6 +469,8 @@ def run(
                 timeout_s=timeout_s,
                 permiso=permiso,
                 guardado=guardado,
+                herramientas=herramientas,
+                agente=definicion,
             )
     finally:
         politica.retirar_raiz_de_corridas(trabajo)
@@ -373,6 +485,8 @@ def _run_conversation(
     timeout_s: float,
     permiso: str,
     guardado: str,
+    herramientas: tuple[str, ...] = TOOLS,
+    agente: str = "",
 ) -> RunResult:
     """Mount the app, run the conversation to the end and read what it left."""
     from fastapi.testclient import TestClient
@@ -389,7 +503,7 @@ def _run_conversation(
     cuerpo = {
         "agent": {
             "llm": llm,
-            "tools": [{"name": nombre} for nombre in TOOLS],
+            "tools": [{"name": nombre} for nombre in herramientas],
         },
         "workspace": {"working_dir": str(trabajo)},
         "initial_message": {
@@ -461,4 +575,5 @@ def _run_conversation(
         permission=permiso,
         stored_permission=guardado,
         timed_out=agotado,
+        agent=agente,
     )

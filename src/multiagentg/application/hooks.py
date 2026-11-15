@@ -113,6 +113,30 @@ def huella_de_operacion(
     return hashlib.sha256(carga.encode("utf-8")).hexdigest()[:32]
 
 
+#: Una aprobación recordada en el almacén: la huella que la ata a la operación,
+#: su operación, su origen, su contexto y la caducidad en epoch del reloj de
+#: pared. Se declara con sus tipos porque un `dict` es invariable en el valor:
+#: un `object` suelto no valdría para leerla.
+Recordada = dict[str, float | str]
+
+
+class MemoriaDeAprobaciones(Protocol):
+    """Las aprobaciones recordadas, donde los permisos ya viven (P-119).
+
+    `application` no guarda nada que sobreviva al proceso: la implementación lee
+    y escribe `permisos.toml` (`infrastructure.agent_server.mag_api`). Lo
+    recordado no amplía el alcance de lo que se aprobó —se consulta por la
+    huella exacta de la operación— y no es silencioso: caduca, se ve en la misma
+    pantalla que la bandeja y se puede olvidar.
+    """
+
+    def recordadas(self) -> list[Recordada]: ...
+
+    def recordar(self, entrada: Recordada) -> Recordada: ...
+
+    def olvidar(self, huella: str) -> bool: ...
+
+
 class Aprobaciones(Protocol):
     """Las confirmaciones pendientes y aprobadas, tal como las gasta una puerta.
 
@@ -123,10 +147,16 @@ class Aprobaciones(Protocol):
     espeja para que la bandeja vuelva a enseñarlo. La implementación es la misma
     que usa la ruta bash: una aprobación por operación, de un solo uso y con
     caducidad.
+
+    Desde P-119 una aprobación puede además recordarse: `aprobar` con
+    `recordar=True` la guarda donde los permisos ya viven, atada a la huella de
+    la operación, y `consumir_operacion` la reconoce sin gastarla —recordar no
+    convierte la aprobación en permanente ni en silenciosa: caduca, se ve en la
+    misma pantalla que la bandeja y se puede olvidar.
     """
 
     def pedir_operacion(self, operacion: str) -> str: ...
 
-    def aprobar(self, clave: str) -> bool: ...
+    def aprobar(self, clave: str, recordar: bool = False) -> bool: ...
 
     def consumir_operacion(self, operacion: str) -> bool: ...
