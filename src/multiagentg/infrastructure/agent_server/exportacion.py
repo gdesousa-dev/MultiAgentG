@@ -63,7 +63,8 @@ CAMPOS_SECRETOS = frozenset(
 #: The first bytes of every Fernet token. With `OH_SECRET_KEY` set (which `mag
 #: server` does), an api_key on disk is ciphertext produced with that key: it is
 #: recoverable credential material, so it is masked wherever it appears, in
-#: whichever field it appears.
+#: whichever field it appears — and wherever it sits inside a value, because a
+#: token carried inside a longer string is the same ciphertext.
 PREFIJO_FERNET = "gAAAAA"
 #: Containers whose every string is a credential by definition: the per-key
 #: secret maps of a conversation (`secrets`, `secret_sources`) and the env /
@@ -126,13 +127,25 @@ def _enmascarado(valor: Any) -> Any:
     return valor
 
 
+def _lleva_token(texto: str) -> bool:
+    """True when `texto` carries a Fernet token, wherever it sits.
+
+    The vendor writes the token as the whole value of a field, but a persisted
+    payload can also carry one inside a longer string — a JSON blob of a log
+    event, a message that quotes a configuration. The prefix anywhere in the
+    value is enough: what follows it is the token itself.
+    """
+    return PREFIJO_FERNET in texto
+
+
 def _depurar(objeto: Any, ruta: str, violaciones: list[str]) -> None:
     """Mask every secret-bearing string reachable from `objeto`.
 
     Three shapes are credential material in the persisted conversation: the
-    value of a credential field, any Fernet token (the ciphertext an
-    `OH_SECRET_KEY` turns a credential into, whichever field carries it), and
-    the contents of a secret container. All of them are replaced by `MARCA`.
+    value of a credential field, any string carrying a Fernet token (the
+    ciphertext an `OH_SECRET_KEY` turns a credential into, whichever field
+    carries it and wherever inside the value it sits), and the contents of a
+    secret container. All of them are replaced by `MARCA`.
     Whatever the walk still finds after masking is recorded in `violaciones`.
     """
     if isinstance(objeto, dict):
@@ -148,13 +161,13 @@ def _depurar(objeto: Any, ruta: str, violaciones: list[str]) -> None:
             if clave in CONTENEDORES_SECRETOS:
                 objeto[clave] = _enmascarado(valor)
                 continue
-            if isinstance(valor, str) and valor.startswith(PREFIJO_FERNET):
+            if isinstance(valor, str) and _lleva_token(valor):
                 objeto[clave] = MARCA
                 continue
             _depurar(valor, hijo, violaciones)
     elif isinstance(objeto, list):
         for indice, valor in enumerate(objeto):
-            if isinstance(valor, str) and valor.startswith(PREFIJO_FERNET):
+            if isinstance(valor, str) and _lleva_token(valor):
                 objeto[indice] = MARCA
                 continue
             _depurar(valor, f"{ruta}[{indice}]", violaciones)
@@ -173,7 +186,7 @@ def _verificar(objeto: Any, violaciones: list[str], ruta: str) -> None:
                     violaciones.append(f"{hijo} quedó sin enmascarar")
                 continue
             if isinstance(valor, str) and (
-                valor.startswith(PREFIJO_FERNET)
+                _lleva_token(valor)
                 or (clave in CAMPOS_SECRETOS and valor not in ("", MARCA))
             ):
                 violaciones.append(f"{hijo} quedó sin enmascarar")
@@ -181,7 +194,7 @@ def _verificar(objeto: Any, violaciones: list[str], ruta: str) -> None:
             _verificar(valor, violaciones, hijo)
     elif isinstance(objeto, list):
         for indice, valor in enumerate(objeto):
-            if isinstance(valor, str) and valor.startswith(PREFIJO_FERNET):
+            if isinstance(valor, str) and _lleva_token(valor):
                 violaciones.append(f"{ruta}[{indice}] quedó sin enmascarar")
                 continue
             _verificar(valor, violaciones, f"{ruta}[{indice}]")
