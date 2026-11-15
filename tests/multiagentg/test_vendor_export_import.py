@@ -10,7 +10,9 @@ written.
 
 With `OH_SECRET_KEY` set, an api key is persisted as Fernet ciphertext, which is
 recoverable credential material: the second half of the probe runs with one and
-checks that the export masks it.
+checks that the export masks it. The plain half is plain whatever the
+environment of whoever runs the suite carries: the probe takes the key out of
+it, so a machine with one configured still measures the mode without one.
 """
 
 import json
@@ -262,6 +264,12 @@ def _correr(tmp_path, modo):
         from cryptography.fernet import Fernet
 
         entorno["OH_SECRET_KEY"] = Fernet.generate_key().decode()
+    else:
+        # El modo claro es claro: una `OH_SECRET_KEY` que traiga del entorno
+        # de quien lanza pytest haría correr esta mitad cifrada de verdad, y
+        # lo que se mide aquí dejaría de ser el modo sin cifrado. Se quita,
+        # como la sonda de Engram quita las `MAG_ENGRAM*`.
+        entorno.pop("OH_SECRET_KEY", None)
     sonda = SONDA % {"clave": CLAVE, "decoy": DECOY}
     proceso = subprocess.run(
         [sys.executable, "-c", sonda, str(base), modo],
@@ -308,6 +316,8 @@ def test_exportar_no_lleva_ninguna_clave(claro):
     assert claro["disco_api_key"] == "**********"
     assert claro["export_sin_clave"] is True, claro
     assert claro["api_key_exportado"] == "**********"
+    # Not one Fernet token anywhere in the document: no credential travels.
+    assert "gAAAAA" not in claro["export_texto"], claro
     # Nothing of the store of secrets that sits beside the conversations.
     assert claro["sin_senuelo"] is True, claro
 
@@ -365,6 +375,8 @@ def test_con_clave_de_cifrado_la_exportacion_tampoco_lleva_la_clave(cifrado):
     # With a key configured, the api key on disk is Fernet ciphertext: the
     # export still masks it, because that ciphertext is recoverable material.
     assert cifrado["disco_api_key"].startswith("gAAAAA"), cifrado
+    # Not one token anywhere in the document, in whichever field it appears.
+    assert "gAAAAA" not in cifrado["export_texto"], cifrado
     assert cifrado["import_api"] == 200, cifrado
     assert cifrado["disco_sin_clave"] is True, cifrado
     assert cifrado["import_api_key"] == "**********", cifrado
