@@ -6,6 +6,11 @@
 ocurra. Nada de esto toca `vendor/`: se engancha en tiempo de ejecución al
 único sitio por el que pasa todo comando de la ruta bash vendida.
 
+Sobre la del estado va la capa del proyecto (P-120): con el directorio de
+trabajo de la conversación, lo que ese proyecto declara en su `.mag/` gana en
+las claves que nombra y lo demás se queda con el valor del estado. El proyecto
+es donde está la conversación, no una variable de entorno nueva.
+
 Dónde se corta y por qué ahí:
 
 - Ruta bash: `BashEventService.start_bash_command` es lo que llaman las dos
@@ -166,13 +171,19 @@ ORIGENES = (
 _MARCA = "_mag_puerta_de_ejecucion"
 
 
-def leer_contexto() -> ContextoDePuerta:
+def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     """La configuración vigente, leída del directorio de estado en cada decisión.
 
     Se lee cada vez para que un cambio en `/api/modos`, `/api/permisos` o
     `/api/hooks` valga ya en la siguiente orden, sin reiniciar. Si un fichero
     está corrupto o dice algo que no existe, se falla hacia el lado que pide
     confirmar: preguntar, las reglas por defecto y el hook en `ask`.
+
+    `cwd` es el directorio de trabajo de la conversación: con él, lo que el
+    proyecto declara en su `.mag/` gana sobre lo del directorio de estado en
+    las claves que nombra, y lo que no nombra se queda con el valor del estado
+    (P-120). Una capa corrupta o desconocida falla igual que una del estado:
+    hacia el lado que pregunta. Sin `cwd` esto es exactamente lo de antes.
 
     Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
     una entrada de `agents.toml`, y es ESA definición la que gobierna la
@@ -185,7 +196,7 @@ def leer_contexto() -> ContextoDePuerta:
     siguen siendo del producto: solo pueden hacer más estricta la decisión.
     """
     try:
-        agente_y_permiso = mag_api.leer_prefs()["agent"]
+        agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
         agente = AgentMode(agente_y_permiso["mode"])
         permiso = PermissionMode(agente_y_permiso["permission"])
         definicion = str(agente_y_permiso.get("definition", "") or "")
@@ -193,10 +204,10 @@ def leer_contexto() -> ContextoDePuerta:
         agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
         definicion = ""
     try:
-        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
+        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
     except mag_api.MagApiError, TypeError:
         reglas = REGLAS_DEFECTO
-    pre_tool = modo_de_hook("pre_tool")
+    pre_tool = modo_de_hook("pre_tool", None, cwd)
     protegidas, variables = _rutas_y_variables()
     if definicion:
         try:
@@ -229,15 +240,17 @@ def leer_contexto() -> ContextoDePuerta:
     )
 
 
-def modo_de_hook(nombre: str) -> str:
+def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
     """El modo de un hook de `hooks.toml`, leído en cada decisión.
 
+    `cwd` es el directorio de trabajo de la conversación: con él, lo que el
+    proyecto declara en su `.mag/hooks.toml` gana sobre lo del estado (P-120).
     Si el fichero no se puede leer no se acierta: el hook anterior cae en `ask`
     (se pregunta) y el posterior en `deny` (se detiene), que es el lado que
     frena en los dos casos.
     """
     try:
-        return str(mag_api.modo_hook(nombre))
+        return str(mag_api.modo_hook(nombre, base, cwd))
     except mag_api.MagApiError:
         return "ask" if nombre in HOOKS_ANTERIORES else "deny"
 
@@ -837,7 +850,10 @@ def autorizar_comando(
     the pending confirmation comes from, which is what the tray shows.
     """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
-    contexto = leer_contexto()
+    # El `cwd` de la orden es dónde está el proyecto: su capa de configuración
+    # se lee desde ahí (P-120), y una orden sin directorio se decide con la
+    # del estado, como siempre.
+    contexto = leer_contexto(cwd or None)
     decision = decidir_comando(comando, contexto, cwd or None)
     if decision.accion is Accion.PERMITIR:
         return
@@ -1378,8 +1394,10 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
-    contexto = leer_contexto()
     cwd = _directorio_de_trabajo(state)
+    # El espacio de trabajo de la conversación es el proyecto: su capa de
+    # `.mag/` manda sobre la del estado en las claves que declara (P-120).
+    contexto = leer_contexto(cwd)
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
@@ -1542,7 +1560,7 @@ def _envolver_conversaciones(servicio) -> None:
                 )
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
-                    leer_contexto(),
+                    leer_contexto(str(carpeta) if carpeta else None),
                     _herramientas_del_agente(request),
                     sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
                 )
