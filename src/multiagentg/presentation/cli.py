@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, deshacer, formato, env, secreto, conversacion)."""
+brain, comando, run, deshacer, formato, env, secreto, mcp, conversacion)."""
 
 import argparse
 import asyncio
@@ -474,6 +474,72 @@ def build_parser() -> argparse.ArgumentParser:
     secreto_sub.add_parser(
         "lista", help="Nombres de las claves guardadas (nunca valores)."
     )
+
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Servidores MCP: listar, configurar (remoto con URL o stdio) y quitar "
+        "(P-126).",
+    )
+    mcp_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor): ahí guarda el vendor "
+        "los ajustes que el servidor de agentes lee.",
+    )
+    mcp_sub = mcp_parser.add_subparsers(dest="mcp_cmd")
+
+    mcp_sub.add_parser("list", help="Servidores configurados, sin ningún secreto.")
+
+    add_parser = mcp_sub.add_parser(
+        "add",
+        help="Configura un servidor. El secreto se lee de la entrada estándar "
+        "(nunca de argv) y queda cifrado en los ajustes del vendor.",
+    )
+    add_parser.add_argument(
+        "nombre",
+        help="Nombre del servidor: la identidad de sus herramientas es "
+        "mcp:<nombre>:<herramienta> (P-042).",
+    )
+    add_parser.add_argument(
+        "--url", default="", help="URL remota (http:// o https://)."
+    )
+    add_parser.add_argument(
+        "--transporte",
+        default="",
+        choices=["", "http", "streamable-http", "sse", "stdio"],
+        help="Transporte del remoto (por defecto http); stdio va con --comando.",
+    )
+    add_parser.add_argument(
+        "--comando", default="", help="Comando de un servidor stdio."
+    )
+    add_parser.add_argument(
+        "--arg",
+        dest="args",
+        action="append",
+        default=[],
+        help="Argumento del stdio (repetible). Si empieza por '-' escríbelo con "
+        "igual (--arg=-y): suelto, argparse lo leería como otra opción.",
+    )
+    add_parser.add_argument(
+        "--autorizacion",
+        default="",
+        choices=["", "none", "bearer", "api_key", "header", "basic", "oauth2"],
+        help="Estrategia de autorización del remoto (por defecto none).",
+    )
+    add_parser.add_argument(
+        "--header", default="", help="Nombre de cabecera para api_key/header."
+    )
+    add_parser.add_argument("--usuario", default="", help="Usuario para basic.")
+    add_parser.add_argument("--client-id", default="", help="client_id para oauth2.")
+    add_parser.add_argument(
+        "--scopes", default="", help="Scopes de oauth2, separados por espacios."
+    )
+    add_parser.add_argument(
+        "--descripcion", default="", help="Descripción del servidor."
+    )
+
+    quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
+    quitar_mcp.add_argument("nombre")
 
     conversacion_parser = subparsers.add_parser(
         "conversacion",
@@ -1708,6 +1774,99 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_mcp(args: argparse.Namespace, stream) -> int:
+    """Servidores MCP desde la línea de órdenes (P-126).
+
+    Escribe el mismo manifiesto que lee el servidor de agentes
+    (`agent_settings.mcp_config`), por la misma puerta que siembra el
+    producto sus propios servidores: el almacén de ajustes del vendor, con
+    el secreto cifrado por la clave que protege el sistema. Un servidor
+    remoto no se contacta al configurarlo.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.mcp import configuracion
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    # El vendor en el path, como en `mag server` y `mag conversacion`: sin él no
+    # hay almacén de ajustes que escribir (P-126).
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+    try:
+        if args.mcp_cmd == "add":
+            peticion = configuracion.Peticion(
+                nombre=args.nombre,
+                url=args.url,
+                transporte=args.transporte,
+                comando=args.comando,
+                args=tuple(args.args or ()),
+                autorizacion=args.autorizacion,
+                # El secreto entra por la entrada estándar: un argumento se vería
+                # en la lista de procesos (P-092), igual que `mag secreto guardar`.
+                secreto=_secreto_de_stdin(args.autorizacion),
+                header=args.header,
+                usuario=args.usuario,
+                client_id=args.client_id,
+                scopes=args.scopes,
+                descripcion=args.descripcion,
+            )
+            vista = configuracion.anadir(peticion, estado)
+            stream.write(
+                f"servidor {vista.nombre} configurado ({vista.transporte}, "
+                f"{vista.destino or 'sin destino'}).\n"
+            )
+            return 0
+        if args.mcp_cmd == "list":
+            servidores = configuracion.listar(estado)
+            if not servidores:
+                stream.write("sin servidores MCP configurados.\n")
+                return 0
+            for vista in servidores:
+                linea = f"{vista.nombre}\t{vista.transporte}\t{vista.destino}"
+                if vista.autorizacion and vista.autorizacion != "none":
+                    linea += f"\tauth={vista.autorizacion}"
+                    if vista.cabecera:
+                        linea += f":{vista.cabecera}"
+                if not vista.activo:
+                    linea += "\tapagado"
+                stream.write(linea + "\n")
+            return 0
+        if args.mcp_cmd == "remove":
+            if configuracion.quitar(args.nombre, estado):
+                stream.write(f"servidor {args.nombre} quitado.\n")
+                return 0
+            stream.write(f"el servidor {args.nombre!r} no estaba configurado.\n")
+            return 1
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    except ImportError as e:
+        stream.write(
+            f"Error: falta el servidor de agentes vendido ({e.name}): "
+            "`mag mcp` escribe los ajustes que él lee.\n"
+        )
+        return 1
+    stream.write("uso: mag mcp {list,add,remove}\n")
+    return 1
+
+
+def _secreto_de_stdin(autorizacion: str) -> str:
+    """El secreto de la estrategia pedida, leído de la entrada estándar.
+
+    Sin estrategia que lleve secreto no se lee nada: `mag mcp add` con
+    `--autorizacion none` no se queda esperando una tubería vacía.
+    """
+    if (autorizacion or "none").lower() not in (
+        "bearer",
+        "api_key",
+        "header",
+        "basic",
+        "oauth2",
+    ):
+        return ""
+    return sys.stdin.read().strip()
+
+
 def _run_conversacion(args: argparse.Namespace, stream) -> int:
     """Exporta o importa una conversación de la persistencia del servidor (P-113).
 
@@ -1817,6 +1976,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_env(args, sys.stdout)
     if args.command == "secreto":
         return _run_secreto(args, sys.stdout)
+    if args.command == "mcp":
+        return _run_mcp(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
 
