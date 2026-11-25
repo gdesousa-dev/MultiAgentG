@@ -63,3 +63,48 @@ def test_ref_inexistente_no_toca_el_arbol(tmp_path):
         ops.deshacer(repo, "stash@{99}")
     assert (repo / "a.txt").read_text(encoding="utf-8") == "trabajo sin commit\n"
     assert (repo / "nuevo.txt").read_text(encoding="utf-8") == "sin seguimiento\n"
+
+
+# --- La captura sin disturbio y su restauración (P-114) ----------------------
+
+
+def test_captura_deja_el_arbol_intacto_y_guarda_la_instantanea(tmp_path):
+    """La foto de antes de una escritura: el árbol sigue donde estaba."""
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("v1b\n", encoding="utf-8")
+    (repo / "nuevo.txt").write_text("sin seguimiento\n", encoding="utf-8")
+    sha = ops.captura(repo, "paso 1 antes")
+    assert sha
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "v1b\n"
+    assert (repo / "nuevo.txt").read_text(encoding="utf-8") == "sin seguimiento\n"
+    # La entrada queda en la misma pila de siempre: es la misma historia.
+    assert any("paso 1 antes" in mensaje for _ref, mensaje in ops.lista(repo))
+
+
+def test_captura_en_arbol_limpio_no_guarda_nada(tmp_path):
+    """Un árbol limpio no tiene nada que fotografiar: su estado es HEAD."""
+    assert ops.captura(_repo(tmp_path), "vacio") == ""
+
+
+def test_restaurar_deja_el_arbol_en_la_instantanea_sin_retirarla(tmp_path):
+    """Restaurar es para poder rehacer: la instantánea se queda en la pila."""
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+    sha = ops.captura(repo, "punto")
+    (repo / "a.txt").write_text("v3-rota\n", encoding="utf-8")
+    (repo / "basura.txt").write_text("después\n", encoding="utf-8")
+    ops.restaurar(repo, sha)
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "v2\n"
+    assert not (repo / "basura.txt").exists()
+    assert any(mensaje == "punto" for _ref, mensaje in ops.lista(repo))
+
+
+def test_restaurar_vacio_vuelve_a_head_limpio(tmp_path):
+    """Sin instantánea el estado es HEAD limpio, que es lo que significa ""."""
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("sucio\n", encoding="utf-8")
+    (repo / "nuevo.txt").write_text("sin seguimiento\n", encoding="utf-8")
+    ops.restaurar(repo, "")
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "v1\n"
+    assert not (repo / "nuevo.txt").exists()
+    assert ops.captura(repo, "x") == ""
