@@ -1586,6 +1586,10 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     `sesion` es la sesión viva (P-118). Con ella, lo que el usuario abre aquí
     queda registrado y la bandeja se restaura de lo que la ejecución anterior
     dejó pendiente.
+
+    También instala, desde aquí, lo que cuelga del mismo envoltorio del
+    agente: el formato tras cada escritura (P-116) y el deshacer/rehacer de lo
+    que la puerta autorizó (P-114).
     """
     from openhands.agent_server.bash_service import BashEventService
     from openhands.agent_server.conversation_service import ConversationService
@@ -1616,3 +1620,13 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     )
 
     instalar_formato_tras_escritura()
+
+    # Deshacer/rehacer de lo que la puerta autorizó (P-114): se engancha en el
+    # mismo punto que el formato (`Agent._execute_action_event`), después de
+    # él, para que su instantánea previa sea la primera y la posterior incluya
+    # también lo formateado. Sus rutas propias cuelgan de esta misma app.
+    from multiagentg.infrastructure.agent_server.historial_agente import (
+        instalar_historial_agente,
+    )
+
+    instalar_historial_agente(app, token)
