@@ -28,6 +28,17 @@ conversation comes back with its api key redacted, which is what a conversation
 saved without `OH_SECRET_KEY` already had. The history is complete; the
 conversation needs its LLM configured again before it can run.
 
+Since P-127 the references of the conversation travel too, and for the same
+reason they are not a second store: they live in the conversation's own folder,
+in one `references.json` next to `meta.json`, so the export reads them there and
+the import writes them back where the product already reads them. A reference
+never carries a credential (P-127 refuses one at add time) and the same mask of
+everything else covers them here, because they are part of the document before
+it is verified. What travels as it was is also the path a reference resolved to
+on the machine that exported it: the target is what the gate resolves again,
+against the workspace of the machine that imports it, when the reference is
+used.
+
 What also does not travel is what is not the conversation: the bash events, the
 worktrees and the secrets store are outside this file.
 """
@@ -235,10 +246,12 @@ def _sin_secretos(documento: dict[str, Any]) -> None:
 def exportar(conversaciones: Path, conversation_id: str) -> dict[str, Any]:
     """The export document of one conversation of `conversaciones`.
 
-    Reads only what the server wrote for it: `meta.json`, `base_state.json` and
-    the files of `events/`. The store of secrets next to them is not read, so
-    nothing of it can travel. Raises `ErrorDeFormato` if the conversation is not
-    there, or if the document would still carry a secret after redaction.
+    Reads only what the server wrote for it: `meta.json`, `base_state.json`, the
+    files of `events/` and, since P-127, the record of the references
+    (`references.json`, in that same folder). The store of secrets next to them
+    is not read, so nothing of it can travel. Raises `ErrorDeFormato` if the
+    conversation is not there, or if the document would still carry a secret
+    after redaction.
     """
     if not id_valido(conversation_id):
         raise ErrorDeFormato(f"{conversation_id!r} no es un id de conversación")
@@ -257,13 +270,62 @@ def exportar(conversaciones: Path, conversation_id: str) -> dict[str, Any]:
         "meta": json.loads(meta.read_text(encoding="utf-8")),
         "estado": None,
         "eventos": [],
+        "referencias": None,
     }
     estado = carpeta / "base_state.json"
     if estado.is_file():
         documento["estado"] = json.loads(estado.read_text(encoding="utf-8"))
     documento["eventos"] = _leer_eventos(carpeta / "events")
+    documento["referencias"] = _leer_referencias(carpeta)
     _sin_secretos(documento)
     return documento
+
+
+def _leer_referencias(carpeta: Path) -> list[Any] | None:
+    """The references of one conversation, as the record they already have.
+
+    The record is `references.json` (P-127), one more file of the conversation's
+    own folder: it is read the way the product reads it, with
+    `domain.references.references_of`, so a record that is not this version's —
+    or is not readable at all— reads as no references and nothing is invented
+    here. `None` means the conversation has none, which on import writes no
+    record: a folder that did not have the file does not gain an empty one.
+    """
+    from multiagentg.domain.references import FILE_NAME, references_of
+
+    ruta = Path(carpeta) / FILE_NAME
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8-sig"))
+    except OSError, ValueError:
+        return None
+    referencias = references_of(datos)
+    return [referencia.payload() for referencia in referencias] or None
+
+
+def _referencias_de(validado: dict[str, Any]) -> tuple:
+    """The references a validated document carries, as the objects they are.
+
+    The payloads are read with the rule the store reads them back
+    (`domain.references.from_payload`), so the record that is written is the one
+    the product reads and not a copy of it. `validar` already refused a payload
+    that is not one; reading them here too costs nothing and a drop would
+    otherwise be silent. A document with no references answers an empty tuple,
+    and no record is written for it.
+    """
+    referencias = validado.get("referencias")
+    if not referencias:
+        return ()
+    from multiagentg.domain.references import from_payload
+
+    leidas: list = []
+    for dato in referencias:
+        referencia = from_payload(dato)
+        if referencia is None:
+            raise ErrorDeFormato(
+                "una referencia del fichero no tiene la forma de una referencia"
+            )
+        leidas.append(referencia)
+    return tuple(leidas)
 
 
 def _leer_eventos(carpeta: Path) -> list[Any]:
@@ -346,6 +408,20 @@ def validar(documento: Any) -> dict[str, Any]:
                 f"el evento {identificador} apunta a un padre que no está en "
                 f"el fichero: {padre}"
             )
+    referencias = documento.get("referencias")
+    if referencias is not None:
+        from multiagentg.domain.references import from_payload
+
+        if not isinstance(referencias, list):
+            raise ErrorDeFormato("referencias no es una lista")
+        # The shape of each one is the one P-127's store reads back: a payload
+        # that is not one is refused here, not dropped, so an import never
+        # delivers a half record silently.
+        for posicion, referencia in enumerate(referencias):
+            if from_payload(referencia) is None:
+                raise ErrorDeFormato(
+                    f"la referencia {posicion} no tiene la forma de una referencia"
+                )
     _validar_con_el_vendido(documento)
     return documento
 
@@ -432,6 +508,10 @@ def importar(conversaciones: Path, documento: Any) -> str:
     nothing of the previous machine tries to continue— and the state points at
     the folder it now lives in. Secrets are not accepted either way: the
     document is written as it came, masked, so a redacted key stays redacted.
+
+    The references (P-127), when the file brings them, are written as the record
+    the product already reads, in the conversation's own folder: one file, the
+    same one an added reference leaves behind. A file without them writes none.
     """
     validado = validar(documento)
     carpeta = _carpeta(str(validado["id"]))
@@ -442,6 +522,10 @@ def importar(conversaciones: Path, documento: Any) -> str:
             "impórtala en otro directorio de estado"
         )
     _sin_secretos(validado)
+    # The references are read before anything is written: a payload that is not
+    # one is refused here, with the folder still untouched, exactly as the rest
+    # of the validation is.
+    referencias = _referencias_de(validado)
     destino.mkdir(parents=True)
     (destino / "meta.json").write_text(
         json.dumps(validado["meta"], ensure_ascii=False), encoding="utf-8"
@@ -469,6 +553,19 @@ def importar(conversaciones: Path, documento: Any) -> str:
     (
         carpeta_de_eventos / f".eventlog-len-{len(validado['eventos'])}.marker"
     ).write_text("", encoding="utf-8")
+    if referencias:
+        from multiagentg.domain.references import FILE_NAME, document
+
+        # The same record the store writes: the payloads as they came, in this
+        # version's shape, so the conversation that lands is the one that left.
+        (destino / FILE_NAME).write_text(
+            json.dumps(
+                document(referencias),
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     return carpeta
 
 
