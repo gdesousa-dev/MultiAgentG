@@ -10,7 +10,9 @@ looks like. This module is the rest, and everything it needs already exists:
   the way `sesion_viva` writes its own (a temporary file and `os.replace`, so a
   half-written record is no record at all). The id and the folder name of a
   conversation are the ones `exportacion` already applies to that folder: one
-  conversation, one folder, one id, and no second identifier here.
+  conversation, one folder, one id, and no second identifier here. Being one
+  more file of that folder, the record also travels with the conversation when
+  it is exported and comes back when it is imported.
 - **the destination gate** for a URL is `brain_health.destinos.motivo_de_bloqueo_web`
   (P-055, P-117), the same function the agent's `webfetch` applies when it
   reads the page, plus the schemes that reader accepts
@@ -249,7 +251,7 @@ class References:
         self._write()
 
 
-def register_routes(app, token: str, conversations_path: Path | None) -> None:
+def registrar_rutas(app, token: str, conversations_path: Path | None) -> None:
     """The routes of P-127, over the persistence the server already writes.
 
     `GET /api/conversations/{id}/references` answers the references of one
@@ -269,7 +271,10 @@ def register_routes(app, token: str, conversations_path: Path | None) -> None:
     **Hook point.** The mount calls this from
     `infrastructure/agent_server/agent_server.py`, in
     `_registrar_rutas_propias`, next to the registration of P-113's
-    export/import, with the same `conversations_path` that one takes.
+    export/import, with the same `conversations_path` that one takes: neither
+    hangs by itself, and a server without a `conversations_path` registers
+    neither. `tests/multiagentg/test_vendor_references.py` walks that cable on
+    the app the product mounts, so a deleted call is not silent.
     """
     if conversations_path is None:
         return

@@ -4,7 +4,10 @@ Nothing here needs the vendor: the store is the conversation's own folder, the
 gates it reuses are the ones the agent already runs, and the routes are mounted
 on a bare app the way `test_gate_memoria.py` does —which is also how a
 restarted server is simulated: a new store, or a new app, over the same
-persistence.
+persistence. The one thing that is not here is the mount itself —the call
+`_registrar_rutas_propias` makes, which only happens with the vendored server
+behind it— because without it every route here answers 404 in the product and
+nothing goes red: that cable is walked by `test_vendor_references.py`.
 
 Nothing here leaves the machine either. For the URL cases the DNS of the
 process is replaced (`tests.multiagentg.destinos_falsos.resolver_nombres`) and
@@ -108,7 +111,7 @@ def store_of(folder: Path) -> References:
 def app_de(conversations: Path | None) -> FastAPI:
     """A bare app with the reference routes, as the mount registers them."""
     app = FastAPI()
-    references.register_routes(app, TOKEN, conversations)
+    references.registrar_rutas(app, TOKEN, conversations)
     return app
 
 
