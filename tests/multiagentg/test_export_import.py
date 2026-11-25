@@ -225,6 +225,108 @@ def test_el_id_admite_guiones_y_espacio(tmp_path):
     assert exportado["id"] == ID
 
 
+# --- What the conversation points at travels too (P-127) ----------------------
+
+
+def _referencia(**cambios) -> dict:
+    referencia = {
+        "id": "ref-1",
+        "kind": "url",
+        "target": "https://docs.example.com/guia",
+        "note": "la guia",
+        "created_at": "2026-11-25T10:00:00+00:00",
+        "path": "",
+        "outside": False,
+    }
+    referencia.update(cambios)
+    return referencia
+
+
+def test_las_referencias_de_la_carpeta_se_exportan(tmp_path):
+    """The record the product writes is read, not a copy of it: an added
+    reference is what the export carries, with the very payload the route of
+    P-127 answers."""
+    from multiagentg.infrastructure.agent_server.references import References
+
+    documento = _documento()
+    documento["meta"]["workspace"] = {
+        "working_dir": str(tmp_path / "espacio"),
+        "kind": "LocalWorkspace",
+    }
+    exportacion.importar(tmp_path / "conversations", documento)
+    carpeta = tmp_path / "conversations" / ID
+    # A path, not a URL: nothing here resolves a name, so what is measured is
+    # the record and not the destination gate (that one is `test_references.py`).
+    guardada = References(carpeta).add("notas/dentro.txt", "dentro")
+
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+
+    assert exportado["referencias"] == [guardada.payload()]
+
+
+def test_una_importacion_con_referencias_las_deja_donde_se_leen(tmp_path):
+    """Out and back in: the references travel in the document and land as the
+    record the product already reads, in the conversation's own folder."""
+    from multiagentg.infrastructure.agent_server.references import References
+
+    referencia = _referencia()
+    documento = _documento(referencias=[referencia])
+    exportacion.importar(tmp_path / "conversations", documento)
+    carpeta = tmp_path / "conversations" / ID
+
+    registro = json.loads((carpeta / "references.json").read_text(encoding="utf-8"))
+    assert registro["version"] == 1
+    assert [r.payload() for r in References(carpeta).list()] == [referencia]
+    # And what a fresh export of it answers is the same list: nothing is
+    # rewritten in another shape on the way.
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+    assert exportado["referencias"] == [referencia]
+
+
+def test_un_documento_sin_referencias_no_escribe_el_registro(tmp_path):
+    """No references, no file: a folder that did not have one does not gain an
+    empty record, and the export of it says there are none."""
+    exportacion.importar(tmp_path / "conversations", _documento())
+    carpeta = tmp_path / "conversations" / ID
+    assert not (carpeta / "references.json").exists()
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+    assert exportado["referencias"] is None
+
+
+def test_un_registro_roto_o_de_otra_version_no_viaja(tmp_path):
+    """The same rule the store applies to a record it opens: what is not this
+    version's shape is no references, and nothing is invented here either."""
+    exportacion.importar(tmp_path / "conversations", _documento())
+    carpeta = tmp_path / "conversations" / ID
+    for texto in ("no soy JSON", json.dumps({"version": 99, "references": []})):
+        (carpeta / "references.json").write_text(texto, encoding="utf-8")
+        exportado = exportacion.exportar(tmp_path / "conversations", ID)
+        assert exportado["referencias"] is None
+
+
+def test_una_referencia_sin_la_forma_se_rechaza_con_su_motivo():
+    documento = _documento(referencias=[{"id": "ref-1"}])
+    assert "no tiene la forma de una referencia" in _motivo(documento)
+    assert "referencias no es una lista" in _motivo(
+        _documento(referencias={"ref-1": _referencia()})
+    )
+
+
+def test_una_nota_con_un_token_fernet_se_enmascara_al_exportar(tmp_path):
+    """The mask that already covers the document covers the references too: a
+    credential inside a note is ciphertext, and it does not travel."""
+    from multiagentg.infrastructure.agent_server.references import References
+
+    exportacion.importar(tmp_path / "conversations", _documento())
+    carpeta = tmp_path / "conversations" / ID
+    References(carpeta).add("notas/dentro.txt", "gAAAAA" + "A" * 60)
+
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+
+    assert exportado["referencias"][0]["note"] == exportacion.MARCA
+    assert "gAAAAA" not in json.dumps(exportado)
+
+
 # --- No secret travels ------------------------------------------------------
 
 
@@ -246,6 +348,45 @@ def test_un_cifrado_fernet_se_enmascara_al_exportar(tmp_path):
     exportacion.importar(tmp_path / "conversations", documento)
     exportado = exportacion.exportar(tmp_path / "conversations", ID)
     assert exportado["estado"]["agent"]["llm"]["api_key"] == exportacion.MARCA
+
+
+def _plantar(tmp_path, api_key, texto):
+    """A conversation folder as the vendored server writes it on disk.
+
+    The files are written by hand, not through `importar` (which masks on the
+    way in), so what is under test is the mask of the export itself.
+    """
+    carpeta = tmp_path / "conversations" / ID
+    (carpeta / "events").mkdir(parents=True)
+    (carpeta / "meta.json").write_text(
+        json.dumps({"id": "3210c06b-af27-4686-8860-decf109c7342"}), encoding="utf-8"
+    )
+    (carpeta / "base_state.json").write_text(
+        json.dumps({"agent": {"llm": {"api_key": api_key}}}), encoding="utf-8"
+    )
+    evento = _evento("11111111-1111-4111-8111-111111111111", texto)
+    nombre = f"event-00000-{evento['id']}.json"
+    (carpeta / "events" / nombre).write_text(json.dumps(evento), encoding="utf-8")
+
+
+def test_un_token_fernet_dentro_de_un_texto_se_enmascara_al_exportar(tmp_path):
+    """A Fernet token is credential material wherever it sits: the export
+    masks it also inside a longer string, not only as the whole value."""
+    token = "gAAAAA" + "A" * 60 + "=="
+    _plantar(tmp_path, token, "registro: " + token)
+    exportado = exportacion.exportar(tmp_path / "conversations", ID)
+    assert exportado["estado"]["agent"]["llm"]["api_key"] == exportacion.MARCA
+    texto = exportado["eventos"][0]["llm_message"]["content"][0]["text"]
+    assert texto == exportacion.MARCA
+    assert "gAAAAA" not in json.dumps(exportado)
+
+
+def test_una_clave_que_no_es_texto_no_se_exporta(tmp_path):
+    """The verification walks after the mask: a credential field that is not
+    text fails the export instead of being written."""
+    _plantar(tmp_path, {"valor": "gAAAAA" + "A" * 60}, "hola")
+    with pytest.raises(exportacion.ErrorDeFormato, match="no puede viajar"):
+        exportacion.exportar(tmp_path / "conversations", ID)
 
 
 def test_un_contendor_de_secretos_se_enmascara_entero(tmp_path):

@@ -9,8 +9,10 @@ import json
 import math
 import re
 import subprocess
+import time
 from pathlib import Path
 
+from multiagentg.application.hooks import Recordada
 from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentDefinitionError,
@@ -332,6 +334,145 @@ def guardar_permisos(reglas: list) -> list[dict[str, str]]:
     doc["reglas"] = lista
     _guardar_toml(_base() / "permisos.toml", doc)
     return leer_permisos()
+
+
+#: Cuánto dura una aprobación recordada, en segundos (P-119). No es para
+#: siempre: caduca como cualquier autorización, y mientras vive se ve en la
+#: misma pantalla que la bandeja y se puede olvidar.
+VIGENCIA_RECORDADA_S = 604800.0
+#: Cuántas aprobaciones recordadas se guardan como máximo.
+MAXIMO_RECORDADAS = 64
+#: La forma de la huella que calcula `application.hooks.huella_de_operacion`:
+#: 32 hexadecimales. Una huella mal formada se rechaza con su motivo en vez de
+#: guardarse, porque no ataría la aprobación a ninguna operación.
+FORMA_HUELLA = re.compile(r"[0-9a-f]{32}")
+
+
+def huella_valida(huella: str) -> None:
+    """La huella tiene la forma que la bandeja calcula, o falla con su motivo."""
+    if not FORMA_HUELLA.fullmatch(huella or ""):
+        raise MagApiError(f"huella mal formada: {huella!r}")
+
+
+def leer_recordadas() -> list[Recordada]:
+    """Las aprobaciones recordadas de `permisos.toml`, tal como están guardadas.
+
+    No son reglas: no pasan por `leer_permisos`, que sigue devolviendo solo las
+    reglas. Cada una ata una huella —la que la bandeja ya calcula para la
+    operación que se aprobó— a su operación, su origen, su contexto y su
+    caducidad. Quien decide si sigue vigente es la bandeja, que es quien las
+    consulta; aquí solo se validan, y una entrada corrupta levanta `MagApiError`
+    para que la puerta falle hacia preguntar, no hacia recordar.
+    """
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if crudas is None:
+        return []
+    if not isinstance(crudas, list | tuple):
+        raise MagApiError("recordadas debe ser lista de tablas")
+    salida: list[Recordada] = []
+    for item in crudas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada aprobación recordada debe ser tabla")
+        fila: Recordada = {
+            "huella": str(item.get("huella", "")),
+            "operacion": str(item.get("operacion", "")),
+            "origen": str(item.get("origen", "")),
+            "contexto": str(item.get("contexto", "")),
+        }
+        huella_valida(fila["huella"])
+        if not fila["operacion"]:
+            raise MagApiError("aprobación recordada sin operación")
+        try:
+            fila["caduca"] = float(item.get("caduca", 0) or 0)
+        except (TypeError, ValueError) as exc:
+            raise MagApiError(f"caducidad no válida: {item.get('caduca')!r}") from exc
+        salida.append(fila)
+    return salida
+
+
+def _reescribir_recordadas(doc, entradas: list[Recordada]) -> None:
+    """Deja `entradas` como la lista `recordadas` del documento, sin tocarlo más."""
+    import tomlkit
+
+    if not entradas:
+        doc.pop("recordadas", None)
+        return
+    lista = tomlkit.aot()
+    for item in entradas:
+        tabla = tomlkit.table()
+        for clave, valor in item.items():
+            tabla[clave] = valor
+        lista.append(tabla)
+    doc["recordadas"] = lista
+
+
+def recordar_operacion(
+    huella: str,
+    operacion: str,
+    origen: str = "",
+    contexto: str = "",
+    segundos: float = VIGENCIA_RECORDADA_S,
+) -> Recordada:
+    """Guarda una aprobación recordada y devuelve la entrada que quedó (P-119).
+
+    La misma huella se renueva en lugar de duplicarse, y el tope de
+    `MAXIMO_RECORDADAS` olvida las más antiguas. La vigencia se mide en reloj de
+    pared para que sobreviva al reinicio: lo recordado no es un permiso eterno,
+    es uno con fecha.
+    """
+    huella_valida(huella)
+    if not isinstance(operacion, str) or not operacion:
+        raise MagApiError("aprobación recordada sin operación")
+    if isinstance(segundos, bool) or not isinstance(segundos, int | float):
+        raise MagApiError("la vigencia debe ser un número de segundos")
+    if segundos <= 0:
+        raise MagApiError("la vigencia debe ser positiva")
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if crudas is not None and not isinstance(crudas, list | tuple):
+        raise MagApiError("recordadas debe ser lista de tablas")
+    entradas: list[Recordada] = [
+        {str(clave): item[clave] for clave in item}
+        for item in (crudas or [])
+        if isinstance(item, dict) and str(item.get("huella", "")) != huella
+    ]
+    while len(entradas) >= MAXIMO_RECORDADAS:
+        entradas.pop(0)
+    entrada: Recordada = {
+        "huella": huella,
+        "operacion": operacion,
+        "origen": str(origen),
+        "contexto": str(contexto),
+        "caduca": time.time() + float(segundos),
+    }
+    entradas.append(entrada)
+    _reescribir_recordadas(doc, entradas)
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return entrada
+
+
+def olvidar_recordada(huella: str) -> bool:
+    """Olvida una aprobación recordada; False si no había ninguna con esa huella.
+
+    Revocar no deja estado fantasma: la entrada sale de `permisos.toml` y la
+    operación vuelve a preguntar exactamente como antes.
+    """
+    huella_valida(huella)
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if not isinstance(crudas, list | tuple):
+        return False
+    restantes: list[Recordada] = [
+        {str(clave): item[clave] for clave in item}
+        for item in crudas
+        if isinstance(item, dict) and str(item.get("huella", "")) != huella
+    ]
+    if len(restantes) == len(crudas):
+        return False
+    _reescribir_recordadas(doc, restantes)
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return True
 
 
 def _almacen_de_cerebros(base):
@@ -1093,3 +1234,90 @@ def register_mag_api(app, token) -> None:
         if parche:
             actual = _o_400(guardar_prefs, parche)["agent"]
         return {"agent": actual["mode"], "permission": actual["permission"]}
+
+    # --- MCP: servidores remotos configurados desde el producto (P-126) -------
+    #
+    # El mismo manifiesto que lee el SDK vendido (`agent_settings.mcp_config`),
+    # escrito por la misma puerta que siembra el producto sus propios
+    # servidores (`infrastructure/mcp/configuracion.py`). El secreto viaja en
+    # la petición —como la clave de `/api/brains/connect`— y nunca en la
+    # respuesta: lo que se devuelve es el nombre, el destino y la estrategia.
+
+    class McpBody(BaseModel):
+        nombre: str = ""
+        url: str = ""
+        transporte: str = ""
+        comando: str = ""
+        args: list[str] = []
+        autorizacion: str = ""
+        secreto: str = ""
+        header: str = ""
+        usuario: str = ""
+        client_id: str = ""
+        scopes: str = ""
+        descripcion: str = ""
+
+    def _mcp_estado(request: Request) -> Path:
+        """La carpeta de estado cuyos ajustes del vendor lee ESTE servidor.
+
+        `OH_PERSISTENCE_DIR` es `<estado>/agente` (P-027): su padre es el
+        estado, que es donde vive la clave que cifra los secretos. Sin ella
+        (un montaje a mano), el estado del doctor.
+        """
+        import os
+
+        persistencia = os.environ.get("OH_PERSISTENCE_DIR")
+        if persistencia:
+            return Path(persistencia).resolve().parent
+        return _base()
+
+    def _o_400_mcp(fn, *args):
+        from multiagentg.infrastructure.mcp import configuracion
+
+        try:
+            return fn(*args)
+        except configuracion.McpInvalida as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/mcp")
+    async def mcp_get(request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        servidores = _o_400_mcp(
+            configuracion.listar,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidores": [vista.como_diccionario() for vista in servidores]}
+
+    @app.post("/api/mcp")
+    async def mcp_post(request: Request, body: McpBody):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        peticion = _o_400_mcp(configuracion.peticion_del_cuerpo, body.model_dump())
+        vista = _o_400_mcp(
+            configuracion.anadir,
+            peticion,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidor": vista.como_diccionario()}
+
+    @app.delete("/api/mcp/{nombre}")
+    async def mcp_delete(nombre: str, request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        borrado = _o_400_mcp(
+            configuracion.quitar,
+            nombre,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        if not borrado:
+            raise HTTPException(
+                status_code=404, detail=f"el servidor {nombre!r} no estaba configurado"
+            )
+        return {"borrado": nombre}
