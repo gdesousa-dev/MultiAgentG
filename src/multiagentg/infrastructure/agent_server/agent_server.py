@@ -618,6 +618,23 @@ def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -
     )
 
     _registrar_referencias(app, token, conversations_path)
+    # P-122: los plugins que el manifiesto declara. El mismo sitio y la misma
+    # credencial que la exportación y las referencias: se autentican solas
+    # (clave de sesión o Bearer, más loopback), así que el middleware de
+    # Bearer-antes-del-cuerpo tampoco debe rechazar a quien llama con la clave
+    # de sesión del vendor. No cuelgan de una conversación: viven en el
+    # directorio de estado, así que no hace falta saber dónde están las
+    # conversaciones. La credencial se le pasa desde aquí porque el paquete de
+    # plugins cuelga de este componente: importarla al revés cerraría un ciclo
+    # entre componentes (R5 de `mag capas`).
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+        autenticar_peticion,
+    )
+    from multiagentg.infrastructure.plugins.superficie import (
+        registrar_rutas as _registrar_plugins,
+    )
+
+    _registrar_plugins(app, token, autenticar_peticion)
 
 
 def _db_junto_a(conversations_path) -> Path | None:
