@@ -1,0 +1,94 @@
+"""The routes of the plugins, over the manifest the state directory already has (P-122).
+
+`GET /api/plugins` answers what the manifest declares and what the gate did with
+it: the admitted plugins with their admitted hooks —each with the point of the
+turn, the declared mode and the effect it would have under
+`application.hooks.sentido_de_hook`— and the refusals with their reasons.
+
+What no route does here is run a hook or load anything: the one that runs a
+plugin's hook is `puerta.ejecutar_hook`, in process, behind the gate. A route
+that ran one would be a second, ungated way to reach whatever the hook's command
+does, which is exactly what this product does not have. Reading, on the other
+hand, is inert data: it says what is declared, nothing else.
+
+Layer: infrastructure. It mounts over the vendored server and imports the
+vendor only where the routes need its auth helper.
+
+**Hook point.** The mount calls this from
+`infrastructure/agent_server/agent_server.py`, in `_registrar_rutas_propias`,
+next to the registration of P-113's export/import and P-127's references, and
+it does not hang by itself: `tests/multiagentg/test_vendor_plugins.py` walks
+that cable on the app the product mounts, so a deleted call is not silent.
+"""
+
+from collections.abc import Callable
+
+from multiagentg.infrastructure.plugins.registro import cargar_declarados
+
+
+def _decision(decision) -> dict:
+    return {
+        "punto": decision.punto,
+        "veredicto": decision.veredicto.value,
+        "motivo": decision.motivo,
+        "efecto": decision.sentido.efecto.value if decision.sentido else None,
+    }
+
+
+def estado_de_plugins() -> dict:
+    """The plugin system as it is right now: declared, admitted and refused.
+
+    With the switch off (`MAG_PLUGINS=0`) the answer says only that: nothing was
+    read, so nothing was loaded. With the vendored tree not materialized the
+    reason of every refusal says it, which is the answer the product gives when
+    its loader is missing.
+    """
+    resultado = cargar_declarados()
+    if not resultado.encendido:
+        return {"on": False}
+    plugins = [
+        {
+            "name": cargado.cargado.name,
+            "version": cargado.cargado.version,
+            "source": cargado.declaracion.source,
+            "hooks": [_decision(d) for d in cargado.decisiones],
+        }
+        for cargado in resultado.cargados
+    ]
+    return {
+        "on": True,
+        "plugins": plugins,
+        "rechazados": [
+            {"name": nombre, "motivo": motivo}
+            for nombre, motivo in resultado.rechazados
+        ],
+    }
+
+
+def registrar_rutas(app, token: str, autenticar: Callable[..., None]) -> None:
+    """`GET /api/plugins`, the declared plugins and what the gate decided (P-122).
+
+    `autenticar` is the credential check of the product —`autenticar_peticion`
+    of `agent_server.gate_ejecucion`, the one the conversation surface uses
+    (the session key or our Bearer, plus loopback), called as
+    `autenticar(request, token)` and refusing by raising— given by the mount:
+    this package hangs from `agent_server`, so importing it back would close a
+    cycle between components (R5 of `mag capas`). The route is registered after
+    our own routes, so the middleware that checks Bearer before the body does
+    not reject the session key.
+
+    It takes no `conversations_path`: the plugins live in the state directory,
+    the one `MULTIAGENTG_HOME` names, and not next to the conversations. The
+    route is read-only —the hook of a plugin runs in process, behind the gate—,
+    so with a server that does not know where its conversations live there is
+    nothing here that stops working either.
+    """
+    from fastapi import HTTPException, Request
+
+    @app.get("/api/plugins")
+    async def get_plugins(request: Request):
+        autenticar(request, token)
+        try:
+            return estado_de_plugins()
+        except ValueError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e

@@ -1,0 +1,231 @@
+"""The manifest on disk and what it authorizes, end to end (P-122).
+
+This is the entry point of the plugin system: it reads `plugins.toml` of the
+state directory, loads every declared plugin from the plugins folder with the
+vendored SDK and asks the gate about each one. What comes out is the only thing
+an admitted plugin gets —its admitted hooks, with the effect each would have—
+and a list of refusals with their reasons.
+
+The manifest is read the way the rest of the state directory is read: TOML with
+tomlkit, the same shape as `mag_api.leer_agentes` for `agents.toml`. With no
+`plugins.toml` the manifest is simply empty: nobody has declared a plugin, so
+nothing runs, which is the safe side.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from multiagentg.infrastructure.plugins.cargador import (
+    PluginCargado,
+    PluginNoCargable,
+    cargar,
+)
+from multiagentg.infrastructure.plugins.config import (
+    activado,
+    desde_entorno,
+    ruta_del_manifiesto,
+)
+from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
+from multiagentg.infrastructure.plugins.manifiesto import (
+    PluginDeclarado,
+    PluginNoDeclarado,
+    declarado,
+    es_fuente_local,
+)
+from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
+
+
+@dataclass(frozen=True, slots=True)
+class Cargado:
+    """A declared plugin that loaded, with the decision of each of its hooks."""
+
+    declaracion: PluginDeclarado
+    cargado: PluginCargado
+    decisiones: tuple[Decision, ...]
+
+    @property
+    def admitidos(self) -> tuple[Decision, ...]:
+        return tuple(d for d in self.decisiones if d.veredicto.value == "admitido")
+
+    @property
+    def rechazados(self) -> tuple[Decision, ...]:
+        return tuple(d for d in self.decisiones if d.veredicto.value == "rechazado")
+
+
+@dataclass(frozen=True, slots=True)
+class Resultado:
+    """Everything the manifest authorized, and everything it refused.
+
+    `rechazados` carries `(name, reason)`: a plugin that is not declared, one
+    declared with a source that is not local, one whose folder escapes the
+    plugins folder, one that does not load and one that does not fit the cap.
+    The name is the declared one when there is one, and the folder's when the
+    plugin never got that far.
+    """
+
+    cargados: tuple[Cargado, ...] = ()
+    rechazados: tuple[tuple[str, str], ...] = ()
+    encendido: bool = True
+
+
+def leer_manifiesto(ruta: Path | None = None) -> tuple[PluginDeclarado, ...]:
+    """The declared plugins of `plugins.toml`, validated.
+
+    An unknown key, a `hooks` table with a point that is not one of the four of
+    the turn, a mode that is not one of the three, or a repeated name is a
+    `PluginNoDeclarado` with its reason. Nothing is corrected on the way in.
+    """
+    import tomlkit
+
+    ruta = ruta if ruta is not None else ruta_del_manifiesto()
+    try:
+        texto = ruta.read_text(encoding="utf-8-sig")
+    except OSError:
+        return ()
+    try:
+        doc = tomlkit.parse(texto)
+    except ValueError as exc:
+        raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
+    for clave in doc:
+        if clave != "plugins":
+            raise PluginNoDeclarado(f"clave desconocida en plugins.toml: {clave!r}")
+    crudas = doc.get("plugins", None)
+    if crudas is None:
+        return ()
+    if not isinstance(crudas, list):
+        raise PluginNoDeclarado("plugins debe ser una lista de tablas [[plugins]]")
+    declaraciones: list[PluginDeclarado] = []
+    nombres: set[str] = set()
+    for fila in crudas:
+        entrada = declarado(dict(fila))
+        if entrada.name in nombres:
+            raise PluginNoDeclarado(
+                f"plugins.toml repetiría el nombre de plugin {entrada.name!r}"
+            )
+        nombres.add(entrada.name)
+        declaraciones.append(entrada)
+    return tuple(declaraciones)
+
+
+def _dentro(ruta: Path, carpeta: Path) -> bool:
+    """True if `ruta` is inside `carpeta`, once both are resolved.
+
+    A `../` that leaves the plugins folder is not a closer plugin: it is a
+    plugin the manifest did not put there.
+    """
+    try:
+        ruta.resolve().relative_to(carpeta.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _resolver(declaracion: PluginDeclarado, carpeta: Path) -> Path:
+    """The folder of a declared plugin, or the reason it is not admissible."""
+    fuente = declaracion.source.strip()
+    if not es_fuente_local(fuente):
+        raise PluginNoDeclarado(
+            f"la fuente {fuente!r} no es local: este producto carga plugins de "
+            "su carpeta, no de un repositorio ni de un mercado"
+        )
+    ruta = Path(fuente).expanduser()
+    ruta = ruta if ruta.is_absolute() else carpeta / ruta
+    if not _dentro(ruta, carpeta):
+        raise PluginNoDeclarado(
+            f"la fuente {fuente!r} sale de la carpeta de plugins ({carpeta})"
+        )
+    return ruta
+
+
+def _sin_declarar(carpeta: Path, usadas: list[Path]) -> tuple[tuple[str, str], ...]:
+    """Every folder of the plugins folder that no declaration names.
+
+    The reason is the declaration itself: a directory that nobody wrote in
+    `plugins.toml` is refused with that fact, and only its name is read —the
+    manifest of an undeclared plugin is never opened, so nothing of it runs.
+    """
+    if not carpeta.is_dir():
+        return ()
+    try:
+        candidatas = sorted(hijo for hijo in carpeta.iterdir() if hijo.is_dir())
+    except OSError:
+        return ()
+    resolutas: list[Path] = []
+    for usada in usadas:
+        try:
+            resolutas.append(usada.resolve())
+        except OSError:  # pragma: no cover — a path the OS cannot resolve
+            continue
+    rechazos: list[tuple[str, str]] = []
+    for hijo in candidatas:
+        try:
+            resuelto = hijo.resolve()
+        except OSError:  # pragma: no cover
+            continue
+        if any(resuelto == usada for usada in resolutas):
+            continue
+        rechazos.append(
+            (
+                hijo.name,
+                "no está declarado en plugins.toml: un plugin que no se "
+                "declara no corre",
+            )
+        )
+    return tuple(rechazos)
+
+
+def cargar_declarados(
+    ruta: Path | None = None, entorno: Mapping[str, str] | None = None
+) -> Resultado:
+    """Load and verify everything `plugins.toml` declares.
+
+    One plugin failing never takes the others down: its refusal is recorded with
+    its reason and the rest are still loaded. With the switch off
+    (`MAG_PLUGINS=0`) nothing is even read. A folder of the plugins folder that
+    no declaration names is refused with that fact at the end: the name is read,
+    the manifest of an undeclared plugin is never opened.
+    """
+    if not activado(entorno):
+        return Resultado(encendido=False)
+    topes = desde_entorno(entorno)
+    carpeta = carpeta_de_plugins(entorno)
+    cargados: list[Cargado] = []
+    rechazados: list[tuple[str, str]] = []
+    usadas: list[Path] = []
+    try:
+        declaraciones = leer_manifiesto(ruta)
+    except PluginNoDeclarado as exc:
+        return Resultado(rechazados=(("plugins.toml", str(exc)),))
+    for declaracion in declaraciones:
+        if len(cargados) >= topes.plugins_activos:
+            rechazados.append(
+                (
+                    declaracion.name,
+                    f"ya hay {topes.plugins_activos} plugins admitidos, que es el "
+                    "tope (MAG_PLUGINS_PLUGINS_ACTIVOS)",
+                )
+            )
+            continue
+        try:
+            origen = _resolver(declaracion, carpeta)
+        except PluginNoDeclarado as exc:
+            rechazados.append((declaracion.name, str(exc)))
+            continue
+        usadas.append(origen)
+        try:
+            plugin = cargar(origen)
+        except PluginNoCargable as exc:
+            rechazados.append((declaracion.name, str(exc)))
+            continue
+        cargados.append(
+            Cargado(
+                declaracion=declaracion,
+                cargado=plugin,
+                decisiones=verificar_plugin(declaracion, plugin, topes),
+            )
+        )
+    rechazos_finales = list(rechazados) + list(_sin_declarar(carpeta, usadas))
+    return Resultado(
+        cargados=tuple(cargados), rechazados=tuple(rechazos_finales), encendido=True
+    )
