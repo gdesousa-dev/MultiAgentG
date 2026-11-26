@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, deshacer, formato, env, secreto, mcp, conversacion)."""
+brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion)."""
 
 import argparse
 import asyncio
@@ -414,6 +414,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Salida legible por máquina: un objeto JSON con el resultado.",
+    )
+
+    tui_parser = subparsers.add_parser(
+        "tui",
+        help="Interfaz de terminal contra el servidor local: conversaciones, "
+        "bandeja de confirmaciones y la puerta de ejecución (P-112).",
+        description=(
+            "Abre la interfaz de terminal (TUI) contra el servidor que levanta "
+            "`mag server`: lista las conversaciones, muestra la transcripción, "
+            "manda mensajes y resuelve la bandeja de confirmaciones, con la "
+            "puerta de ejecución gobernando como siempre. Habla solo por "
+            "loopback (127.0.0.1), con la misma autenticación que el canvas. "
+            "La clave de sesión se lee de la variable de entorno "
+            "MAG_AUTH_TOKEN (nunca de la línea de órdenes ni de un fichero): "
+            "es la que entregó al servidor quien lo lanzó."
+        ),
+    )
+    tui_parser.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback: una dirección de "
+        "LAN o remota se rechaza antes de abrir ningún socket.",
+    )
+    tui_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Carpeta de trabajo con la que se crean las conversaciones "
+        "nuevas (ctrl+n).",
     )
 
     deshacer_parser = subparsers.add_parser(
@@ -1580,6 +1608,30 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
     return resultado.exit_code()
 
 
+def _run_tui(args: argparse.Namespace, stream) -> int:
+    """`mag tui`: la interfaz de terminal contra el servidor local (P-112).
+
+    No levanta ningún servidor: habla con el que `mag server` ya tiene en
+    marcha, con la clave de sesión leída del entorno (P-075: nunca de la
+    línea de órdenes ni del disco). Sin clave, o con un servidor que no es de
+    loopback, se dice por qué y no se abre nada.
+    """
+    from multiagentg.infrastructure.agent_server import tui_client
+    from multiagentg.presentation import tui
+
+    try:
+        token = tui_client.token_de_entorno(os.environ)
+    except tui_client.SinToken as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    try:
+        tui_client.asegurar_loopback(args.url)
+    except ValueError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    return tui.run(args.url, token, args.repo)
+
+
 def _run_comando(args: argparse.Namespace, stream) -> int:
     from pathlib import Path as _Ruta
 
@@ -1968,6 +2020,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_comando(args, sys.stdout)
     if args.command == "run":
         return _run_headless(args, sys.stdout)
+    if args.command == "tui":
+        return _run_tui(args, sys.stdout)
     if args.command == "deshacer":
         return _run_deshacer(args, sys.stdout)
     if args.command == "formato":
