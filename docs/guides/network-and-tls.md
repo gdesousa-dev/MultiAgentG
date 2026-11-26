@@ -45,7 +45,7 @@ to a third party on the way.
   first, and when it is this machine the request is sent direct, with no proxy handler at
   all. It is decided by what the host resolves to, not by the text of the URL, so a name
   that points at `127.0.0.1` is excluded the same way. Covered by
-  `tests/multiagentg/test_red_transporte.py`, and the reason the opposite case is tested
+  `tests/multiagentg/test_sonda_proxy.py`, and the reason the opposite case is tested
   too: a public destination still goes through the proxy, the exclusion is not a blanket
   disable.
 - **The brains** have no exclusion of their own today. If a brain endpoint lives on this
