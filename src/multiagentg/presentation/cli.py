@@ -15,6 +15,7 @@ from pathlib import Path
 from multiagentg import __version__
 from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor, proceso_privado
+from multiagentg.infrastructure.brain_health import red
 from multiagentg.infrastructure.git_seguro import endurecer
 
 
@@ -612,6 +613,8 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
         stream.write(check.render() + "\n")
     failures = sum(1 for c in checks if c.status is doctor.Status.FAIL)
     stream.write(f"\n{len(checks)} comprobaciones, {failures} con error.\n")
+    for linea in red.lineas():
+        stream.write(linea + "\n")
     return doctor.exit_code(checks)
 
 
