@@ -7,6 +7,7 @@ from multiagentg.application.brain_routing.hooks import HookGate
 from multiagentg.application.brain_routing.transport import (
     ToolCall,
     TransportFailure,
+    Usage,
 )
 from multiagentg.application.hooks import (
     Efecto,
@@ -80,6 +81,9 @@ class RouterResult:
     #: Las llamadas a herramienta nativas de la respuesta (P-066). Vacío si el
     #: modelo contestó con texto, que es lo de siempre.
     tool_calls: tuple[ToolCall, ...] = ()
+    #: Lo que el proveedor contó de esta llamada (P-115), o None si no contó
+    #: nada. Viaja tal cual llegó: ni se suma ni se completa con ceros.
+    usage: Usage | None = None
 
 
 #: El prefijo con que un cliente LiteLLM nombra al perfil que apunta a este
@@ -217,9 +221,11 @@ class BrainRouter:
                     api_key = None
                 else:
                     api_key = self._key_resolver(profile)
-                chunks = list(
-                    self.transport.complete(profile, messages, api_key, tools=tools)
+                respuesta = self.transport.complete(
+                    profile, messages, api_key, tools=tools
                 )
+                chunks = respuesta.chunks
+                uso = respuesta.usage
                 text = "".join(c.text for c in chunks)
                 llamadas = tuple(tc for c in chunks for tc in c.tool_calls)
                 return RouterResult(
@@ -231,6 +237,7 @@ class BrainRouter:
                     from_band=from_band,
                     to_band=to_band,
                     tool_calls=llamadas,
+                    usage=uso,
                 )
             except TransportFailure as e:
                 self._anotar_fallo(profile, e)

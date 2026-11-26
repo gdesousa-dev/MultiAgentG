@@ -1,9 +1,10 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, deshacer, formato, env)."""
+brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion)."""
 
 import argparse
 import asyncio
+import json
 import os
 import platform
 import sys
@@ -368,6 +369,81 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
     init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
 
+    headless_parser = subparsers.add_parser(
+        "run",
+        help="Corrida headless del agente: prompt de argv o de stdin, con la "
+        "puerta de ejecución (P-111).",
+    )
+    headless_parser.add_argument(
+        "prompt",
+        nargs="*",
+        help="El prompt. Si se omite, se lee entero de la entrada estándar: "
+        'echo "lista src/" | mag run.',
+    )
+    headless_parser.add_argument(
+        "--repo", default=".", help="Repo de trabajo de la corrida."
+    )
+    headless_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml, prefs y gate (por defecto el del doctor).",
+    )
+    headless_parser.add_argument(
+        "--permission",
+        choices=["preguntar", "automatico", "bypass"],
+        default="",
+        help="Modo de permisos de la corrida. Por defecto el guardado en el "
+        "estado, y «automatico» si ese es «preguntar»: una corrida sin nadie "
+        "delante no puede confirmar. Con --agent, el modo de la definición del "
+        "agente manda salvo que lo fijes aquí.",
+    )
+    headless_parser.add_argument(
+        "--agent",
+        default="",
+        help="Agente declarado en agents.toml con el que corre la corrida "
+        "(P-125): su cerebro, su modo, sus reglas y sus herramientas. Uno que "
+        "no está declarado ahí no corre.",
+    )
+    headless_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600.0,
+        help="Segundos máximos de la corrida (por defecto 600).",
+    )
+    headless_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Salida legible por máquina: un objeto JSON con el resultado.",
+    )
+
+    tui_parser = subparsers.add_parser(
+        "tui",
+        help="Interfaz de terminal contra el servidor local: conversaciones, "
+        "bandeja de confirmaciones y la puerta de ejecución (P-112).",
+        description=(
+            "Abre la interfaz de terminal (TUI) contra el servidor que levanta "
+            "`mag server`: lista las conversaciones, muestra la transcripción, "
+            "manda mensajes y resuelve la bandeja de confirmaciones, con la "
+            "puerta de ejecución gobernando como siempre. Habla solo por "
+            "loopback (127.0.0.1), con la misma autenticación que el canvas. "
+            "La clave de sesión se lee de la variable de entorno "
+            "MAG_AUTH_TOKEN (nunca de la línea de órdenes ni de un fichero): "
+            "es la que entregó al servidor quien lo lanzó."
+        ),
+    )
+    tui_parser.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback: una dirección de "
+        "LAN o remota se rechaza antes de abrir ningún socket.",
+    )
+    tui_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Carpeta de trabajo con la que se crean las conversaciones "
+        "nuevas (ctrl+n).",
+    )
+
     deshacer_parser = subparsers.add_parser(
         "deshacer", help="Undo total del repo (instantáneas git)."
     )
@@ -426,6 +502,98 @@ def build_parser() -> argparse.ArgumentParser:
     secreto_sub.add_parser(
         "lista", help="Nombres de las claves guardadas (nunca valores)."
     )
+
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Servidores MCP: listar, configurar (remoto con URL o stdio) y quitar "
+        "(P-126).",
+    )
+    mcp_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor): ahí guarda el vendor "
+        "los ajustes que el servidor de agentes lee.",
+    )
+    mcp_sub = mcp_parser.add_subparsers(dest="mcp_cmd")
+
+    mcp_sub.add_parser("list", help="Servidores configurados, sin ningún secreto.")
+
+    add_parser = mcp_sub.add_parser(
+        "add",
+        help="Configura un servidor. El secreto se lee de la entrada estándar "
+        "(nunca de argv) y queda cifrado en los ajustes del vendor.",
+    )
+    add_parser.add_argument(
+        "nombre",
+        help="Nombre del servidor: la identidad de sus herramientas es "
+        "mcp:<nombre>:<herramienta> (P-042).",
+    )
+    add_parser.add_argument(
+        "--url", default="", help="URL remota (http:// o https://)."
+    )
+    add_parser.add_argument(
+        "--transporte",
+        default="",
+        choices=["", "http", "streamable-http", "sse", "stdio"],
+        help="Transporte del remoto (por defecto http); stdio va con --comando.",
+    )
+    add_parser.add_argument(
+        "--comando", default="", help="Comando de un servidor stdio."
+    )
+    add_parser.add_argument(
+        "--arg",
+        dest="args",
+        action="append",
+        default=[],
+        help="Argumento del stdio (repetible). Si empieza por '-' escríbelo con "
+        "igual (--arg=-y): suelto, argparse lo leería como otra opción.",
+    )
+    add_parser.add_argument(
+        "--autorizacion",
+        default="",
+        choices=["", "none", "bearer", "api_key", "header", "basic", "oauth2"],
+        help="Estrategia de autorización del remoto (por defecto none).",
+    )
+    add_parser.add_argument(
+        "--header", default="", help="Nombre de cabecera para api_key/header."
+    )
+    add_parser.add_argument("--usuario", default="", help="Usuario para basic.")
+    add_parser.add_argument("--client-id", default="", help="client_id para oauth2.")
+    add_parser.add_argument(
+        "--scopes", default="", help="Scopes de oauth2, separados por espacios."
+    )
+    add_parser.add_argument(
+        "--descripcion", default="", help="Descripción del servidor."
+    )
+
+    quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
+    quitar_mcp.add_argument("nombre")
+
+    conversacion_parser = subparsers.add_parser(
+        "conversacion",
+        help="Exportar o importar una conversación (P-113), sin secretos.",
+    )
+    conversacion_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor); las conversaciones "
+        "viven en <estado>/conversations.",
+    )
+    conversacion_sub = conversacion_parser.add_subparsers(dest="conversacion_cmd")
+    exportar_parser = conversacion_sub.add_parser(
+        "export", help="Exportar una conversación a un fichero JSON."
+    )
+    exportar_parser.add_argument("id", help="Id de la conversación (UUID).")
+    exportar_parser.add_argument(
+        "--salida",
+        type=Path,
+        default=None,
+        help="Fichero de salida (por defecto conversacion-<id>.json).",
+    )
+    importar_parser = conversacion_sub.add_parser(
+        "import", help="Importar una conversación de un fichero exportado."
+    )
+    importar_parser.add_argument("fichero", type=Path, help="Fichero a importar.")
 
     return parser
 
@@ -1376,6 +1544,94 @@ def _run_brain(args: argparse.Namespace, stream) -> int:
     return 2
 
 
+def _run_headless(args: argparse.Namespace, stream) -> int:
+    """`mag run`: la corrida headless del agente (P-111).
+
+    El prompt viene de argv o de la entrada estándar; la corrida monta la
+    conversación que `/api/conversations` vende, la corre entera con la puerta
+    de ejecución y responde con el texto del agente (o un objeto JSON con
+    `--json`), más un código de salida que dice cómo acabó.
+    """
+    # El namespace PEP 420 del vendido solo resuelve con vendor/ en el path, y
+    # la sonda VENDOR_AVAILABLE corre al importar agent_server: esto va ANTES
+    # de ese import, igual que en `_run_server`.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+    from multiagentg.infrastructure.agent_server.headless import (
+        HeadlessNotReady,
+        prompt_of,
+        run,
+    )
+
+    try:
+        prompt = prompt_of(args.prompt)
+    except HeadlessNotReady as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if not prompt:
+        stream.write("Error: el prompt está vacío.\n")
+        return 1
+    try:
+        resultado = run(
+            prompt,
+            repo=args.repo,
+            state_dir=args.state_dir or None,
+            permission=args.permission,
+            agent=args.agent,
+            timeout_s=args.timeout,
+        )
+    except HeadlessNotReady as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if args.json:
+        stream.write(resultado.as_json() + "\n")
+    else:
+        if resultado.agent:
+            stream.write(f"(agente declarado: {resultado.agent})\n")
+        stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
+    if resultado.permission != resultado.stored_permission:
+        # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
+        # dice en voz alta en vez de cambiarlo en silencio.
+        sys.stderr.write(
+            f"Aviso: corrida sin nadie delante con el modo «{resultado.permission}» "
+            f"(el estado tiene «{resultado.stored_permission}»); fíjalo con "
+            "--permission o cámbialo con PUT /api/modos.\n"
+        )
+    if resultado.timed_out:
+        sys.stderr.write(
+            f"Aviso: la corrida superó {args.timeout:g} s y se interrumpió; "
+            f"la conversación {resultado.conversation_id} sigue en el canvas.\n"
+        )
+    for motivo in resultado.blocked:
+        sys.stderr.write(f"Aviso: la puerta rechazó una acción: {motivo}\n")
+    return resultado.exit_code()
+
+
+def _run_tui(args: argparse.Namespace, stream) -> int:
+    """`mag tui`: la interfaz de terminal contra el servidor local (P-112).
+
+    No levanta ningún servidor: habla con el que `mag server` ya tiene en
+    marcha, con la clave de sesión leída del entorno (P-075: nunca de la
+    línea de órdenes ni del disco). Sin clave, o con un servidor que no es de
+    loopback, se dice por qué y no se abre nada.
+    """
+    from multiagentg.infrastructure.agent_server import tui_client
+    from multiagentg.presentation import tui
+
+    try:
+        token = tui_client.token_de_entorno(os.environ)
+    except tui_client.SinToken as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    try:
+        tui_client.asegurar_loopback(args.url)
+    except ValueError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    return tui.run(args.url, token, args.repo)
+
+
 def _run_comando(args: argparse.Namespace, stream) -> int:
     from pathlib import Path as _Ruta
 
@@ -1570,6 +1826,154 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_mcp(args: argparse.Namespace, stream) -> int:
+    """Servidores MCP desde la línea de órdenes (P-126).
+
+    Escribe el mismo manifiesto que lee el servidor de agentes
+    (`agent_settings.mcp_config`), por la misma puerta que siembra el
+    producto sus propios servidores: el almacén de ajustes del vendor, con
+    el secreto cifrado por la clave que protege el sistema. Un servidor
+    remoto no se contacta al configurarlo.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.mcp import configuracion
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    # El vendor en el path, como en `mag server` y `mag conversacion`: sin él no
+    # hay almacén de ajustes que escribir (P-126).
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+    try:
+        if args.mcp_cmd == "add":
+            peticion = configuracion.Peticion(
+                nombre=args.nombre,
+                url=args.url,
+                transporte=args.transporte,
+                comando=args.comando,
+                args=tuple(args.args or ()),
+                autorizacion=args.autorizacion,
+                # El secreto entra por la entrada estándar: un argumento se vería
+                # en la lista de procesos (P-092), igual que `mag secreto guardar`.
+                secreto=_secreto_de_stdin(args.autorizacion),
+                header=args.header,
+                usuario=args.usuario,
+                client_id=args.client_id,
+                scopes=args.scopes,
+                descripcion=args.descripcion,
+            )
+            vista = configuracion.anadir(peticion, estado)
+            stream.write(
+                f"servidor {vista.nombre} configurado ({vista.transporte}, "
+                f"{vista.destino or 'sin destino'}).\n"
+            )
+            return 0
+        if args.mcp_cmd == "list":
+            servidores = configuracion.listar(estado)
+            if not servidores:
+                stream.write("sin servidores MCP configurados.\n")
+                return 0
+            for vista in servidores:
+                linea = f"{vista.nombre}\t{vista.transporte}\t{vista.destino}"
+                if vista.autorizacion and vista.autorizacion != "none":
+                    linea += f"\tauth={vista.autorizacion}"
+                    if vista.cabecera:
+                        linea += f":{vista.cabecera}"
+                if not vista.activo:
+                    linea += "\tapagado"
+                stream.write(linea + "\n")
+            return 0
+        if args.mcp_cmd == "remove":
+            if configuracion.quitar(args.nombre, estado):
+                stream.write(f"servidor {args.nombre} quitado.\n")
+                return 0
+            stream.write(f"el servidor {args.nombre!r} no estaba configurado.\n")
+            return 1
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    except ImportError as e:
+        stream.write(
+            f"Error: falta el servidor de agentes vendido ({e.name}): "
+            "`mag mcp` escribe los ajustes que él lee.\n"
+        )
+        return 1
+    stream.write("uso: mag mcp {list,add,remove}\n")
+    return 1
+
+
+def _secreto_de_stdin(autorizacion: str) -> str:
+    """El secreto de la estrategia pedida, leído de la entrada estándar.
+
+    Sin estrategia que lleve secreto no se lee nada: `mag mcp add` con
+    `--autorizacion none` no se queda esperando una tubería vacía.
+    """
+    if (autorizacion or "none").lower() not in (
+        "bearer",
+        "api_key",
+        "header",
+        "basic",
+        "oauth2",
+    ):
+        return ""
+    return sys.stdin.read().strip()
+
+
+def _run_conversacion(args: argparse.Namespace, stream) -> int:
+    """Exporta o importa una conversación de la persistencia del servidor (P-113).
+
+    Trabaja sobre los ficheros que el servidor ya escribe (`<estado>/conversations`),
+    no sobre una copia: no hace falta.token ni servidor en marcha, que es lo que
+    permite mover o respaldar una conversación con un script. El fichero de
+    exportación nunca lleva una clave; lo que no sea de este formato se rechaza
+    con su motivo.
+    """
+    from multiagentg.infrastructure import doctor
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    conversaciones = estado / "conversations"
+    # El vendido en el path, como en `mag server`: con él, la importación valida
+    # además con los modelos del servidor, que son los que deciden si lo
+    # importado se carga.
+    vendor = _vendor_dir()
+    if vendor is not None and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+
+    from multiagentg.infrastructure.agent_server import exportacion
+
+    try:
+        if args.conversacion_cmd == "export":
+            documento = exportacion.exportar(conversaciones, args.id)
+            salida = args.salida or Path(f"conversacion-{documento['id']}.json")
+            if salida.parent and not salida.parent.exists():
+                salida.parent.mkdir(parents=True, exist_ok=True)
+            salida.write_text(
+                json.dumps(documento, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            stream.write(
+                f"exportada {documento['id']} a {salida} "
+                f"({len(documento['eventos'])} eventos, sin secretos).\n"
+            )
+            return 0
+        if args.conversacion_cmd == "import":
+            documento = exportacion.leer_fichero(args.fichero)
+            carpeta = exportacion.importar(conversaciones, documento)
+            stream.write(
+                f"importada {carpeta} en {conversaciones} "
+                f"({len(documento['eventos'])} eventos).\n"
+            )
+            return 0
+    except exportacion.ErrorDeFormato as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    except OSError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag conversacion {export,import}\n")
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
@@ -1614,6 +2018,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_brain(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
+    if args.command == "run":
+        return _run_headless(args, sys.stdout)
+    if args.command == "tui":
+        return _run_tui(args, sys.stdout)
     if args.command == "deshacer":
         return _run_deshacer(args, sys.stdout)
     if args.command == "formato":
@@ -1622,6 +2030,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_env(args, sys.stdout)
     if args.command == "secreto":
         return _run_secreto(args, sys.stdout)
+    if args.command == "mcp":
+        return _run_mcp(args, sys.stdout)
+    if args.command == "conversacion":
+        return _run_conversacion(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

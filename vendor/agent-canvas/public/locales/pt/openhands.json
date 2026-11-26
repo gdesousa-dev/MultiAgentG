@@ -2638,6 +2638,9 @@
   "MAG$CONFIRMATIONS_ORIGIN_BRAIN": "Cerebro",
   "MAG$CONFIRMATIONS_FAILED_APPROVE": "fallo al aprobar la confirmación",
   "MAG$CONFIRMATIONS_FAILED_DENY": "fallo al denegar la confirmación",
+  "MAG$CONFIRMATIONS_ORIGIN_QUESTION": "Pregunta del agente",
+  "MAG$CONFIRMATIONS_ANSWERED": "Respondida",
+  "MAG$CONFIRMATIONS_FAILED_ANSWER": "fallo al responder la pregunta",
   "MAG$LLM_BRAINS_LINK": "Cerebros MultiAgentG (proveedores y toggles)",
   "MAG$SIDEBAR_CONFIRMATIONS": "Confirmaciones"
 }

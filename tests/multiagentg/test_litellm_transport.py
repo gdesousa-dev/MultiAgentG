@@ -17,19 +17,17 @@ def test_maps_profile_to_openai_compatible_call():
         return {"choices": [{"message": {"content": "hola"}}]}
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
-    chunks = list(
-        transport.complete(
-            BrainProfile(
-                "local", "local", "http://127.0.0.1:11434/v1", "qwen3:8b", "A", ""
-            ),
-            [{"role": "user", "content": "hi"}],
-            None,
-        )
+    respuesta = transport.complete(
+        BrainProfile(
+            "local", "local", "http://127.0.0.1:11434/v1", "qwen3:8b", "A", ""
+        ),
+        [{"role": "user", "content": "hi"}],
+        None,
     )
     assert seen["model"] == "openai/qwen3:8b"
     assert seen["api_base"] == "http://127.0.0.1:11434/v1"
     assert seen["api_key"] == "ollama"
-    assert "".join(c.text for c in chunks) == "hola"
+    assert "".join(c.text for c in respuesta.chunks) == "hola"
 
 
 def test_auth_error_maps_to_authentication_failure():
@@ -40,14 +38,12 @@ def test_auth_error_maps_to_authentication_failure():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(
-            transport.complete(
-                BrainProfile(
-                    "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
-                ),
-                [],
-                "K",
-            )
+        transport.complete(
+            BrainProfile(
+                "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+            ),
+            [],
+            "K",
         )
     assert caught.value.kind is FailureKind.AUTHENTICATION
 
@@ -60,19 +56,17 @@ def test_connection_down_maps_to_upstream():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(
-            transport.complete(
-                BrainProfile(
-                    "local",
-                    "local",
-                    "http://127.0.0.1:11434/v1",
-                    "qwen3:8b",
-                    "A",
-                    "",
-                ),
-                [],
-                None,
-            )
+        transport.complete(
+            BrainProfile(
+                "local",
+                "local",
+                "http://127.0.0.1:11434/v1",
+                "qwen3:8b",
+                "A",
+                "",
+            ),
+            [],
+            None,
         )
     assert caught.value.kind is FailureKind.UPSTREAM
     assert caught.value.retry_after_ms is None
@@ -89,14 +83,12 @@ def test_rate_limit_lleva_retry_after_ms():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(
-            transport.complete(
-                BrainProfile(
-                    "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
-                ),
-                [],
-                "K",
-            )
+        transport.complete(
+            BrainProfile(
+                "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+            ),
+            [],
+            "K",
         )
     assert caught.value.kind is FailureKind.RATE_LIMIT
     assert caught.value.retry_after_ms == 120_000
@@ -110,14 +102,12 @@ def test_rate_limit_sin_cabecera_es_none():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(
-            transport.complete(
-                BrainProfile(
-                    "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
-                ),
-                [],
-                "K",
-            )
+        transport.complete(
+            BrainProfile(
+                "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+            ),
+            [],
+            "K",
         )
     assert caught.value.retry_after_ms is None
 
@@ -130,14 +120,12 @@ def test_full_litellm_ref_passes_through_unchanged():
         return {"choices": [{"message": {"content": "hola"}}]}
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
-    list(
-        transport.complete(
-            BrainProfile(
-                "r", "openai_compatible", "", "anthropic/claude-haiku-4-5", "B", "K"
-            ),
-            [],
-            "K",
-        )
+    transport.complete(
+        BrainProfile(
+            "r", "openai_compatible", "", "anthropic/claude-haiku-4-5", "B", "K"
+        ),
+        [],
+        "K",
     )
     assert seen["model"] == "anthropic/claude-haiku-4-5"
     assert "api_base" not in seen
@@ -151,14 +139,12 @@ def test_short_name_still_assumes_openai_compatible():
         return {"choices": [{"message": {"content": "hola"}}]}
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
-    list(
-        transport.complete(
-            BrainProfile(
-                "local", "local", "http://127.0.0.1:11434/v1", "qwen3:8b", "A", ""
-            ),
-            [],
-            None,
-        )
+    transport.complete(
+        BrainProfile(
+            "local", "local", "http://127.0.0.1:11434/v1", "qwen3:8b", "A", ""
+        ),
+        [],
+        None,
     )
     assert seen["model"] == "openai/qwen3:8b"
     assert seen["api_base"] == "http://127.0.0.1:11434/v1"
@@ -175,31 +161,27 @@ def test_llamada_lleva_timeout_y_max_tokens_del_perfil():
         return {"choices": [{"message": {"content": "hola"}}]}
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
-    list(
-        transport.complete(
-            BrainProfile("l", "local", "http://127.0.0.1:11434/v1", "m", "A", ""),
-            [],
-            None,
-        )
+    transport.complete(
+        BrainProfile("l", "local", "http://127.0.0.1:11434/v1", "m", "A", ""),
+        [],
+        None,
     )
     assert seen["timeout"] == TIMEOUT_S_DEFECTO
     assert seen["max_tokens"] == MAX_TOKENS_DEFECTO
     seen.clear()
-    list(
-        transport.complete(
-            BrainProfile(
-                "l",
-                "local",
-                "http://127.0.0.1:11434/v1",
-                "m",
-                "A",
-                "",
-                timeout_s=12.5,
-                max_tokens=256,
-            ),
-            [],
-            None,
-        )
+    transport.complete(
+        BrainProfile(
+            "l",
+            "local",
+            "http://127.0.0.1:11434/v1",
+            "m",
+            "A",
+            "",
+            timeout_s=12.5,
+            max_tokens=256,
+        ),
+        [],
+        None,
     )
     assert seen["timeout"] == 12.5
     assert seen["max_tokens"] == 256
@@ -243,10 +225,8 @@ def test_timeout_real_corta_la_espera_y_es_fallo_timeout():
         )
         inicio = time.monotonic()
         with pytest.raises(TransportFailure) as caught:
-            list(
-                LiteLLMTransport().complete(
-                    perfil, [{"role": "user", "content": "hi"}], None
-                )
+            LiteLLMTransport().complete(
+                perfil, [{"role": "user", "content": "hi"}], None
             )
         espera = time.monotonic() - inicio
     finally:
@@ -328,7 +308,7 @@ def test_cada_excepcion_de_litellm_se_mapea_a_su_fallo(nombre, esperado):
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(transport.complete(_perfil_remoto(), [], "K"))
+        transport.complete(_perfil_remoto(), [], "K")
     assert caught.value.kind is esperado
     assert caught.value.__cause__ is excepcion
 
@@ -346,7 +326,7 @@ def test_servicio_no_disponible_lleva_retry_after_ms():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(TransportFailure) as caught:
-        list(transport.complete(_perfil_remoto(), [], "K"))
+        transport.complete(_perfil_remoto(), [], "K")
     assert caught.value.kind is FailureKind.OVERLOADED
     assert caught.value.retry_after_ms == 7_000
 
@@ -359,7 +339,7 @@ def test_un_error_que_no_es_de_litellm_no_se_traga():
 
     transport = LiteLLMTransport(complete_fn=fake_complete)
     with pytest.raises(ValueError, match="bug nuestro"):
-        list(transport.complete(_perfil_remoto(), [], "K"))
+        transport.complete(_perfil_remoto(), [], "K")
 
 
 # Estados HTTP reales de un servidor por socket con litellm real, sin falsear
@@ -384,9 +364,7 @@ def test_estado_http_real_se_mapea_a_fallo(estado, esperado):
     with ServidorFalso(responder=lambda prompt: Respuesta(estado=estado)) as servidor:
         perfil = BrainProfile("l", "local", servidor.url, "m", "A", "")
         with pytest.raises(TransportFailure) as caught:
-            list(
-                LiteLLMTransport().complete(
-                    perfil, [{"role": "user", "content": "hi"}], None
-                )
+            LiteLLMTransport().complete(
+                perfil, [{"role": "user", "content": "hi"}], None
             )
     assert caught.value.kind is esperado

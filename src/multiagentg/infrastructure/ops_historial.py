@@ -44,6 +44,49 @@ def instantanea(repo, mensaje: str = "turno") -> str:
     return entradas[0].strip()
 
 
+def captura(repo, mensaje: str = "paso") -> str:
+    """Instantánea del árbol ACTUAL, que queda como estaba (P-114).
+
+    Es la misma máquina de `instantanea` —una entrada de stash con nuestro
+    prefijo, en la misma pila— usada al revés: en vez de dejar el árbol limpio
+    tras la foto, la foto se aplica de inmediato, así que el árbol sigue
+    exactamente donde estaba y la instantánea queda guardada. Devuelve el sha
+    de la entrada (referencia estable, que no se mueve cuando otra foto entra
+    en la pila) o "" si el árbol estaba limpio: un árbol limpio no tiene nada
+    que fotografiar, y su estado es HEAD.
+    """
+    if _git(repo, "status", "--porcelain").strip() == "":
+        return ""
+    _git(repo, "stash", "push", "--include-untracked", "-m", f"mag-undo: {mensaje}")
+    sha = _git(repo, "stash", "list", "--format=%H").splitlines()[0].strip()
+    if not sha:
+        raise OpsError("sin instantánea tras la captura")
+    _git(repo, "stash", "apply", "--index", sha)
+    return sha
+
+
+def restaurar(repo, ref: str = "") -> None:
+    """Deja el árbol EXACTAMENTE en la instantánea `ref` ("" = HEAD limpio).
+
+    Es el corazón de `deshacer`, que se queda en esto más el `drop`: primero se
+    vuelve a un lienzo limpio (`reset --hard` + `clean -fd`, igual que antes) y
+    después se aplica la instantánea con `--index`, que es un merge de tres
+    vías: si el árbol era el de su base, el resultado es la instantánea tal
+    cual. Con `ref` vacío el estado es HEAD limpio, que es lo que significa no
+    tener instantánea. La entrada NO se retira: quien restaura para poder
+    rehacer la necesita entera.
+    """
+    _git(repo, "reset", "--hard", "HEAD")
+    _git(repo, "clean", "-fd")
+    if ref:
+        if ref.startswith("stash@{"):
+            try:
+                _git(repo, "rev-parse", "--verify", "--quiet", ref)
+            except OpsError as exc:
+                raise OpsError(f"no existe la instantánea {ref!r}") from exc
+        _git(repo, "stash", "apply", "--index", ref)
+
+
 def lista(repo) -> list:
     """[(id, mensaje)] de instantáneas nuestras, nuevas primero."""
     salida = []
@@ -69,8 +112,6 @@ def deshacer(repo, ref: str = "stash@{0}") -> str:
         _git(repo, "rev-parse", "--verify", "--quiet", ref)
     except OpsError as exc:
         raise OpsError(f"no existe la instantánea {ref!r}") from exc
-    _git(repo, "reset", "--hard", "HEAD")
-    _git(repo, "clean", "-fd")
-    _git(repo, "stash", "apply", "--index", ref)
+    restaurar(repo, ref)
     _git(repo, "stash", "drop", ref)
     return ref

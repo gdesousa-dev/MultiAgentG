@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.75"
+version = "6.2.108"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -109,6 +109,12 @@ dependencies = [
     "jmespath>=1.0,<2.0.0",
     "cachetools>=7.0.5,<8.0.0",
     "pyyaml>=6,<7.0.0",
+    # La interfaz de terminal (`mag tui`, P-112): el territorio de consola que
+    # el CLI de argparse y el canvas no cubren, para conducir el agente desde
+    # un servidor o por ssh. Es la ÚNICA dependencia nueva que aporta: habla
+    # con el mismo servidor que el canvas (`create_app`) por loopback, sin red
+    # propia. El techo es la siguiente mayor, como en el resto de rangos.
+    "textual>=8.2.8,<9.0.0",
 ]
 
 [project.scripts]
@@ -141,6 +147,11 @@ packages = ["src/multiagentg"]
 # `THIRD_PARTY_NOTICES.md`; sus hashes, en `vendor/openhands/MANIFEST.sha256`.
 [tool.hatch.build.targets.wheel.force-include]
 "vendor/openhands" = "multiagentg/_vendor/openhands"
+# Los metadatos de distribucion del vendor viajan tambien: su api.py hace
+# importlib.metadata.version("openhands-agent-server") al construirse, y sin el
+# .dist-info el servidor entero cae en el stub (PackageNotFoundError), que es lo
+# que dejaba /api/* en 404 en la instalacion por pip.
+"vendor/openhands_agent_server-6.2.41.dist-info" = "multiagentg/_vendor/openhands_agent_server-6.2.41.dist-info"
 
 [tool.uv]
 required-version = ">=0.12.13"
@@ -263,6 +274,12 @@ allowed-unresolved-imports = [
     "openhands.sdk.agent",
     "openhands.sdk.llm",
     "openhands.sdk.tool",
+    # The registry of tools and the conversation state: the tools the agent adds
+    # (the question one of P-123 and the web one of P-117) are registered with the
+    # same `register_tool` the vendored tools use, and their `create` takes the
+    # conversation state as they do.
+    "openhands.sdk.tool.registry",
+    "openhands.sdk.conversation",
     "openhands.sdk.event",
     "openhands.agent_server",
     "openhands.agent_server.api",
@@ -271,8 +288,14 @@ allowed-unresolved-imports = [
     "openhands.agent_server.bash_service",
     "openhands.agent_server.conversation_service",
     "openhands.agent_server.persistence",
+    # El ejemplo de petición que el vendor publica (`your-model-provider/
+    # your-model-name`): `llm_agente` lo lee para reconocer el LLM de fábrica
+    # que llega con la config vendida y no confundirlo con una elección (P-110).
+    "openhands.agent_server.conversation_router",
     "openhands.agent_server.server_details_router",
     "openhands.agent_server.mcp_router",
+    # Engram door (P-121): the SDK's MCP models, the same reason as the rest.
+    "openhands.sdk.mcp.config",
     "openhands.sdk.conversation.state",
     "openhands.sdk.security.confirmation_policy",
     "openhands.sdk.hooks.executor",

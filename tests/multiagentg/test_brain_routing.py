@@ -9,6 +9,7 @@ from multiagentg.application.brain_routing.router import (
     UnknownProfileError,
 )
 from multiagentg.application.brain_routing.transport import (
+    Completion,
     TextChunk,
     ToolCall,
     TransportFailure,
@@ -73,7 +74,7 @@ class FakeTransport:
         self.calls.append(profile.name)
         kind, payload = self.script[profile.name]
         if kind == "ok":
-            return [TextChunk(payload)]
+            return Completion((TextChunk(payload),))
         raise TransportFailure(payload)
 
 
@@ -401,7 +402,7 @@ def test_api_key_resolved_per_attempt_including_hops(monkeypatch):
             seen.append((profile.name, api_key))
             if profile.name == "a":
                 raise TransportFailure(FailureKind.UPSTREAM, "cae a")
-            return [TextChunk("ok-b")]
+            return Completion((TextChunk("ok-b"),))
 
     router = BrainRouter(store, RecordingTransport(), key_resolver=resolve_api_key)
     result = router.chat([{"role": "user", "content": "hi"}], model="a")
@@ -419,7 +420,7 @@ def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
     class RecordingTransport:
         def complete(self, profile, messages, api_key, *, tools=None):
             seen.append(api_key)
-            return [TextChunk("hola")]
+            return Completion((TextChunk("hola"),))
 
     router = BrainRouter(store_two_profiles, RecordingTransport())
     router.chat([{"role": "user", "content": "hi"}])
@@ -496,14 +497,12 @@ def test_transport_pasa_las_herramientas_y_devuelve_tool_calls(store_two_profile
         }
 
     transporte = LiteLLMTransport(complete_fn=completion)
-    trozos = list(
-        transporte.complete(
-            store_two_profiles.profiles["local"],
-            [{"role": "user", "content": "hora en Paris"}],
-            None,
-            tools=[_HERRAMIENTA_HORA],
-        )
-    )
+    trozos = transporte.complete(
+        store_two_profiles.profiles["local"],
+        [{"role": "user", "content": "hora en Paris"}],
+        None,
+        tools=[_HERRAMIENTA_HORA],
+    ).chunks
     assert vistos["tools"] == [_HERRAMIENTA_HORA]
     (llamada,) = trozos[0].tool_calls
     assert llamada.id == "call-1"
@@ -523,12 +522,14 @@ def test_sin_herramientas_el_transporte_no_inventa_el_campo(store_two_profiles):
         vistos.update(kwargs)
         return {"choices": [{"message": {"content": "hola"}}]}
 
-    trozos = list(
-        LiteLLMTransport(complete_fn=completion).complete(
+    trozos = (
+        LiteLLMTransport(complete_fn=completion)
+        .complete(
             store_two_profiles.profiles["local"],
             [{"role": "user", "content": "hi"}],
             None,
         )
+        .chunks
     )
     assert "tools" not in vistos
     assert "".join(c.text for c in trozos) == "hola"
@@ -541,9 +542,9 @@ def test_router_lleva_las_herramientas_y_devuelve_las_llamadas(store_two_profile
     class Transporte:
         def complete(self, profile, messages, api_key, *, tools=None):
             vistas.append(tools)
-            return [
-                TextChunk("", (ToolCall("call-1", "get_time", '{"timezone": "x"}'),))
-            ]
+            return Completion(
+                (TextChunk("", (ToolCall("call-1", "get_time", '{"timezone": "x"}'),)),)
+            )
 
     resultado = BrainRouter(store_two_profiles, Transporte()).chat(
         [{"role": "user", "content": "hora"}], tools=[_HERRAMIENTA_HORA]
@@ -560,7 +561,7 @@ def test_router_sin_herramientas_no_manda_ninguna(store_two_profiles):
     class Transporte:
         def complete(self, profile, messages, api_key, *, tools=None):
             vistas.append(tools)
-            return [TextChunk("hola")]
+            return Completion((TextChunk("hola"),))
 
     resultado = BrainRouter(store_two_profiles, Transporte()).chat(
         [{"role": "user", "content": "hi"}]
@@ -585,13 +586,15 @@ def test_servidor_falso_que_contesta_tool_calls_las_entrega():
         responder=lambda prompt: Respuesta(tool_calls=(_LLAMADA_HORA,))
     ) as servidor:
         perfil = BrainProfile("vivo", "local", servidor.url, "m", "A", "")
-        trozos = list(
-            LiteLLMTransport().complete(
+        trozos = (
+            LiteLLMTransport()
+            .complete(
                 perfil,
                 [{"role": "user", "content": "hora en Paris"}],
                 None,
                 tools=[_HERRAMIENTA_HORA],
             )
+            .chunks
         )
         (chat,) = servidor.chats()
     assert chat.cuerpo["tools"] == [_HERRAMIENTA_HORA]

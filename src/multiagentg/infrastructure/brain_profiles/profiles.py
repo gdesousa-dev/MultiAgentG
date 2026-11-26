@@ -5,9 +5,13 @@ HTTP API (Ollama exposes one at ``/v1``). ``kind = "arena"`` is rejected
 until an Arena API exists. API keys resolve only from the environment,
 never from disk.
 
-Each profile may set ``timeout_s`` (seconds to wait for one call) and
-``max_tokens`` (cap on generated tokens); the defaults are in
-``multiagentg.domain.brain``.
+Each profile may set ``timeout_s`` (seconds to wait for one call),
+``max_tokens`` (cap on generated tokens), ``contexto_tokens`` (the brain's
+input context window, which the vendored agent server needs to condense a long
+conversation in time, P-119) and a ``[profiles.price]`` table with the price
+per million tokens that the `/v1` accounting needs to show money (P-115); the
+defaults are in ``multiagentg.domain.brain``. A price is never inferred: a
+profile without one counts tokens and says it has no price.
 """
 
 import os
@@ -18,12 +22,14 @@ from pathlib import Path
 from multiagentg.application.ladder.ranking import Band
 from multiagentg.domain.brain import (
     BRAIN_KINDS,
+    CONTEXTO_MINIMO,
     MAX_TOKENS_DEFECTO,
     MODEL_STATUS,
     PROFILE_NAME,
     TIMEOUT_S_DEFECTO,
     BrainModel,
     BrainProfile,
+    Price,
 )
 from multiagentg.infrastructure import doctor
 
@@ -113,6 +119,8 @@ def _parse_profile(entry: object) -> BrainProfile:
         models=_parse_models(name, entry.get("models", [])),
         timeout_s=_parse_timeout(name, entry.get("timeout_s", TIMEOUT_S_DEFECTO)),
         max_tokens=_parse_max_tokens(name, entry.get("max_tokens", MAX_TOKENS_DEFECTO)),
+        contexto_tokens=_parse_contexto(name, entry.get("contexto_tokens")),
+        price=_parse_price(name, entry.get("price")),
     )
 
 
@@ -130,6 +138,61 @@ def _parse_max_tokens(perfil: str, raw: object) -> int:
             f"perfil {perfil!r}: max_tokens debe ser un entero mayor que 0"
         )
     return raw
+
+
+def _parse_contexto(perfil: str, raw: object) -> int | None:
+    """La ventana de contexto declarada, o None si el perfil no la declara.
+
+    Un declarada por debajo de `CONTEXTO_MINIMO` es un error con su motivo: el
+    servidor vendido rechaza esa ventana al construir su LLM, así que el perfil
+    se quedaría sin LLM de agente en vez de compactar antes (P-119).
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: contexto_tokens debe ser un entero de tokens"
+        )
+    if raw < CONTEXTO_MINIMO:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: contexto_tokens={raw} es menor que el mínimo "
+            f"de {CONTEXTO_MINIMO} que acepta el servidor de agentes; súbelo o "
+            "quita la clave y el perfil se queda sin ventana declarada"
+        )
+    return raw
+
+
+def _parse_price(perfil: str, raw: object) -> Price | None:
+    """El precio declarado en una tabla `[profiles.price]`, o None si no está.
+
+    Se declara por millón de tokens y en dólares, que es como los proveedores
+    lo publican. Las dos mitades hacen falta: un precio de entrada sin el de
+    salida no se puede multiplicar por nada, así que la tabla incompleta es un
+    error de configuración y no un precio a medias. Un precio de cero es
+    válido (un cerebro local no cobra) y se declara igual.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: price debe ser una tabla [profiles.price]"
+        )
+    entrada = _precio_por_millon(
+        perfil, raw.get("input_per_million"), "input_per_million"
+    )
+    salida = _precio_por_millon(
+        perfil, raw.get("output_per_million"), "output_per_million"
+    )
+    return Price(input_per_million=entrada, output_per_million=salida)
+
+
+def _precio_por_millon(perfil: str, raw: object, clave: str) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw < 0:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: price.{clave} debe ser un número mayor o igual "
+            "que 0 (dólares por millón de tokens)"
+        )
+    return float(raw)
 
 
 def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
@@ -165,7 +228,13 @@ def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
             raise BrainProfilesError(f"perfil {perfil!r}: modelo duplicado {mid!r}")
         vistos.append(mid)
         modelos.append(
-            BrainModel(id=mid, enabled=enabled, status=status, origen=origen)
+            BrainModel(
+                id=mid,
+                enabled=enabled,
+                status=status,
+                origen=origen,
+                price=_parse_price(perfil, item.get("price")),
+            )
         )
     return tuple(modelos)
 

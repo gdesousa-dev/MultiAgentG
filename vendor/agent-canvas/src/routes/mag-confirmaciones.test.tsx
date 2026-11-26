@@ -52,6 +52,18 @@ const DE_MCP: ConfirmacionPendiente = {
   contexto: "",
 };
 
+// A question of the agent (P-123): it carries its options, and the tray offers
+// one button per option instead of approve/deny.
+const PREGUNTA: ConfirmacionPendiente = {
+  ...PENDIENTE,
+  id: "preg789",
+  origen: "pregunta",
+  operacion: "¿Seguimos con el plan A o con el B?",
+  contexto: "conversación abc",
+  motivo: "",
+  opciones: ["plan A", "plan B"],
+};
+
 function json(cuerpo: unknown, init: ResponseInit = { status: 200 }) {
   return new Response(JSON.stringify(cuerpo), {
     ...init,
@@ -199,5 +211,98 @@ describe("MagConfirmaciones — la bandeja", () => {
     expect(
       await screen.findByTestId("mag-confirmaciones-error"),
     ).toHaveTextContent("confirmación desconocida o caducada");
+  });
+
+  it("una pregunta enseña un botón por opción y ninguno de aprobar", async () => {
+    fetchMock.mockImplementation((ruta: string) =>
+      ruta === "/api/confirmaciones"
+        ? Promise.resolve(json({ pendientes: [PREGUNTA] }))
+        : Promise.resolve(json({ ok: true })),
+    );
+    montar();
+
+    const fila = await screen.findByTestId("mag-confirmacion");
+    expect(fila.getAttribute("data-origen")).toBe("pregunta");
+    expect(screen.getByText("Pregunta del agente")).toBeTruthy();
+    expect(screen.getByText(PREGUNTA.operacion)).toBeTruthy();
+    expect(screen.getByText("plan A")).toBeTruthy();
+    expect(screen.getByText("plan B")).toBeTruthy();
+    // Una pregunta no se aprueba: se responde con una de sus opciones.
+    expect(screen.queryByText("Aprobar")).toBeNull();
+  });
+
+  it("elegir una opción la manda en el cuerpo de su misma ruta", async () => {
+    fetchMock.mockImplementation((ruta: string) =>
+      ruta === "/api/confirmaciones"
+        ? Promise.resolve(json({ pendientes: [PREGUNTA] }))
+        : Promise.resolve(json({ ok: true })),
+    );
+    const user = userEvent.setup();
+    montar();
+    await screen.findByTestId("mag-confirmacion");
+
+    await user.click(screen.getByText("plan B"));
+
+    await waitFor(() => {
+      const llamadas = fetchMock.mock.calls.filter(
+        ([ruta, init]) =>
+          ruta === "/api/confirmaciones/preg789" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(llamadas).toHaveLength(1);
+      expect(
+        JSON.parse((llamadas[0][1] as RequestInit).body as string),
+      ).toEqual({ opcion: "plan B" });
+    });
+    expect(await screen.findByText("Respondida")).toBeTruthy();
+    expect(screen.queryByTestId("mag-confirmaciones-error")).toBeNull();
+  });
+
+  it("denegar una pregunta llama a su ruta y no responde nada", async () => {
+    fetchMock.mockImplementation((ruta: string) =>
+      ruta === "/api/confirmaciones"
+        ? Promise.resolve(json({ pendientes: [PREGUNTA] }))
+        : Promise.resolve(json({ ok: true })),
+    );
+    const user = userEvent.setup();
+    montar();
+    await screen.findByTestId("mag-confirmacion");
+
+    await user.click(screen.getByText("Denegar"));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(
+          ([ruta, init]) =>
+            ruta === "/api/confirmaciones/preg789/denegar" &&
+            (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      fetchMock.mock.calls.filter(
+        ([ruta, init]) =>
+          ruta === "/api/confirmaciones/preg789" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("un origen desconocido enseña su propio nombre en vez de desaparecer", async () => {
+    fetchMock.mockImplementation((ruta: string) =>
+      ruta === "/api/confirmaciones"
+        ? Promise.resolve(
+            json({
+              pendientes: [{ ...PENDIENTE, id: "x1", origen: "superficie" }],
+            }),
+          )
+        : Promise.resolve(json({ ok: true })),
+    );
+    montar();
+
+    await screen.findByTestId("mag-confirmacion");
+    expect(screen.getByText("superficie")).toBeTruthy();
+    // Sin opciones, la fila se aprueba o se deniega como las de siempre.
+    expect(screen.getByText("Aprobar")).toBeTruthy();
   });
 });

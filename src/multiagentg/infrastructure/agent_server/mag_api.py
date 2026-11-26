@@ -9,8 +9,16 @@ import json
 import math
 import re
 import subprocess
+import time
 from pathlib import Path
 
+from multiagentg.application.hooks import Recordada
+from multiagentg.domain.agent_def import (
+    AgentDefinition,
+    AgentDefinitionError,
+    definicion,
+)
+from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
 
@@ -32,6 +40,18 @@ PREFS_DEFECTO = {
     "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
     "agent": {"mode": "build", "permission": "preguntar"},
 }
+
+#: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
+#: default is a contract another revision compares (P-118), so a key can be
+#: valid —written, read and validated— without being announced in it.
+#: `agent.definition` (P-125) is the one today.
+CLAVES_SIN_DEFECTO = {"agent": ("definition",)}
+
+#: Folder of the per-project configuration layer (P-120), inside the project's
+#: working directory. It carries the SAME file names as the state folder
+#: (`prefs.toml`, `permisos.toml`, `hooks.toml`), so a key keeps one meaning
+#: in the two layers and one validation serves both.
+CARPETA_MAG = ".mag"
 
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
 
@@ -69,24 +89,46 @@ def _guardar_toml(ruta: Path, doc) -> None:
         raise MagApiError(f"no se puede escribir {ruta.name}: {exc}") from exc
 
 
-def leer_prefs() -> dict:
-    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+def _claves_validas(seccion: str) -> tuple[str, ...]:
+    """The keys a section accepts: the ones in the default plus the ones valid
+    without a value in it (`CLAVES_SIN_DEFECTO`)."""
+    return tuple(PREFS_DEFECTO[seccion]) + CLAVES_SIN_DEFECTO.get(seccion, ())
+
+
+def _proyectar(doc) -> dict:
+    """The sections of the document, with the default where it says nothing.
+
+    A key valid without an announced value (`agent.definition`, P-125) comes
+    out only when the document has it: the default is a contract another
+    revision compares (P-118), so no key is invented for it.
+    """
     salida = {}
     for seccion, valores in PREFS_DEFECTO.items():
         bloque = doc.get(seccion, {})
-        salida[seccion] = {
+        seccion_salida = {
             clave: bloque.get(clave, valor) for clave, valor in valores.items()
         }
+        for clave in CLAVES_SIN_DEFECTO.get(seccion, ()):
+            if clave in bloque:
+                seccion_salida[clave] = bloque[clave]
+        salida[seccion] = seccion_salida
     return salida
 
 
-def guardar_prefs(parche: dict) -> dict:
+def _aplicar(doc, parche: dict) -> None:
+    """A patch applied over a document: same sections, same keys, same reasons.
+
+    Writing the state file (`guardar_prefs`) and reading the layer a project
+    declares (P-120) both come here, so a key cannot be valid in one place and
+    unknown in the other, and a project cannot declare a key the product does
+    not have. The document is MUTATED: the merged result has exactly one value
+    per key, and the state stays the file that is written.
+    """
     if not isinstance(parche, dict):
         raise MagApiError("body debe ser objeto")
     for seccion in parche:
         if seccion not in PREFS_DEFECTO:
             raise MagApiError(f"sección desconocida: {seccion!r}")
-    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     for seccion, valores in parche.items():
         if not isinstance(valores, dict):
             raise MagApiError(f"{seccion} debe ser objeto")
@@ -97,15 +139,140 @@ def guardar_prefs(parche: dict) -> dict:
             bloque = tomlkit.table()
             doc[seccion] = bloque
         for clave, valor in valores.items():
-            if clave not in PREFS_DEFECTO[seccion]:
+            if clave not in _claves_validas(seccion):
                 raise MagApiError(f"clave desconocida: {seccion}.{clave}")
             bloque[clave] = valor
-    nuevo = {}
-    for seccion, valores in PREFS_DEFECTO.items():
-        bloque = doc.get(seccion, {})
-        nuevo[seccion] = {
-            clave: bloque.get(clave, valor) for clave, valor in valores.items()
-        }
+
+
+def _rechazar_secretos(valor, donde: str) -> None:
+    """No credential in a project file, with the rule the product already has.
+
+    A key of the per-project layer is product configuration, never a secret
+    (owner's rule): if a value carries a credential it belongs to the protected
+    store, not to a file that travels with the repository. The analysis is the
+    one the memories and the gate already use (`domain.secretos.hallazgos`, a
+    single rule, not a second set of patterns), and the reason states the KIND
+    it found without repeating the text back.
+    """
+    if isinstance(valor, dict):
+        for clave, hijo in valor.items():
+            _rechazar_secretos(hijo, f"{donde}.{clave}")
+        return
+    if isinstance(valor, list | tuple):
+        for hijo in valor:
+            _rechazar_secretos(hijo, donde)
+        return
+    vistos = hallazgos(str(valor))
+    if vistos:
+        raise MagApiError(
+            f"{donde} no puede llevar "
+            + " or ".join(vistos)
+            + ": va al almacén protegido de secretos"
+        )
+
+
+def _carpeta_de_capa(cwd: str | None) -> Path | None:
+    """The folder of the project's layer, or None when there is no project.
+
+    It is the working directory of the conversation —the same one the
+    execution gate already uses (`gate_ejecucion._directorio_de_trabajo`)— with
+    the per-repo `.mag` folder inside. No new environment variable and no
+    parallel list of projects: the project is where the conversation is.
+    """
+    if not cwd:
+        return None
+    carpeta = Path(cwd) / CARPETA_MAG
+    return carpeta if carpeta.is_dir() else None
+
+
+def _leer_capa(cwd: str | None, nombre: str):
+    """The project's own file for `nombre`, or an empty document.
+
+    A file that is not there is a project that declares nothing; one that
+    cannot be parsed fails with its reason, like any other TOML of the product.
+    """
+    carpeta = _carpeta_de_capa(cwd)
+    if carpeta is None:
+        return {}
+    return _leer_toml(carpeta / nombre, {})
+
+
+def _capa_de_prefs(cwd: str | None) -> dict:
+    """The patch a project declares in `<cwd>/.mag/prefs.toml`.
+
+    Only declared keys: everything the file does not name keeps the value of
+    the state folder, and a key or a value that does not fit the contract is
+    refused with the same reason writing it to the state file would give.
+    """
+    doc = _leer_capa(cwd, "prefs.toml")
+    if not len(doc):
+        return {}
+    _rechazar_secretos(doc, "prefs.toml")
+    return doc
+
+
+def _validar_hook(nombre: str, modo: str) -> None:
+    """A hook name and a mode must be the product's, with the reasons writing
+    one gives: a layer declares hooks, it does not invent them."""
+    if nombre not in HOOKS_CONOCIDOS:
+        raise MagApiError(f"hook desconocido: {nombre!r}")
+    if modo not in MODOS_HOOK:
+        raise MagApiError(f"mode debe ser uno de {', '.join(MODOS_HOOK)}")
+
+
+def _capa_de_hooks(cwd: str | None) -> dict[str, str]:
+    """The hook modes a project declares, or {} when it declares none."""
+    doc = _leer_capa(cwd, "hooks.toml")
+    if not len(doc):
+        return {}
+    _rechazar_secretos(doc, "hooks.toml")
+    for nombre in doc:
+        _validar_hook(nombre, doc[nombre])
+    return {nombre: str(doc[nombre]) for nombre in doc}
+
+
+def _capa_de_permisos(cwd: str | None) -> list[dict[str, str]] | None:
+    """The rules a project declares, or None when it declares none.
+
+    `reglas` is ONE key, so a project that declares it governs with its whole
+    list: adding the project's rules to the state's would leave the same
+    (tool, pattern) in two files with no single source for the winning one.
+    Anything else in the file is refused, because the project governs the keys
+    it declares and no other.
+    """
+    doc = _leer_capa(cwd, "permisos.toml")
+    for clave in doc:
+        if clave != "reglas":
+            raise MagApiError(f"clave desconocida: {clave!r}")
+    if "reglas" not in doc:
+        return None
+    _rechazar_secretos(doc, "permisos.toml")
+    return _reglas_de(doc["reglas"])
+
+
+def leer_prefs(cwd: str | None = None) -> dict:
+    """The stored preferences, the project layer merged, defaults where nothing.
+
+    `cwd` is the working directory of the conversation. With one, what
+    `<cwd>/.mag/prefs.toml` declares wins for the keys it names and everything
+    it does not name keeps the value of the state folder; the merged result is
+    validated as a whole, with the same validation writing the state file uses.
+    Without one this is exactly the state layer, as before.
+    """
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    capa = _capa_de_prefs(cwd)
+    if capa:
+        _aplicar(doc, capa)
+    nuevo = _proyectar(doc)
+    if capa:
+        _validar_prefs(nuevo)
+    return nuevo
+
+
+def guardar_prefs(parche: dict) -> dict:
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    _aplicar(doc, parche)
+    nuevo = _proyectar(doc)
     _validar_prefs(nuevo)
     _guardar_toml(_base() / "prefs.toml", doc)
     return nuevo
@@ -129,29 +296,43 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("agent.mode debe ser plan o build")
     if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
         raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
+    definicion = actual["agent"].get("definition", "")
+    if not isinstance(definicion, str) or (
+        definicion and _NOMBRE.fullmatch(definicion) is None
+    ):
+        raise MagApiError(
+            "agent.definition debe ser un nombre de agente (a-z, 0-9, _ o -) o vacío"
+        )
 
 
-def leer_hooks(base: Path | None = None) -> list[dict[str, str]]:
-    """Los hooks con su modo; `base` es el directorio de estado (por defecto el del doctor)."""
+def leer_hooks(
+    base: Path | None = None, cwd: str | None = None
+) -> list[dict[str, str]]:
+    """Los hooks con su modo; la capa del proyecto manda donde declara (P-120).
+
+    `base` es el directorio de estado (por defecto el del doctor); `cwd` es el
+    directorio de trabajo de la conversación, que es donde vive la capa. Un
+    hook que el proyecto no declara conserva el modo del estado, y uno que
+    declara debe ser un hook conocido con un modo conocido.
+    """
     doc = _leer_toml((base or _base()) / "hooks.toml", {})
+    capa = _capa_de_hooks(cwd)
     return [
-        {"name": nombre, "mode": doc.get(nombre, "allow")} for nombre in HOOKS_CONOCIDOS
+        {"name": nombre, "mode": capa.get(nombre, doc.get(nombre, "allow"))}
+        for nombre in HOOKS_CONOCIDOS
     ]
 
 
 def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
-    if nombre not in HOOKS_CONOCIDOS:
-        raise MagApiError(f"hook desconocido: {nombre!r}")
-    if modo not in MODOS_HOOK:
-        raise MagApiError(f"mode debe ser uno de {', '.join(MODOS_HOOK)}")
+    _validar_hook(nombre, modo)
     doc = _leer_toml(_base() / "hooks.toml", {})
     doc[nombre] = modo
     _guardar_toml(_base() / "hooks.toml", doc)
     return {"name": nombre, "mode": modo}
 
 
-def modo_hook(nombre: str, base: Path | None = None) -> str:
-    for hook in leer_hooks(base):
+def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
+    for hook in leer_hooks(base, cwd):
         if hook["name"] == nombre:
             return hook["mode"]
     return "allow"
@@ -252,16 +433,17 @@ def leer_temas(proyecto: str = "") -> list[dict[str, object]]:
     return temas
 
 
-def leer_permisos() -> list[dict[str, str]]:
-    from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
+def _reglas_de(crudas) -> list[dict[str, str]]:
+    """Each rule validated, once: the reasons the product already gives.
 
-    doc = _leer_toml(_base() / "permisos.toml", {})
-    crudas = doc.get("reglas", None)
-    if crudas is None:
-        return [
-            {"herramienta": r.herramienta, "patron": r.patron, "veredicto": r.veredicto}
-            for r in REGLAS_DEFECTO
-        ]
+    The rules of the state file and the ones a project declares (P-120) both
+    come out of here, so a rule that does not fit is refused in one place and
+    cannot mean different things in the two layers.
+    """
+    from multiagentg.domain.risk.reglas import VEREDICTOS
+
+    if not isinstance(crudas, list | tuple):
+        raise MagApiError("reglas debe ser una lista de tablas [[reglas]]")
     salida = []
     for item in crudas:
         if not isinstance(item, dict):
@@ -273,12 +455,35 @@ def leer_permisos() -> list[dict[str, str]]:
         }
         if not fila["herramienta"] or not fila["patron"]:
             raise MagApiError("regla sin herramienta o patrón")
-        from multiagentg.domain.risk.reglas import VEREDICTOS
-
         if fila["veredicto"] not in VEREDICTOS:
             raise MagApiError(f"veredicto no válido: {fila['veredicto']!r}")
         salida.append(fila)
     return salida
+
+
+def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
+    """The rules in force: the project's when it declares them (P-120).
+
+    `cwd` is the working directory of the conversation. `reglas` is ONE key, so
+    a project that declares it governs with its whole list —adding its rules to
+    the state's would leave the same (tool, pattern) in two files with no
+    single source for the winning one— and a project that declares nothing
+    keeps the state's rules. Both lists are the same rows with the same
+    validation.
+    """
+    capa = _capa_de_permisos(cwd)
+    if capa is not None:
+        return capa
+    from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
+
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("reglas", None)
+    if crudas is None:
+        return [
+            {"herramienta": r.herramienta, "patron": r.patron, "veredicto": r.veredicto}
+            for r in REGLAS_DEFECTO
+        ]
+    return _reglas_de(crudas)
 
 
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
@@ -299,6 +504,294 @@ def guardar_permisos(reglas: list) -> list[dict[str, str]]:
     doc["reglas"] = lista
     _guardar_toml(_base() / "permisos.toml", doc)
     return leer_permisos()
+
+
+#: Cuánto dura una aprobación recordada, en segundos (P-119). No es para
+#: siempre: caduca como cualquier autorización, y mientras vive se ve en la
+#: misma pantalla que la bandeja y se puede olvidar.
+VIGENCIA_RECORDADA_S = 604800.0
+#: Cuántas aprobaciones recordadas se guardan como máximo.
+MAXIMO_RECORDADAS = 64
+#: La forma de la huella que calcula `application.hooks.huella_de_operacion`:
+#: 32 hexadecimales. Una huella mal formada se rechaza con su motivo en vez de
+#: guardarse, porque no ataría la aprobación a ninguna operación.
+FORMA_HUELLA = re.compile(r"[0-9a-f]{32}")
+
+
+def huella_valida(huella: str) -> None:
+    """La huella tiene la forma que la bandeja calcula, o falla con su motivo."""
+    if not FORMA_HUELLA.fullmatch(huella or ""):
+        raise MagApiError(f"huella mal formada: {huella!r}")
+
+
+def leer_recordadas() -> list[Recordada]:
+    """Las aprobaciones recordadas de `permisos.toml`, tal como están guardadas.
+
+    No son reglas: no pasan por `leer_permisos`, que sigue devolviendo solo las
+    reglas. Cada una ata una huella —la que la bandeja ya calcula para la
+    operación que se aprobó— a su operación, su origen, su contexto y su
+    caducidad. Quien decide si sigue vigente es la bandeja, que es quien las
+    consulta; aquí solo se validan, y una entrada corrupta levanta `MagApiError`
+    para que la puerta falle hacia preguntar, no hacia recordar.
+    """
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if crudas is None:
+        return []
+    if not isinstance(crudas, list | tuple):
+        raise MagApiError("recordadas debe ser lista de tablas")
+    salida: list[Recordada] = []
+    for item in crudas:
+        if not isinstance(item, dict):
+            raise MagApiError("cada aprobación recordada debe ser tabla")
+        fila: Recordada = {
+            "huella": str(item.get("huella", "")),
+            "operacion": str(item.get("operacion", "")),
+            "origen": str(item.get("origen", "")),
+            "contexto": str(item.get("contexto", "")),
+        }
+        huella_valida(fila["huella"])
+        if not fila["operacion"]:
+            raise MagApiError("aprobación recordada sin operación")
+        try:
+            fila["caduca"] = float(item.get("caduca", 0) or 0)
+        except (TypeError, ValueError) as exc:
+            raise MagApiError(f"caducidad no válida: {item.get('caduca')!r}") from exc
+        salida.append(fila)
+    return salida
+
+
+def _reescribir_recordadas(doc, entradas: list[Recordada]) -> None:
+    """Deja `entradas` como la lista `recordadas` del documento, sin tocarlo más."""
+    import tomlkit
+
+    if not entradas:
+        doc.pop("recordadas", None)
+        return
+    lista = tomlkit.aot()
+    for item in entradas:
+        tabla = tomlkit.table()
+        for clave, valor in item.items():
+            tabla[clave] = valor
+        lista.append(tabla)
+    doc["recordadas"] = lista
+
+
+def recordar_operacion(
+    huella: str,
+    operacion: str,
+    origen: str = "",
+    contexto: str = "",
+    segundos: float = VIGENCIA_RECORDADA_S,
+) -> Recordada:
+    """Guarda una aprobación recordada y devuelve la entrada que quedó (P-119).
+
+    La misma huella se renueva en lugar de duplicarse, y el tope de
+    `MAXIMO_RECORDADAS` olvida las más antiguas. La vigencia se mide en reloj de
+    pared para que sobreviva al reinicio: lo recordado no es un permiso eterno,
+    es uno con fecha.
+    """
+    huella_valida(huella)
+    if not isinstance(operacion, str) or not operacion:
+        raise MagApiError("aprobación recordada sin operación")
+    if isinstance(segundos, bool) or not isinstance(segundos, int | float):
+        raise MagApiError("la vigencia debe ser un número de segundos")
+    if segundos <= 0:
+        raise MagApiError("la vigencia debe ser positiva")
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if crudas is not None and not isinstance(crudas, list | tuple):
+        raise MagApiError("recordadas debe ser lista de tablas")
+    entradas: list[Recordada] = [
+        {str(clave): item[clave] for clave in item}
+        for item in (crudas or [])
+        if isinstance(item, dict) and str(item.get("huella", "")) != huella
+    ]
+    while len(entradas) >= MAXIMO_RECORDADAS:
+        entradas.pop(0)
+    entrada: Recordada = {
+        "huella": huella,
+        "operacion": operacion,
+        "origen": str(origen),
+        "contexto": str(contexto),
+        "caduca": time.time() + float(segundos),
+    }
+    entradas.append(entrada)
+    _reescribir_recordadas(doc, entradas)
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return entrada
+
+
+def olvidar_recordada(huella: str) -> bool:
+    """Olvida una aprobación recordada; False si no había ninguna con esa huella.
+
+    Revocar no deja estado fantasma: la entrada sale de `permisos.toml` y la
+    operación vuelve a preguntar exactamente como antes.
+    """
+    huella_valida(huella)
+    doc = _leer_toml(_base() / "permisos.toml", {})
+    crudas = doc.get("recordadas", None)
+    if not isinstance(crudas, list | tuple):
+        return False
+    restantes: list[Recordada] = [
+        {str(clave): item[clave] for clave in item}
+        for item in crudas
+        if isinstance(item, dict) and str(item.get("huella", "")) != huella
+    ]
+    if len(restantes) == len(crudas):
+        return False
+    _reescribir_recordadas(doc, restantes)
+    _guardar_toml(_base() / "permisos.toml", doc)
+    return True
+
+
+def _almacen_de_cerebros(base):
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        return load_brain_profiles(base or _base())
+    except BrainProfilesError as exc:
+        raise MagApiError(f"brains.toml no da un cerebro utilizable: {exc}") from exc
+
+
+def _definicion_valida(entrada, base) -> AgentDefinition:
+    """A raw agent table, validated and checked against the brain registry.
+
+    The pure validation is `domain.agent_def.definicion`; the brain is not ours
+    to invent, so the named profile must exist in `brains.toml` and, if the agent
+    names a model, it must be one of that profile's active ones
+    (`modelos_activos`). The model is never stored here: it is read from the
+    registry when it runs.
+    """
+    try:
+        defn = definicion(entrada)
+    except AgentDefinitionError as exc:
+        raise MagApiError(str(exc)) from exc
+    from multiagentg.domain.brain import modelos_activos
+
+    almacen = _almacen_de_cerebros(base)
+    perfil = almacen.profiles.get(defn.brain)
+    if perfil is None:
+        raise MagApiError(
+            f"agente {defn.name!r}: el cerebro {defn.brain!r} no está declarado "
+            "en brains.toml"
+        )
+    if defn.model is not None and defn.model not in modelos_activos(perfil):
+        raise MagApiError(
+            f"agente {defn.name!r}: el modelo {defn.model!r} no es un modelo "
+            f"activo del cerebro {defn.brain!r}"
+        )
+    return defn
+
+
+def leer_agentes(base=None) -> dict[str, AgentDefinition]:
+    """The declared agents of `agents.toml`, keyed by name, validated.
+
+    A malformed file, an unknown field or an agent whose brain or model does not
+    resolve is refused with its reason (`MagApiError`), not accepted "to see what
+    happens". With no `[[agents]]` the manifest is simply empty: nobody has
+    authored an agent yet.
+    """
+    doc = _leer_toml((base or _base()) / "agents.toml", {})
+    for clave in doc:
+        if clave != "agents":
+            raise MagApiError(f"clave desconocida en agents.toml: {clave!r}")
+    crudas = doc.get("agents", None)
+    if crudas is None:
+        return {}
+    if not isinstance(crudas, list):
+        raise MagApiError("agents debe ser una lista de tablas [[agents]]")
+    agentes: dict[str, AgentDefinition] = {}
+    for entrada in crudas:
+        defn = _definicion_valida(entrada, base)
+        if defn.name in agentes:
+            raise MagApiError(f"agente duplicado: {defn.name!r}")
+        agentes[defn.name] = defn
+    return agentes
+
+
+def _agente_como_diccionario(defn: AgentDefinition) -> dict:
+    return {
+        "name": defn.name,
+        "brain": defn.brain,
+        "model": defn.model,
+        "mode": defn.mode.value,
+        "permission": defn.permission.value,
+        "tools": list(defn.tools),
+        "reglas": [
+            {
+                "herramienta": regla.herramienta,
+                "patron": regla.patron,
+                "veredicto": regla.veredicto,
+            }
+            for regla in defn.reglas
+        ],
+    }
+
+
+def guardar_agentes(definiciones: list, base=None) -> list[dict]:
+    """Write the manifest. Every agent is validated (and its brain resolved)
+    before anything is written; the file is only re-read to echo what landed."""
+    import tomlkit
+
+    if not isinstance(definiciones, list):
+        raise MagApiError("agents debe ser una lista de tablas [[agents]]")
+    validadas = [_definicion_valida(entrada, base) for entrada in definiciones]
+    nombres = [defn.name for defn in validadas]
+    if len(nombres) != len(set(nombres)):
+        raise MagApiError("agents.toml repetiría un nombre de agente")
+    doc = _leer_toml((base or _base()) / "agents.toml", {})
+    lista = tomlkit.aot()
+    for defn in validadas:
+        fila = tomlkit.table()
+        fila["name"] = defn.name
+        fila["brain"] = defn.brain
+        if defn.model is not None:
+            fila["model"] = defn.model
+        fila["mode"] = defn.mode.value
+        fila["permission"] = defn.permission.value
+        if defn.tools:
+            fila["tools"] = list(defn.tools)
+        if defn.reglas:
+            reglas = tomlkit.aot()
+            for regla in defn.reglas:
+                fila_regla = tomlkit.table()
+                fila_regla["herramienta"] = regla.herramienta
+                fila_regla["patron"] = regla.patron
+                fila_regla["veredicto"] = regla.veredicto
+                reglas.append(fila_regla)
+            fila["reglas"] = reglas
+        lista.append(fila)
+    doc["agents"] = lista
+    _guardar_toml((base or _base()) / "agents.toml", doc)
+    return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
+
+
+def modelo_de_agente(nombre: str, destino=None, base=None) -> dict:
+    """The LLM fields of a declared agent: its brain's model, from the registry.
+
+    The model is not stored in the agent: it is the profile `defn.brain` of
+    `brains.toml` translated by the SAME `llm_agente` the server uses to seed the
+    agent's LLM. `destino` is `(puerto, token)` of our own server to route the
+    call through `/v1`, or None for the direct profile (as in a headless run).
+    An undeclared agent is refused with its reason.
+    """
+    defn = leer_agentes(base).get(nombre)
+    if defn is None:
+        raise MagApiError(f"agente {nombre!r} no está declarado en agents.toml")
+    perfil = _almacen_de_cerebros(base).profiles[defn.brain]
+    from multiagentg.infrastructure.agent_server.llm_agente import (
+        llm_del_perfil,
+        llm_enrutado,
+    )
+
+    if destino is None:
+        return llm_del_perfil(perfil, defn.model)
+    puerto, token = destino
+    return llm_enrutado(perfil, puerto, token, defn.model)
 
 
 def leer_projects() -> list[dict[str, str]]:
@@ -911,3 +1404,90 @@ def register_mag_api(app, token) -> None:
         if parche:
             actual = _o_400(guardar_prefs, parche)["agent"]
         return {"agent": actual["mode"], "permission": actual["permission"]}
+
+    # --- MCP: servidores remotos configurados desde el producto (P-126) -------
+    #
+    # El mismo manifiesto que lee el SDK vendido (`agent_settings.mcp_config`),
+    # escrito por la misma puerta que siembra el producto sus propios
+    # servidores (`infrastructure/mcp/configuracion.py`). El secreto viaja en
+    # la petición —como la clave de `/api/brains/connect`— y nunca en la
+    # respuesta: lo que se devuelve es el nombre, el destino y la estrategia.
+
+    class McpBody(BaseModel):
+        nombre: str = ""
+        url: str = ""
+        transporte: str = ""
+        comando: str = ""
+        args: list[str] = []
+        autorizacion: str = ""
+        secreto: str = ""
+        header: str = ""
+        usuario: str = ""
+        client_id: str = ""
+        scopes: str = ""
+        descripcion: str = ""
+
+    def _mcp_estado(request: Request) -> Path:
+        """La carpeta de estado cuyos ajustes del vendor lee ESTE servidor.
+
+        `OH_PERSISTENCE_DIR` es `<estado>/agente` (P-027): su padre es el
+        estado, que es donde vive la clave que cifra los secretos. Sin ella
+        (un montaje a mano), el estado del doctor.
+        """
+        import os
+
+        persistencia = os.environ.get("OH_PERSISTENCE_DIR")
+        if persistencia:
+            return Path(persistencia).resolve().parent
+        return _base()
+
+    def _o_400_mcp(fn, *args):
+        from multiagentg.infrastructure.mcp import configuracion
+
+        try:
+            return fn(*args)
+        except configuracion.McpInvalida as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @app.get("/api/mcp")
+    async def mcp_get(request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        servidores = _o_400_mcp(
+            configuracion.listar,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidores": [vista.como_diccionario() for vista in servidores]}
+
+    @app.post("/api/mcp")
+    async def mcp_post(request: Request, body: McpBody):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        peticion = _o_400_mcp(configuracion.peticion_del_cuerpo, body.model_dump())
+        vista = _o_400_mcp(
+            configuracion.anadir,
+            peticion,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        return {"servidor": vista.como_diccionario()}
+
+    @app.delete("/api/mcp/{nombre}")
+    async def mcp_delete(nombre: str, request: Request):
+        _check_bearer_or_401(request, token)
+        from multiagentg.infrastructure.mcp import configuracion
+
+        borrado = _o_400_mcp(
+            configuracion.quitar,
+            nombre,
+            _mcp_estado(request),
+            getattr(request.app.state, "config", None),
+        )
+        if not borrado:
+            raise HTTPException(
+                status_code=404, detail=f"el servidor {nombre!r} no estaba configurado"
+            )
+        return {"borrado": nombre}

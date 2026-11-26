@@ -1,10 +1,15 @@
 """Cablea la puerta de ejecución en el servidor vendido (P-021).
 
 `application.command_gate` decide; aquí se lee la configuración de verdad
-(`prefs.toml`, `permisos.toml`, `hooks.toml` del directorio de estado) y se
-corta la ejecución ANTES de que ocurra. Nada de esto toca `vendor/`: se engancha
-en tiempo de ejecución al único sitio por el que pasa todo comando de la ruta
-bash vendida.
+(`prefs.toml`, `permisos.toml`, `hooks.toml` y, con un agente declarado,
+`agents.toml`, del directorio de estado) y se corta la ejecución ANTES de que
+ocurra. Nada de esto toca `vendor/`: se engancha en tiempo de ejecución al
+único sitio por el que pasa todo comando de la ruta bash vendida.
+
+Sobre la del estado va la capa del proyecto (P-120): con el directorio de
+trabajo de la conversación, lo que ese proyecto declara en su `.mag/` gana en
+las claves que nombra y lo demás se queda con el valor del estado. El proyecto
+es donde está la conversación, no una variable de entorno nueva.
 
 Dónde se corta y por qué ahí:
 
@@ -61,6 +66,22 @@ mismo id, el mismo uso único y la misma caducidad. Cada una guarda de dónde vi
 argumentos, y `GET /api/confirmaciones` las enumera para que la interfaz las
 enseñe y las resuelva (aprobar o denegar) sin que quien llama sea un cliente de
 API: la pantalla es la misma para todos los orígenes.
+
+La pregunta del agente (P-123) viaja por esa misma bandeja: la herramienta
+`pregunta` pide aquí su confirmación con su origen propio y sus opciones, y se
+responde con la opción elegida —nunca con una aprobación sin opción, que sería
+un bypass silencioso de la elección que el agente pidió.
+
+El permitir siempre (P-119): una aprobación de la bandeja puede recordarse a
+propósito (`POST /api/confirmaciones/<id>` con `{"recordar": true}`), y queda
+guardada donde los permisos ya viven —`permisos.toml`, vía `mag_api`— atada a la
+huella de la operación que la bandeja ya calcula. No es un bypass silencioso: lo
+recordado se ve en la misma pantalla que la bandeja (`recordadas` en
+`GET /api/confirmaciones`), caduca, y se olvida desde ella
+(`POST .../recordadas/<huella>/olvidar`), que devuelve el comportamiento de
+antes. Y no amplía el alcance de lo aprobado: la comparación es por huella
+exacta, así que la misma operación con otros argumentos tiene otra huella y
+vuelve a preguntar.
 """
 
 import functools
@@ -68,9 +89,10 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request
 
@@ -85,10 +107,13 @@ from multiagentg.application.command_gate import (
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.application.hooks import (
     HOOKS_ANTERIORES,
+    MemoriaDeAprobaciones,
+    Recordada,
     huella_de_operacion,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
+    SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
     servidor_y_herramienta,
@@ -99,12 +124,18 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
+
+if TYPE_CHECKING:
+    from multiagentg.infrastructure.agent_server.sesion_viva import SesionViva
+
 
 #: Cuánto vale una confirmación sin usar, en segundos.
 CADUCIDAD_S = 300.0
@@ -120,30 +151,85 @@ ORIGEN_HOOK = "hook"
 ORIGEN_SKILL = "skill"
 ORIGEN_MENSAJE = "mensaje"
 ORIGEN_CEREBRO = "cerebro"
+#: The `pregunta` tool of the agent (P-123): a question with options, asked
+#: through this same tray, so its answer has the same id, the same single use
+#: and the same expiry as every other confirmation.
+ORIGEN_PREGUNTA = "pregunta"
+
+#: Every origin the tray has. Restoring an unknown one from disk would put
+#: something in the interface that this server cannot resolve (P-118).
+ORIGENES = (
+    ORIGEN_BASH,
+    ORIGEN_MCP,
+    ORIGEN_HOOK,
+    ORIGEN_SKILL,
+    ORIGEN_MENSAJE,
+    ORIGEN_CEREBRO,
+    ORIGEN_PREGUNTA,
+)
 
 _MARCA = "_mag_puerta_de_ejecucion"
 
 
-def leer_contexto() -> ContextoDePuerta:
+def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     """La configuración vigente, leída del directorio de estado en cada decisión.
 
     Se lee cada vez para que un cambio en `/api/modos`, `/api/permisos` o
     `/api/hooks` valga ya en la siguiente orden, sin reiniciar. Si un fichero
     está corrupto o dice algo que no existe, se falla hacia el lado que pide
     confirmar: preguntar, las reglas por defecto y el hook en `ask`.
+
+    `cwd` es el directorio de trabajo de la conversación: con él, lo que el
+    proyecto declara en su `.mag/` gana sobre lo del directorio de estado en
+    las claves que nombra, y lo que no nombra se queda con el valor del estado
+    (P-120). Una capa corrupta o desconocida falla igual que una del estado:
+    hacia el lado que pregunta. Sin `cwd` esto es exactamente lo de antes.
+
+    Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
+    una entrada de `agents.toml`, y es ESA definición la que gobierna la
+    decisión —su modo, su modo de permisos y SUS reglas, no las de
+    `permisos.toml`—, porque un agente no obtiene más permisos que los que su
+    definición declara. Uno que no está declarado, o un manifiesto que no
+    resuelve, no corre con nada: el contexto vuelve marcado
+    (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
+    mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
+    siguen siendo del producto: solo pueden hacer más estricta la decisión.
     """
     try:
-        agente_y_permiso = mag_api.leer_prefs()["agent"]
+        agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
         agente = AgentMode(agente_y_permiso["mode"])
         permiso = PermissionMode(agente_y_permiso["permission"])
+        definicion = str(agente_y_permiso.get("definition", "") or "")
     except mag_api.MagApiError, KeyError, TypeError, ValueError:
         agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
+        definicion = ""
     try:
-        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
+        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
     except mag_api.MagApiError, TypeError:
         reglas = REGLAS_DEFECTO
-    pre_tool = modo_de_hook("pre_tool")
+    pre_tool = modo_de_hook("pre_tool", None, cwd)
     protegidas, variables = _rutas_y_variables()
+    if definicion:
+        try:
+            defn = mag_api.leer_agentes()[definicion]
+        except mag_api.MagApiError, KeyError:
+            return ContextoDePuerta(
+                agente=agente,
+                permiso=permiso,
+                reglas=reglas,
+                pre_tool=pre_tool,
+                rutas_protegidas=protegidas,
+                variables=variables,
+                agente_no_declarado=definicion,
+            )
+        return ContextoDePuerta(
+            agente=defn.mode,
+            permiso=defn.permission,
+            reglas=tuple(defn.reglas),
+            pre_tool=pre_tool,
+            rutas_protegidas=protegidas,
+            variables=variables,
+        )
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -154,15 +240,17 @@ def leer_contexto() -> ContextoDePuerta:
     )
 
 
-def modo_de_hook(nombre: str) -> str:
+def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
     """El modo de un hook de `hooks.toml`, leído en cada decisión.
 
+    `cwd` es el directorio de trabajo de la conversación: con él, lo que el
+    proyecto declara en su `.mag/hooks.toml` gana sobre lo del estado (P-120).
     Si el fichero no se puede leer no se acierta: el hook anterior cae en `ask`
     (se pregunta) y el posterior en `deny` (se detiene), que es el lado que
     frena en los dos casos.
     """
     try:
-        return str(mag_api.modo_hook(nombre))
+        return str(mag_api.modo_hook(nombre, base, cwd))
     except mag_api.MagApiError:
         return "ask" if nombre in HOOKS_ANTERIORES else "deny"
 
@@ -187,6 +275,40 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     return (str(estado / ".env"), *RUTAS_DE_PROCESO), tuple(variables)
 
 
+class _MemoriaEnPermisos:
+    """Las aprobaciones recordadas en `permisos.toml`, donde viven los permisos.
+
+    Es la implementación por defecto del puerto de `application.hooks`: ni la
+    bandeja ni `application` guardan nada, solo este adaptador habla con
+    `mag_api`. Lo vigente se mide con el reloj de pared —el mismo con el que se
+    escribió la caducidad—, y un `permisos.toml` corrupto no recuerda nada: la
+    puerta falla hacia preguntar, nunca hacia aprobar sin que nadie lo pida.
+    """
+
+    def recordadas(self) -> list[Recordada]:
+        try:
+            guardadas = mag_api.leer_recordadas()
+        except mag_api.MagApiError:
+            return []
+        ahora = time.time()
+        return [fila for fila in guardadas if float(fila.get("caduca", 0)) > ahora]
+
+    def recordar(self, entrada: Recordada) -> Recordada:
+        return mag_api.recordar_operacion(
+            str(entrada.get("huella", "")),
+            str(entrada.get("operacion", "")),
+            str(entrada.get("origen", "")),
+            str(entrada.get("contexto", "")),
+            float(entrada.get("segundos", mag_api.VIGENCIA_RECORDADA_S)),
+        )
+
+    def olvidar(self, huella: str) -> bool:
+        try:
+            return mag_api.olvidar_recordada(huella)
+        except mag_api.MagApiError:
+            return False
+
+
 @dataclass(slots=True)
 class _Pendiente:
     comando: str
@@ -201,6 +323,13 @@ class _Pendiente:
     contexto: str = ""
     #: El hash estable de los argumentos que se aprobaron.
     huella: str = ""
+    #: Las opciones de una pregunta del agente (`pregunta`, P-123). Vacías en
+    #: cualquier otro origen: una pregunta no es una acción sí/no, es una
+    #: elección entre las opciones que trae.
+    opciones: tuple[str, ...] = ()
+    #: La opción elegida, cuando la pregunta ya fue respondida. Vacía mientras
+    #: espera respuesta: sin opción elegida no hay respuesta que gastar.
+    respuesta: str = ""
     #: Lo demás que la bandeja enseña: riesgo, modo, motivo, hook.
     detalle: dict = field(default_factory=dict)
 
@@ -209,9 +338,23 @@ class Confirmaciones:
     """Las confirmaciones pedidas y aprobadas, en memoria y de un solo uso.
 
     Una pendiente se identifica por un id que no se adivina; aprobarla la marca y
-    la siguiente petición igual (mismo comando y mismo `cwd`) la consume. Se
-    pierden al reiniciar el servidor, y es lo correcto: una confirmación no debe
-    sobrevivir a quien la pidió.
+    la siguiente petición igual (mismo comando y mismo `cwd`) la consume.
+
+    Lo aprobado no sobrevive al proceso que la pidió: una aprobación es una
+    autorización de un solo uso, y dejarla guardada permitiría ejecutar algo sin
+    que nadie lo confirmara después de un reinicio. Lo que sigue esperando
+    respuesta sí se guarda (P-118): la sesión continúa donde estaba, con las
+    mismas preguntas abiertas, y quien las hizo sigue debiendo la respuesta.
+    `dump()`/`restaurar()` son ese espejo, y `al_cambiar` el aviso con el que el
+    montaje lo escribe.
+
+    Desde P-119 una aprobación puede recordarse a propósito, con
+    `aprobar(clave, recordar=True)`: queda guardada donde los permisos ya viven
+    (`permisos.toml`, vía `mag_api`), atada a la huella de la operación que la
+    bandeja ya calcula, y se consulta en `consumir`/`consumir_operacion` SIN
+    gastarse: recordar no es un bypass silencioso —lo recordado caduca, se
+    enseña en la misma pantalla que la bandeja (`recordadas()`) y se olvida con
+    `olvidar_recordada()`, que devuelve el comportamiento de antes.
 
     Es la bandeja única (P-044): todas las superficies piden aquí, y cada
     pendiente sabe de dónde viene (`origen`), qué se confirma (`operacion`), su
@@ -224,11 +367,23 @@ class Confirmaciones:
         caducidad_s: float = CADUCIDAD_S,
         maximo: int = MAXIMO_PENDIENTES,
         reloj: Callable[[], float] = time.monotonic,
+        al_cambiar: Callable[[], None] | None = None,
+        memoria: MemoriaDeAprobaciones | None = None,
     ) -> None:
         self._caducidad_s = caducidad_s
         self._maximo = maximo
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
+        # El espejo en disco (P-118): se llamas después de cada cambio. No es
+        # parte de la puerta, por eso el montaje lo pone cuando tiene sesión.
+        self.al_cambiar = al_cambiar
+        # Dónde se leen y se escriben las aprobaciones recordadas (P-119). Sin
+        # él no se recuerda ninguna: la bandeja funciona como siempre.
+        self._memoria = memoria if memoria is not None else _MemoriaEnPermisos()
+
+    def _avisar(self) -> None:
+        if self.al_cambiar is not None:
+            self.al_cambiar()
 
     def _podar_caducadas(self) -> None:
         """Fuera las que ya caducaron. Es lo único que hace falta al mirar."""
@@ -251,12 +406,15 @@ class Confirmaciones:
         contexto: str = "",
         huella: str = "",
         detalle: dict | None = None,
+        opciones: Sequence[str] = (),
     ) -> str:
         """The id of this command's pending confirmation (it creates it if absent).
 
         `origen`, `etiqueta`, `contexto` and `huella` are what the tray shows:
         they do not change the identity of the confirmation, which is still
         (command, cwd), and they are filled in the first time it is asked for.
+        `opciones` are the options of a question (P-123): they are also filled
+        in the first time, because the pending one is created once.
         """
         self._podar()
         for clave, pendiente in self._pendientes.items():
@@ -273,7 +431,9 @@ class Confirmaciones:
             contexto=contexto or cwd,
             huella=huella,
             detalle=dict(detalle or {}),
+            opciones=tuple(opciones),
         )
+        self._avisar()
         return clave
 
     def pedir_operacion(
@@ -305,15 +465,166 @@ class Confirmaciones:
             detalle=detalle,
         )
 
-    def aprobar(self, clave: str) -> bool:
-        """Marca la confirmación como aprobada; False si no existe o caducó."""
+    def pedir_pregunta(
+        self,
+        pregunta: str,
+        opciones: Sequence[str],
+        *,
+        contexto: str = "",
+        huella: str = "",
+    ) -> str:
+        """The id of this question's pending confirmation (P-123).
+
+        A question is not an operation and not a command: it is a choice
+        between options, so what identifies it is its own text and what it
+        carries is its options. The machinery is the same one —an id that
+        cannot be guessed, one use, five minutes— because a confirmation does
+        not depend on what is confirmed, and it enters the ONE tray (P-044),
+        with its own origin, so the interface paints it where it paints the
+        rest.
+        """
+        return self.pedir(
+            pregunta,
+            "",
+            origen=ORIGEN_PREGUNTA,
+            etiqueta=pregunta,
+            contexto=contexto,
+            huella=huella,
+            opciones=opciones,
+        )
+
+    def es_pregunta(self, clave: str) -> bool:
+        """True if this id is a question: it has options to choose from."""
+        self._podar()
+        pendiente = self._pendientes.get(clave)
+        return pendiente is not None and bool(pendiente.opciones)
+
+    def conocida(self, clave: str) -> bool:
+        """True if this id is still in the tray, whatever its state."""
+        self._podar()
+        return clave in self._pendientes
+
+    def pregunta_pendiente(self, operacion: str) -> str:
+        """The id of the question with this exact text, still unanswered.
+
+        Empty text is not a question and matches nothing: an unanswered
+        question is one with options and no chosen option yet.
+        """
+        self._podar()
+        for clave, pendiente in self._pendientes.items():
+            if (
+                not pendiente.aprobada
+                and pendiente.opciones
+                and pendiente.comando == operacion
+            ):
+                return clave
+        return ""
+
+    def responder(self, clave: str, opcion: str) -> bool:
+        """Records the answer of a question: the option its asker gets back.
+
+        False if there is no such pending question, or if the option does not
+        belong to THIS question: the answer of another question cannot close
+        this one (P-123), so nothing is recorded and nothing is consumed.
+        Answering is not approving: it is choosing, and the chosen option is
+        what the tool that asked reads afterwards.
+        """
+        self._podar()
+        pendiente = self._pendientes.get(clave)
+        if pendiente is None or not pendiente.opciones:
+            return False
+        if opcion not in pendiente.opciones:
+            return False
+        pendiente.aprobada = True
+        pendiente.respuesta = opcion
+        pendiente.caduca = self._reloj() + self._caducidad_s
+        self._avisar()
+        return True
+
+    def consumir_respuesta(self, operacion: str) -> str:
+        """The answer of this question, spent; empty if there is none.
+
+        Only an ANSWERED question is spent, and only the one of this exact
+        question: another question's answer never closes this one. Spending
+        removes it, like every other single use: the answer is read once.
+        """
+        self._podar()
+        for clave, pendiente in self._pendientes.items():
+            if (
+                pendiente.aprobada
+                and pendiente.opciones
+                and pendiente.respuesta
+                and pendiente.comando == operacion
+            ):
+                del self._pendientes[clave]
+                self._avisar()
+                return pendiente.respuesta
+        return ""
+
+    def aprobar(self, clave: str, recordar: bool = False) -> bool:
+        """Marca la confirmación como aprobada; False si no existe o caducó.
+
+        Con `recordar=True` (P-119) la aprobación queda además guardada donde
+        los permisos ya viven, atada a la huella de la operación: la siguiente
+        petición idéntica no vuelve a preguntar. Recordar no amplía el alcance
+        —la huella manda— ni calla la aprobación: se ve con `recordadas()`,
+        caduca, y `olvidar_recordada()` la deshace. Si guardarla falla —un
+        `permisos.toml` corrupto, por ejemplo— falla la aprobación ENTERA con su
+        motivo: nunca se aprueba en silencio sin haber podido recordar.
+        """
         self._podar()
         pendiente = self._pendientes.get(clave)
         if pendiente is None:
             return False
+        if recordar and pendiente.huella:
+            self._memoria.recordar(
+                {
+                    "huella": pendiente.huella,
+                    "operacion": pendiente.operacion,
+                    "origen": pendiente.origen,
+                    "contexto": pendiente.contexto,
+                }
+            )
         pendiente.aprobada = True
         pendiente.caduca = self._reloj() + self._caducidad_s
+        self._avisar()
         return True
+
+    def recordadas(self) -> list[dict]:
+        """Las aprobaciones recordadas y vigentes, para la misma pantalla (P-119).
+
+        Es lo que la bandeja enseña junto a las pendientes, con su misma forma:
+        la huella que las ata a la operación, su caducidad en segundos y la ruta
+        para olvidarlas. Sin ellas, recordar sería un bypass silencioso —algo
+        aprobado que nadie ve seguir pasando—.
+        """
+        bandeja = []
+        for fila in self._memoria.recordadas():
+            huella = str(fila.get("huella", ""))
+            bandeja.append(
+                {
+                    "huella": huella,
+                    "operacion": str(fila.get("operacion", "")),
+                    "origen": str(fila.get("origen", "")),
+                    "contexto": str(fila.get("contexto", "")),
+                    "caduca_en_s": max(
+                        0, int(float(fila.get("caduca", 0)) - time.time())
+                    ),
+                    "olvidar": {
+                        "metodo": "POST",
+                        "ruta": f"/api/confirmaciones/recordadas/{huella}/olvidar",
+                    },
+                }
+            )
+        return bandeja
+
+    def olvidar_recordada(self, huella: str) -> bool:
+        """Olvida una aprobación recordada; False si no había ninguna con esa huella.
+
+        Revocar devuelve el comportamiento de antes sin dejar estado fantasma:
+        la operación vuelve a preguntar con un id nuevo, como siempre.
+        """
+        return self._memoria.olvidar(huella)
 
     def rechazar(self, clave: str) -> bool:
         """Discards a pending one: False if it does not exist or already expired.
@@ -325,10 +636,18 @@ class Confirmaciones:
         refused.
         """
         self._podar()
+        self._avisar()
         return self._pendientes.pop(clave, None) is not None
 
-    def consumir(self, comando: str, cwd: str) -> bool:
-        """Gasta una aprobación vigente de este comando en este `cwd`, si hay."""
+    def consumir(self, comando: str, cwd: str, huella: str = "") -> bool:
+        """Gasta una aprobación vigente de este comando en este `cwd`, si hay.
+
+        Sin ninguna en la bandeja, se consulta lo recordado (P-119) por su
+        `huella`: si está, la petición pasa sin volver a preguntar. Recordada no
+        se gasta —sigue vigente hasta su caducidad o hasta que se olvide—, y no
+        amplía nada: la huella es la de la operación aprobada, así que unos
+        argumentos distintos tienen otra huella y vuelven a preguntar.
+        """
         self._podar()
         for clave, pendiente in self._pendientes.items():
             if pendiente.aprobada and (pendiente.comando, pendiente.cwd) == (
@@ -336,16 +655,113 @@ class Confirmaciones:
                 cwd,
             ):
                 del self._pendientes[clave]
+                self._avisar()
                 return True
-        return False
+        return self._recordada(huella)
 
     def consumir_operacion(self, operacion: str) -> bool:
         """Gasta una aprobación vigente de esta operación, si hay.
 
         La comparación es exacta: otra operación —aunque sea la misma con otros
-        argumentos— no gasta esta aprobación.
+        argumentos— no gasta esta aprobación. Lo recordado (P-119) se reconoce
+        igual de estricto: la operación ES su huella, así que la misma operación
+        con otros argumentos tiene otra huella y no está recordada.
         """
-        return self.consumir(operacion, "")
+        if self.consumir(operacion, ""):
+            return True
+        return self._recordada(operacion)
+
+    def _recordada(self, huella: str) -> bool:
+        """True si esta huella tiene una aprobación recordada y vigente (P-119)."""
+        if not huella:
+            return False
+        return any(str(fila.get("huella", "")) == huella for fila in self.recordadas())
+
+    def dump(self) -> list[dict]:
+        """El espejo de la bandeja para el fichero de sesión (P-118).
+
+        Es lo mismo que `pendientes()` enseña, más el `cwd` y el comando crudo
+        que hacen falta para restaurarla: sin ellos no se podría comprobar que
+        la siguiente petición igual es igual. Las aprobadas no van: son de un
+        solo uso y no deben sobrevivir a quien las dio.
+        """
+        self._podar_caducadas()
+        return [
+            {
+                "id": clave,
+                "origen": pendiente.origen,
+                "comando": pendiente.comando,
+                "cwd": pendiente.cwd,
+                "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
+                "operacion": pendiente.operacion,
+                "contexto": pendiente.contexto,
+                "huella": pendiente.huella,
+                "opciones": list(pendiente.opciones),
+                "detalle": dict(pendiente.detalle),
+            }
+            for clave, pendiente in self._pendientes.items()
+            if not pendiente.aprobada
+        ]
+
+    def restaurar(self, entradas) -> int:
+        """Recrea lo que otra ejecución dejó pendiente; dice cuántas entraron.
+
+        Vuelven con el mismo id, porque de eso se trata: la interfaz ya las
+        enseñaba con ese id y las rutas de `confirmar`/`denegar` apuntan a él.
+        La caducidad se mide desde ahora, con lo que le quedaba guardado: una que
+        se pasó de plazo mientras la app estaba cerrada no se restaura.
+        """
+        self._podar_caducadas()
+        puestas = 0
+        if not isinstance(entradas, list | tuple):
+            return 0
+        for entrada in entradas:
+            pendiente = self._pendiente_restaurada(entrada)
+            if pendiente is None:
+                continue
+            self._pendientes[pendiente[0]] = pendiente[1]
+            puestas += 1
+        self._podar()
+        return puestas
+
+    def _pendiente_restaurada(self, entrada) -> tuple[str, _Pendiente] | None:
+        """Una entrada del fichero como `_Pendiente`, o None si no sirve."""
+        if not isinstance(entrada, dict):
+            return None
+        clave = entrada.get("id")
+        comando = entrada.get("comando")
+        origen = entrada.get("origen")
+        if not isinstance(clave, str) or not clave or len(clave) > 128:
+            return None
+        if any(separador in clave for separador in "/\\"):
+            return None
+        if not isinstance(comando, str) or not comando:
+            return None
+        if origen not in ORIGENES:
+            return None
+        restante = entrada.get("caduca_en_s")
+        if isinstance(restante, bool) or not isinstance(restante, int | float):
+            return None
+        if restante <= 0:
+            return None
+        detalle = entrada.get("detalle")
+        opciones = entrada.get("opciones")
+        return (
+            clave,
+            _Pendiente(
+                comando,
+                str(entrada.get("cwd", "")),
+                self._reloj() + float(restante),
+                origen=origen,
+                operacion=str(entrada.get("operacion", comando)),
+                contexto=str(entrada.get("contexto", "")),
+                huella=str(entrada.get("huella", "")),
+                detalle=dict(detalle) if isinstance(detalle, dict) else {},
+                opciones=tuple(opcion for opcion in opciones if isinstance(opcion, str))
+                if isinstance(opciones, list | tuple)
+                else (),
+            ),
+        )
 
     def pendientes(self) -> list[dict]:
         """The tray: every confirmation still waiting for an answer.
@@ -354,7 +770,10 @@ class Confirmaciones:
         it carried (risk, mode, reason) plus its id, origin, operation, context,
         argument fingerprint and the two routes that resolve it. The ones
         already approved are not listed: they are not waiting for anyone, they
-        are waiting to be spent by the request they authorize.
+        are waiting to be spent by the request they authorize. A question
+        (P-123) carries, in addition, its `opciones`: with them the interface
+        paints one button per option instead of approve/deny, because that is
+        the only way it can be answered.
         """
         self._podar_caducadas()
         bandeja = []
@@ -369,6 +788,11 @@ class Confirmaciones:
                     "contexto": pendiente.contexto,
                     "huella": pendiente.huella,
                     **pendiente.detalle,
+                    **(
+                        {"opciones": list(pendiente.opciones)}
+                        if pendiente.opciones
+                        else {}
+                    ),
                     "caduca_en_s": max(0, int(pendiente.caduca - self._reloj())),
                     "confirmar": {
                         "metodo": "POST",
@@ -426,7 +850,10 @@ def autorizar_comando(
     the pending confirmation comes from, which is what the tray shows.
     """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
-    contexto = leer_contexto()
+    # El `cwd` de la orden es dónde está el proyecto: su capa de configuración
+    # se lee desde ahí (P-120), y una orden sin directorio se decide con la
+    # del estado, como siempre.
+    contexto = leer_contexto(cwd or None)
     decision = decidir_comando(comando, contexto, cwd or None)
     if decision.accion is Accion.PERMITIR:
         return
@@ -442,9 +869,9 @@ def autorizar_comando(
                 "motivo": politica_de_corridas.MOTIVO_SIN_SUPERVISION,
             },
         )
-    if confirmaciones.consumir(comando, cwd):
-        return
     huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
+    if confirmaciones.consumir(comando, cwd, huella):
+        return
     clave = confirmaciones.pedir(
         comando,
         cwd,
@@ -521,24 +948,43 @@ def autenticar_peticion(
 def _registrar_rutas(app, token: str) -> None:
     """The tray's surface: list it, approve an entry, deny another (P-044).
 
-    The three routes hang from the same list, so whatever the interface
-    resolves here is what the API client that got the 409 resolves with the
-    same `POST` it has always had: one tray, one id, one approval.
+    The routes hang from the same list, so whatever the interface resolves here
+    is what the API client that got the 409 resolves with the same `POST` it has
+    always had: one tray, one id, one approval. Since P-119 the same `POST`
+    accepts `{"recordar": true}` —the allow-always, bound to the operation's
+    fingerprint— and the listing also returns `recordadas`, so what was
+    remembered is seen in the same screen and can be forgotten from it.
     """
 
     @app.get("/api/confirmaciones")
     async def listar_confirmaciones(request: Request):
         autenticar_peticion(request, token, _aprobacion_de(request))
-        return {"pendientes": CONFIRMACIONES.pendientes()}
+        return {
+            "pendientes": CONFIRMACIONES.pendientes(),
+            "recordadas": CONFIRMACIONES.recordadas(),
+        }
 
     @app.post("/api/confirmaciones/{confirmacion}")
     async def aprobar_confirmacion(confirmacion: str, request: Request):
         autenticar_peticion(request, token, _aprobacion_de(request))
-        if not CONFIRMACIONES.aprobar(confirmacion):
+        if CONFIRMACIONES.es_pregunta(confirmacion):
+            return await _responder_pregunta(confirmacion, request)
+        recordar = await _recordar_de(request)
+        try:
+            aprobada = CONFIRMACIONES.aprobar(confirmacion, recordar=recordar)
+        except mag_api.MagApiError as e:
+            # No se pudo guardar lo recordado (un `permisos.toml` corrupto, por
+            # ejemplo): se dice por qué y no se aprueba a medias.
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not aprobada:
             raise HTTPException(
                 status_code=404, detail="confirmación desconocida o caducada"
             )
-        return {"aprobada": True, "caduca_en_s": int(CADUCIDAD_S)}
+        return {
+            "aprobada": True,
+            "recordada": recordar,
+            "caduca_en_s": int(CADUCIDAD_S),
+        }
 
     @app.post("/api/confirmaciones/{confirmacion}/denegar")
     async def denegar_confirmacion(confirmacion: str, request: Request):
@@ -548,6 +994,78 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+    @app.post("/api/confirmaciones/recordadas/{huella}/olvidar")
+    async def olvidar_recordada(huella: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        try:
+            mag_api.huella_valida(huella)
+        except mag_api.MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not CONFIRMACIONES.olvidar_recordada(huella):
+            raise HTTPException(
+                status_code=400,
+                detail="no hay ninguna aprobación recordada con esa huella",
+            )
+        return {"olvidada": True}
+
+
+async def _recordar_de(request: Request) -> bool:
+    """True if the approval body asks to remember it (`{"recordar": true}`).
+
+    An empty body is not an error: the same route approves what is not asked to
+    be remembered, and those requests have always come without one. Anything
+    that is not that flag is False: remembering is the exception, and it is
+    asked for explicitly.
+    """
+    try:
+        cuerpo = await request.json()
+    except ValueError:
+        return False
+    if not isinstance(cuerpo, dict):
+        return False
+    return cuerpo.get("recordar") is True
+
+
+async def _opcion_de_la_respuesta(request: Request) -> str | None:
+    """The chosen option of the body, or None if it does not carry one.
+
+    An empty body is not an error: the same route approves what is not a
+    question, and those requests have always come without one.
+    """
+    try:
+        cuerpo = await request.json()
+    except ValueError:
+        return None
+    if not isinstance(cuerpo, dict):
+        return None
+    opcion = cuerpo.get("opcion")
+    return opcion if isinstance(opcion, str) and opcion else None
+
+
+async def _responder_pregunta(confirmacion: str, request: Request) -> dict:
+    """Answers a question with the chosen option (P-123).
+
+    A question is never approved without an option: an approval with no answer
+    would be a silent bypass of the choice the agent asked for. An option that
+    is not this question's answers nothing, so the answer of another question
+    cannot close this one.
+    """
+    opcion = await _opcion_de_la_respuesta(request)
+    if opcion is None:
+        raise HTTPException(
+            status_code=400,
+            detail="una pregunta se responde con una de sus opciones",
+        )
+    if not CONFIRMACIONES.responder(confirmacion, opcion):
+        if not CONFIRMACIONES.conocida(confirmacion):
+            raise HTTPException(
+                status_code=404, detail="confirmación desconocida o caducada"
+            )
+        raise HTTPException(
+            status_code=400, detail="esa no es una opción de esta pregunta"
+        )
+    return {"respondida": True, "opcion": opcion, "caduca_en_s": int(CADUCIDAD_S)}
 
 
 def _aprobacion_de(request: Request) -> str | None:
@@ -578,6 +1096,9 @@ _TERMINAL = "terminal"
 _EDITOR = "file_editor"
 _BUSQUEDAS = frozenset({"grep", "glob"})
 _PARCHE = "apply_patch"
+#: The question tool of the agent (P-123): the name its rule of `permisos.toml`
+#: names it by, the same way `webfetch` names the web tool.
+_PREGUNTA = "pregunta"
 #: Las rutas que nombra un parche: lo que crea, cambia, borra o mueve.
 _RUTAS_DEL_PARCHE = re.compile(
     r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+?)[ \t]*$",
@@ -633,6 +1154,17 @@ def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
             return ()
         return tuple(("edit", ruta) for ruta in _RUTAS_DEL_PARCHE.findall(parche))
     return ()
+
+
+def rutas_editadas(accion) -> tuple[str, ...]:
+    """Las rutas que una acción del agente ESCRIBE, no las que solo lee.
+
+    Es `_recursos_de` filtrado a las de escritura (el editor de ficheros y
+    `apply_patch`). Lo comparten la puerta —qué se puede tocar antes de que
+    pase— y el formato tras la escritura —qué se formatea después (P-116)—, para
+    que no haya dos listas de ficheros que puedan discrepar.
+    """
+    return tuple(ruta for tipo, ruta in _recursos_de(accion) if tipo == "edit")
 
 
 def _riesgo_declarado(accion) -> SecurityRisk:
@@ -725,6 +1257,69 @@ def _recurso_de_mcp(herramientas, accion) -> tuple[str, str] | None:
     return None if identidad is None else (identidad, _argumentos_de_mcp(accion))
 
 
+def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
+    """`(pregunta, question)` of an action of the question tool, for the rules (P-123).
+
+    It is one of ours, so its identity is its own name and not `mcp:...`: a rule
+    `pregunta * deny` stops the agent from asking anything and one naming a
+    question (`pregunta *contraseña*`) stops that one, with the same mechanism
+    `webfetch` uses for its URL —the operand of the tool, which is what the
+    pattern is tested against.
+    """
+    if getattr(accion, "tool_name", "") != _PREGUNTA:
+        return None
+    pregunta = getattr(accion.action, "pregunta", None)
+    return (_PREGUNTA, pregunta) if isinstance(pregunta, str) and pregunta else None
+
+
+#: The tools that write a memory (Engran's `mem_save` and the one that stores a
+#: prompt). What they write leaves the product and cannot be cleaned afterwards,
+#: which is why their arguments are read before the call (P-121).
+_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+
+
+def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
+    """The denial of a memory write that carries a credential, or None.
+
+    A memory never contains a token, a key or a path with credentials
+    (owner's rule, P-121): that is decided HERE, before the call reaches the
+    server, and it is unconditional —as with a protected path, no mode and no
+    rule of `permisos.toml` waives it. The adapter refuses its own writes the
+    same way (`infrastructure/engram/adaptador.py`); this is the agent's own
+    MCP call, which does not go through it.
+    """
+    if recurso is None:
+        return None
+    identidad, argumentos = recurso
+    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
+    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+        return None
+    vistos = hallazgos(argumentos)
+    if not vistos:
+        return None
+    return Decision(
+        Accion.DENEGAR,
+        SecurityRisk.HIGH,
+        "una memoria no puede llevar "
+        + " or ".join(vistos)
+        + ": guarda la decisión sin la credencial",
+    )
+
+
+def _recurso_de_web(accion) -> tuple[str, str] | None:
+    """`(webfetch, url)` of an action of the web tool, for the permission rules.
+
+    It is one of ours, so its identity is its own name and not `mcp:...`, and it
+    has a single operand, so that operand is what the pattern is tested against:
+    a rule `webfetch *example.com*` allows that site, a `webfetch * deny` denies
+    every one. The mechanism is the one MCP already uses, not a second one.
+    """
+    if getattr(accion, "tool_name", "") != _WEB:
+        return None
+    url = getattr(accion.action, "url", None)
+    return (_WEB, url) if isinstance(url, str) and url else None
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -735,8 +1330,10 @@ def decidir_accion(
     for the running process (`is_input`) is not a command. The tools with a path
     (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
     rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
-    rule of `permisos.toml` can name them. The rest depend only on the modes, on
-    the hook and on whether they declare themselves read-only.
+    rule of `permisos.toml` can name them, and so do our own question tool
+    (`pregunta`, P-123) with its question and our own web tool (`webfetch`,
+    P-117) with its URL. The rest depend only on the modes, on the hook and on
+    whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -746,8 +1343,17 @@ def decidir_accion(
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
+    negativa = _negativa_de_memoria(recurso_mcp)
+    if negativa is not None:
+        return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+    recurso_pregunta = _recurso_de_pregunta(accion)
+    if recurso_pregunta is not None:
+        recursos = (*recursos, recurso_pregunta)
+    recurso_web = _recurso_de_web(accion)
+    if recurso_web is not None:
+        recursos = (*recursos, recurso_web)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
@@ -788,8 +1394,10 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
-    contexto = leer_contexto()
     cwd = _directorio_de_trabajo(state)
+    # El espacio de trabajo de la conversación es el proyecto: su capa de
+    # `.mag/` manda sobre la del estado en las claves que declara (P-120).
+    contexto = leer_contexto(cwd)
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
@@ -877,10 +1485,57 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
+# --- La sesión viva (P-118) --------------------------------------------------
+
+# La sesión de este servidor, si el montaje la puso. Los envoltorios de abajo
+# cuelgan de clases del vendor, que son únicas por proceso y no saben de la app,
+# así que la sesión se alcanza como las demás piezas propias del montaje: una
+# para todo el proceso. Sin ella no se marca nada, y el comportamiento es el de
+# siempre.
+_SESION: "SesionViva | None" = None
+
+
+def instalar_sesion_viva(sesion) -> None:
+    """La sesión que este montaje restaura y escribe (P-118)."""
+    global _SESION
+    _SESION = sesion
+
+
+def marcar_conversacion_viva(conversacion: str, espacio: str = "") -> None:
+    """`conversacion` es en la que está el usuario a partir de ahora."""
+    if _SESION is not None:
+        _SESION.marcar_conversacion(conversacion, espacio)
+
+
+def olvidar_conversacion_viva() -> None:
+    """La conversación viva desapareció: la sesión ya no apunta a ninguna."""
+    if _SESION is not None:
+        _SESION.olvidar_conversacion()
+
+
+def conectar_bandeja_a_la_sesion() -> None:
+    """La bandeja se restaura de la sesión y la sesión la refleja (P-118).
+
+    Va en los dos sentidos y en este orden: primero se rellena con lo que dejó
+    la ejecución anterior (con los mismos ids, que es de lo que se trata), y
+    después cada cambio se escribe. El espejo es la bandeja, no al revés: si no
+    se puede escribir el fichero, la confirmación sigue funcionando. Lo que no
+    sirve para restaurar —un origen que no existe, una ya caducada— lo descarta
+    la propia bandeja (`restaurar`).
+    """
+    if _SESION is None:
+        return
+    sesion = _SESION
+    CONFIRMACIONES.restaurar(sesion.pendientes())
+    CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
+
+
 def _envolver_conversaciones(servicio) -> None:
     """Las conversaciones nuevas heredan del modo activo la política mínima.
 
-    Aquí se decide también el comando ACP de la petición (`acp_permitidos`).
+    Aquí se decide también el comando ACP de la petición (`acp_permitidos`), y
+    aquí se marca la conversación como la viva (P-118): la que el usuario acaba
+    de abrir es en la que está, así que el siguiente arranque continúa ahí.
     """
     # Import tardío: `acp_permitidos` usa esta misma puerta para todo lo que no
     # está en su lista cerrada.
@@ -905,7 +1560,7 @@ def _envolver_conversaciones(servicio) -> None:
                 )
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
-                    leer_contexto(),
+                    leer_contexto(str(carpeta) if carpeta else None),
                     _herramientas_del_agente(request),
                     sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
                 )
@@ -913,24 +1568,54 @@ def _envolver_conversaciones(servicio) -> None:
                     request = request.model_copy(
                         update={"confirmation_policy": politica}
                     )
-                return await original(self, request)
+                info = await original(self, request)
+                marcar_conversacion_viva(
+                    str(getattr(info, "id", "") or ""), str(carpeta or "")
+                )
+                return info
 
             setattr(arrancar, _MARCA, True)
             return arrancar
 
         setattr(servicio, nombre, envolver(original))
 
+    borrar = getattr(servicio, "delete_conversation", None)
+    if borrar is not None and not getattr(borrar, _MARCA, False):
 
-def instalar_gate_ejecucion(app, token: str) -> None:
+        @functools.wraps(borrar)
+        async def borrar_conversacion(self, conversation_id):
+            borrada = await borrar(self, conversation_id)
+            # La sesión no puede apuntar a una conversación que ya no existe:
+            # el siguiente arranque iría a un 404.
+            if borrada:
+                olvidar_conversacion_viva()
+            return borrada
+
+        setattr(borrar_conversacion, _MARCA, True)
+        servicio.delete_conversation = borrar_conversacion
+
+
+def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     """Engancha la puerta en el servidor vendido y abre la ruta de confirmación.
 
     Se llama una vez desde `create_app`, con el vendor ya importado. Es
     idempotente: montar dos apps en el mismo proceso no envuelve dos veces.
+
+    `sesion` es la sesión viva (P-118). Con ella, lo que el usuario abre aquí
+    queda registrado y la bandeja se restaura de lo que la ejecución anterior
+    dejó pendiente.
+
+    También instala, desde aquí, lo que cuelga del mismo envoltorio del
+    agente: el formato tras cada escritura (P-116) y el deshacer/rehacer de lo
+    que la puerta autorizó (P-114).
     """
     from openhands.agent_server.bash_service import BashEventService
     from openhands.agent_server.conversation_service import ConversationService
     from openhands.sdk.agent import Agent
 
+    if sesion is not None:
+        instalar_sesion_viva(sesion)
+        conectar_bandeja_a_la_sesion()
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)
@@ -945,3 +1630,21 @@ def instalar_gate_ejecucion(app, token: str) -> None:
 
     instalar_gate_mensajes()
     instalar_gate_superficies()
+
+    # Formato tras cada escritura del agente (P-116): el mismo formateador de
+    # `mag formato`, en el punto posterior del turno que `post_tool` gobierna.
+    from multiagentg.infrastructure.agent_server.formato_tras_escritura import (
+        instalar_formato_tras_escritura,
+    )
+
+    instalar_formato_tras_escritura()
+
+    # Deshacer/rehacer de lo que la puerta autorizó (P-114): se engancha en el
+    # mismo punto que el formato (`Agent._execute_action_event`), después de
+    # él, para que su instantánea previa sea la primera y la posterior incluya
+    # también lo formateado. Sus rutas propias cuelgan de esta misma app.
+    from multiagentg.infrastructure.agent_server.historial_agente import (
+        instalar_historial_agente,
+    )
+
+    instalar_historial_agente(app, token)

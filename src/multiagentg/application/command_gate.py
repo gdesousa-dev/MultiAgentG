@@ -153,6 +153,11 @@ class ContextoDePuerta:
     rutas_protegidas: tuple[str, ...] = ()
     #: `(NOMBRE, valor)` con que se expanden las rutas: `HOME`, `MULTIAGENTG_HOME`…
     variables: Variables = ()
+    #: El nombre de un agente que la puerta quiso usar pero que NO está
+    #: declarado en `agents.toml`. Con esta marca NADA se permite: es la razón
+    #: más alta —por encima del `pre_tool` en `deny`, del modo `plan`, de las
+    #: reglas y de las rutas protegidas— y se devuelve antes de mirar nada más.
+    agente_no_declarado: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,6 +458,25 @@ def _riesgo_de_git(guion: Analisis) -> str | None:
     return None
 
 
+def _negativa_agente_no_declarado(
+    contexto: ContextoDePuerta, riesgo: SecurityRisk
+) -> Decision | None:
+    """La negativa de todo, o None, si el contexto no es de un agente ausente.
+
+    Un agente que se quiere usar pero no está declarado en `agents.toml` no corre
+    con nada: ni con los permisos por defecto, que serían más de lo que su
+    definición habría declarado. Es la razón más alta de la puerta (P-125).
+    """
+    if contexto.agente_no_declarado is None:
+        return None
+    return Decision(
+        Accion.DENEGAR,
+        riesgo,
+        f"el agente {contexto.agente_no_declarado!r} no está declarado en "
+        "agents.toml: no se ejecuta nada sin su definición",
+    )
+
+
 def decidir_comando(
     comando: str, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -465,6 +489,9 @@ def decidir_comando(
     sonda = es_sonda_de_ui(comando)
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
 
+    negativa = _negativa_agente_no_declarado(contexto, riesgo)
+    if negativa is not None:
+        return negativa
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
     if contexto.agente == AgentMode.PLAN and riesgo != SecurityRisk.LOW:
@@ -586,6 +613,9 @@ def decidir_herramienta(
             denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
+    negativa = _negativa_agente_no_declarado(contexto, riesgo)
+    if negativa is not None:
+        return negativa
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
     if contexto.agente == AgentMode.PLAN and not solo_lectura:
@@ -645,6 +675,9 @@ def decidir_entrada(contexto: ContextoDePuerta) -> Decision:
     No es un comando: no lanza nada nuevo, el proceso ya pasó por la puerta al
     arrancar. Solo el hook `pre_tool` la alcanza, como a cualquier herramienta.
     """
+    negativa = _negativa_agente_no_declarado(contexto, SecurityRisk.LOW)
+    if negativa is not None:
+        return negativa
     if contexto.pre_tool == "deny":
         return Decision(
             Accion.DENEGAR, SecurityRisk.LOW, "el hook pre_tool está en deny"

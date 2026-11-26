@@ -49,3 +49,24 @@ id = "RUSTSEC-2024-0370"
 paquete = "proc-macro-error"
 motivo = "Unmaintained with no fixed version: the advisory range covers every published release, so there is nothing to bump to. It is a build-time helper of `glib-macros 0.18.5` and `gtk3-macros 0.18.2` of the gtk-rs stack, so it only runs while the stack compiles and ships no code in the product binary, and the warning is about the crate no longer being maintained, not about an exploitable path that MultiAgentG reaches. It leaves with the same glib 0.20.0 bump that GHSA-wrw7-89jp-8q8g waits for, and `cargo build --release --locked` still compiles the app with it."
 expira = "2027-01-27"
+
+
+[[excepcion]]
+id = "GHSA-vvf4-9x63-8xvv"
+paquete = "dnspython"
+motivo = "Published 2026-11-13 and fixed in 2.9.1. The advisory is a crafted zone file whose WKS record exhausts memory and CPU in `dns.zone`, the parser of a zone file we never read: MultiAgentG uses dnspython for `socket.getaddrinfo`-style resolution and MX/TXT lookups (src/multiagentg/infrastructure/brain_health/sonda.py:52-100), which parses no zone file at all. The bump is deferred to the next dependency revision, and it is re-checked at its 2027-01-27 expiry."
+expira = "2027-01-27"
+
+
+[[excepcion]]
+id = "GHSA-mf5v-w3w3-f6cg"
+paquete = "opentelemetry-api"
+motivo = "Published 2026-11-13 and fixed in 1.45.2. ReDoS in `TraceContextTextMapPropagator.extract()` over a crafted traceparent header. The vendored agent server constructs its own exporter (vendor/openhands/agent_server/telemetry.py:1-30); no traceparent header of ours reaches that propagator, and the reachable path is a telemetry event the owner disabled (POWERSHELL_TELEMETRY_OPTOUT, ADR 0074). Deferred to the next dependency revision and re-checked at its 2027-01-27 expiry."
+expira = "2027-01-27"
+
+
+[[excepcion]]
+id = "RUSTSEC-2026-0543"
+paquete = "chrono"
+motivo = "Published 2026-11-13 with no fixed version: the OSV record has a single `introduced 0.0.0-0` event and no `fixed`, the crate is not yanked, and crates.io gives max_stable_version 0.4.45 (published 2026-06-04), so the lock already carries the latest published release. It is not in the graph either: `cargo tree --target all -i chrono` answers `warning: nothing to print`, and `serde_with 3.24.0` enables only default/std/alloc/macros, never `chrono_0_4`, so the lock entry is ballast Cargo keeps for its minimum editions. The desktop app's own code stores no chrono timestamp (`git grep -n chrono -- desktop-tauri/src` is empty; its stamps come from `std::time::SystemTime`, desktop-tauri/src/main.rs:34-46). Measured 2026-11-24. Re-checked at its expiry."
+expira = "2027-01-27"
