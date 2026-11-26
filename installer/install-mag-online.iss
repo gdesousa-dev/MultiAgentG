@@ -15,11 +15,17 @@
 ;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
 ; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
-#define AppVersion "6.2.102"
 
 ; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
 ; desarrollo sigue la rama principal.
 #ifndef MagRef
+  #define MagRef "main"
+#endif
+#define AppName "MultiAgentG"
+#define AppVersion "6.2.108"
+#define AppName "MultiAgentG"
+
+
   #define MagRef "main"
 #endif
 ; La ventana de escritorio compilada (cargo build --release en desktop-tauri).

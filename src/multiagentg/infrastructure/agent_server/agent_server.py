@@ -577,12 +577,12 @@ def _respuesta_de_hook(error):
 
 
 def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -> None:
-    """/v1, cerebros, `mag_api`, la sesión y export/import de una conversación.
+    """/v1, cerebros, `mag_api`, la sesión, export/import y las referencias.
 
     Las primeras llevan su auth (Bearer nuestro + loopback) antes que el cuerpo;
-    las de export/import (P-113) se registran al final y se autentican con la
-    credencial de la superficie de conversaciones, que es la que tienen sus
-    clientes.
+    las de export/import (P-113) y las de referencias (P-127) se registran al
+    final y se autentican con la credencial de la superficie de conversaciones,
+    que es la que tienen sus clientes.
     """
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
     from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
@@ -608,6 +608,16 @@ def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -
     )
 
     _registrar_exportacion(app, token, conversations_path)
+    # P-127: las referencias de una conversación. El mismo sitio y la misma
+    # credencial que la exportación: cuelgan de `/api/conversations/`, que es
+    # donde hablan los clientes de esa superficie, y leen el cuerpo crudo, así
+    # que el middleware de Bearer-antes-del-cuerpo tampoco debe rechazar a
+    # quien llama con la clave de sesión del vendor.
+    from multiagentg.infrastructure.agent_server.references import (
+        registrar_rutas as _registrar_referencias,
+    )
+
+    _registrar_referencias(app, token, conversations_path)
 
 
 def _db_junto_a(conversations_path) -> Path | None:
