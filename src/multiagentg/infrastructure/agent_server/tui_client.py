@@ -1,0 +1,408 @@
+"""The terminal client of the agent server (`mag tui`, P-112).
+
+Layer: infrastructure. It speaks HTTP to the SAME server the product already
+raises (`mag server` / `create_app`): there is no second server, no second
+transport and no port of its own. Every route it calls is a route the canvas
+already calls, with the same credentials:
+
+- the vendored ones it reaches with `X-Session-API-Key`, the header the canvas
+  uses (`vendor/agent-canvas/src/api/agent-server-config.ts`);
+- our own (`/api/confirmaciones`, `/api/sesion`) with `Authorization: Bearer`,
+  which is what they admit next to loopback (`infrastructure/api/security.py`,
+  `infrastructure/api/aprobacion.py`).
+
+Both headers carry the SAME session token, so the client sends the two on every
+request and never needs to know which family a route belongs to.
+
+Three decisions, all taken from what the product already does:
+
+- **Loopback or nothing.** The destination URL is admitted only if it is a
+  loopback authority, decided by the one function that already says what a
+  local client is (`security.host_allowed`, P-059). A LAN name, a wildcard or a
+  remote host is refused before any socket exists: the terminal interface opens
+  no network of its own, exactly like the canvas.
+- **The session key is read, never written.** It comes from the environment
+  (`MAG_AUTH_TOKEN`, the variable the server still accepts for a hand-made
+  launcher, P-075) and is removed from it the moment it is read, so nothing the
+  TUI ever starts inherits it. It is never written to disk, to a log or to a
+  message: it travels in headers only, and this module has no `print`, no
+  `logging` and no exception text that could carry it.
+- **The gate keeps governing.** Nothing here executes anything: the client only
+  reads conversations and events, sends messages and answers the confirmation
+  tray, and every action of the agent still passes through `gate_ejecucion` in
+  the server, which is where the decision lives (P-021, P-044).
+"""
+
+import os
+from collections.abc import Iterable, Mapping, MutableMapping
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from multiagentg.infrastructure.api.security import host_allowed
+
+#: The header with which the vendored routes authenticate (the canvas's own).
+HEADER_CLAVE = "X-Session-API-Key"
+#: The environment variable the session key is read from. The server accepts it
+#: in compatibility with launchers outside this repository (P-075) and it is
+#: the same one here: the person who started the server knows it.
+VARIABLE_TOKEN = "MAG_AUTH_TOKEN"
+
+
+class ErrorTui(RuntimeError):
+    """A failed call: status and the server's detail, with no secret inside."""
+
+    def __init__(self, status_code: int, detalle: str) -> None:
+        super().__init__(detalle)
+        self.status_code = status_code
+        self.detalle = detalle
+
+
+class SinToken(RuntimeError):
+    """There is no session key to authenticate with, and the message says how."""
+
+
+def asegurar_loopback(url: str) -> str:
+    """The base URL of a loopback server, or `ValueError` if it is not one.
+
+    Only `http` on `127.0.0.1`, `::1` or `localhost` is a destination of this
+    product (the decision is `security.host_allowed`, the same one the HTTP
+    middleware and the WebSocket handshake make, P-059). Everything else —a
+    LAN address, a remote name, another scheme— is refused here, before a
+    socket exists.
+    """
+    texto = (url or "").strip()
+    if not texto:
+        raise ValueError("falta la dirección del servidor")
+    try:
+        parsed = urlsplit(texto)
+    except ValueError as e:
+        raise ValueError(f"dirección del servidor no válida: {e}") from e
+    if parsed.scheme != "http":
+        raise ValueError(
+            f"la interfaz de terminal habla con el servidor local por http, "
+            f"no por {parsed.scheme or 'ningún esquema'}"
+        )
+    if not host_allowed(parsed.netloc):
+        raise ValueError(
+            f"el servidor ha de ser de loopback (127.0.0.1, ::1 o localhost): "
+            f"{parsed.hostname or parsed.netloc!r} no lo es"
+        )
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    return base.rstrip("/")
+
+
+def token_de_entorno(
+    entorno: MutableMapping[str, str] | None = None, variable: str = VARIABLE_TOKEN
+) -> str:
+    """The session key from the environment, taken out of it as it is read.
+
+    `MAG_AUTH_TOKEN` is where the server still accepts it for a launcher of
+    the owner's making (P-075). It is removed from the environment the moment
+    it is read, so no child of this process inherits it —the same rule the
+    server follows. An absent or blank variable is `SinToken`: the message
+    says where the key comes from, never the key itself.
+    """
+    fuente = os.environ if entorno is None else entorno
+    valor = (fuente.get(variable) or "").strip()
+    fuente.pop(variable, None)
+    if not valor:
+        raise SinToken(
+            "sin clave de sesión: el servidor la entrega por el canal privado "
+            "a quien lo lanza (P-075), y quien lo lanza la conoce. Pásala a la "
+            f"interfaz de terminal por la variable de entorno {variable}, "
+            "nunca por la línea de órdenes ni por un fichero."
+        )
+    return valor
+
+
+def _texto_de_mensaje(mensaje: Mapping[str, Any]) -> str:
+    """The text of a message event, if it has any.
+
+    An event of the conversation carries its message in `llm_message`
+    (`{"role", "content": [{"type": "text", "text": ...}]}`), which is what
+    the headless run reads too (`headless._assistant_texts`). Anything that is
+    not that shape is not text to show.
+    """
+    contenido = mensaje.get("content")
+    if not isinstance(contenido, list):
+        return ""
+    return "".join(
+        str(parte.get("text", ""))
+        for parte in contenido
+        if isinstance(parte, Mapping) and parte.get("type") == "text"
+    ).strip()
+
+
+def mensajes_de_eventos(
+    eventos: Iterable[Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """The messages of a transcript, role and text, in order.
+
+    Only a `MessageEvent` carries a message of the conversation; an action of
+    the agent is not one and is not shown as one. The message comes in
+    `llm_message` (`{"role", "content": [{"type": "text", "text": ...}]}`),
+    which is the same shape the headless run reads when it is over.
+    """
+    salida: list[dict[str, str]] = []
+    for evento in eventos:
+        if not isinstance(evento, Mapping) or evento.get("kind") != "MessageEvent":
+            continue
+        mensaje = evento.get("llm_message")
+        if not isinstance(mensaje, Mapping):
+            continue
+        rol = str(mensaje.get("role", ""))
+        if rol not in ("user", "assistant"):
+            continue
+        texto = _texto_de_mensaje(mensaje)
+        if texto:
+            salida.append({"role": rol, "text": texto})
+    return salida
+
+
+class ClienteTui:
+    """The terminal's client of the agent server: loopback, one token, no more.
+
+    One instance per interface session. It carries the session key in the two
+    headers the server admits and nothing else: no cookie, no second
+    credential. Every method is one route of the same app the canvas talks to.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout_s: float = 15.0,
+    ) -> None:
+        self.base = asegurar_loopback(base_url)
+        self._token = token.strip()
+        if not self._token:
+            raise SinToken("la clave de sesión no puede ir vacía")
+        self._cliente = httpx.Client(
+            base_url=self.base,
+            timeout=timeout_s,
+            trust_env=False,
+            headers={
+                "authorization": f"Bearer {self._token}",
+                HEADER_CLAVE: self._token,
+            },
+        )
+
+    def close(self) -> None:
+        self._cliente.close()
+
+    def __enter__(self) -> "ClienteTui":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    # --- How the client talks -------------------------------------------------
+
+    def _get(self, ruta: str, params: Mapping[str, Any] | None = None) -> Any:
+        return self._enviar("GET", ruta, params=params)
+
+    def _post(self, ruta: str, json: Any = None) -> Any:
+        return self._enviar("POST", ruta, json=json)
+
+    def _enviar(
+        self,
+        metodo: str,
+        ruta: str,
+        params: Mapping[str, Any] | None = None,
+        json: Any = None,
+    ) -> Any:
+        try:
+            respuesta = self._cliente.request(
+                metodo, ruta, params=dict(params or {}), json=json
+            )
+        except httpx.HTTPError as e:
+            raise ErrorTui(0, f"{metodo} {ruta}: {type(e).__name__}: {e}") from e
+        if respuesta.status_code >= 400:
+            raise ErrorTui(respuesta.status_code, _detalle_de(respuesta))
+        if not respuesta.content:
+            return None
+        return respuesta.json()
+
+    # --- The server, and what it already has ---------------------------------
+
+    def informacion(self) -> dict[str, Any]:
+        """`GET /api/server_info`: the same public probe the CLI makes."""
+        datos = self._get("/api/server_info")
+        return datos if isinstance(datos, dict) else {}
+
+    def conversaciones(self, limit: int = 50) -> list[dict[str, Any]]:
+        """The list of conversations: the vendored route the canvas reads."""
+        pagina = self._get("/api/conversations/search", params={"limit": limit})
+        items = pagina.get("items") if isinstance(pagina, Mapping) else None
+        return [item for item in items or [] if isinstance(item, Mapping)]
+
+    def conversacion(self, conversacion: str) -> dict[str, Any]:
+        """One conversation: its status, its title and its policy."""
+        datos = self._get(f"/api/conversations/{conversacion}")
+        return datos if isinstance(datos, dict) else {}
+
+    def eventos(self, conversacion: str, limit: int = 100) -> list[dict[str, Any]]:
+        """The transcript of a conversation, in order.
+
+        The route is the same one the headless run reads when it is over
+        (`/api/conversations/{id}/events/search`): the vendor's own list, so
+        what the terminal shows is what the canvas shows. Its `limit` admits
+        at most 100 per page (`le=100` of the route): the default is that
+        ceiling, because a larger one answers 422, not a longer page.
+        """
+        pagina = self._get(
+            f"/api/conversations/{conversacion}/events/search",
+            params={"limit": limit, "sort_order": "TIMESTAMP"},
+        )
+        items = pagina.get("items") if isinstance(pagina, Mapping) else None
+        return [item for item in items or [] if isinstance(item, Mapping)]
+
+    def transcripcion(self, conversacion: str) -> list[dict[str, str]]:
+        """The messages of a conversation, role and text, in order.
+
+        The route is the same one the headless run reads when it is over
+        (`/api/conversations/{id}/events/search`): the vendor's own list, so
+        what the terminal shows is what the canvas shows.
+        """
+        return mensajes_de_eventos(self.eventos(conversacion))
+
+    def sesion_viva(self) -> dict[str, Any]:
+        """`GET /api/sesion`: where the server left the user (P-118)."""
+        datos = self._get("/api/sesion")
+        return datos if isinstance(datos, dict) else {}
+
+    # --- The conversation's life ------------------------------------------------
+
+    def perfiles_de_agente(self) -> list[dict[str, Any]]:
+        """The agent profiles of the server: the LLM the agent will use lives in them.
+
+        `llm_agente` keeps the profile in sync with the brain chosen in
+        `brains.toml` (P-053, P-110), and the canvas offers the same list
+        when it starts a conversation.
+        """
+        pagina = self._get("/api/agent-profiles")
+        perfiles = pagina.get("profiles") if isinstance(pagina, Mapping) else None
+        return [p for p in perfiles or [] if isinstance(p, Mapping)]
+
+    def crear(self, directorio: str, primer_mensaje: str = "") -> str:
+        """Start a conversation over the brain the server already has.
+
+        The body is the one the canvas itself sends: the workspace, the first
+        message and the `agent_profile_id` of the active agent profile, so the
+        agent takes its LLM from the server's own store —the brain
+        `brains.toml` chose (P-053, P-110)— and not from anything this client
+        decides. When the server declares no active profile, the first of the
+        list is used, which is the order the canvas lists them in.
+        """
+        perfil = ""
+        try:
+            ajustes = self._get("/api/settings")
+            perfil = str(ajustes.get("active_agent_profile_id") or "")
+        except ErrorTui:
+            perfil = ""
+        if not perfil:
+            perfiles = self.perfiles_de_agente()
+            if not perfiles:
+                raise ErrorTui(
+                    0,
+                    "el servidor no tiene ningún perfil de agente: elige un "
+                    "cerebro (mag brain) antes de abrir la interfaz de terminal",
+                )
+            perfil = str(perfiles[0].get("id") or "")
+        cuerpo: dict[str, Any] = {
+            "agent_profile_id": perfil,
+            "workspace": {"working_dir": directorio},
+        }
+        if primer_mensaje:
+            cuerpo["initial_message"] = {
+                "role": "user",
+                "content": [{"type": "text", "text": primer_mensaje}],
+                "run": True,
+            }
+        datos = self._post("/api/conversations", json=cuerpo)
+        conversacion = str(datos.get("id", "")) if isinstance(datos, Mapping) else ""
+        if not conversacion:
+            raise ErrorTui(0, "el servidor no devolvió el id de la conversación")
+        return conversacion
+
+    def enviar(self, conversacion: str, texto: str) -> None:
+        """Send a message to the conversation and let the agent run."""
+        self._post(
+            f"/api/conversations/{conversacion}/events",
+            json={
+                "role": "user",
+                "content": [{"type": "text", "text": texto}],
+                "run": True,
+            },
+        )
+
+    def responder(self, conversacion: str, aceptar: bool, motivo: str = "") -> None:
+        """Answer the confirmation the open conversation is waiting for.
+
+        It is the vendor's own route, the one the canvas answers its
+        accept/reject buttons with (`respond_to_confirmation`). The gate
+        stopped the action in the server (P-021); here the person in front of
+        the terminal says yes or no, with the same single use as the tray.
+        """
+        self._post(
+            f"/api/conversations/{conversacion}/events/respond_to_confirmation",
+            json={"accept": aceptar, "reason": motivo},
+        )
+
+    def responder_pregunta(self, clave: str, opcion: str) -> None:
+        """Answer the agent's question with the chosen option (P-123).
+
+        The question travels through the SAME tray: `POST
+        /api/confirmaciones/<id>` with `{"opcion": ...}` in the body, the same
+        route that approves anything else and the one the canvas answers its
+        buttons with. An approval with no option answers nothing —the server
+        refuses it (400), because approving without choosing would be a silent
+        bypass of the choice the agent asked for— and an option that is not
+        this question's answers nothing either.
+        """
+        self._post(
+            f"/api/confirmaciones/{clave}",
+            json={"opcion": opcion},
+        )
+
+    # --- The tray (P-044) -------------------------------------------------------
+
+    def bandeja(self) -> list[dict[str, Any]]:
+        """Every confirmation still waiting, with its routes to resolve it.
+
+        A question of the agent (P-123) also waits here: its entry carries its
+        origin (`pregunta`) and its `opciones`, so the interface paints one
+        way of answering per option instead of an approve/deny.
+        """
+        datos = self._get("/api/confirmaciones")
+        pendientes = datos.get("pendientes") if isinstance(datos, Mapping) else None
+        return [p for p in pendientes or [] if isinstance(p, Mapping)]
+
+    def aprobar(self, clave: str) -> None:
+        """Approve a pending one: the request that got the 409 goes, once."""
+        self._post(f"/api/confirmaciones/{clave}")
+
+    def denegar(self, clave: str) -> None:
+        """Deny it: it leaves the tray and nothing is remembered as refused."""
+        self._post(f"/api/confirmaciones/{clave}/denegar")
+
+
+def _detalle_de(respuesta: httpx.Response) -> str:
+    """The server's reason, as text and without any secret of ours in it."""
+    try:
+        cuerpo = respuesta.json()
+    except ValueError:
+        return respuesta.text.strip()[:300] or f"HTTP {respuesta.status_code}"
+    if isinstance(cuerpo, Mapping):
+        detalle = cuerpo.get("detail", cuerpo)
+        if isinstance(detalle, Mapping):
+            # A dict detail (the gate's 409) already says everything it says
+            # to the canvas; keep it readable in one line.
+            import json
+
+            return json.dumps(detalle, ensure_ascii=False)[:300]
+        return str(detalle)[:300]
+    return str(cuerpo)[:300]
