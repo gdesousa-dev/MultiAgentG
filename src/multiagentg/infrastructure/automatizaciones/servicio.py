@@ -303,6 +303,11 @@ class ServicioAutomatizaciones:
         """Base, migraciones y bucles mientras el servidor esté arriba."""
         app.state.automatizaciones_listo = False
         app.state.automatizaciones_error = None
+        # La dirección por la que el producto habla con el servicio (P-103): este
+        # mismo servidor, en este mismo puerto, con este mismo token. La superficie
+        # propia (`superficie.py`) la lee de aquí, y así nadie la deduce ni la
+        # duplica: no hay sidecar que descubrir.
+        app.state.automatizaciones_url = self.config.url
         try:
             tareas = await self._arrancar(app)
         except Exception as e:
