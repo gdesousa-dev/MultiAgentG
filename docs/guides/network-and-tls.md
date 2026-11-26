@@ -49,16 +49,15 @@ to a third party on the way.
   too: a public destination still goes through the proxy, the exclusion is not a blanket
   disable.
 - **The brains** have no exclusion of their own today. If a brain endpoint lives on this
-  machine, say so in the environment:
+  machine, say so in the environment, with the same value the automation runner already
+  forces for the processes it starts (`infrastructure/automatizaciones/ejecutor.py:113`):
 
   ```bash
-  export NO_PROXY="localhost,127.0.0.1,::1"
+  export NO_PROXY="127.0.0.1,localhost,::1"
   ```
 
   Without it, a local brain behind a workstation proxy fails with a connection error that
-  names the proxy, not Ollama. (The automation runner already forces `NO_PROXY` for the
-  processes it starts, `infrastructure/automatizaciones/ejecutor.py:113`; that is the same
-  rule applied to scheduled work.)
+  names the proxy, not Ollama.
 
 ## A private CA (TLS inspection)
 
