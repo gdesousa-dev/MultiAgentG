@@ -22,7 +22,9 @@ La URL la escribe el usuario (o la interfaz), así que la petición se acota:
   cada pocos segundos nunca lo dispara.
 
 El loopback y la red local siguen permitidos: Ollama en la misma máquina es el
-caso normal.
+caso normal. El loopback, además, queda fuera del proxy del entorno (B-14): a
+esta máquina se sale directo, un proxy corporativo de por medio no ve la
+petición ni la clave.
 """
 
 import contextlib
@@ -134,13 +136,24 @@ def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
     raise ultimo
 
 
-def _abridor(plazo: _Plazo) -> urllib.request.OpenerDirector:
+def _abridor(
+    plazo: _Plazo, *, sin_proxy: bool = False
+) -> urllib.request.OpenerDirector:
     """Un abridor de urllib cuyas conexiones anotan su socket en el plazo.
 
     Es el de siempre (proxies del entorno, errores HTTP como excepciones) más dos
     cosas: no sigue redirecciones y cada conexión registra su socket al
     establecerse. urllib suelta la referencia a él al recibir las cabeceras, y por
     eso el registro no puede ser la conexión sino el socket mismo.
+
+    `sin_proxy` is the loopback exclusion (B-14): when the destination is this
+    machine the request is never handed to a proxy from the environment. An
+    Ollama on 127.0.0.1 is the product's normal case, and a proxy in between
+    would both fail to reach it and see the profile's key. Measured before this
+    exclusion existed: with `HTTP_PROXY` set and `NO_PROXY` silent, the probe to
+    a loopback server failed with "conexion rechazada" and the server never saw
+    the request, because urllib sent it to the proxy. An empty `ProxyHandler`
+    removes the environment's handler, which `build_opener` installs by default.
     """
 
     def crear(direccion, timeout=None, source_address=None, *args):
@@ -166,8 +179,11 @@ def _abridor(plazo: _Plazo) -> urllib.request.OpenerDirector:
         def https_open(self, req):
             return self.do_open(Https, req, context=contexto)
 
+    proxy = (
+        urllib.request.ProxyHandler({}) if sin_proxy else urllib.request.ProxyHandler()
+    )
     return urllib.request.build_opener(
-        _SinRedirecciones, ManejadorHttp, ManejadorHttps(context=contexto)
+        _SinRedirecciones, ManejadorHttp, ManejadorHttps(context=contexto), proxy
     )
 
 
@@ -232,7 +248,7 @@ def _tope_legible(maximo: int) -> str:
 
 
 def _pedir(
-    base_url: str, api_key: str | None, plazo: _Plazo, inicio: float
+    base_url: str, api_key: str | None, plazo: _Plazo, inicio: float, *, sin_proxy: bool
 ) -> ResultadoSonda:
     """El `GET {base_url}/models` y lo que contestó, dentro del plazo."""
     try:
@@ -243,7 +259,7 @@ def _pedir(
         if api_key:
             pedido.add_header("Authorization", "Bearer " + api_key)
         plazo.comprobar()
-        abrir = _abridor(plazo).open
+        abrir = _abridor(plazo, sin_proxy=sin_proxy).open
         with abrir(pedido, timeout=max(plazo.restante(), _TIMEOUT_MINIMO_S)) as resp:
             estado = resp.status
             cuerpo = _leer_acotado(resp, MAX_BYTES, plazo)
@@ -280,6 +296,12 @@ def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSond
     Las dos protecciones de destino (`destinos`) van antes de abrir nada: a una
     dirección de enlace local no se sale, y a un host público por http se pregunta
     SIN la clave y el resultado lo dice (`clave_retenida`).
+
+    La exclusión de loopback (B-14) sale de la misma resolución: si todo a lo
+    que apunta el host es esta máquina, la petición se manda SIN proxy
+    (`sin_proxy`), porque un proxy del entorno no debe ver ni una petición a
+    Ollama en 127.0.0.1 ni la clave que lleva. Lo decide `destinos`, por lo que
+    el host resuelve, no por cómo está escrita la URL.
     """
     inicio = time.perf_counter()
     destinatarios = destinos.direcciones(base_url)
@@ -287,7 +309,14 @@ def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSond
     if motivo:
         return ResultadoSonda(alcanzable=False, error=motivo, destino_bloqueado=True)
     retenida = bool(api_key) and destinos.clave_iria_en_claro(base_url, destinatarios)
-    resultado = _pedir(base_url, None if retenida else api_key, plazo, inicio)
+    loopback = destinos.es_loopback(destinatarios)
+    resultado = _pedir(
+        base_url,
+        None if retenida else api_key,
+        plazo,
+        inicio,
+        sin_proxy=loopback,
+    )
     return replace(resultado, clave_retenida=retenida and resultado.alcanzable)
 
 
