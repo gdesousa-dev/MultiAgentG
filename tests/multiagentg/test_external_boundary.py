@@ -21,8 +21,6 @@ Lo que se exige aquí, punto por punto:
   lista cerrada de herramientas: no hace falta tocar `mag_api` para escribirla.
 """
 
-import pytest
-
 from multiagentg.application.command_gate import (
     Accion,
     ContextoDePuerta,
@@ -55,7 +53,9 @@ def externa(patron: str, veredicto: str) -> tuple[Regla, ...]:
     return (Regla(HERRAMIENTA_EXTERNA, patron, veredicto),)
 
 
-def _ctx(permiso=PermissionMode.BYPASS, reglas=REALES, protegidas=(), variables=VARIABLES):
+def _ctx(
+    permiso=PermissionMode.BYPASS, reglas=REALES, protegidas=(), variables=VARIABLES
+):
     return ContextoDePuerta(
         permiso=permiso,
         reglas=reglas,
@@ -124,6 +124,15 @@ def test_un_comodin_se_mide_por_su_prefacio_cierto():
     assert dentro is False
 
 
+def test_un_comodin_suelto_se_mide_por_el_directorio_donde_se_expande():
+    # `cat *` no nombra nada escrito, pero lo que saque cae bajo el directorio
+    # desde el que se expande: fuera del proyecto, se pregunta.
+    _, fuera = forma_fuera("*", VARIABLES, f"{HOGAR}/otro", PROYECTO)
+    assert fuera is True
+    _, dentro = forma_fuera("*", VARIABLES, PROYECTO, PROYECTO)
+    assert dentro is False
+
+
 def test_sin_proyecto_no_hay_frontera_que_comparar():
     assert forma_fuera("/etc/passwd", VARIABLES, None, None) == ("/etc/passwd", False)
 
@@ -133,7 +142,10 @@ def test_el_defecto_de_la_familia_es_preguntar_no_permitir():
     assert veredicto_externo(REALES, "/etc/passwd", VARIABLES) == "ask"
     # Las reglas de dentro no alcanzan la familia: `read * allow` no permite
     # una ruta de fuera, y eso es todo el sentido de la frontera.
-    assert veredicto_externo((Regla("read", "*", "allow"),), "/etc/passwd", VARIABLES) == "ask"
+    assert (
+        veredicto_externo((Regla("read", "*", "allow"),), "/etc/passwd", VARIABLES)
+        == "ask"
+    )
 
 
 def test_la_regla_se_escribe_con_tilde_con_variable_o_absoluta():
@@ -144,24 +156,24 @@ def test_la_regla_se_escribe_con_tilde_con_variable_o_absoluta():
         )
     # Y no se sale de su patrón: al lado no.
     assert (
-        veredicto_externo(externa("~/docs/*", "allow"), f"{HOGAR}/docsx/x.txt", VARIABLES)
+        veredicto_externo(
+            externa("~/docs/*", "allow"), f"{HOGAR}/docsx/x.txt", VARIABLES
+        )
         == "ask"
     )
     assert (
-        veredicto_externo(externa("~/docs/*", "allow"), f"{HOGAR}/otro/x.txt", VARIABLES)
+        veredicto_externo(
+            externa("~/docs/*", "allow"), f"{HOGAR}/otro/x.txt", VARIABLES
+        )
         == "ask"
     )
 
 
 def test_gana_la_ultima_regla_de_la_familia_como_las_demas():
     permitida = (*externa("~/docs/*", "allow"), *externa("~/docs/privado/*", "deny"))
-    assert (
-        veredicto_externo(permitida, f"{DOCS}/privado/x.txt", VARIABLES) == "deny"
-    )
+    assert veredicto_externo(permitida, f"{DOCS}/privado/x.txt", VARIABLES) == "deny"
     negada = (*externa("~/docs/*", "deny"), *externa("~/docs/publico/*", "allow"))
-    assert (
-        veredicto_externo(negada, f"{DOCS}/publico/x.txt", VARIABLES) == "allow"
-    )
+    assert veredicto_externo(negada, f"{DOCS}/publico/x.txt", VARIABLES) == "allow"
 
 
 # --- La puerta, sobre las herramientas que tienen ruta -----------------------
@@ -315,19 +327,22 @@ def test_una_regla_deny_de_la_familia_niega_el_comando_en_todos_los_modos():
 
 
 def test_un_comando_dentro_del_proyecto_no_cambia():
-    assert decidir_comando("cat notas.txt", _ctx(PermissionMode.AUTOMATICO), PROYECTO).accion is (
-        Accion.PERMITIR
-    )
-    assert decidir_comando("git status", _ctx(PermissionMode.PREGUNTAR), PROYECTO).accion is (
-        Accion.PERMITIR
-    )
+    assert decidir_comando(
+        "cat notas.txt", _ctx(PermissionMode.AUTOMATICO), PROYECTO
+    ).accion is (Accion.PERMITIR)
+    assert decidir_comando(
+        "git status", _ctx(PermissionMode.PREGUNTAR), PROYECTO
+    ).accion is (Accion.PERMITIR)
 
 
 def test_el_programa_no_es_un_operando_que_la_frontera_mida():
     """Un intérprete de fuera se ejecuta; lo que se lee o se escribe se mide."""
-    assert decidir_comando(
-        "/usr/bin/python3 -m pytest", _ctx(PermissionMode.BYPASS), PROYECTO
-    ).accion is Accion.PERMITIR
+    assert (
+        decidir_comando(
+            "/usr/bin/python3 -m pytest", _ctx(PermissionMode.BYPASS), PROYECTO
+        ).accion
+        is Accion.PERMITIR
+    )
 
 
 def test_lo_relativo_se_mide_desde_el_directorio_al_que_el_guion_hace_cd():

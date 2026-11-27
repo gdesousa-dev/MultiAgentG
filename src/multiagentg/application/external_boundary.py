@@ -116,10 +116,16 @@ def forma_fuera(
     # El prefacio se absolutiza antes de compararlo: una ruta relativa con
     # comodín (`src/*/a.py`) tiene su prefacio dentro del proyecto, no fuera.
     prefacio = forma_canonica(prefacio_cierto(canonica), variables, cwd)
+    if not prefacio:
+        # Un operando que es SOLO un comodín (`cat *`): lo que saque de él cae
+        # bajo el directorio desde el que se expande, y ese sí se sabe.
+        prefacio = forma_canonica(cwd or "", variables, None)
     return canonica, bool(prefacio) and fuera_del_proyecto(prefacio, proyecto)
 
 
-def _reglas_externas(reglas: tuple[Regla, ...], variables: Variables) -> tuple[Regla, ...]:
+def _reglas_externas(
+    reglas: tuple[Regla, ...], variables: Variables
+) -> tuple[Regla, ...]:
     """Las reglas de la familia, con su patrón expandido como se expande la ruta.
 
     `forma_canonica` sobre el patrón hace que `~/docs/*`, `$HOME/docs/*` y la
@@ -147,7 +153,9 @@ def regla_externa(
     """
     if not canonica:
         return None
-    return regla_ganadora(_reglas_externas(reglas, variables), HERRAMIENTA_EXTERNA, canonica)
+    return regla_ganadora(
+        _reglas_externas(reglas, variables), HERRAMIENTA_EXTERNA, canonica
+    )
 
 
 def veredicto_externo(

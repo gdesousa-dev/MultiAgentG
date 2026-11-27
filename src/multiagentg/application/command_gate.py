@@ -461,7 +461,9 @@ def _frontera_del_guion(
     for directorio in _directorios(guion, contexto, cwd):
         for palabra in palabras:
             for forma in palabra.formas:
-                canonica, fuera = forma_fuera(forma, contexto.variables, directorio, cwd)
+                canonica, fuera = forma_fuera(
+                    forma, contexto.variables, directorio, cwd
+                )
                 if not fuera:
                     continue
                 veredicto = veredicto_externo(
