@@ -1491,6 +1491,16 @@ def create_app(
     from multiagentg.infrastructure.engram.siembra import sembrar
 
     sembrar(vendor_config)
+    # The caps of `media.image` (B-26) on the vendored read and attachment
+    # paths. They go BEFORE the tolerance of unregistered tools: the read hook
+    # wraps each tool's executor, and the tolerance's own introspection looks
+    # at what it wrapped, so the caps are installed innermost and neither hook
+    # changes what the other one sees.
+    from multiagentg.infrastructure.agent_server.media_limits import (
+        install_media_limits,
+    )
+
+    install_media_limits()
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
