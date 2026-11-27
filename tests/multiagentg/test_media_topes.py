@@ -31,10 +31,14 @@ def png(width: int, height: int, seed: int = 7, extra: dict | None = None) -> st
     return f"data:image/png;base64,{payload}"
 
 
-def smooth(width: int, height: int) -> str:
-    """A `data:` URL of a big generated PNG whose pixels compress well."""
-    pattern = bytes((x + y) % 256 for y in range(height) for x in range(width)) * 3
-    image = Image.frombytes("RGB", (width, height), pattern)
+def pesada(width: int, height: int) -> str:
+    """A `data:` URL of a big generated PNG whose pixels do not compress.
+
+    Only the byte cap can force a scale down here, which is what the ladder of
+    encodings is for: the dimension caps do not touch it.
+    """
+    rnd = random.Random(11)
+    image = Image.frombytes("RGB", (width, height), rnd.randbytes(width * height * 3))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     payload = base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -125,14 +129,21 @@ def test_max_width_y_max_height_mandan_cada_uno_en_su_eje():
 
 
 def test_el_tope_de_bytes_baja_la_escala_hasta_caber():
-    url = smooth(1500, 1500)
+    url = pesada(1500, 1500)
     big = base64_bytes(url)
-    tope = big // 4
-    adjust = cap_image(url, ImageCaps(max_base64_bytes=tope))
-    assert adjust.changed is True
-    assert adjust.rejected is False
-    assert base64_bytes(adjust.url) <= tope
-    assert decoded(adjust.url).size[0] <= 1500
+    # Primero la calidad, sin cambiar de tamaño: la imagen cabe en JPEG.
+    calidad = cap_image(url, ImageCaps(max_base64_bytes=big // 4))
+    assert calidad.changed is True
+    assert calidad.rejected is False
+    assert base64_bytes(calidad.url) <= big // 4
+    assert decoded(calidad.url).size == (1500, 1500)
+    assert decoded(calidad.url).format == "JPEG"
+    # Después la escala, cuando ninguna calidad cabe ya.
+    escala = cap_image(url, ImageCaps(max_base64_bytes=big // 40))
+    assert escala.changed is True
+    assert escala.rejected is False
+    assert base64_bytes(escala.url) <= big // 40
+    assert decoded(escala.url).size[0] < 1500
 
 
 def test_un_tope_de_bytes_que_no_cabe_en_ninguna_escala_rechaza():
