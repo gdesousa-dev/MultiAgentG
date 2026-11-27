@@ -102,6 +102,28 @@ function Get-TokenDeRegistro {
     return $token
 }
 
+# Ghost state (P-107): several Runner.Listener.exe of THIS installation compete
+# for the same runner session, so the runner stays busy on GitHub with no job
+# running. Before registering, exactly one Listener of this install directory
+# must stay. The Listener probe (scripts/runner-listeners.ps1) brings the
+# functions that find and end the duplicates, selected by executable path and
+# never by process name (this PC runs the runners of other projects); it is
+# dot-sourced here and only its functions load.
+function Sanitize-RunnerListeners {
+    param([Parameter(Mandatory)] [string] $Directorio)
+    $vacio = [pscustomobject]@{ Killed = @(); Failed = @(); Kept = $null; Undetermined = @() }
+    $sonda = Join-Path $PSScriptRoot "runner-listeners.ps1"
+    if (-not (Test-Path -LiteralPath $sonda)) {
+        Write-Warning "The Listener probe ('$sonda') is missing: the duplicates of this installation are not cleaned before registering (P-107)."
+        return $vacio
+    }
+    # The probe's own $Directorio parameter overwrites the local one when it is
+    # dot-sourced: the value is kept under another name.
+    $directorioDelRunner = $Directorio
+    . $sonda
+    return Stop-DuplicateListeners -Directorio $directorioDelRunner
+}
+
 if ($Servicio -and -not (Test-Administrador)) {
     throw "-Servicio instala un servicio de Windows y exige una consola de administrador."
 }
@@ -145,6 +167,23 @@ if (-not (Test-Path -LiteralPath (Join-Path $Directorio "config.cmd"))) {
 
 Set-EntornoDelRunner -Directorio $Directorio
 Write-Host "Telemetria de PowerShell desactivada en $(Join-Path $Directorio '.env') (el runner la lee al arrancar: reinicialo si ya estaba en marcha)."
+
+# Before registering: leave a single Listener of this installation. Selected by
+# path (install directory), never by process name. What cannot be ended is
+# reported and the install goes on: it does not fail because of it (P-107).
+$saneamiento = Sanitize-RunnerListeners -Directorio $Directorio
+if ($null -ne $saneamiento.Kept) {
+    Write-Host "Listener of this installation kept (pid $($saneamiento.Kept))."
+}
+if ($saneamiento.Killed.Count -gt 0) {
+    Write-Host "Duplicate Listeners of this installation ended (pids $($saneamiento.Killed -join ', ')): the ghost state of P-107 leaves exactly one."
+}
+if ($saneamiento.Failed.Count -gt 0) {
+    Write-Warning "The Listeners $($saneamiento.Failed -join ', ') of this installation could not be ended (another principal?): while they live the runner can stay busy with no job (P-107). End them from an elevated shell."
+}
+if ($saneamiento.Undetermined.Count -gt 0) {
+    Write-Warning "The Listeners $($saneamiento.Undetermined -join ', ') could not be classified (their path is not readable from here): if they belong to this installation, end them from an elevated shell (P-107)."
+}
 
 $argumentos = @(
     "--unattended", "--replace",

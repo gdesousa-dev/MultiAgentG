@@ -1,6 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion)."""
+brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion,
+stats)."""
 
 import argparse
 import asyncio
@@ -8,7 +9,8 @@ import json
 import os
 import platform
 import sys
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -595,6 +597,56 @@ def build_parser() -> argparse.ArgumentParser:
         "import", help="Importar una conversación de un fichero exportado."
     )
     importar_parser.add_argument("fichero", type=Path, help="Fichero a importar.")
+
+    stats_parser = subparsers.add_parser(
+        "stats",
+        help="Contabilidad de /v1: tokens y coste por modelo (lee el servidor local).",
+        description=(
+            "Enseña lo que la puerta /v1 ha contestado, por modelo y por perfil: "
+            "las llamadas, los tokens que el proveedor contó campo a campo y el "
+            "dinero, que solo aparece donde un perfil declara su precio "
+            "(`[profiles.price]` en brains.toml, o el de un modelo concreto). Sin "
+            "precio declarado se cuentan tokens y se dice: ninguna cifra se deduce "
+            "de un nombre de modelo. Las cifras son las que GET /api/uso/v1 "
+            "publica (la contabilidad de UsoV1, la única que hay): aquí no se "
+            "recalcula ni se acumula nada. Esa contabilidad vive en memoria "
+            "mientras el servidor vive, así que reiniciarlo la reinicia. Con "
+            "--json, el mismo resumen en una línea JSON."
+        ),
+    )
+    stats_parser.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback (127.0.0.1, ::1 o "
+        "localhost), igual que `mag tui`.",
+    )
+    stats_parser.add_argument(
+        "--perfil",
+        default="",
+        help="Limita el informe a un perfil (por defecto, todos los contados).",
+    )
+    stats_parser.add_argument(
+        "--dias",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Rango de días. NO DISPONIBLE: la contabilidad de /v1 no guarda la "
+        "fecha de cada llamada, así que no hay rango que aplicar; con el flag el "
+        "comando lo dice y no inventa el filtro.",
+    )
+    stats_parser.add_argument(
+        "--proyecto",
+        default="",
+        metavar="NOMBRE",
+        help="Filtro por proyecto. NO DISPONIBLE: la contabilidad de /v1 no une "
+        "cada llamada a un proyecto; con el flag el comando lo dice y no inventa "
+        "el filtro.",
+    )
+    stats_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Salida legible por máquina: una línea JSON con el resumen.",
+    )
 
     return parser
 
@@ -1977,6 +2029,381 @@ def _run_conversacion(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+class ErrorStats(RuntimeError):
+    """The `/v1` accounting could not be read, with its reason and no secret.
+
+    The session token travels only in the request header, so none of these
+    messages carries it: not its value, not a hint of it.
+    """
+
+
+@dataclass(slots=True)
+class _Cuenta:
+    """What is being summed for a group of calls (one model).
+
+    The same rule as the accumulator of `UsoV1`: a token field nobody counted
+    does not appear, and money is None while no call of the group has a price.
+    No sum of money is invented from a model name.
+    """
+
+    llamadas: int = 0
+    tokens: dict[str, int] = field(default_factory=dict)
+    dinero: float = 0.0
+    con_precio: int = 0
+
+    def sumar(self, tokens: Mapping[str, int], dinero: float | None) -> None:
+        self.llamadas += 1
+        for campo, valor in tokens.items():
+            self.tokens[campo] = self.tokens.get(campo, 0) + valor
+        if dinero is not None:
+            self.dinero += dinero
+            self.con_precio += 1
+
+    def fila(self) -> dict[str, object]:
+        """The count as it is read, with the same shape as the accumulators."""
+        return {
+            "llamadas": self.llamadas,
+            "tokens": dict(self.tokens),
+            "dinero": round(self.dinero, 6) if self.con_precio else None,
+            "llamadas_con_precio": self.con_precio,
+        }
+
+
+def _entero(valor: object) -> int:
+    """The published integer, or 0. A boolean is not a counted number."""
+    if isinstance(valor, bool) or not isinstance(valor, int):
+        return 0
+    return valor
+
+
+def _flotante(valor: object) -> float | None:
+    """The published number, or None. What is not a number is not converted."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        return None
+    return float(valor)
+
+
+def _tokens_publicados(valor: object) -> dict[str, int]:
+    """The counted tokens of a published payload, field by field.
+
+    A field that is not an integer is not counted: what the provider did not
+    count arrives absent and stays absent here, neither a zero nor an invented
+    sum.
+    """
+    if not isinstance(valor, Mapping):
+        return {}
+    return {
+        str(campo): entero
+        for campo, entero in valor.items()
+        if isinstance(entero, int) and not isinstance(entero, bool)
+    }
+
+
+def _acumulado_publicado(valor: object) -> dict[str, object]:
+    """A published accumulator (per profile, or the total), read with its shape.
+
+    Nothing is recalculated: these are the figures the server already summed.
+    The only thing done here is giving them one shape so they can be shown
+    together.
+    """
+    if not isinstance(valor, Mapping):
+        return {"llamadas": 0, "tokens": {}, "dinero": None, "llamadas_con_precio": 0}
+    return {
+        "llamadas": _entero(valor.get("llamadas")),
+        "tokens": _tokens_publicados(valor.get("tokens")),
+        "dinero": _flotante(valor.get("dinero")),
+        "llamadas_con_precio": _entero(valor.get("llamadas_con_precio")),
+    }
+
+
+def _resumen_de_uso(
+    contabilidad: Mapping[str, object], perfil: str = ""
+) -> dict[str, object]:
+    """The readable summary of the `/v1` accounting, recalculating nothing.
+
+    `perfiles` and `totales` are the accumulators the server publishes as they
+    are. The per-model rows come from the call registry, the only place where
+    each call's model is left; that registry keeps a bounded number of calls, so
+    when more were counted than kept, the summary says it: the model rows sum
+    the kept ones and the accumulators are of all the counted ones. The price is
+    not looked up here: it arrives with each call, and without it the money is
+    None.
+    """
+    filtro = perfil.strip()
+    por_modelo: dict[str, _Cuenta] = {}
+    guardadas = 0
+    registro = contabilidad.get("llamadas")
+    if isinstance(registro, list):
+        for llamada in registro:
+            if not isinstance(llamada, Mapping):
+                continue
+            if filtro and str(llamada.get("perfil") or "") != filtro:
+                continue
+            guardadas += 1
+            modelo = str(llamada.get("modelo") or "(sin modelo)")
+            cuenta = por_modelo.setdefault(modelo, _Cuenta())
+            cuenta.sumar(
+                _tokens_publicados(llamada.get("tokens")),
+                _flotante(llamada.get("dinero")),
+            )
+    # Most calls first, and the name at a tie: this is a spending report.
+    orden = sorted(por_modelo, key=lambda m: (-por_modelo[m].llamadas, m))
+
+    perfiles: list[dict[str, object]] = []
+    publicados = contabilidad.get("perfiles")
+    if isinstance(publicados, Mapping):
+        for nombre in sorted(publicados):
+            if filtro and str(nombre) != filtro:
+                continue
+            fila = _acumulado_publicado(publicados[nombre])
+            fila["perfil"] = str(nombre)
+            ultimo = publicados[nombre]
+            fila["ultimo_modelo"] = (
+                str(ultimo.get("ultimo_modelo"))
+                if isinstance(ultimo, Mapping) and ultimo.get("ultimo_modelo")
+                else ""
+            )
+            perfiles.append(fila)
+
+    tope = contabilidad.get("tope")
+    # With a filter, the total of the report is the chosen profile's: showing
+    # the global one beside a report of a single profile would say a figure
+    # that is not the one being read.
+    totales = (
+        _acumulado_publicado(perfiles[0] if perfiles else None)
+        if filtro
+        else _acumulado_publicado(contabilidad.get("totales"))
+    )
+    return {
+        "fuente": "/api/uso/v1",
+        "filtros": {"perfil": filtro or None},
+        "tope": tope if isinstance(tope, int) and not isinstance(tope, bool) else None,
+        "totales": totales,
+        "perfiles": perfiles,
+        "por_modelo": [{"modelo": m, **por_modelo[m].fila()} for m in orden],
+        "llamadas_guardadas": guardadas,
+    }
+
+
+def _texto_tokens(tokens: object) -> str:
+    """The counted tokens in one line, with the name of each field."""
+    if not isinstance(tokens, Mapping) or not tokens:
+        return "sin tokens contados"
+    return " ".join(
+        f"{str(campo).removesuffix('_tokens')}={valor}"
+        for campo, valor in tokens.items()
+    )
+
+
+def _texto_dinero(dinero: object) -> str:
+    """The money, or "sin precio": never a zero where nobody declared a price."""
+    valor = _flotante(dinero)
+    if valor is None:
+        return "sin precio"
+    texto = f"{valor:.6f}".rstrip("0").rstrip(".")
+    return texto or "0"
+
+
+def _texto_de_fila(
+    nombre: str, fila: Mapping[str, object], extra: str = "", ancho: int = 26
+) -> str:
+    """One row of the report: who, how many calls, tokens and money."""
+    llamadas = _entero(fila.get("llamadas"))
+    cuerpo = f"{_texto_tokens(fila.get('tokens'))}  {_texto_dinero(fila.get('dinero'))}"
+    con_precio = _entero(fila.get("llamadas_con_precio"))
+    if con_precio:
+        cuerpo += f" ({con_precio} con precio)"
+    if extra:
+        cuerpo += f" · {extra}"
+    llamada = f"{llamadas} llamada{'' if llamadas == 1 else 's'}"
+    if not nombre:
+        return f"{llamada}  {cuerpo}"
+    return f"{nombre:<{ancho}} {llamada:>13}  {cuerpo}"
+
+
+def _filas(valor: object) -> list[Mapping[str, object]]:
+    """The rows of a published list, without what is not shaped like a row."""
+    if not isinstance(valor, list):
+        return []
+    return [fila for fila in valor if isinstance(fila, Mapping)]
+
+
+def _guardadas_de(informe: Mapping[str, object]) -> int:
+    """How many calls of the registry went into the summary (the filtered ones)."""
+    return _entero(informe.get("llamadas_guardadas"))
+
+
+def _imprimir_uso(informe: Mapping[str, object], url: str, stream) -> None:
+    """The report as text: one row per model, one per profile, and the totals."""
+    filtros = informe.get("filtros")
+    perfil = filtros.get("perfil") if isinstance(filtros, Mapping) else None
+    filtro = str(perfil) if isinstance(perfil, str) else ""
+    de_quien = f" del perfil «{filtro}»" if filtro else ""
+    stream.write(f"mag stats — contabilidad de /v1 de {url} (vive en memoria)\n")
+    tope = informe.get("tope")
+    if isinstance(tope, int) and not isinstance(tope, bool):
+        stream.write(
+            f"tope: {tope} llamadas por perfil mientras el servidor vive "
+            "(MAG_V1_MAX_LLAMADAS)\n"
+        )
+
+    filas_modelo = _filas(informe.get("por_modelo"))
+    filas_perfil = _filas(informe.get("perfiles"))
+    guardadas = _guardadas_de(informe)
+
+    if filas_modelo:
+        stream.write(f"por modelo{de_quien}:\n")
+        for fila in filas_modelo:
+            stream.write(
+                "  " + _texto_de_fila(str(fila.get("modelo") or "-"), fila) + "\n"
+            )
+    else:
+        stream.write("por modelo: sin llamadas contadas todavía\n")
+
+    if filas_perfil:
+        stream.write(f"por perfil{de_quien}:\n")
+        for fila in filas_perfil:
+            ultimo = str(fila.get("ultimo_modelo") or "")
+            extra = f"último modelo: {ultimo}" if ultimo else ""
+            stream.write(
+                "  "
+                + _texto_de_fila(str(fila.get("perfil") or "-"), fila, extra)
+                + "\n"
+            )
+
+    totales = informe.get("totales")
+    contadas = _entero(totales.get("llamadas")) if isinstance(totales, Mapping) else 0
+    if isinstance(totales, Mapping):
+        stream.write("totales" + de_quien + ": " + _texto_de_fila("", totales) + "\n")
+
+    stream.write("notas:\n")
+    stream.write(
+        "  - el dinero solo aparece donde un perfil declara su precio "
+        "(`[profiles.price]`, o el de un modelo del perfil): sin precio se "
+        "cuentan tokens y se dice.\n"
+    )
+    if guardadas < contadas:
+        stream.write(
+            f"  - el registro de llamadas de UsoV1 guarda un número acotado: las "
+            f"{guardadas} guardadas son las que suman las filas por modelo; los "
+            f"acumulados y los totales son de las {contadas} contadas.\n"
+        )
+    if guardadas == 0:
+        stream.write(
+            "  - la contabilidad vive en memoria mientras el servidor vive: "
+            "reiniciarlo la reinicia, y sin llamadas por /v1 no hay nada que "
+            "enseñar.\n"
+        )
+
+
+def _uso_de_v1(base_url: str, token: str) -> dict[str, object]:
+    """GET /api/uso/v1 of the local server: the accounting as it is published.
+
+    The same rules as `mag tui` (`tui_client`): loopback only, the session key in
+    the header and never in the URL, no proxy environment variable in between.
+    The token appears in no error message.
+    """
+    import httpx
+
+    try:
+        with httpx.Client(
+            base_url=base_url,
+            timeout=15.0,
+            trust_env=False,
+            headers={"authorization": f"Bearer {token}"},
+        ) as cliente:
+            respuesta = cliente.get("/api/uso/v1")
+    except httpx.HTTPError as e:
+        raise ErrorStats(
+            f"el servidor {base_url} no respondió ({type(e).__name__}); la "
+            "contabilidad de /v1 vive en el servidor (`mag server`), en memoria, "
+            "y se reinicia con él"
+        ) from e
+    if respuesta.status_code != 200:
+        raise ErrorStats(
+            f"GET /api/uso/v1 respondió {respuesta.status_code}: "
+            f"{respuesta.text.strip()[:200]}"
+        )
+    try:
+        datos = respuesta.json()
+    except ValueError as e:
+        raise ErrorStats("GET /api/uso/v1 no devolvió un objeto JSON") from e
+    if not isinstance(datos, dict):
+        raise ErrorStats("GET /api/uso/v1 no devolvió un objeto")
+    return datos
+
+
+def _lectura_de_stats(url: str):
+    """Who reads the accounting: loopback and session key, like `mag tui`.
+
+    It returns the reader already assembled, so a test can hand its own in its
+    place (a fake transport that answers what the server answers).
+    """
+    from multiagentg.infrastructure.agent_server import tui_client
+
+    try:
+        token = tui_client.token_de_entorno(os.environ)
+    except tui_client.SinToken as e:
+        raise ErrorStats(str(e)) from e
+    try:
+        base = tui_client.asegurar_loopback(url)
+    except ValueError as e:
+        raise ErrorStats(str(e)) from e
+
+    def leer() -> dict[str, object]:
+        return _uso_de_v1(base, token)
+
+    return leer
+
+
+#: What the `/v1` accounting does not record, with the proof of where it shows.
+_SIN_FECHA = (
+    "el registro de llamadas de /v1 no guarda la fecha de cada llamada: "
+    "GET /api/uso/v1 publica `tope`, `perfiles`, `llamadas` y `totales`, y cada "
+    "llamada guardada (`infrastructure/agent_server/uso_v1.py`, `Llamada`) lleva "
+    "perfil, modelo, tokens y dinero. Sin fecha no hay rango de días que aplicar, "
+    "y aquí no se inventa: el informe es todo lo contado desde que el servidor "
+    "arrancó."
+)
+_SIN_PROYECTO = (
+    "la contabilidad de /v1 no une cada llamada a un proyecto: GET /api/uso/v1 "
+    "publica `tope`, `perfiles`, `llamadas` y `totales`, y cada llamada guardada "
+    "(`infrastructure/agent_server/uso_v1.py`, `Llamada`) lleva perfil, modelo, "
+    "tokens y dinero. Los proyectos registrados se listan en otra ruta "
+    "(GET /api/projects) y no están unidos a la contabilidad, así que no hay "
+    "filtro por proyecto que aplicar."
+)
+
+
+def _run_stats(args: argparse.Namespace, stream, lectura=None) -> int:
+    """`mag stats`: what the `/v1` gate answered, by model and by profile.
+
+    The figures are the ones `GET /api/uso/v1` publishes: the per-profile
+    accumulators and the totals are read as they are, and the per-model rows are
+    the sum of the call registry, the only place where each one's model is left.
+    Nothing is recalculated and nothing is invented: what the accounting does
+    not have, this report does not have.
+    """
+    if args.dias is not None:
+        stream.write(f"Error: --dias no se puede aplicar: {_SIN_FECHA}\n")
+        return 2
+    if args.proyecto:
+        stream.write(f"Error: --proyecto no se puede aplicar: {_SIN_PROYECTO}\n")
+        return 2
+    try:
+        leer = lectura if lectura is not None else _lectura_de_stats(args.url)
+        contabilidad = leer()
+    except ErrorStats as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    informe = _resumen_de_uso(contabilidad, perfil=args.perfil)
+    if args.json:
+        stream.write(json.dumps(informe, ensure_ascii=False) + "\n")
+        return 0
+    _imprimir_uso(informe, args.url, stream)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
@@ -2037,6 +2464,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_mcp(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
+    if args.command == "stats":
+        return _run_stats(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

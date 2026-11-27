@@ -576,13 +576,26 @@ def _respuesta_de_hook(error):
     )
 
 
-def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -> None:
-    """/v1, cerebros, `mag_api`, la sesión, export/import y las referencias.
+def _registrar_rutas_propias(
+    app,
+    token: str,
+    conversations_path,
+    sesion=None,
+    *,
+    automatizaciones_montadas: bool = False,
+) -> None:
+    """/v1, cerebros, `mag_api`, la sesión, export/import, referencias y automatizaciones.
 
     Las primeras llevan su auth (Bearer nuestro + loopback) antes que el cuerpo;
-    las de export/import (P-113) y las de referencias (P-127) se registran al
-    final y se autentican con la credencial de la superficie de conversaciones,
-    que es la que tienen sus clientes.
+    las de export/import (P-113), las de referencias (P-127), las de plugins
+    (P-122) y las de automatizaciones (P-103) se registran al final y se
+    autentican con la credencial de la superficie de conversaciones, que es la que
+    tienen sus clientes.
+
+    `automatizaciones_montadas` dice si el servicio de automatizaciones va montado
+    en esta app: solo entonces cuelga su superficie propia (`/api/automatizaciones`),
+    porque sin servicio no hay nada que gestionar y la respuesta honesta es la de
+    no estar, no una ruta que conteste 500.
     """
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
     from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
@@ -635,6 +648,35 @@ def _registrar_rutas_propias(app, token: str, conversations_path, sesion=None) -
     )
 
     _registrar_plugins(app, token, autenticar_peticion)
+    # P-103: la superficie propia de las automatizaciones. El mismo sitio y la
+    # misma credencial que la exportación, las referencias y los plugins: se
+    # autentica sola (clave de sesión o Bearer, más loopback), así que el
+    # middleware de Bearer-antes-del-cuerpo tampoco debe rechazar a quien llama
+    # con la clave de sesión del vendor. No cuelga de una conversación: su proyección
+    # vive en el directorio de estado, así que no hace falta saber dónde están las
+    # conversaciones. Solo se cuelga con el servicio montado: sin él no hay nada
+    # que gestionar y la respuesta honesta es no estar, no una ruta que falle.
+    # Los helper de TOML y el directorio de estado se le pasan desde aquí porque el
+    # paquete de automatizaciones cuelga de este componente: importar `mag_api` al
+    # revés cerraría un ciclo entre componentes (R5 de `mag capas`).
+    if automatizaciones_montadas:
+        from multiagentg.infrastructure.agent_server.mag_api import (
+            _base,
+            _guardar_toml,
+            _leer_toml,
+        )
+        from multiagentg.infrastructure.automatizaciones.superficie import (
+            registrar_rutas as _registrar_automatizaciones,
+        )
+
+        _registrar_automatizaciones(
+            app,
+            token,
+            autenticar_peticion,
+            carpeta=_base,
+            leer_toml=_leer_toml,
+            guardar_toml=_guardar_toml,
+        )
 
 
 def _db_junto_a(conversations_path) -> Path | None:
@@ -1491,7 +1533,13 @@ def create_app(
 
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
-    _registrar_rutas_propias(app, token, conversations_path, sesion)
+    _registrar_rutas_propias(
+        app,
+        token,
+        conversations_path,
+        sesion,
+        automatizaciones_montadas=servicio is not None,
+    )
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
