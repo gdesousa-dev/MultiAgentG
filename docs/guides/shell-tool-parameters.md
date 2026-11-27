@@ -58,7 +58,15 @@ and the head and the tail kept. A registered secret never lands in it: the text
 is masked with the conversation's own secret registry, and without one to mask
 with the file is simply not written.
 
-## Reading it
+## One thing that is not the same everywhere
+
+The terminal of the agent is one persistent session, so a directory only lasts
+as long as the command that asked for it: on a POSIX shell the command runs in a
+subshell and the session stays where it was; on the PowerShell of Windows the
+session's location moves to the working directory and stays there, because a
+`Push-Location`/`Pop-Location` around the command would report the exit code of
+the pop instead of the one of the command. The observation says which directory
+the session ended in, so the agent can see it either way.
 
 - `docs/architecture/reports/2026-11-12-parity-audit-deep.md` (item B-27, the
   acceptance criteria this implements).
