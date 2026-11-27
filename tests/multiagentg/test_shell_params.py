@@ -326,6 +326,8 @@ def test_en_segundo_plano_no_decide_nada_distinto_al_mismo_comando():
 
 
 def test_el_tiempo_y_la_salida_no_cambian_la_decision():
+    """Ni el plazo ni el fichero de salida añaden ninguna ruta que decidir."""
+
     ctx = _ctx(permiso=PermissionMode.PREGUNTAR)
     solo = decidir_shell("ls", ParametrosDeShell(), ctx, "/e")
     con_todo = decidir_shell(
