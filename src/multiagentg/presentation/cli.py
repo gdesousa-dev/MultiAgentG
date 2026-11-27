@@ -691,6 +691,20 @@ FUENTE_AUSENTE = {
 #: state folder, so one validation serves both layers.
 FUENTES_DE_PROYECTO = ("prefs.toml", "permisos.toml", "hooks.toml")
 
+#: The troubleshooting page, relative to the root of the repository: the steps for
+#: the service, the brains and the logs, and what to remove from a report before
+#: it is pasted anywhere. `mag doctor` names it at the end of its report because
+#: the checks above are where a user starts, and the page is where they continue.
+GUIA_DE_DIAGNOSTICO = "docs/guides/troubleshooting.md"
+
+
+def _linea_de_la_guia() -> str:
+    """The line that ends `mag doctor`: where to go when a check is not `[ ok ]`."""
+    return (
+        f"Troubleshooting: {GUIA_DE_DIAGNOSTICO} — the service, health and log "
+        "steps, and what to redact before pasting a report (in this repository)."
+    )
+
 
 def _valor_imprimible(texto: str) -> str:
     """`texto` as it can be printed, or the kind of credential it carries.
@@ -900,6 +914,7 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
     stream.write(f"\n{len(checks)} comprobaciones, {failures} con error.\n")
     for linea in _lineas_de_configuracion(args):
         stream.write(linea + "\n")
+    stream.write(f"\n{_linea_de_la_guia()}\n")
     return doctor.exit_code(checks)
 
 

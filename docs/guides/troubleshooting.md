@@ -1,0 +1,285 @@
+# Troubleshooting `mag`: service, health and logs
+
+This page is for the person using the product, not for whoever built it. Every step below was
+run before it was written, and what the page says you will see is what the command printed.
+Nothing here asks you to edit a file inside the state folder, and nothing here asks you to
+paste a key.
+
+Three commands answer three different questions, in this order:
+
+| Question | Command |
+|---|---|
+| Is this machine a place where `mag` can run? | `mag doctor` |
+| Can `mag` talk to the brain it was configured with? | `mag health` |
+| Is the local service up, and what did it write? | `curl http://127.0.0.1:8082/api/server_info`, then section 4 |
+
+If you only have a minute: run `mag doctor` and read the line that is not `[ ok ]`. The hint
+under it (`->`) is the action the product suggests, and the exit code is what a script sees:
+`0` when nothing failed, `1` when a check failed. A `[warn]` or a `[skip]` never fails the
+command: a fresh install with no coding agent and no local Ollama is a normal state.
+
+## 1. Is the environment sane? `mag doctor`
+
+`mag doctor` runs six checks and repairs nothing: the Python version, whether the server port
+is free, whether the state folder exists and accepts a write, whether another instance holds
+the single-instance lock, which coding agents are on `PATH`, and whether a local Ollama
+answers on its usual port.
+
+```
+$ mag doctor
+[ ok ] python       Python 3.14.0
+[ ok ] puerto       127.0.0.1:8082 libre
+[ ok ] estado       C:\Users\<you>\.multiagentg
+[ ok ] instancia    lock disponible
+[ ok ] agentes      aider, claude, opencode
+[skip] ollama       no hay nada en 127.0.0.1:11434
+             -> Opcional. Solo si quieres ejecución 100% local.
+
+6 comprobaciones, 0 con error.
+```
+
+What each line is for:
+
+| Line | When it is not `[ ok ]` |
+|---|---|
+| `python` | the interpreter is older than 3.14: install a newer one and recreate the environment. |
+| `puerto` | something else holds that port. Check it with `--port`, and start the server on another one (`mag server --port 8100`). |
+| `estado` | the state folder cannot be written: permissions, or a `MULTIAGENTG_HOME` that points somewhere unwritable. |
+| `instancia` | another `mag` seems to be running (`[warn]`, not a failure): `mag` has no `stop` command, and the lock is released by closing the process or the window that holds it. |
+| `agentes` | no coding agent on `PATH`. Install one with `mag install-agent <name>`; nothing needs it to run. |
+| `ollama` | nothing listens on 11434. Optional: only needed for fully local execution. |
+
+Below the checks, the same command prints the configuration in force: the state directory,
+the database, every configuration file it reads and the merged rule set. That block is
+described in [`doctor-diagnostics.md`](doctor-diagnostics.md); what fails on a machine, and
+why, is described in [`environment-and-tests.md`](environment-and-tests.md).
+
+Two flags worth knowing when something looks wrong:
+
+- `mag doctor --port <port>` — check the port you actually want, not the default one.
+- `mag doctor --proyecto <dir>` — a project with a `.mag` folder contributes its own rules and
+  preferences; without the flag the doctor reports only the installation's layer.
+
+A real one, taken with a server already listening on 8099:
+
+```
+$ mag doctor --port 8099
+[ ok ] python       Python 3.14.0
+[fail] puerto       127.0.0.1:8099 no disponible (An attempt was made to access a socket in a way forbidden by its access permissions)
+             -> Libera el puerto o usa --port. Ejemplo: mag server --port 8100
+...
+6 comprobaciones, 1 con error.
+```
+
+## 2. Is the brain answering? `mag health`
+
+`mag health` asks every profile in `brains.toml` for its model list (`GET {base_url}/models`),
+waits `--timeout` seconds per profile (5 by default) and then prints the failure registry the
+router keeps in `mag.db`. It spends no tokens.
+
+The two failures you will actually meet, as printed:
+
+```
+$ mag health
+[fail] local        qwen3:8b: inalcanzable: conexión rechazada [por defecto]
+             -> ¿Está en marcha? Revisa el base_url del perfil.
+
+1 comprobaciones, 1 con error.
+Registro de fallos (mag.db): ningún fallo activo.
+```
+
+`[por defecto]` marks the profile the router uses when nothing says otherwise. "conexión
+rechazada" means nothing answered on that address and port: the local model server is not
+running, or the profile's `base_url` points at the wrong one. Fix it with
+`mag brain connect <name> --base-url <url>`, not by editing `brains.toml` by hand.
+
+```
+$ mag health            # with an empty state folder (MULTIAGENTG_HOME pointing at a new directory)
+[fail] cerebros     no hay brains.toml en C:\Users\<you>\estado-vacio
+             -> Conecta uno con `mag brain connect <nombre> --base-url <url>`.
+
+1 comprobaciones, 1 con error.
+```
+
+When the registry has entries, the last lines list them as
+`<provider>/<model>: <state> (fallos=<n>, reintento en <n> s, último error: <reason>)`: that is
+the failure registry the router leaves in `mag.db`. `mag reset` (or `mag health
+--purge-expired`) returns the already-expired entries to `ok` immediately; it does not touch
+`brains.toml`.
+
+## 3. Is the service up? `mag server`
+
+The server listens on `127.0.0.1` and authentication is always on. The session token does not
+travel by command line, by environment or by disk: whoever launches it writes one frame into a
+pipe on the server's standard input and closes it. A terminal start has no such pipe, so it
+refuses — and says so, rather than generating a token nobody can use:
+
+```
+$ mag server
+Error: sin token de sesión. Entrégalo por el canal privado —una tubería en la entrada
+estándar, que es como lo hace la ventana del producto— o, solo en compatibilidad con
+lanzadores antiguos, por la variable de entorno MAG_AUTH_TOKEN; nunca por la línea de
+órdenes ni por el disco del estado (P-075).
+```
+
+Starting it properly (from the product's own window, or from a launcher that writes the frame)
+prints the banner and then serves:
+
+```
+MultiAgentG server en http://127.0.0.1:8099 (auth activa, vendor=sí, telemetría=none, /api/* + /v1/*)
+  epoch=7003f948... cursor=0 db=C:\Users\<you>\.multiagentg\mag.db
+INFO:     Uvicorn running on http://127.0.0.1:8099 (Press CTRL+C to quit)
+```
+
+`vendor=sí` means the vendored agent server mounted, so `/api/*` answers. If that line said
+`vendor=stub 3.11` instead, the vendored server did not import and only `/v1/*` and `mag`'s own
+routes exist: that is a dependency problem, not a configuration one.
+
+The first probe needs no credentials, which is what makes it useful from anywhere:
+
+```
+$ curl http://127.0.0.1:8099/api/server_info
+{"title":"MultiAgentG Agent Server","version":"6.2.113","vendor_available":true,
+ "vendor_error":false,"bind":"127.0.0.1","auth":"bearer+loopback","telemetry":"none",
+ "persistence":"FileStore (vendor) + SqliteStore epoch/cursor"}
+```
+
+That single answer says the four things a report needs: which version is running, that it binds
+to loopback only, that authentication is on (`bearer+loopback`) and that nothing is sent
+anywhere (`telemetry":"none"`). Everything else needs the session token as a bearer header;
+without it the server answers `401`, which is the correct behaviour and not a failure:
+
+```
+$ curl http://127.0.0.1:8099/api/logs                        # no token
+{"detail":"Not authenticated"}                              # HTTP 401
+```
+
+Two more service symptoms, and where they are diagnosed:
+
+| Symptom | Where you see it |
+|---|---|
+| the port is taken | `mag doctor --port <port>` says `[fail] puerto` and suggests another one |
+| the service is up but the interface will not load | `curl http://127.0.0.1:<port>/api/server_info`: if this answers and the page does not, it is the browser or the built interface, not the server |
+
+## 4. The logs
+
+One folder per start, named with its UTC stamp, inside the state folder:
+
+```
+C:\Users\<you>\.multiagentg\logs\20261127T044824\server.log
+```
+
+The first line of a run is its own start, as JSON, one line per event
+(`ts`, `ambito`, `mensaje`, `extra`):
+
+```
+{"ts": "2026-11-27T04:48:24+00:00", "ambito": "server", "mensaje": "arranque", "extra": {"port": 8099}}
+```
+
+Read the tail of a run from the shell:
+
+```powershell
+Get-Content "$env:USERPROFILE\.multiagentg\logs\<run>\server.log" -Tail 20
+```
+
+or, with the server running, ask it — with the session token, because it is the service's own
+log:
+
+```powershell
+curl -H "Authorization: Bearer <session-token>" http://127.0.0.1:<port>/api/logs
+```
+
+which answers with the last 200 lines of the newest run as `{"tail": "..."}`.
+
+To hand the logs to somebody, do not copy them line by line: ask the service for the
+diagnostic zip. It answers `200 application/zip` with a file named
+`mag-diagnostico-<seconds>.zip` that contains a manifest and the log files of every run — and
+nothing else:
+
+```
+$ curl -H "Authorization: Bearer <session-token>" http://127.0.0.1:8099/api/diagnostico -o diag.zip
+content-type: application/zip
+$ unzip -l diag.zip
+  manifest.json
+  logs/20261127T044824/server.log
+  logs/20261127T045602/server.log
+```
+
+The housekeeping is automatic and needs no command: a log file rotates at 5 MB (the previous
+one stays as `.log.1`) and runs older than 7 days are deleted the next time the server starts.
+If you want them gone now, `mag uninstall` without an agent name deletes only what the next
+start recreates — and shows you the plan first:
+
+```
+$ mag uninstall --dry-run
+[dry-run] Borraría de C:\Users\<you>\.multiagentg:
+  mag.lock
+  logs/
+-> Ejecuta sin --dry-run para borrar. Con --purge se borra todo el estado.
+```
+
+`--purge` deletes the whole state folder (sessions, settings, secrets) and refuses to run while
+an instance is alive. Sessions and settings are yours: deleting the lock and the logs is the
+first thing to try, not `--purge`.
+
+## 5. What to remove before you paste anything
+
+A report is read by somebody who was not there, and it travels: an issue, a chat, a ticket. The
+rule the product itself applies to every memory and to every tool argument is the one below
+(`domain/secretos.py:hallazgos`): it names the **kind** of credential it saw and never repeats
+the value. Run the same rule over your text before it leaves your machine:
+
+```python
+from multiagentg.domain.secretos import hallazgos
+
+hallazgos("the text you are about to paste")  # `()` means nothing was recognised
+```
+
+It recognises four kinds, and you have to remove all of them:
+
+1. **A provider key or an access token in a known shape.** `sk-…`, `ghp_…`/`gho_…`/`ghu_…`,
+   `github_pat_…`, `AKIA…` (AWS), `xox…` (Slack), `glpat-…` (GitLab), `AIza…` (Google) and any
+   JWT (`eyJ….eyJ….…`). If it is long, opaque and came from a provider's console, assume it is
+   one even if this list missed its shape: paste the kind, never the value.
+2. **An assignment with a credential in the value.** `api_key=…`, `token: …`, `secret=…`,
+   `password=…`, `passwd=…`, `clave: …`, with a value of 8 characters or more — including the
+   `NAME=value` lines of a `.env`, of a CI secret list and of anything `mag env export` wrote
+   to a file. That file is a key file: do not attach it, do not paste it.
+3. **A URL with the credentials inside it.** `https://user:password@host` reads like an address
+   and is a credential. Replace it with the host, and say which credential it carried.
+4. **The path of a file that holds credentials.** A real path ending in `.env`,
+   `.gitcredentials` or `oh_secret_key.bin` (the vault the state folder keeps). The name of a
+   file type is not a path: "read the .env" is fine, `C:\Users\<you>\.multiagentg\.env` is not.
+
+The rule is pattern-based, so four things only you can catch also have to go:
+
+- **Your own paths.** Replace `C:\Users\<you>\…` with `<state>` or `<repo>`. Your user name is
+  in every path the doctor prints.
+- **Addresses that are not public.** Internal hostnames, LAN IPs, the port and host of a
+  brain that is not yours to expose, a base_url with a token in it.
+- **Anything a conversation, a transcript or a workspace file contains.** The diagnostic zip
+  holds logs, not transcripts (measured: manifest plus `logs/**`), but the text you paste
+  around it can hold anything.
+- **The session token, in any form.** It is not in the log files by design and it is never
+  printed by `mag doctor`; if it appears in something you are about to send, that something is
+  the problem.
+
+Where a key belongs instead: the vault of the state folder, through
+`mag secreto guardar <NAME>` (the value is read from standard input, never from an argument), and
+`mag secreto lista` prints names only — never values.
+
+## 6. The line to hand to the agent
+
+Paste this, with your symptom in place of `<what you saw>`:
+
+> **Debug this with the troubleshooting page:** read `docs/guides/troubleshooting.md` from this
+> repository, run the steps in order, and paste here the commands and their real output with the
+> redaction checklist of section 5 applied first. Do not edit anything inside the state folder.
+
+## What this page does not ask you to do
+
+It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault in an editor, to
+run SQL against them, to put a token in a command, or to send a file produced by
+`mag env export`. Every step above is a command the product already has, and none of them
+changes your configuration: `mag doctor` and `mag health` report, and only `mag reset`,
+`mag uninstall` and starting a server act — each after showing you what it will do.
