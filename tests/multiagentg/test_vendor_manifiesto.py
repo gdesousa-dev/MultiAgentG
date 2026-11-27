@@ -180,6 +180,8 @@ CANVAS_PROPIOS = frozenset(
         "src/hooks/query/use-confirmaciones.ts",
         "src/hooks/query/use-preguntar.test.tsx",
         "src/routes/mag-api.test.ts",
+        "src/routes/mag-automatizaciones.test.tsx",
+        "src/routes/mag-automatizaciones.tsx",
         "src/routes/mag-api.ts",
         "src/routes/mag-brains.test.tsx",
         "src/routes/mag-brains.tsx",

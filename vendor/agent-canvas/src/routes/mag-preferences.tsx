@@ -10,6 +10,7 @@ import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Button, Input, Switch } from "@heroui/react";
 import MagBrains from "./mag-brains";
+import MagAutomatizaciones from "./mag-automatizaciones";
 import { I18nKey } from "#/i18n/declaration";
 import {
   AVAILABLE_COLOR_THEMES,
@@ -42,6 +43,7 @@ type Seccion =
   | "login"
   | "github"
   | "comandos"
+  | "automatizaciones"
   | "deshacer"
   | "server"
   | "about";
@@ -63,6 +65,7 @@ const ENTRADAS: { id: Seccion; titulo: I18nKey }[] = [
   { id: "login", titulo: I18nKey.MAG$LOGIN },
   { id: "github", titulo: I18nKey.MAG$GITHUB },
   { id: "comandos", titulo: I18nKey.MAG$COMMANDS },
+  { id: "automatizaciones", titulo: I18nKey.MAG$AUTOMATIONS },
   { id: "deshacer", titulo: I18nKey.MAG$UNDO },
   { id: "server", titulo: I18nKey.MAG$SERVER },
   { id: "about", titulo: I18nKey.MAG$ABOUT },
@@ -727,6 +730,7 @@ export default function MagPreferences() {
             </button>
           </>
         )}
+        {seccion === "automatizaciones" && <MagAutomatizaciones />}
         {seccion === "deshacer" && (
           <>
             <h1 className="text-xl font-semibold">{t(I18nKey.MAG$UNDO)}</h1>
