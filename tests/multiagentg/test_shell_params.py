@@ -187,6 +187,31 @@ salida["segundo_plano"] = {
 obs = correr(DECIR.format("ok"), Conversacion(), background=True, output_file="../ fuga")
 salida["nombre"] = {"error": obs.is_error, "texto": obs.text}
 
+# 9. Un trabajo en segundo plano corre en el directorio que se le pide.
+conv3 = Conversacion()
+# La ruta bash del vendor lanza un `sh -c` (o `cmd /c` en Windows): la orden es
+# la de ese shell, no la de la terminal del agente.
+donde = "cd" if WINDOWS else "pwd"
+correr(
+    donde,
+    conv3,
+    background=True,
+    work_dir=str(fuera),
+    output_file="donde.log",
+    timeout_ms=120000,
+)
+limite = time.monotonic() + 120
+while time.monotonic() < limite and not conv3.avisos:
+    time.sleep(0.25)
+fichero_donde = salidas / "donde.log"
+contenido_donde = (
+    fichero_donde.read_text(encoding="utf-8") if fichero_donde.exists() else None
+)
+salida["fondo_fuera"] = {
+    "avisos": conv3.avisos,
+    "donde": contenido_donde,
+}
+
 print("RESULTADO " + json.dumps(salida))
 """
 
@@ -442,3 +467,12 @@ def test_el_fichero_gestionado_no_lleva_el_secreto_de_la_salida(sonda):
     assert caso["secreto_fuera"] is True
     assert "CLAVE-SECRETA" not in (caso["salida"] or "")
     assert "<secret-hidden>" in (caso["salida"] or "")
+
+
+def test_un_trabajo_en_segundo_plano_corre_en_el_directorio_pedido(sonda):
+    """El directorio llega a la ruta bash que lo ejecuta, no se queda en el texto."""
+
+    contenido = sonda["fondo_fuera"]["donde"]
+    assert contenido is not None
+    assert "fuera" in contenido
+    assert sonda["fondo_fuera"]["avisos"]

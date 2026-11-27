@@ -385,13 +385,25 @@ class EjecutorDeParametros:
             )
             return _rechazo(comando, decision.motivo)
         if parametros.background:
-            return self._en_segundo_plano(comando, parametros, cwd, conversation)
+            return self._en_segundo_plano(
+                comando,
+                parametros,
+                cwd,
+                _directorio_pedido(parametros, contexto, cwd),
+                conversation,
+            )
         return self._original(
-            _traducida(action, comando, parametros, cwd, contexto, self._original),
+            _traducida(
+                action,
+                comando,
+                _directorio_pedido(parametros, contexto, cwd),
+                parametros,
+                self._original,
+            ),
             conversation,
         )
 
-    def _en_segundo_plano(self, comando, parametros, cwd, conversation):
+    def _en_segundo_plano(self, comando, parametros, cwd, directorio, conversation):
         clave = _TRABAJOS.anotar(comando)
         try:
             ruta = _ruta_gestionada(parametros, conversation, clave)
@@ -403,7 +415,7 @@ class EjecutorDeParametros:
             args=(
                 clave,
                 comando,
-                cwd,
+                directorio or cwd,
                 _segundos_enteros(parametros.timeout_ms),
                 ruta,
                 conversation,
@@ -426,7 +438,21 @@ class EjecutorDeParametros:
             cerrar()
 
 
-def _traducida(action, comando, parametros, cwd, contexto, ejecutor):
+def _directorio_pedido(parametros, contexto, cwd) -> str | None:
+    """The working directory the action asked for, resolved, or None.
+
+    It is resolved once and used twice: to write the command the shell runs and
+    as the directory the vendored bash route is asked for, which is also the one
+    its execution gate decides from.
+    """
+
+    if not parametros.work_dir or not parametros.work_dir.strip():
+        return None
+    directorio, _ = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
+    return directorio
+
+
+def _traducida(action, comando, directorio, parametros, ejecutor):
     """The action as the vendored executor has to receive it.
 
     The working directory becomes part of the command text —the vendored
@@ -434,9 +460,6 @@ def _traducida(action, comando, parametros, cwd, contexto, ejecutor):
     milliseconds become the seconds of the vendored field.
     """
 
-    directorio = None
-    if parametros.work_dir and parametros.work_dir.strip():
-        directorio, _ = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
     segundos = _segundos(parametros.timeout_ms)
     if directorio is None and segundos is None:
         return action
