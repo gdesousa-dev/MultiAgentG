@@ -183,9 +183,29 @@ with TestClient(
 
     # 4. On disk: the url is there, the secret is not (encrypted by the
     # cipher whose key the system protects).
-    disco = (
-        Path(os.environ["OH_PERSISTENCE_DIR"]) / "settings.json"
-    ).read_text(encoding="utf-8")
+    # El almacén del vendor responde antes de volcar su fichero: se espera
+    # el contenido, no un tiempo fijo (P-129).
+    def _esperar_settings(ruta, aguja, plazo_s=30.0):
+        # El texto del fichero de ajustes, cuando tiene `aguja`. El
+        # almacén lo escribe después de responder, así que una lectura
+        # justo tras el POST encuentra un fichero que aún no existe
+        # cuando la máquina está cargada (P-129).
+        import time
+
+        limite = time.monotonic() + plazo_s
+        while time.monotonic() < limite:
+            try:
+                texto = ruta.read_text(encoding="utf-8")
+            except OSError:
+                texto = ""
+            if aguja in texto:
+                return texto
+            time.sleep(0.1)
+        raise AssertionError(f"{ruta} no llegó a tener {aguja!r} en {plazo_s} s")
+
+    disco = _esperar_settings(
+        Path(os.environ["OH_PERSISTENCE_DIR"]) / "settings.json", url
+    )
     salida["disco_con_url"] = url in disco
     salida["disco_sin_secreto"] = SECRETO not in disco
     salida["disco_cifrado"] = "gAAAAA" in disco
