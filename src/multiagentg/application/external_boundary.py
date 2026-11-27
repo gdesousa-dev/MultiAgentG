@@ -38,8 +38,6 @@ la forma canónica de la ruta y el proyecto; este módulo no lee nada, no toca e
 disco y no sabe qué hay en cada ruta.
 """
 
-from fnmatch import fnmatchcase
-
 from multiagentg.application.gate_rutas import Variables, es_incierta, forma_canonica
 from multiagentg.domain.risk.reglas import VEREDICTOS, Regla, regla_ganadora
 
@@ -47,6 +45,8 @@ __all__ = [
     "HERRAMIENTA_EXTERNA",
     "forma_fuera",
     "fuera_del_proyecto",
+    "prefacio_cierto",
+    "regla_externa",
     "veredicto_externo",
 ]
 
@@ -59,6 +59,9 @@ HERRAMIENTA_EXTERNA = "external_directory"
 #: Lo que se responde cuando ninguna regla de la familia coincide: preguntar.
 #: No es `allow`: el defecto de esta familia es el lado que frena.
 DEFECTO_EXTERNO = "ask"
+
+#: Lo que hace que una ruta no se sepa entera hasta que el shell la expanda.
+_INCIERTOS = "*?[`{$"
 
 
 def fuera_del_proyecto(canonica: str, proyecto: str | None) -> bool:
@@ -79,19 +82,39 @@ def fuera_del_proyecto(canonica: str, proyecto: str | None) -> bool:
     return not ruta.casefold().startswith(raiz.casefold() + "/")
 
 
+def prefacio_cierto(canonica: str) -> str:
+    """El tramo de la ruta que se sabe sin expandir (sin comodines ni variables).
+
+    `~/docs/*/x` expandida es `/home/yo/docs/*/x`, y su prefacio cierto es
+    `/home/yo/docs`: lo que venga después puede ser cualquiera, pero cae bajo
+    ese tramo. Es el mismo criterio con que la puerta mira los comodines que
+    pueden alcanzar una ruta protegida (`gate_rutas._comodin_alcanza`): si el
+    prefacio cae fuera del proyecto, lo que el comodín saque también.
+    """
+    if not es_incierta(canonica):
+        return canonica
+    for indice, caracter in enumerate(canonica):
+        if caracter in _INCIERTOS:
+            return canonica[:indice].rstrip("/")
+    return canonica
+
+
 def forma_fuera(
     texto: str, variables: Variables, cwd: str | None, proyecto: str | None
 ) -> tuple[str, bool]:
     """La forma canónica de `texto` y si cae fuera del proyecto.
 
-    Una ruta que todavía no se sabe qué es (con `$x` o comodines sin resolver)
-    no se puede demostrar fuera: se devuelve con `False` y quien decide la trata
-    como incierta, que es lo que ya hace la puerta con ella.
+    Una ruta que todavía no se sabe entera (comodín o variable sin resolver) se
+    mide por su prefacio cierto: lo que el shell saque de ahí cae bajo ese
+    tramo, así que fuera del proyecto se demuestra igual.
     """
     canonica = forma_canonica(texto, variables, cwd)
-    if not canonica or es_incierta(canonica):
+    if not canonica:
         return canonica, False
-    return canonica, fuera_del_proyecto(canonica, proyecto)
+    if not es_incierta(canonica):
+        return canonica, fuera_del_proyecto(canonica, proyecto)
+    prefacio = prefacio_cierto(canonica)
+    return canonica, bool(prefacio) and fuera_del_proyecto(prefacio, proyecto)
 
 
 def _reglas_externas(reglas: tuple[Regla, ...], variables: Variables) -> tuple[Regla, ...]:
@@ -112,11 +135,23 @@ def _reglas_externas(reglas: tuple[Regla, ...], variables: Variables) -> tuple[R
     return tuple(expandidas)
 
 
+def regla_externa(
+    reglas: tuple[Regla, ...], canonica: str, variables: Variables
+) -> Regla | None:
+    """La regla de la familia que gobierna esa ruta, o None si ninguna.
+
+    Es la que da el motivo cuando la frontera deniega: el patrón que coincidió
+    se ve en el mensaje, como con las reglas `read` y `edit`.
+    """
+    if not canonica:
+        return None
+    return regla_ganadora(_reglas_externas(reglas, variables), HERRAMIENTA_EXTERNA, canonica)
+
+
 def veredicto_externo(
     reglas: tuple[Regla, ...],
     canonica: str,
     variables: Variables,
-    cwd: str | None = None,
 ) -> str:
     """`allow`/`ask`/`deny` para una ruta fuera del proyecto.
 
@@ -125,20 +160,5 @@ def veredicto_externo(
     `allow` es la regla dura de la frontera: ninguna ruta fuera del proyecto se
     permite porque sí.
     """
-    if not canonica:
-        return DEFECTO_EXTERNO
-    externas = _reglas_externas(reglas, variables)
-    if not externas:
-        return DEFECTO_EXTERNO
-    ganadora = regla_ganadora(externas, HERRAMIENTA_EXTERNA, canonica)
+    ganadora = regla_externa(reglas, canonica, variables)
     return ganadora.veredicto if ganadora is not None else DEFECTO_EXTERNO
-
-
-def casa_con_patron(canonica: str, patron: str, variables: Variables) -> bool:
-    """True si la ruta canónica casa con el patrón de la familia, ya expandido.
-
-    Es la comparación suelta, para quien necesita saber si una regla concreta
-    alcanza una ruta sin recorrer todas (una pantalla, un motivo).
-    """
-    expandido = forma_canonica(patron, variables, None) or patron
-    return fnmatchcase(canonica.casefold(), expandido.casefold())
