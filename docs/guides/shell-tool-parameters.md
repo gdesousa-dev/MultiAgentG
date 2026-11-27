@@ -42,6 +42,11 @@ The gate is applied in front of the executor, and a command it refuses never
 starts: the tool answers with an error observation that carries the reason, the
 same shape the vendored session uses for its own refusals.
 
+A command that does not hold the turn is judged once, by the same rules, and
+then runs on the vendored bash route —which carries its own execution gate, the
+one the route already had— with the directory it was given. There is no second
+shell behind it.
+
 ## What runs and where it is written
 
 Nothing here is a second shell: the four parameters ride on the tool the agent
