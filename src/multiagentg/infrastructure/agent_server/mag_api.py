@@ -39,6 +39,22 @@ PREFS_DEFECTO = {
     "notifications": {"enabled": True},
     "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
     "agent": {"mode": "build", "permission": "preguntar"},
+    # Caps of `media.image`: what the vendored read and attachment paths apply
+    # to an image before the model sees it (B-26). They live here, and not in a
+    # file of their own, because this is the configuration the product already
+    # reads per decision, with its defaults, its project layer (P-120) and its
+    # validation: a second store for this would be a second meaning for the
+    # same knob. The default is one section with the keys of
+    # `domain.media.ImageCaps`; the guide `docs/guides/media-caps.md` says what
+    # each one does and where it is enforced.
+    "media": {
+        "image": {
+            "auto_resize": True,
+            "max_width": 2000,
+            "max_height": 2000,
+            "max_base64_bytes": 5242880,
+        }
+    },
 }
 
 #: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
@@ -296,6 +312,15 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError("agent.mode debe ser plan o build")
     if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
         raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
+    imagen = actual["media"]["image"]
+    if not isinstance(imagen, dict):
+        raise MagApiError("media.image debe ser una tabla")
+    if not isinstance(imagen.get("auto_resize", True), bool):
+        raise MagApiError("media.image.auto_resize debe ser bool")
+    for clave in ("max_width", "max_height", "max_base64_bytes"):
+        valor = imagen.get(clave, 1)
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor < 1:
+            raise MagApiError(f"media.image.{clave} debe ser entero positivo")
     definicion = actual["agent"].get("definition", "")
     if not isinstance(definicion, str) or (
         definicion and _NOMBRE.fullmatch(definicion) is None
