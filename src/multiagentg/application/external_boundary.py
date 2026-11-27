@@ -106,7 +106,9 @@ def forma_fuera(
 
     Una ruta que todavía no se sabe entera (comodín o variable sin resolver) se
     mide por su prefacio cierto: lo que el shell saque de ahí cae bajo ese
-    tramo, así que fuera del proyecto se demuestra igual.
+    tramo, así que fuera del proyecto se demuestra igual. Un operando que es
+    SOLO un comodín (`cat *`) se mide por el directorio desde el que se
+    expande, que es el único sitio donde lo que saque puede caer.
     """
     canonica = forma_canonica(texto, variables, cwd)
     if not canonica:
