@@ -826,7 +826,7 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     from multiagentg.infrastructure.agent_server import mag_api
 
     estado = doctor.default_state_dir()
-    proyecto = str(args.proyecto or "")
+    proyecto = str(getattr(args, "proyecto", "") or "")
     salida = ["", "Configuration in force (paths and merged result):"]
     origen = "MULTIAGENTG_HOME" if os.environ.get("MULTIAGENTG_HOME") else "default"
     salida.append(f"  state directory {estado} ({origen})")
@@ -900,6 +900,7 @@ def _print_doctor(args: argparse.Namespace, stream) -> int:
     failures = sum(1 for c in checks if c.status is doctor.Status.FAIL)
     stream.write(f"\n{len(checks)} comprobaciones, {failures} con error.\n")
     for linea in _lineas_de_configuracion(args):
+        stream.write(linea + "\n")
     for linea in red.lineas():
         stream.write(linea + "\n")
     return doctor.exit_code(checks)
