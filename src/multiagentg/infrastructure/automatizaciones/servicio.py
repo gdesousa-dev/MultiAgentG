@@ -175,11 +175,18 @@ class ServicioAutomatizaciones:
         *,
         autenticar: Callable[[Request], None],
         ejecutor=None,
+        calentador=None,
     ) -> None:
-        """`ejecutor` solo lo pasan las pruebas (uno con un lanzador de juguete)."""
+        """`ejecutor` solo lo pasan las pruebas (uno con un lanzador de juguete).
+
+        `calentador` igual: el calentador de `warming` que las pruebas inyectan
+        cuando no quieren el de `del_estado`. Sin él se arma el del estado, y
+        si el calentamiento está apagado no se arma ninguno.
+        """
         self.config = config
         self._autenticar = autenticar
         self._ejecutor_dado = ejecutor
+        self._calentador_dado = calentador
         self.ejecutor = None
 
     # -- rutas -------------------------------------------------------------
@@ -416,6 +423,20 @@ class ServicioAutomatizaciones:
                 ejecutor.vigilar(fabrica, parada), name="automatizaciones-procesos"
             ),
         ]
+        # The warming loop (B-16), beside the scheduler as the audit asks: off
+        # by default, so without the switch no loop exists and no keep-alive
+        # request can be made.
+        calentador = self._calentador_dado
+        if calentador is None:
+            from multiagentg.infrastructure.automatizaciones import warming
+
+            calentador = warming.del_estado(app)
+        if calentador is not None:
+            tareas.append(
+                asyncio.create_task(
+                    calentador.vigilar(parada), name="automatizaciones-calentamiento"
+                )
+            )
         return tareas, parada
 
     async def _parar(self, app: FastAPI, tareas, *, parada) -> None:

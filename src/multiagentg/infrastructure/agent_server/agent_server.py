@@ -724,6 +724,20 @@ def _register_brain_v1_routes(app, token, db_path=None):
     uso = UsoV1(tope_del_entorno())
     app.state.uso_v1 = uso
 
+    # El resolvedor de claves que `/v1` usa, publicado en el estado para quien no
+    # puede importar este componente: el calentamiento (B-16) vive en
+    # `automatizaciones`, y R5 prohíbe el ciclo (`agent_server` importa
+    # `automatizaciones` para montar el servicio). Así sus peticiones reciben la
+    # clave por aquí —entorno o bóveda— en vez de abrir un segundo camino.
+    def _resolver_clave_de_perfil(perfil):
+        from multiagentg.infrastructure.agent_server.mag_api import (
+            resolver_clave_con_boveda,
+        )
+
+        return resolver_clave_con_boveda(app.state, perfil)
+
+    app.state.resolver_clave_de_perfil = _resolver_clave_de_perfil
+
     class ChatCompletionRequest(BaseModel):
         model: str | None = None
         # content admite texto o bloques OpenAI (texto, image_url...):

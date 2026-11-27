@@ -13,7 +13,14 @@ from multiagentg.infrastructure.automatizaciones.config import (
     ConfigAutomatizaciones,
     ConfiguracionInvalida,
     Topes,
+    WarmingConfig,
     activado,
 )
 
-__all__ = ["ConfigAutomatizaciones", "ConfiguracionInvalida", "Topes", "activado"]
+__all__ = [
+    "ConfigAutomatizaciones",
+    "ConfiguracionInvalida",
+    "Topes",
+    "WarmingConfig",
+    "activado",
+]
