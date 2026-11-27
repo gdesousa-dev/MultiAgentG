@@ -185,5 +185,7 @@ def buscar(
         else lambda: exigir_cupo(ajustar_a_la_politica(limite, politica)),
         ledger=None
         if uso is None
-        else lambda perfil, modelo, dinero: uso.contar_consulta(perfil, modelo, dinero),
+        else lambda modelo, dinero: uso.contar_consulta(
+            PERFIL_DE_BUSQUEDA, modelo, dinero
+        ),
     )

@@ -316,7 +316,8 @@ def test_the_ceiling_of_the_same_limiter_follows_the_policy():
 
 
 def _contabilidad(uso):
-    return lambda perfil, modelo, dinero: uso.contar_consulta(perfil, modelo, dinero)
+    """The ledger port of `run`, over the real accounting of the product."""
+    return lambda modelo, dinero: uso.contar_consulta("websearch", modelo, dinero)
 
 
 def test_an_answered_query_is_counted_with_the_price_it_declares(monkeypatch):

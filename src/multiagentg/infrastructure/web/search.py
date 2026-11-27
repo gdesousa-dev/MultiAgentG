@@ -36,11 +36,14 @@ from multiagentg.infrastructure.web.providers import names, provider_of
 #: What one query to a provider is: the query text and the key, the results.
 Sender = Callable[[str, str], list[dict[str, str]]]
 
-#: The rate limiter of the route: `reservar` says how long is left to wait.
+#: The rate limiter of the route: called before the query goes out, and it
+#: raises when the quota is spent (so a refused query never reaches a provider).
 Limiter = Callable[[], None]
 
-#: The accounting a query lands in: one call, with its model and its money.
-Ledger = Callable[[str, str, float | None], None]
+#: The accounting a query lands in: the provider that answered it and its money.
+#: Which NAME the call is counted under —`websearch`, beside the profiles of
+#: `/v1`— is the caller's, because that is where the accounting lives.
+Ledger = Callable[[str, float | None], None]
 
 
 class SearchOff(ValueError):
@@ -162,7 +165,7 @@ def run(
     cost = policy.cost_per_query
     counted = False
     if ledger is not None:
-        ledger("websearch", provider.name, cost)
+        ledger(provider.name, cost)
         counted = True
     return SearchAnswer(
         provider=provider.name,
