@@ -128,6 +128,18 @@ def motivo_de_bloqueo(base_url: str) -> str:
     return bloqueo_de(direcciones(base_url))
 
 
+def es_loopback(destinos: list[Direccion]) -> bool:
+    """True if any of these addresses is this machine (loopback).
+
+    It is not a ban on going out —the probe needs loopback— but the proxy
+    exclusion (B-14): a request to this machine is sent direct, never through a
+    proxy from the environment. The decision is made by the RESOLUTION, not by
+    the text of the URL, so a name that points at 127.0.0.1 is excluded like
+    the address written out is.
+    """
+    return any(ip in red for ip in destinos for red in _LOOPBACK)
+
+
 def motivo_de_bloqueo_web(url: str) -> str:
     """Por qué el agente no sale a esta URL ('' si se puede).
 
