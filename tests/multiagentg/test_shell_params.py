@@ -31,7 +31,7 @@ from multiagentg.application.command_gate import (
     decidir_shell,
     directorio_de_trabajo,
 )
-from multiagentg.domain.risk.modes import PermissionMode
+from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -289,6 +289,20 @@ def test_un_directorio_protegido_se_niega_en_cualquier_modo():
     )
     assert decision.accion is Accion.DENEGAR
     assert "protegida" in decision.motivo
+
+
+def test_un_directorio_no_convierte_una_lectura_en_algo_que_escribir():
+    """En modo `plan` se permite leer: un directorio no lo cambia."""
+
+    ctx = _ctx(agente=AgentMode.PLAN, permiso=PermissionMode.BYPASS)
+    assert (
+        decidir_shell("ls", ParametrosDeShell(work_dir="/e/src"), ctx, "/e").accion
+        is Accion.PERMITIR
+    )
+    assert (
+        decidir_shell("ls", ParametrosDeShell(work_dir="/e/src"), ctx, "/e").accion
+        is decidir_shell("ls", ParametrosDeShell(), ctx, "/e").accion
+    )
 
 
 def test_lo_que_nombra_una_ruta_relativa_depende_del_directorio():

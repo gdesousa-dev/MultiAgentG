@@ -808,8 +808,12 @@ def decidir_shell(
     decision = decidir_comando(comando, contexto, directorio or cwd)
     if directorio is None:
         return decision
+    # The directory is decided as a read, not as the command: it is the command
+    # that decides whether anything runs, and `decidir_comando` has already
+    # spoken for it. Deciding the directory as a write would refuse a `ls` with
+    # a directory in the `plan` mode, where reading is allowed.
     del_directorio = decidir_recursos(
-        solo_lectura=False,
+        solo_lectura=True,
         riesgo=decision.riesgo,
         contexto=contexto,
         recursos=(("read", directorio),),
