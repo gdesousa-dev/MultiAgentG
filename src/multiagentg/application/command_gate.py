@@ -782,41 +782,60 @@ def decidir_shell(
     contexto: ContextoDePuerta,
     cwd: str | None = None,
 ) -> Decision:
-    """Qué hacer con un comando de shell y sus parámetros, ANTES de ejecutarlos.
+    """What the four parameters ADD to the decision the gate has already made.
 
-    The command is decided by `decidir_comando` with the working directory as its
-    `cwd`: what a relative path names depends on where it runs, and that is what
-    the gate has to compare. The directory itself is decided as the path it is —
-    the `read` rules and the protected paths of the context, the same rule that
-    already governs any other path outside the working directory — and the
-    strictest of the two decisions wins.
+    The gate decides every action before executing it —the command included, and
+    the confirmation it asks for is answered in the tray—, so this is not a second
+    decision of the command: it is the decision of what the parameters bring that
+    the command alone did not name. Two things, both only when a `work_dir` is
+    given:
 
-    `background` decides nothing of its own: a command that runs in the
-    background is judged by the same rules as the one that holds the turn,
-    because the same command runs either way. `timeout_ms` and `output_file`
-    neither: they bound a run and say where its output lands, they do not change
-    what runs.
+    - the command, decided from that directory: what a relative path names
+      depends on where it runs, so a directory can deny what the same command,
+      without it, had allowed. A refusal of the command is a refusal: it stands.
+      Its confirmation is NOT asked again —asking twice would refuse, once
+      accepted, the command the owner just approved;
+    - the directory itself, as the path it is: the `read` rules and the protected
+      paths of the context, the same rule that already governs any other path
+      outside the working directory. This one nobody else has named, so what it
+      asks for is asked (and a tool, which cannot ask, refuses with the reason).
+
+    `background` adds nothing of its own: a command that runs in the background
+    is judged by the same rules as one that holds the turn, because the same
+    command runs either way. `timeout_ms` and `output_file` neither: they bound
+    a run and say where its output lands, they do not change what runs. With no
+    working directory there is nothing to add at all.
     """
 
     riesgo = classify_command(comando)
-    directorio: str | None = None
-    if parametros.work_dir is not None and parametros.work_dir.strip():
-        resuelta, motivo = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
-        if motivo:
-            return Decision(Accion.DENEGAR, riesgo, motivo)
-        directorio = resuelta
-    decision = decidir_comando(comando, contexto, directorio or cwd)
-    if directorio is None:
-        return decision
+    if not parametros.work_dir or not parametros.work_dir.strip():
+        return Decision(
+            Accion.PERMITIR,
+            riesgo,
+            "los parámetros no añaden ninguna ruta que decidir",
+        )
+    resuelta, motivo = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
+    if motivo or resuelta is None:
+        return Decision(Accion.DENEGAR, riesgo, motivo)
+    directorio = resuelta
+    del_comando = decidir_comando(comando, contexto, directorio)
+    if del_comando.accion is Accion.DENEGAR:
+        return del_comando
     # The directory is decided as a read, not as the command: it is the command
     # that decides whether anything runs, and `decidir_comando` has already
     # spoken for it. Deciding the directory as a write would refuse a `ls` with
     # a directory in the `plan` mode, where reading is allowed.
     del_directorio = decidir_recursos(
         solo_lectura=True,
-        riesgo=decision.riesgo,
+        riesgo=riesgo,
         contexto=contexto,
         recursos=(("read", directorio),),
         cwd=directorio,
     )
-    return max((decision, del_directorio), key=lambda decision: _ORDEN[decision.accion])
+    if del_directorio.accion is Accion.CONFIRMAR:
+        return Decision(
+            Accion.CONFIRMAR,
+            riesgo,
+            f"{del_directorio.motivo} (el directorio «{directorio}»)",
+        )
+    return del_directorio

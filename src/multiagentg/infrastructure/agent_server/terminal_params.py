@@ -108,13 +108,17 @@ def instalar_parametros_de_shell() -> None:
     It goes on `resolve_tool` of the vendored agent, the same hook the product
     already installs for the tool tolerance and for the media caps, so the
     mounting decides the order in one place and neither hook changes what the
-    other one sees.
+    other one sees. The action is built HERE, at mounting time, and not at the
+    first command: a conversation is stored with the name of its action type, and
+    one restored has to find that name in the registry before it resolves any
+    tool.
     """
 
     from openhands.sdk.agent import base
 
     if getattr(base.resolve_tool, _MARCA, False):
         return
+    _accion_extendida()
     base.resolve_tool = _con_parametros(base.resolve_tool)
 
 

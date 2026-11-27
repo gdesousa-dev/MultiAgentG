@@ -28,6 +28,7 @@ from multiagentg.application.command_gate import (
     Accion,
     ContextoDePuerta,
     ParametrosDeShell,
+    decidir_comando,
     decidir_shell,
     directorio_de_trabajo,
 )
@@ -331,6 +332,35 @@ def test_el_tiempo_y_la_salida_no_cambian_la_decision():
         "ls", ParametrosDeShell(timeout_ms=1500, output_file="a.log"), ctx, "/e"
     )
     assert solo == con_todo
+
+
+def test_la_confirmacion_que_la_puerta_ya_pidio_no_se_pide_otra_vez():
+    """El comando ya pasó por la puerta: el parámetro no lo vuelve a preguntar.
+
+    En `preguntar` cada acción pide confirmación, y se responde en la bandeja. Si
+    el parámetro re-decidiera el comando, la orden que el dueño acaba de aceptar
+    se negaría desde la herramienta, que no puede pedir nada. Con las reglas por
+    defecto el directorio queda dispensado (`read *` en allow) y no añade nada.
+    """
+
+    ctx = _ctx(permiso=PermissionMode.PREGUNTAR)
+    assert decidir_comando("ls", ctx, "/e").accion is Accion.CONFIRMAR
+    decision = decidir_shell("ls", ParametrosDeShell(work_dir="/e/src"), ctx, "/e")
+    assert decision.accion is Accion.PERMITIR
+
+
+def test_si_ninguna_regla_dispensa_el_directorio_la_herramienta_se_niega():
+    """El directorio no lo nombra nadie más que el parámetro: lo pediría la puerta.
+
+    Una herramienta no puede pedir una confirmación, así que lo que el modo
+    exigiría para ese directorio se devuelve con su motivo, como cualquier otra
+    superficie que no tiene a nadie delante.
+    """
+
+    ctx = _ctx(permiso=PermissionMode.PREGUNTAR, reglas=())
+    decision = decidir_shell("ls", ParametrosDeShell(work_dir="/e/src"), ctx, "/e")
+    assert decision.accion is Accion.CONFIRMAR
+    assert "directorio" in decision.motivo
 
 
 # --- El fichero de salida gestionado -----------------------------------------
