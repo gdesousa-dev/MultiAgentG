@@ -20,6 +20,11 @@ What a reference is, and what it is not:
   its own file: the reference grants no permission. Reading the file or the
   page it names is an action of the agent, and the execution gate decides it
   —with the workspace the gate reads— as it decides the rest;
+- it can have a name, and that is how a local directory or a git repository is
+  reached: BY NAME (`docs`, `plantilla-web`), without pasting its whole path.
+  The name is not an identifier —`id` is— and it grants nothing either: using
+  what it names is the same gate decision as any other action, and a path
+  outside the project asks or is denied by rule before anything is read;
 - it never carries a credential. A URL with the credentials inside, or a path
   that holds them, is refused with the reason `domain.secretos` gives (P-121),
   the one rule the memories and the MCP writes already use;
@@ -56,11 +61,19 @@ KINDS = (URL, PATH)
 MAX_TARGET = 2000
 #: The longest a note can be.
 MAX_NOTE = 200
+#: The longest a name can be.
+MAX_NOMBRE = 64
 
 #: An id of one reference of one conversation: short, ordered, no randomness.
 _ID = re.compile(r"^ref-[0-9]{1,9}$")
 #: A scheme with its separator. `C:/Users/u` is a Windows path, not a scheme.
 _ESQUEMA = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.IGNORECASE)
+#: What a name is: how the conversation calls a reference, so a local directory
+#: or a git repository is reached BY NAME instead of by pasting its whole path.
+#: Lowercase from the start (it is stored as given and compared lowercased),
+#: no separators at the edges: a name that a shell would have to quote or that a
+#: screen cannot show is not a name.
+_NOMBRE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 class InvalidReference(ValueError):
@@ -76,6 +89,11 @@ class Reference:
     target: str
     note: str = ""
     created_at: str = ""
+    #: How the conversation calls this reference, so a local directory or a
+    #: git repository is reached BY NAME. Empty when it has no name; it is not
+    #: an identifier (that is `id`) and it grants nothing: naming a reference
+    #: is not a permission to read it, which is the gate's decision.
+    name: str = ""
     #: The path of a file reference resolved against the workspace. Empty for a
     #: URL, and empty when the conversation declares no workspace.
     path: str = ""
@@ -91,6 +109,7 @@ class Reference:
             "target": self.target,
             "note": self.note,
             "created_at": self.created_at,
+            "name": self.name,
             "path": self.path,
             "outside": self.outside,
         }
@@ -142,6 +161,53 @@ def valid_note(note: Any) -> str:
     return text
 
 
+def valid_nombre(name: Any) -> str:
+    """The name as the conversation will call it by, or empty when there is none.
+
+    A name is the way a local directory or a git repository is reached BY NAME
+    instead of by pasting its whole path (`docs`, `plantilla-web`). It is not an
+    identifier —`id` is— and it grants nothing: using what it names is the
+    gate's decision, like every other action. It goes lowercase on purpose:
+    the comparison is case-insensitive so `Docs` and `docs` are the same name
+    and not two references of the same conversation.
+    """
+    if name is None:
+        return ""
+    if not isinstance(name, str):
+        raise InvalidReference("the name of a reference is not text")
+    text = name.strip().lower()
+    if not text:
+        return ""
+    if len(text) > MAX_NOMBRE:
+        raise InvalidReference(f"the name is longer than {MAX_NOMBRE} characters")
+    if _NOMBRE.fullmatch(text) is None:
+        raise InvalidReference(
+            "the name is not a name: lowercase letters, digits, '-' and '_', "
+            "starting with a letter or a digit"
+        )
+    return text
+
+
+def referencia_por_nombre(
+    references: tuple[Reference, ...], nombre: Any
+) -> Reference | None:
+    """The reference with that name in this conversation, or None.
+
+    The comparison is the one `valid_nombre` writes: lowercased, so a name asked
+    for in another case finds the same reference. A duplicate name cannot
+    exist —adding one refuses it— so at most one comes back.
+    """
+    if not isinstance(nombre, str):
+        return None
+    buscado = nombre.strip().lower()
+    if not buscado:
+        return None
+    for reference in references:
+        if reference.name == buscado:
+            return reference
+    return None
+
+
 def next_id(references: tuple[Reference, ...]) -> str:
     """The id of the next reference: one more than the highest there is.
 
@@ -174,10 +240,15 @@ def from_payload(data: Any) -> Reference | None:
         return None
     note = data.get("note", "")
     created_at = data.get("created_at", "")
+    name = data.get("name", "")
     path = data.get("path", "")
     outside = data.get("outside", False)
     if not isinstance(note, str) or not isinstance(created_at, str):
         return None
+    if not isinstance(name, str) or _NOMBRE.fullmatch(name) is None:
+        # A record of before names existed, or a hand-edited one with a name
+        # that is not one: the reference is kept, the name is not.
+        name = ""
     if not isinstance(path, str) or not isinstance(outside, bool):
         return None
     return Reference(
@@ -186,6 +257,7 @@ def from_payload(data: Any) -> Reference | None:
         target=target,
         note=note,
         created_at=created_at,
+        name=name,
         path=path,
         outside=outside,
     )
