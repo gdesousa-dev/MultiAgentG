@@ -493,6 +493,41 @@ def _cuerpo(exc: HTTPException) -> dict:
     return cast(dict, exc.detail)
 
 
+def test_the_route_body_over_the_state_a_real_app_mounts(tmp_path, monkeypatch):
+    """The limiter and the accounting a real server has, driven by the route body.
+
+    What is left for the route itself is the call: this is the body it makes,
+    with the limiter `register_mag_api` creates and the accounting `create_app`
+    mounts, so the re-aiming and the counting are proved on the real objects and
+    not on a stand-in.
+    """
+    from multiagentg.infrastructure.agent_server.agent_server import create_app
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    # `bypass` is the mode that lets a search through the gate without asking:
+    # the default `preguntar` asks for every one, as it does for `webfetch`.
+    (tmp_path / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    app = create_app(auth_token="t")
+    preguntas: list[str] = []
+    estado = _Estado(monkeypatch, preguntas, politica=True)
+    estado.limite_investigar = app.state.limite_investigar
+    estado.uso_v1 = app.state.uso_v1
+    monkeypatch.setattr(
+        websearch_route,
+        "politica_de_busqueda",
+        lambda cwd=None: WebsearchPolicy(provider=FAKE.name, cost_per_query=0.002),
+    )
+    respuesta = websearch_route.buscar("una consulta", estado)
+    assert respuesta.counted is True
+    assert respuesta.payload()["coste"] == 0.002
+    assert app.state.uso_v1.resumen()["websearch"]["llamadas"] == 1
+    assert app.state.uso_v1.totales()["dinero"] == 0.002
+    assert preguntas == ["una consulta"]
+
+
 class _Estado:
     """The application state the route has, with the fake provider behind it.
 
