@@ -225,3 +225,26 @@ def test_doctor_usa_los_lectores_del_producto(monkeypatch, tmp_path) -> None:
     estado = _estado_vacio(tmp_path, monkeypatch)
     assert mag_api._base() == estado
     assert doctor.default_state_dir() == estado
+
+
+def test_doctor_termina_enlazando_la_pagina_de_troubleshooting(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    """El doctor acaba diciendo dónde seguir: los pasos de servicio, salud y logs.
+
+    La línea es el final del informe, así que se ve también cuando todo está bien:
+    es la página a la que ir cuando una comprobación no da `[ ok ]`. Y la página que
+    nombra existe de verdad en el repositorio, o el enlace sería una promesa.
+    """
+    _estado_vacio(tmp_path, monkeypatch)
+    salida = _correr(capsys, free_port)
+
+    assert salida.rstrip().endswith(cli._linea_de_la_guia()), (
+        "el informe del doctor no termina en la página de troubleshooting"
+    )
+    assert cli.GUIA_DE_DIAGNOSTICO in salida
+    assert "service, health and log" in salida
+    repo = Path(__file__).resolve().parents[2]
+    assert (repo / cli.GUIA_DE_DIAGNOSTICO).is_file(), (
+        "el doctor enlaza una página que no está en el repositorio"
+    )
