@@ -30,6 +30,13 @@ import functools
 import logging
 import platform
 
+from multiagentg.infrastructure.agent_server.runtime_settings import (
+    DescargaInactiva,
+    cwd_de_estado,
+    leer_descarga_inactiva,
+    leer_shell,
+)
+
 _MARCA = "_mag_tolera_herramientas_no_registradas"
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
@@ -38,7 +45,8 @@ _TERMINAL = "terminal"
 #: En Windows, `pwsh` (PowerShell 7): arranca en ~1,5 s con la maquina cargada,
 #: frente a los 5,89 s de `powershell.exe`. El vendor prueba los candidatos con
 #: 5 s cada uno y sin esto la sonda se agota: "PowerShell is not available on
-#: this system". Con el shell fijado la sonda no se ejecuta.
+#: this system". Con el shell fijado la sonda no se ejecuta. Sigue siendo el
+#: valor por defecto: `terminal.shell` vacío significa este.
 _SHELL_DE_WINDOWS = "pwsh"
 
 
@@ -61,27 +69,62 @@ def _tolerante(original):
                 ", ".join(sorted(disponibles)),
             )
             return []
-        _fijar_shell_de_la_terminal(tool_spec)
-        return original(tool_spec, conv_state)
+        cwd = cwd_de_estado(conv_state)
+        _fijar_shell_de_la_terminal(tool_spec, cwd)
+        return _descargar_terminal_inactiva(original(tool_spec, conv_state), cwd)
 
     setattr(resolve_tool, _MARCA, True)
     return resolve_tool
 
 
-def _fijar_shell_de_la_terminal(tool_spec) -> None:
-    """Fija shell_path en la terminal de Windows para que no haya sonda (P-104).
+def _fijar_shell_de_la_terminal(tool_spec, cwd: str = "") -> None:
+    """Fija shell_path en la terminal para que no haya sonda (P-104).
 
     El vendor elige el shell probando pwsh.exe, pwsh, powershell.exe y
     powershell con 5 s cada uno, y con la maquina cargada los agota: la
     conversacion falla con "PowerShell is not available on this system". Si la
     herramienta trae el shell explicito, esa sonda no se ejecuta.
+
+    El shell sale de la configuración del producto (`terminal.shell`, B-42), y
+    no de una constante: quien no escribe nada tiene exactamente lo de antes
+    —`pwsh` en Windows, la elección del vendor en el resto—, y quien escribe un
+    shell, en el estado o en la capa de su proyecto, hace que la terminal
+    arranque con ese. Un valor vacío significa «lo de antes», que es la forma
+    de no romper P-104 por omitir el ajuste.
     """
-    if tool_spec.name != _TERMINAL or platform.system() != "Windows":
+    if tool_spec.name != _TERMINAL:
         return
     params = getattr(tool_spec, "params", None)
     if not isinstance(params, dict) or params.get("shell_path"):
         return
-    params["shell_path"] = _SHELL_DE_WINDOWS
+    shell = leer_shell(cwd).shell
+    if shell:
+        params["shell_path"] = shell
+        return
+    if platform.system() == "Windows":
+        params["shell_path"] = _SHELL_DE_WINDOWS
+
+
+def _descargar_terminal_inactiva(herramientas, cwd: str) -> list:
+    """Las herramientas, con la terminal descargada tras mucho sin uso (B-42).
+
+    El knob es `idle.unload_after`: cuánto puede llevar una shell sin ejecutar
+    nada antes de cerrarse. Con el knob a cero —el comportamiento de hoy— no se
+    envuelve nada, así que una máquina que no lo toca no cambia en nada.
+    """
+    if not leer_descarga_inactiva(cwd).enabled:
+        return herramientas
+    salida = []
+    for herramienta in herramientas:
+        if getattr(herramienta, "name", "") != _TERMINAL:
+            salida.append(herramienta)
+            continue
+        ejecutor = getattr(herramienta, "executor", None)
+        if ejecutor is None:
+            salida.append(herramienta)
+            continue
+        salida.append(herramienta.set_executor(DescargaInactiva(ejecutor, cwd)))
+    return salida
 
 
 def instalar_tolerancia_de_herramientas() -> None:
