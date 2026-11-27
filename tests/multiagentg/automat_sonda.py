@@ -102,7 +102,7 @@ def escenario_completo(carpeta: Path) -> dict:
 
     original = s.ServicioAutomatizaciones.__init__
 
-    def con_juguete(self, config, *, autenticar, ejecutor=None):
+    def con_juguete(self, config, *, autenticar, ejecutor=None, calentador=None):
         lanzador = carpeta / "juguete.py"
         lanzador.write_text(JUGUETE, encoding="utf-8")
         from multiagentg.infrastructure.automatizaciones import guiones
@@ -114,6 +114,7 @@ def escenario_completo(carpeta: Path) -> dict:
             ejecutor=EjecutorDeCorridas(
                 config, lanzador=lanzador, vendor=guiones.raiz_del_vendor()
             ),
+            calentador=calentador,
         )
 
     s.ServicioAutomatizaciones.__init__ = con_juguete

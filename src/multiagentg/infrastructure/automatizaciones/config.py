@@ -152,6 +152,98 @@ def activado(entorno: Mapping[str, str] | None = None) -> bool:
     return entorno.get(INTERRUPTOR, "1").strip().lower() not in _NO
 
 
+#: The values that switch the warming ON (`MAG_AUTOMATIZACIONES_CALENTAMIENTO`).
+#: Unlike `INTERRUPTOR`, which mounts the whole service unless someone turns it
+#: off, warming spends money: it says nothing, it stays off. A value that is
+#: neither an explicit yes nor an explicit no is an error, never a guess.
+_SI = frozenset({"1", "true", "on", "yes", "si", "sí"})
+
+
+@dataclass(frozen=True)
+class WarmingConfig:
+    """Warming: transient keep-alive requests before the cache expires (B-16).
+
+    Off by default (`enabled=False`): nobody spends money without asking for it.
+    The bounds are the point, as in `Topes`: a value out of range is a
+    configuration error seen at startup, not something silently corrected.
+
+    - `interval_s`: the window counted from the last contact (a real call or a
+      warming) to the moment the provider's cache would expire. The keep-alive
+      goes out `lead_s` BEFORE that expiry, never after: late, the first real
+      request would already have paid the cold start it was meant to avoid.
+    - `lead_s`: that lead over the expiry.
+    - `duration_s`: how long a profile keeps being warmed from its last real
+      call. A profile nobody uses is never warmed, and one that stopped being
+      used stops being warmed even with the switch on.
+    - `prompt`: the content of the transient request, as small as its prompt.
+    """
+
+    enabled: bool = False
+    interval_s: float = 300.0
+    lead_s: float = 30.0
+    duration_s: float = 3600.0
+    prompt: str = "ping"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ConfiguracionInvalida("enabled debe ser un booleano")
+        _en_rango("interval_s", self.interval_s, 30, 24 * 3600)
+        _en_rango("lead_s", self.lead_s, 1, 3600)
+        _en_rango("duration_s", self.duration_s, 60, 7 * 24 * 3600)
+        if self.lead_s >= self.interval_s:
+            raise ConfiguracionInvalida(
+                "lead_s debe quedarse corta respecto de interval_s "
+                f"({self.lead_s} >= {self.interval_s}): el calentamiento sale "
+                "antes de la caducidad o no sirve"
+            )
+        if self.duration_s < self.interval_s:
+            raise ConfiguracionInvalida(
+                "duration_s no puede ser más corta que interval_s "
+                f"({self.duration_s} < {self.interval_s}): el perfil se dejaría "
+                "de calentar antes del primer calentamiento"
+            )
+        if not isinstance(self.prompt, str) or not self.prompt.strip():
+            raise ConfiguracionInvalida("prompt no puede estar vacío")
+        if len(self.prompt) > 200:
+            raise ConfiguracionInvalida("prompt no puede pasar de 200 caracteres")
+
+    @classmethod
+    def desde_entorno(cls, entorno: Mapping[str, str] | None = None) -> "WarmingConfig":
+        """The defaults with what `MAG_AUTOMATIZACIONES_CALENTAMIENTO*` says."""
+        entorno = os.environ if entorno is None else entorno
+        return cls(
+            enabled=_encendido(entorno),
+            interval_s=_real(entorno, "CALENTAMIENTO_INTERVALO_S", 300.0),
+            lead_s=_real(entorno, "CALENTAMIENTO_ANTICIPACION_S", 30.0),
+            duration_s=_real(entorno, "CALENTAMIENTO_DURACION_S", 3600.0),
+            prompt=_prompt(entorno),
+        )
+
+
+def _encendido(entorno: Mapping[str, str]) -> bool:
+    """Whether warming is on: only with an explicit yes."""
+    crudo = entorno.get(PREFIJO + "CALENTAMIENTO")
+    if crudo is None or not crudo.strip():
+        return False
+    valor = crudo.strip().lower()
+    if valor in _SI:
+        return True
+    if valor in _NO:
+        return False
+    raise ConfiguracionInvalida(
+        f"{PREFIJO}CALENTAMIENTO={crudo!r} no se entiende: se enciende con "
+        "1/true/on/yes/si y se apaga con 0/false/no/off"
+    )
+
+
+def _prompt(entorno: Mapping[str, str]) -> str:
+    """El prompt transitorio del entorno, o `ping` si nadie escribió otro."""
+    crudo = entorno.get(PREFIJO + "CALENTAMIENTO_PROMPT")
+    if crudo is None or not crudo.strip():
+        return "ping"
+    return crudo.strip()
+
+
 @dataclass(frozen=True)
 class ConfigAutomatizaciones:
     """Lo que el servicio necesita saber del servidor en que se monta.
