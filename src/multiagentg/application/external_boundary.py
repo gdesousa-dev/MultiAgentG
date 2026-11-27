@@ -113,7 +113,9 @@ def forma_fuera(
         return canonica, False
     if not es_incierta(canonica):
         return canonica, fuera_del_proyecto(canonica, proyecto)
-    prefacio = prefacio_cierto(canonica)
+    # El prefacio se absolutiza antes de compararlo: una ruta relativa con
+    # comodín (`src/*/a.py`) tiene su prefacio dentro del proyecto, no fuera.
+    prefacio = forma_canonica(prefacio_cierto(canonica), variables, cwd)
     return canonica, bool(prefacio) and fuera_del_proyecto(prefacio, proyecto)
 
 

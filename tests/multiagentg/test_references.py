@@ -47,6 +47,8 @@ from multiagentg.domain.references import (
     PATH,
     URL,
     InvalidReference,
+    referencia_por_nombre,
+    valid_nombre,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.reglas import Regla
@@ -327,6 +329,104 @@ def test_una_ruta_de_windows_es_una_ruta_no_una_url():
     assert references.kind_of("https://docs.example.com/guia") == URL
 
 
+# --- A named directory, reached by its name ---------------------------------
+
+
+def test_un_directorio_nombrado_se_busca_por_su_nombre(tmp_path):
+    trabajo = tmp_path / "trabajo"
+    trabajo.mkdir()
+    store = store_of(conversation(tmp_path, workspace=trabajo))
+    guardada = store.add(str(trabajo / "documentacion"), "los documentos", "docs")
+    assert guardada.name == "docs"
+    # The name is not an identifier: the reference keeps its id.
+    assert guardada.id == "ref-1"
+    # The same name asked for in another case finds the same reference.
+    assert referencia_por_nombre(store.list(), "DOCS") is guardada
+    assert referencia_por_nombre(store.list(), "falta") is None
+    # One name, one reference: a taken name is refused with its reason.
+    with pytest.raises(InvalidReference) as error:
+        store.add(str(trabajo / "otra"), None, "Docs")
+    assert "already a reference" in str(error.value)
+    assert [r.name for r in store.list()] == ["docs"]
+
+
+def test_un_nombre_que_no_es_un_nombre_se_rechaza(tmp_path):
+    store = store_of(conversation(tmp_path))
+    for valor in ("Doc s", "docs/", "-docs", "docs!", "d" * 65, 7):
+        with pytest.raises(InvalidReference):
+            store.add(str(tmp_path / "x"), None, valor)
+    assert store.list() == ()
+
+
+def test_el_nombre_guarda_lo_escrito_en_minusculas():
+    assert valid_nombre("Docs") == "docs"
+    assert valid_nombre(None) == ""
+    assert valid_nombre("  plantilla-web_2 ") == "plantilla-web_2"
+
+
+def test_un_registro_sin_nombres_sigue_leyendo_sus_referencias(tmp_path):
+    folder = conversation(tmp_path)
+    (folder / FILE_NAME).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "references": [
+                    {
+                        "id": "ref-1",
+                        "kind": "path",
+                        "target": "notas/x.txt",
+                        "note": "",
+                        "created_at": "",
+                        "path": "",
+                        "outside": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    stored = store_of(folder).list()
+    assert [r.id for r in stored] == ["ref-1"]
+    # A name that is not one is dropped, the reference is not.
+    (folder / FILE_NAME).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "references": [
+                    {
+                        "id": "ref-1",
+                        "kind": "path",
+                        "target": "notas/x.txt",
+                        "name": "No Es Un Nombre",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert [r.name for r in store_of(folder).list()] == [""]
+
+
+def test_la_tilde_y_la_variable_se_expanden_con_la_casa_de_la_puerta(
+    tmp_path, monkeypatch
+):
+    casa = tmp_path / "casa"
+    casa.mkdir()
+    trabajo = tmp_path / "trabajo"
+    trabajo.mkdir()
+    monkeypatch.setattr(references.Path, "home", classmethod(lambda cls: casa))
+    store = store_of(conversation(tmp_path, workspace=trabajo))
+    con_tilde = store.add("~/docs", "con tilde", "docs")
+    con_variable = store.add("$HOME/docs", "con variable", "docs-var")
+    esperada = str(casa / "docs")
+    assert con_tilde.path == esperada
+    assert con_variable.path == esperada
+    # The home is not the workspace: both leave it, and that is what the
+    # `external_directory` family decides on before anything is read.
+    assert con_tilde.outside is True
+    assert con_variable.outside is True
+
+
 def test_sin_espacio_conocido_la_ruta_se_guarda_sin_resolver(tmp_path):
     folder = conversation(tmp_path)
     (folder / "meta.json").write_text(json.dumps({"id": CID}), encoding="utf-8")
@@ -354,19 +454,20 @@ def test_leer_una_referencia_que_sale_del_espacio_es_decision_de_la_puerta(tmp_p
     # The workspace is the gate's own, read the gate's own way.
     cwd = gate_ejecucion._directorio_de_trabajo(_estado_con_espacio(trabajo))
     assert cwd == str(trabajo)
-    # With the product's default rules the gate answers what it answers for a
-    # read of that path with or without the reference: its rule decides, not
-    # the fact that a reference names it.
-    permitido = decidir_herramienta(
+    # The path is OUTSIDE the project: the gate ASKS, whatever the rules of
+    # the inside would say (`read *` in allow is the default one, and a path
+    # outside the project is never allowed just because of it).
+    preguntado = decidir_herramienta(
         solo_lectura=True,
         riesgo=SecurityRisk.LOW,
         contexto=ContextoDePuerta(),
         recurso=("read", stored.path),
         cwd=cwd,
     )
-    assert permitido.accion is Accion.PERMITIR
-    assert "regla" in permitido.motivo
-    # A deny rule denies it in every mode: the reference granted nothing.
+    assert preguntado.accion is Accion.CONFIRMAR
+    assert "fuera del proyecto" in preguntado.motivo
+    # A deny rule of the inside denies it in every mode, too: the reference
+    # granted nothing.
     negado = decidir_herramienta(
         solo_lectura=True,
         riesgo=SecurityRisk.LOW,
@@ -375,6 +476,22 @@ def test_leer_una_referencia_que_sale_del_espacio_es_decision_de_la_puerta(tmp_p
         cwd=cwd,
     )
     assert negado.accion is Accion.DENEGAR
+    # Only a rule of the `external_directory` family allows a path outside the
+    # project, and then the mode decides as it would inside it.
+    permitido = decidir_herramienta(
+        solo_lectura=True,
+        riesgo=SecurityRisk.LOW,
+        contexto=ContextoDePuerta(
+            reglas=(
+                Regla("read", "*", "allow"),
+                Regla("external_directory", stored.path, "allow"),
+            )
+        ),
+        recurso=("read", stored.path),
+        cwd=cwd,
+    )
+    assert permitido.accion is Accion.PERMITIR
+    assert "regla" in permitido.motivo
 
 
 def test_una_ruta_que_la_puerta_deniega_se_rechaza_al_guardarla(tmp_path):
@@ -427,6 +544,55 @@ def test_la_ruta_guarda_lista_y_quita(tmp_path):
         assert listado.json()["references"] == []
 
 
+def test_la_ruta_resuelve_una_referencia_por_su_nombre(tmp_path):
+    conversations = tmp_path / "conversations"
+    trabajo = tmp_path / "trabajo"
+    trabajo.mkdir()
+    conversation(tmp_path, workspace=trabajo)
+    with cliente_de(conversations) as cliente:
+        respuesta = cliente.post(
+            f"/api/conversations/{CID}/references",
+            json={
+                "target": str(trabajo / "documentacion"),
+                "note": "los documentos",
+                "name": "Docs",
+            },
+            headers=CABECERAS,
+        )
+        assert respuesta.status_code == 201, respuesta.text
+        assert respuesta.json()["name"] == "docs"
+        # The named directory is reached BY NAME, and the answer is the record:
+        # the path it resolved to. Reading it is the agent's action, and the
+        # gate decides it.
+        por_nombre = cliente.get(
+            f"/api/conversations/{CID}/references/by-name/docs", headers=CABECERAS
+        )
+        assert por_nombre.status_code == 200, por_nombre.text
+        assert por_nombre.json()["name"] == "docs"
+        assert por_nombre.json()["target"] == str(trabajo / "documentacion")
+        # The same name asked for in another case, and one that is not there.
+        assert (
+            cliente.get(
+                f"/api/conversations/{CID}/references/by-name/DOCS", headers=CABECERAS
+            ).status_code
+            == 200
+        )
+        assert (
+            cliente.get(
+                f"/api/conversations/{CID}/references/by-name/falta", headers=CABECERAS
+            ).status_code
+            == 404
+        )
+        # A name already taken is refused with its reason.
+        repetida = cliente.post(
+            f"/api/conversations/{CID}/references",
+            json={"target": str(trabajo / "otra"), "name": "docs"},
+            headers=CABECERAS,
+        )
+        assert repetida.status_code == 400
+        assert "already a reference" in repetida.json()["detail"]
+
+
 def test_la_ruta_rechaza_un_destino_vetado_con_su_motivo(tmp_path, monkeypatch):
     resolver_nombres(monkeypatch, {"local.test": ["127.0.0.1"]})
     conversations = tmp_path / "conversations"
@@ -453,6 +619,7 @@ def test_la_ruta_exige_su_credencial(tmp_path):
                 f"/api/conversations/{CID}/references",
             ),
             ("delete", f"/api/conversations/{CID}/references/ref-1"),
+            ("get", f"/api/conversations/{CID}/references/by-name/docs"),
         ):
             respuesta = getattr(cliente, metodo)(ruta, headers={"host": "127.0.0.1"})
             assert respuesta.status_code in (401, 403), (metodo, respuesta.text)
