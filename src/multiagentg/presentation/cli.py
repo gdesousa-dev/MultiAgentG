@@ -1,7 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
 brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion,
-stats)."""
+logs, stats)."""
 
 import argparse
 import asyncio
@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import sys
+import zipfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -603,6 +604,54 @@ def build_parser() -> argparse.ArgumentParser:
         "import", help="Importar una conversación de un fichero exportado."
     )
     importar_parser.add_argument("fichero", type=Path, help="Fichero a importar.")
+
+    logs_parser = subparsers.add_parser(
+        "logs",
+        help="Registros de la bitácora por arranque, filtrados por arranque y ámbito.",
+        description=(
+            "Enseña los registros que el producto escribe en <estado>/logs "
+            "(`infrastructure/logs/bitacora.py`), un fichero JSON por ámbito "
+            "dentro de cada arranque. Sin `--run` se consulta el último "
+            "arranque; con `--run` se elige uno por su sello. El subcomando "
+            "`export` escribe el zip de diagnóstico con todas las líneas "
+            "enmascaradas: una credencial nunca sale en un export. La "
+            "retención vigente se enseña al final de la consulta."
+        ),
+    )
+    logs_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor); la bitácora vive "
+        "en <estado>/logs.",
+    )
+    logs_parser.add_argument(
+        "--run",
+        default="",
+        metavar="SELLO",
+        help="Arranque a consultar, por su sello (p. ej. 20261127T093000). "
+        "Por defecto, el último arranque.",
+    )
+    logs_parser.add_argument(
+        "--ambito",
+        default="",
+        metavar="AMBITO",
+        help="Filtra por ámbito (server, ui, ...). Por defecto, todos los del "
+        "arranque consultado.",
+    )
+    logs_parser.add_argument(
+        "--lineas",
+        type=int,
+        default=200,
+        metavar="N",
+        help="Cuántos registros enseñar, los últimos (por defecto 200, el "
+        "mismo corte que /api/logs).",
+    )
+    logs_sub = logs_parser.add_subparsers(dest="logs_cmd")
+    logs_export = logs_sub.add_parser(
+        "export",
+        help="Zip de diagnóstico (manifiesto + logs) con las líneas enmascaradas.",
+    )
+    logs_export.add_argument("destino", type=Path, help="Fichero zip de salida.")
 
     stats_parser = subparsers.add_parser(
         "stats",
@@ -2280,6 +2329,68 @@ def _run_conversacion(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_logs(args: argparse.Namespace, stream) -> int:
+    """Registros de la bitácora por arranque (B-22), filtrados por arranque y
+    por ámbito; la exportación no lleva ninguna credencial.
+
+    Se lee con el propio `bitacora`, no con un lector paralelo: `registros`
+    devuelve sus líneas JSON ya parseadas y `exportar` enmascara cada línea
+    antes de escribir el zip. La consulta enseña lo que el fichero local ya
+    tiene; lo que sale de la máquina es la exportación, y eso va enmascarado.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.logs import bitacora
+
+    base = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    arranques = bitacora.arranques(base)
+    if args.run and args.run not in arranques:
+        lista = ", ".join(arranques) if arranques else "(ninguno)"
+        stream.write(f"arranque {args.run} no existe. Arranques: {lista}\n")
+        return 1
+    if args.logs_cmd == "export":
+        destino = Path(args.destino)
+        try:
+            bitacora.exportar(base, destino, runs=[args.run] if args.run else None)
+            with zipfile.ZipFile(destino) as zip:
+                manifiesto = json.loads(zip.read("manifest.json"))
+        except OSError as e:
+            stream.write(f"Error: {e}\n")
+            return 1
+        stream.write(
+            f"diagnóstico en {destino}: {len(manifiesto['arranques'])} arranques, "
+            f"{manifiesto['lineas_enmascaradas']} líneas enmascaradas.\n"
+        )
+        return 0
+    if not arranques:
+        stream.write(f"sin arranques en {base / 'logs'}.\n")
+        return 1
+    run = args.run or arranques[-1]
+    ambito = args.ambito or None
+    registros = bitacora.registros(base / "logs" / run, ambito)
+    if not registros:
+        ambitos = ", ".join(sorted(p.stem for p in (base / "logs" / run).glob("*.log")))
+        detalle = f" en el ámbito '{ambito}'" if ambito else ""
+        pista = f" Ámbitos: {ambitos}" if ambitos else ""
+        stream.write(f"sin registros de {run}{detalle}.{pista}\n")
+        return 1
+    if args.lineas > 0:
+        registros = registros[-args.lineas :]
+    for registro in registros:
+        extra = registro.get("extra") or {}
+        cola_extra = f" {json.dumps(extra, ensure_ascii=False)}" if extra else ""
+        stream.write(
+            f"{registro.get('ts', '')} [{registro.get('ambito', '')}] "
+            f"{registro.get('mensaje', '')}{cola_extra}\n"
+        )
+    max_bytes, max_dias = bitacora.limites()
+    stream.write(
+        f"-- {len(registros)} registros de {run} · retención: "
+        f"{max_bytes / 1024 / 1024:g} MiB por fichero, {max_dias} días por "
+        "arranque\n"
+    )
+    return 0
+
+
 class ErrorStats(RuntimeError):
     """The `/v1` accounting could not be read, with its reason and no secret.
 
@@ -2715,6 +2826,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_mcp(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
+    if args.command == "logs":
+        return _run_logs(args, sys.stdout)
     if args.command == "stats":
         return _run_stats(args, sys.stdout)
 
