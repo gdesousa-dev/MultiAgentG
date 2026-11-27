@@ -54,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="127.0.0.1",
         help="Interfaz a comprobar. MultiAgentG nunca usa 0.0.0.0 por defecto.",
     )
+    doctor_parser.add_argument(
+        "--proyecto",
+        default="",
+        help="Directorio de trabajo de un proyecto, el que lleva su capa `.mag` "
+        "(P-120): el doctor muestra también esa capa y la fusión con ella.",
+    )
 
     server_parser = subparsers.add_parser(
         "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
@@ -659,12 +665,241 @@ def _print_version(verbose: bool, stream) -> None:
         stream.write(f"arquitectura {platform.machine()}\n")
 
 
+#: The configuration files the product reads out of the state directory and out
+#: of a project's `.mag` layer (P-120): the same names in both, so a name keeps
+#: one meaning in the two layers. `brains.toml` is listed apart because it has a
+#: reader of its own (`infrastructure/brain_profiles/profiles.py`).
+FUENTES_DE_CONFIGURACION = (
+    "prefs.toml",
+    "permisos.toml",
+    "hooks.toml",
+    "agents.toml",
+    "brains.toml",
+)
+
+#: What a missing source means, in the words the readers use. A file that is not
+#: there is not an error: it is a layer that declares nothing, and this says what
+#: is in force while it does.
+FUENTE_AUSENTE = {
+    "prefs.toml": "the defaults of `PREFS_DEFECTO` are in force",
+    "permisos.toml": "the default rules are in force",
+    "hooks.toml": "every hook is in `allow`",
+    "agents.toml": "no agent is declared",
+    "brains.toml": "no brain profile; `mag health` and `mag brain` refuse here",
+}
+
+#: The files a project's `.mag` layer declares (P-120): the same names as the
+#: state folder, so one validation serves both layers.
+FUENTES_DE_PROYECTO = ("prefs.toml", "permisos.toml", "hooks.toml")
+
+
+def _valor_imprimible(texto: str) -> str:
+    """`texto` as it can be printed, or the kind of credential it carries.
+
+    The rule is the product's own (`domain.secretos.hallazgos`), used here for
+    the same reason the Engram adapter and the MCP memory write use it: the
+    answer names the KINDS and never repeats the value. A rule pattern or a
+    preference that carries a credential is reported as carrying one, and the
+    credential itself does not reach the terminal.
+    """
+    from multiagentg.domain.secretos import hallazgos
+
+    vistos = hallazgos(texto)
+    if not vistos:
+        return texto
+    return "<hidden value: " + " or ".join(vistos) + ">"
+
+
+def _como_toml(valor) -> str:
+    """A value as TOML spells it: a boolean is `true` or `false`, not Python's.
+
+    The merged preferences are read back as Python values; printing them the way
+    the file spells them keeps one reading of the same truth.
+    """
+    if isinstance(valor, bool):
+        return "true" if valor else "false"
+    return str(valor)
+
+
+def _resumen_de_fuente(nombre: str, doc, estado: Path) -> str:
+    """What one configuration document carries: names and counts, never values.
+
+    The document is the one the readers already returned (tomlkit's), so the
+    summary cannot disagree with what the product read. `brains.toml` goes
+    through its own reader, because its shape is not ours.
+    """
+    if nombre == "brains.toml":
+        from multiagentg.infrastructure.brain_profiles.profiles import (
+            BrainProfilesError,
+            load_brain_profiles,
+        )
+
+        try:
+            tienda = load_brain_profiles(estado)
+        except BrainProfilesError as exc:
+            return f"not usable: {exc}"
+        return (
+            f"{len(tienda.profiles)} profiles, "
+            f"default {_valor_imprimible(tienda.default_profile)!r}"
+        )
+    if nombre == "prefs.toml":
+        claves = ", ".join(sorted(str(clave) for clave in doc))
+        return f"sections: {claves}" if claves else "no section"
+    if nombre == "permisos.toml":
+        reglas = doc.get("reglas", None) or []
+        recordadas = doc.get("recordadas", None) or []
+        resumen = f"{len(reglas)} rules"
+        if recordadas:
+            resumen += f", {len(recordadas)} remembered approvals"
+        return resumen
+    if nombre == "hooks.toml":
+        return f"{len(doc)} hooks"
+    if nombre == "agents.toml":
+        agentes = doc.get("agents", None) or []
+        return f"{len(agentes)} agents"
+    return f"{len(doc)} keys"
+
+
+def _fuentes_de_directorio(
+    etiqueta: str, carpeta: Path, nombres: tuple[str, ...], estado: Path
+) -> list[str]:
+    """One line per configuration file of a layer: what it is or why it is not.
+
+    Existence is a fact of the disk; the reading is the product's
+    (`mag_api._leer_toml`), so a file this cannot parse is reported with the
+    reason that reader gives instead of being swallowed.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    salida = [f"  sources ({etiqueta}):"]
+    for nombre in nombres:
+        ruta = carpeta / nombre
+        if not ruta.is_file():
+            salida.append(f"    {nombre:<14}absent: {FUENTE_AUSENTE[nombre]}")
+            continue
+        try:
+            doc = mag_api._leer_toml(ruta, {})
+        except mag_api.MagApiError as exc:
+            salida.append(f"    {nombre:<14}exists but cannot be read: {exc}")
+            continue
+        salida.append(
+            f"    {nombre:<14}exists ({_resumen_de_fuente(nombre, doc, estado)})"
+        )
+    return salida
+
+
+def _origen_de_las_reglas(
+    estado: Path,
+    proyecto: str,
+    definicion: str,
+    no_declarado: str | None = None,
+) -> str:
+    """Which layer the rule set in force comes from, said with its own file.
+
+    It is the same reading the resolver does, not a second resolution: the
+    project's `reglas` is ONE key (P-120), an agent definition carries its own
+    rules (P-125) and, with neither, the state's file or the default set is
+    what governs.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    if no_declarado:
+        return "the defaults (the agent named is not declared)"
+    if definicion:
+        return f"the agent definition {definicion!r} of agents.toml"
+    if proyecto and mag_api._capa_de_permisos(proyecto) is not None:
+        return "the project layer (.mag/permisos.toml)"
+    if (estado / "permisos.toml").is_file():
+        return "the state's permisos.toml"
+    return "the defaults (no permisos.toml declares any rule)"
+
+
+def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
+    """Every configuration source and the merged result, as plain lines.
+
+    Paths, sources and the rule set that the gate resolves
+    (`gate_ejecucion.leer_contexto`) — the same reader the execution gate uses,
+    never a second one. No value that carries a credential is printed
+    (`_valor_imprimible`); the exit code stays the environment's, so a broken
+    configuration file is reported here and the checks above still decide.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    estado = doctor.default_state_dir()
+    proyecto = str(args.proyecto or "")
+    salida = ["", "Configuration in force (paths and merged result):"]
+    origen = "MULTIAGENTG_HOME" if os.environ.get("MULTIAGENTG_HOME") else "default"
+    salida.append(f"  state directory {estado} ({origen})")
+    db = estado / "mag.db"
+    salida.append(f"  database        {db} ({'exists' if db.is_file() else 'absent'})")
+
+    capa = Path(proyecto) / mag_api.CARPETA_MAG if proyecto else None
+    if capa is None:
+        salida.append("  project layer   none (pass --proyecto to show one)")
+    elif not capa.is_dir():
+        salida.append(f"  project layer   {capa} is not a directory: absent")
+    else:
+        salida.append(f"  project layer   {capa} (exists)")
+
+    salida += _fuentes_de_directorio(
+        "state directory", estado, FUENTES_DE_CONFIGURACION, estado
+    )
+    if capa is not None and capa.is_dir():
+        salida += _fuentes_de_directorio(
+            "project layer", capa, FUENTES_DE_PROYECTO, estado
+        )
+
+    try:
+        from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+        contexto = gate_ejecucion.leer_contexto(proyecto or None)
+        hooks = mag_api.leer_hooks(estado, proyecto or None)
+        fusionadas = mag_api.leer_prefs(proyecto or None)
+    except mag_api.MagApiError as exc:
+        salida.append(f"  merged result   cannot be read: {exc}")
+        return salida
+
+    salida.append("  merged result")
+    salida.append(
+        "    prefs     "
+        + ", ".join(
+            f"{seccion}.{clave}={_valor_imprimible(_como_toml(valor))}"
+            for seccion, valores in fusionadas.items()
+            for clave, valor in valores.items()
+        )
+    )
+    salida.append(
+        f"    agent     mode={contexto.agente.value}, "
+        f"permission={contexto.permiso.value}"
+    )
+    if contexto.agente_no_declarado:
+        salida.append(
+            f"    agent     {contexto.agente_no_declarado!r} is not declared in "
+            "agents.toml: the gate denies everything"
+        )
+    definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
+    salida.append(
+        "    hooks     " + ", ".join(f"{hook['name']}={hook['mode']}" for hook in hooks)
+    )
+    origen_reglas = _origen_de_las_reglas(
+        estado, proyecto, definicion, contexto.agente_no_declarado
+    )
+    salida.append(f"    rules     {len(contexto.reglas)}, from {origen_reglas}")
+    for numero, regla in enumerate(contexto.reglas, start=1):
+        salida.append(
+            f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
+            f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+        )
+    return salida
+
+
 def _print_doctor(args: argparse.Namespace, stream) -> int:
     checks = doctor.run_all(port=args.port, host=args.host)
     for check in checks:
         stream.write(check.render() + "\n")
     failures = sum(1 for c in checks if c.status is doctor.Status.FAIL)
     stream.write(f"\n{len(checks)} comprobaciones, {failures} con error.\n")
+    for linea in _lineas_de_configuracion(args):
     for linea in red.lineas():
         stream.write(linea + "\n")
     return doctor.exit_code(checks)
