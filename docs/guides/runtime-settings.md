@@ -3,10 +3,11 @@
 The product's behaviour in six places used to be decided by the code that
 happened to run: the theme and the keybinds were already configuration, and the
 `shell`, the update policy, the caps of a tool's output and how long an idle
-shell stayed loaded were not. Each one is now a section of the configuration the
-product already reads — `prefs.toml` of the state folder and the project's
-`.mag/prefs.toml` layer (P-120) —, so all six are written, validated and read the
-same way, with the same defaults, the same project layer and the same reasons.
+shell stayed loaded were not. Each of the six is now a section of the
+configuration the product already reads — `prefs.toml` of the state folder and
+the project's `.mag/prefs.toml` layer (P-120) —, so all six are written,
+validated and read the same way, with the same defaults, the same project layer
+and the same reasons.
 
 Nothing here is a second configuration store, a second reader or an environment
 variable. A knob keeps one meaning in the two layers, a project cannot declare a
@@ -69,6 +70,11 @@ A value that does not fit is refused with its reason —`updates.mode debe ser
 notify, disable`—, and a hand-edited file with a value that cannot be read leaves
 the defaults in force and says so in the log, because a value that cannot be read
 is not a reason to stop working.
+
+The screen of Preferences edits the sections it has always edited (appearance,
+shortcuts, general, notifications); these knobs are written in the file or
+through `PUT /api/prefs`, the same door the screen uses, and a client that wants
+to show them reads them from `GET /api/prefs` like it reads the rest.
 
 ## Themes and keybinds
 
@@ -176,9 +182,11 @@ before it is closed and the next command starts a fresh one. The state the shell
 carried —its working directory, its variables— goes with it: that is what
 unloading means, and the vendored executor rebuilds a closed session on its own.
 
-Zero never unloads, which is today's behaviour. The decision is taken per call,
-under a lock, so two commands arriving together cannot both close and both
-restart, and a shell that refuses to close is logged and the command runs anyway.
+Zero never unloads, which is today's behaviour. A conversation's tools are
+resolved when it starts, so a conversation opened after the change carries it;
+from there the decision is taken per command, under a lock, so two commands
+arriving together cannot both close and both restart. A shell that refuses to
+close is logged and the command runs anyway.
 
 ## Where each one is
 
