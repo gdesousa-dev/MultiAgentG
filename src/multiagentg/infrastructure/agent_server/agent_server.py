@@ -1518,6 +1518,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.patch_tool import (
+        install as install_patch,
+    )
     from multiagentg.infrastructure.agent_server.pregunta_tool import (
         install as install_pregunta,
     )
@@ -1536,6 +1539,11 @@ def create_app(
     # vía que usan las suyas. Va antes de la tolerancia para que la lista de
     # herramientas registradas que ésta consulta ya la lleve.
     install_webfetch()
+    # The patch tool of the agent (B-28), in the vendor's registry the same
+    # way. Its name and its `patch` argument are the ones the execution gate
+    # already reads, so every path of a patch is decided as an `edit` and one
+    # denied path denies the whole patch (ADR 0051).
+    install_patch()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
