@@ -48,6 +48,7 @@ from multiagentg.domain.instrucciones import (
     FICHERO,
     GLOB,
     URL,
+    Instruccion,
     InstruccionInvalida,
     declaraciones,
 )
@@ -79,7 +80,7 @@ def ruta_declarada(cwd: str | Path | None) -> Path | None:
     return Path(cwd) / ".mag" / FICHERO
 
 
-def declaradas(cwd: str | Path | None) -> tuple:
+def declaradas(cwd: str | Path | None) -> tuple[Instruccion, ...]:
     """The instructions `<cwd>/.mag/instrucciones.toml` declares.
 
     A missing file is no instructions, not an error: the first run of a project has
@@ -93,10 +94,10 @@ def declaradas(cwd: str | Path | None) -> tuple:
         texto = ruta.read_text(encoding="utf-8")
     except OSError as e:
         raise InstruccionesError(f"no se puede leer {ruta}: {e}") from None
-    return list(_declaradas_de(texto, ruta))
+    return tuple(_declaradas_de(texto, ruta))
 
 
-def _declaradas_de(texto: str, ruta: Path) -> list:
+def _declaradas_de(texto: str, ruta: Path) -> tuple[Instruccion, ...]:
     try:
         import tomllib
 
@@ -208,7 +209,7 @@ def _texto_de_url(url: str) -> str:
     return texto.strip()
 
 
-def texto_de(instruccion, base: Path) -> str:
+def texto_de(instruccion: Instruccion, base: Path) -> str:
     """What one instruction contributes to the header, as text.
 
     A URL is read only after `motivo_de_url` has accepted it; the refusal travels
@@ -241,7 +242,10 @@ def encabezado(cwd: str | Path | None) -> str:
         return ""
     try:
         instrucciones = declaradas(cwd)
-    except InstruccionesError, InstruccionInvalida:
+    except InstruccionesError:
+        # `declaradas` translates `InstruccionInvalida` into this one, so an invalid
+        # declaration arrives as a reason and not as a domain exception: there is
+        # nothing else to catch here.
         return ""
     partes = []
     for instruccion in instrucciones:

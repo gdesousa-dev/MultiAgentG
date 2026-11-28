@@ -28,17 +28,22 @@ What this module is NOT:
   a name comes from the file's own name, and a name that is not a command name is
   refused with its reason by `domain.comando_def.nombre_valido`.
 
-Layer: infrastructure. It reads the project layer and the state directory, and it
-registers the routes that show the catalog to whoever asks with the credential.
+Layer: infrastructure. It reads the project layer, the admitted plugins' folders and,
+for their prompts, the servers —so it touches disk and, through the client the
+vendored SDK builds, the network.
+
+The route that LISTS commands is `mag_api`'s (`GET /api/comandos`,
+`mag_api.py:1149-1160`): it answers the names of the state layer's templates and its
+contract is pinned by its own test, so this module does not hang a second one beside
+it. What it does is give a command its declaration —one type, three sources— for
+whoever shows or runs it.
 """
 
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from fastapi import Request
-
-from multiagentg.domain.comando_def import ARCHIVO, Comando
+from multiagentg.domain.comando_def import ARCHIVO, Comando, comando
 from multiagentg.domain.comando_def import deducir as nombre_sin_colision
 from multiagentg.domain.comando_def import fondo as catalogar
 
@@ -65,6 +70,69 @@ def carpeta_de_proyecto(cwd: str | Path | None) -> Path | None:
     return Path(cwd) / CARPETA_MAG / CARPETA_COMANDOS
 
 
+def desde_frontal(texto: str, origen: str, nombre: str = "") -> Comando:
+    """A command from its frontmatter, through the parser that already exists.
+
+    `application/comandos.parsear_frontal` returns
+    `(description, agent, model, body)` —the format the templates already have— so
+    the SAME parser reads a file command and a plugin command. `subagent` is read
+    from the same frontmatter, which `parsear_frontal` does not carry because it
+    never had a field for it; the reading is the same one it does, over the same
+    header, so there is no second frontmatter reader.
+
+    It lives HERE and not in the domain, on purpose: the header's parser is
+    `application`'s, and a domain module that imported it would be a layer looking
+    upward (`mag capas`, R2). The domain holds the type and the validation; reading
+    a file to fill it is infrastructure's job.
+    """
+    from multiagentg.application.comandos import parsear_frontal
+
+    descripcion, agente, modelo, cuerpo = parsear_frontal(texto)
+    return comando(
+        nombre=nombre or _nombre_de(texto, cuerpo),
+        origen=origen,
+        cuerpo=cuerpo,
+        descripcion=descripcion,
+        modelo=modelo,
+        agente=agente,
+        subagente=_campo(texto, "subagent"),
+    )
+
+
+def _nombre_de(texto: str, cuerpo: str) -> str:
+    """The name a frontmatter may declare (`name:`) when the caller has none.
+
+    The file's own name is the usual one and it is the reader who knows it; this is
+    the fallback, so that a command that declares itself is not nameless.
+    """
+    for linea in texto.splitlines():
+        if ":" in linea:
+            clave, _, valor = linea.partition(":")
+            if clave.strip().lower() == "name":
+                return valor.strip()
+    return cuerpo.strip().splitlines()[0][:64].lower() if cuerpo.strip() else "comando"
+
+
+def _campo(texto: str, clave: str) -> str | None:
+    """One value of the frontmatter as text, or None when it is not declared.
+
+    It reads the same header `application.comandos.parsear_frontal` splits on, for a
+    field that one does not return.
+    """
+    if not texto.startswith("---"):
+        return None
+    fin = texto.find("---", 3)
+    if fin < 0:
+        return None
+    for linea in texto[3:fin].splitlines():
+        if ":" not in linea:
+            continue
+        nombre, _, valor = linea.partition(":")
+        if nombre.strip().lower() == clave:
+            return valor.strip() or None
+    return None
+
+
 def _comando_de_fichero(ruta: Path) -> Comando:
     """One markdown template as the command it is, named by the file.
 
@@ -79,8 +147,6 @@ def _comando_de_fichero(ruta: Path) -> Comando:
         texto = ruta.read_text(encoding="utf-8")
     except OSError as e:
         raise ComandosError(f"no se puede leer {ruta}: {e}") from None
-    from multiagentg.domain.comando_def import desde_frontal
-
     return desde_frontal(texto, ARCHIVO, nombre=ruta.stem)
 
 
@@ -155,38 +221,24 @@ def payload(comandos: tuple[Comando, ...]) -> list[dict[str, object]]:
 
 
 def registrar_rutas(app, token: str, autenticar_peticion) -> None:
-    """`GET /api/comandos` and `GET /api/comandos/mcp` of this surface (B-30).
+    """Nothing to register: the command surface already exists (B-30).
 
-    Same place, same credential and same shape as the other own surfaces of the
-    server (`exportacion`, `references`, `plugins/superficie`): they authenticate
-    themselves with the conversation surface's credential, so
-    `_AuthAntesDelCuerpo` must not reject a caller that uses the vendor's session
-    key.
+    `mag_api` owns `GET /api/comandos` —the NAMES of the state layer's templates
+    (`<state>/comandos/*.md`, plus `init`), behind `_check_bearer_or_401`, with a
+    contract its own test pins (`tests/multiagentg/test_mag_api.py:115-121` answers
+    `{"comandos": ["init", "eco"]}`). Hanging a second `/api/comandos` beside it
+    would not widen it: `register_mag_api` runs first inside
+    `agent_server._registrar_rutas_propias`, so FastAPI would answer that one and
+    this module's would never be reached —a route that looks mounted and is not.
 
-    Two routes because they are two different costs: the first reads the project
-    layer and the plugins that are already in memory, and answers immediately; the
-    second talks to the servers and may wait for an answer. A client that wants the
-    menu asks for the first and asks for the prompts when it wants them.
+    So this revision declares the command (the reader above, and
+    `domain.comando_def.Comando` as the one type three sources end in) and does NOT
+    touch the route that lists them. Widening that route to carry what a command
+    declares —its model, its agent, its subagent— and the two sources it does not
+    read yet (a project's `.mag/comandos/`, a plugin's `commands/` and a server's
+    prompts) is a `mag_api` change, and it is not this one's edit surface.
     """
-
-    @app.get("/api/comandos")
-    async def comandos_list(request: Request):
-        autenticar_peticion(request, token)
-        from multiagentg.infrastructure.agent_server import comandos as este
-
-        return {"comandos": este.payload(este.catalogo(None, ()))}
-
-    @app.get("/api/comandos/mcp")
-    async def comandos_mcp_list(request: Request):
-        autenticar_peticion(request, token)
-        from multiagentg.infrastructure.agent_server import comandos as este
-        from multiagentg.infrastructure.agent_server import mcp_prompts
-
-        return {
-            "prompts": este.payload(
-                mcp_prompts.leer_de_servidores(mcp_prompts.servidores_declara())
-            )
-        }
+    return None
 
 
 __all__ = [
@@ -199,5 +251,4 @@ __all__ = [
     "leer_de_ficheros",
     "leer_de_plugins",
     "payload",
-    "registrar_rutas",
 ]

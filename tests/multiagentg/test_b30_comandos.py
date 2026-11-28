@@ -11,6 +11,7 @@ The refusals are the real ones —`domain.secretos.hallazgos` for a credential a
 `domain.comando_def.nombre_valido` for a name— so a change in either shows here.
 """
 
+import os
 import sys
 from types import SimpleNamespace
 
@@ -23,13 +24,13 @@ from multiagentg.domain.comando_def import (
     ComandoInvalido,
     comando,
     deducir,
-    desde_frontal,
     fondo,
     nombre_valido,
 )
 from multiagentg.infrastructure.agent_server.comandos import (
     ComandosError,
     catalogo,
+    desde_frontal,
     leer_de_ficheros,
 )
 
@@ -278,3 +279,42 @@ def test_un_servidor_sin_transporte_no_se_lee():
 
     vacio = SimpleNamespace(name="vacio")
     assert _config_del_servidor(vacio, "vacio") is None
+
+
+def test_los_servidores_declarados_salen_de_la_configuracion_del_producto():
+    """The menu's seat: the servers are the product's own MCP configuration.
+
+    What is read is the same store `configuracion.listar` reads —the vendor's own
+    settings store, its `mcp_config`, sorted by name— so there is one configuration
+    of servers and not two. With none declared the answer is no servers and not a
+    failure, which is what a state directory that never configured one is.
+    """
+    from multiagentg.infrastructure.agent_server import mcp_prompts
+
+    servidores = mcp_prompts.servidores_declara()
+    assert isinstance(servidores, list)
+    for servidor in servidores:
+        # A real `MCPServer`: the transport and the auth the server was configured
+        # with, which is what a prompt needs and a `Vista` does not carry.
+        assert getattr(servidor, "command", None) or getattr(servidor, "url", None)
+
+
+def test_leer_los_servidores_no_adopta_el_directorio_de_estado(monkeypatch):
+    """Reading the servers leaves the environment exactly as it was.
+
+    `configuracion.listar` starts with `_preparar_estado`, which writes
+    `OH_PERSISTENCE_DIR` into the environment of whoever asks
+    (`configuracion.py:322-334`, a `setdefault` that stays). A reader of the menu is
+    not `mag server` nor `mag mcp add`: it reads, it does not adopt a state
+    directory. This is the regression that decided not to go through `listar`:
+    inheriting that variable redefines where the NEXT write in the same process
+    lands, and the failure is a file missing in a directory nobody meant —a CLI
+    that was given `--state-dir` and wrote to the default one.
+    """
+    from multiagentg.infrastructure.agent_server import mcp_prompts
+
+    monkeypatch.delenv("OH_PERSISTENCE_DIR", raising=False)
+    antes = dict(os.environ)
+    mcp_prompts.servidores_declara()
+    assert dict(os.environ) == antes
+    assert "OH_PERSISTENCE_DIR" not in os.environ

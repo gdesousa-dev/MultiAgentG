@@ -181,24 +181,23 @@ def _renombrar(comandos: list[Comando]) -> list[Comando]:
     return vistos
 
 
-def servidores_declara() -> list:
-    """The MCP servers the product has declared, as the vendored store holds them.
+def _almacen_declara() -> dict:
+    """The product's MCP servers, by name, as the vendored settings store holds them.
 
     It is the SAME store `infrastructure/mcp/configuracion.py:337-362` opens —the
-    vendor's own settings store, through its own singleton— and not a second one:
-    `mcp_config` is read where `listar` reads it. `Vista` is not enough, because a
-    prompt needs the transport and the auth the server was configured with, so what
-    is returned here is the `MCPServer` mapping itself and none of it is echoed back.
-
-    An empty list, not an error, when the store cannot be opened: a state directory
-    that has never declared a server is a state directory with no servers.
+    vendor's own settings store, through its own singleton, with the cipher the
+    state directory's key gives it— and not a second one. A `Vista` of that module is
+    not enough, because a prompt needs the transport and the auth the server was
+    configured with and a Vista carries neither; so the `MCPServer` bodies are read
+    where `listar` reads the names from. The mapping is used to talk to the servers
+    and is never echoed back anywhere.
     """
     try:
         from multiagentg.infrastructure.mcp.configuracion import _almacen
 
         almacen = _almacen()
     except Exception:
-        return []
+        return {}
     ajustes = almacen.load()
     crudo = (
         dict(
@@ -207,7 +206,29 @@ def servidores_declara() -> list:
         if ajustes
         else {}
     )
-    return [crudo[nombre] for nombre in sorted(crudo)]
+    return {str(nombre): servidor for nombre, servidor in crudo.items()}
+
+
+def servidores_declara() -> list:
+    """The MCP servers the product has declared, sorted by name.
+
+    What `infrastructure/mcp.configuracion.listar` answers is the same mapping this
+    reads —the store's own `mcp_config`, sorted by name— so the order is that one's.
+    `listar` itself is NOT called, and that is the point: it opens with
+    `_preparar_estado`, which writes `OH_PERSISTENCE_DIR` into the environment of the
+    process that asks (`configuracion.py:322-334`, a `setdefault` that stays). A
+    reader of the command menu is not a `mag server` or a `mag mcp add`: it reads, it
+    does not adopt a state directory. Left in place, that variable redefines where
+    every later write in this process lands —the store of a `mag mcp add` that
+    inherited it goes to the default state directory instead of its own `--state-dir`,
+    and the failure is a missing file somewhere else. Reading is a read.
+
+    An empty list, not an error, when the store cannot be opened: a state directory
+    that has never declared a server is a state directory with no servers, and
+    `configuracion` already said why if there was something to say.
+    """
+    declarados = _almacen_declara()
+    return [declarados[nombre] for nombre in sorted(declarados)]
 
 
 def leer_de_servidores(servidores: Any) -> tuple[Comando, ...]:

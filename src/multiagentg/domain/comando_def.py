@@ -183,64 +183,6 @@ def comando(
     )
 
 
-def desde_frontal(texto: str, origen: str, nombre: str = "") -> Comando:
-    """A command from its frontmatter, through the parser that already exists.
-
-    `application/comandos.parsear_frontal` returns
-    `(description, agent, model, body)` —the format the templates already have— so
-    the SAME parser reads a file command and a plugin command. `subagent` is read
-    from the same frontmatter, which `parsear_frontal` does not carry because it
-    never had a field for it; the reading is the same one it does, on the same
-    header, so there is no second frontmatter reader.
-    """
-    from multiagentg.application.comandos import parsear_frontal
-
-    descripcion, agente, modelo, cuerpo = parsear_frontal(texto)
-    return comando(
-        nombre=nombre or _nombre_de(texto, cuerpo),
-        origen=origen,
-        cuerpo=cuerpo,
-        descripcion=descripcion,
-        modelo=modelo,
-        agente=agente,
-        subagente=_campo(texto, "subagent"),
-    )
-
-
-def _campo(texto: str, clave: str) -> str | None:
-    """One value of the frontmatter as text, or None when it is not declared.
-
-    It reads the same header `application.comandos.parsear_frontal` splits on, for a
-    field that one does not return.
-    """
-    if not texto.startswith("---"):
-        return None
-    fin = texto.find("---", 3)
-    if fin < 0:
-        return None
-    for linea in texto[3:fin].splitlines():
-        if ":" not in linea:
-            continue
-        nombre, _, valor = linea.partition(":")
-        if nombre.strip().lower() == clave:
-            return valor.strip() or None
-    return None
-
-
-def _nombre_de(texto: str, cuerpo: str) -> str:
-    """The name a frontmatter may declare (`name:`) when the caller has none.
-
-    The file's own name is the usual one and it is the reader who knows it; this is
-    the fallback so that a command that declares itself is not nameless.
-    """
-    for linea in texto.splitlines():
-        if ":" in linea:
-            clave, _, valor = linea.partition(":")
-            if clave.strip().lower() == "name":
-                return valor.strip()
-    return cuerpo.strip().splitlines()[0][:64].lower() if cuerpo.strip() else "comando"
-
-
 def deducir(nombre: str, previos: tuple[Comando, ...]) -> str:
     """`nombre` with `-2`, `-3`… appended if an earlier command already has it.
 
@@ -276,7 +218,6 @@ __all__ = [
     "ComandoInvalido",
     "comando",
     "deducir",
-    "desde_frontal",
     "fondo",
     "nombre_valido",
 ]

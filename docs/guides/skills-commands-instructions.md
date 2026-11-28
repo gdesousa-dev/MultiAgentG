@@ -76,29 +76,50 @@ with whatever the caller has, which is what every command did before. None of th
 three infers anything — a name is checked for shape and resolved by the caller, the
 same way a declared agent names its brain and the resolver reads the registry.
 
-Three sources end in one command type (`domain.comando_def.Comando`):
+Three sources end in one command type (`domain.comando_def.Comando`), read by
+`infrastructure.agent_server.comandos`:
 
 - **a file**, `<cwd>/.mag/comandos/*.md`. The name of the command is the name of
   the file;
 - **a plugin**, from the `commands/` folder of an admitted plugin. The loader
-  already gives the plugin's path, and that is all this reads;
+  already gives the plugin's path, and that is all this reads. Both are
+  `comandos.catalogo(cwd, plugins)`, which is local and immediate;
 - **a prompt of a MCP server.** A prompt is a name, a description and arguments,
-  which is what a command is, so it is surfaced as one.
+  which is what a command is, so it is surfaced as one:
+  `mcp_prompts.leer_de_servidores(mcp_prompts.servidores_declara())`. This one
+  talks to the servers and may wait for an answer; with no server configured it
+  answers the empty menu.
 
 Rendering a template (`$ARGUMENTS`, `` !`cmd`` ``, `@file`) is unchanged and is
 still `infrastructure/comandos_tienda.renderizar`; this is the declaration, not a
 second renderer.
 
-The catalog is served by the server, with the credential the rest of its own
-routes use:
-
-- `GET /api/comandos` — the file commands and the plugins'. Local, immediate.
-- `GET /api/comandos/mcp` — the prompts of the configured MCP servers as commands.
-  This one talks to the servers and may wait for an answer; with no server
-  configured it answers the empty menu.
+Reading the third source does **not** go through
+`infrastructure.mcp.configuracion.listar`, although it answers the same mapping.
+`listar` starts with `_preparar_estado`, which writes `OH_PERSISTENCE_DIR` into
+the environment of the process that asks (`configuracion.py:322-334`, a
+`setdefault` that stays). A reader of the menu is not `mag server` nor a
+`mag mcp add`: it reads, it does not adopt a state directory, and a variable left
+behind redefines where the NEXT write in the same process lands —a CLI given
+`--state-dir` that writes to the default one, and fails somewhere else. So the
+`MCPServer` bodies are read from the very store that surface reads, sorted the
+way it sorts them, and the environment comes out of it untouched.
 
 Two commands with the same name are told apart by a suffix (`revisar`,
 `revisar-2`): a menu that is called by name never answers two things at once.
+
+**What is not here, on purpose.** The route that LISTS commands is `mag_api`'s
+(`GET /api/comandos`, `mag_api.py:1149-1160`): it answers the names of the state
+layer's templates and its own test pins that contract
+(`tests/multiagentg/test_mag_api.py:115-121` answers `{"comandos": ["init", "eco"]}`).
+Hanging a second `/api/comandos` beside it would not widen it —
+`register_mag_api` runs first inside `_registrar_rutas_propias`, so FastAPI would
+answer the existing one and the new route would never be reached: a route that
+looks mounted and is not. This revision declares the command and does not touch
+the route that lists them; widening that route to carry what a command declares
+(model, agent, subagent) and the three sources is a `mag_api` change, and it was
+not this revision's edit surface. `comandos.registrar_rutas` is therefore a
+documented no-op that says so, so nobody searches for the route that is not there.
 
 ## Instructions: extra files, globs and URLs
 
