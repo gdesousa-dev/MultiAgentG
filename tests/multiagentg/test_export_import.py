@@ -235,6 +235,7 @@ def _referencia(**cambios) -> dict:
         "target": "https://docs.example.com/guia",
         "note": "la guia",
         "created_at": "2026-11-25T10:00:00+00:00",
+        "name": "",
         "path": "",
         "outside": False,
     }
