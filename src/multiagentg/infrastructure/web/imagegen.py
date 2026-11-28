@@ -402,7 +402,7 @@ class _Trabajos:
                 "proveedor": proveedor,
                 "prompt": prompt,
                 "ruta": ruta,
-                "estado": "en curso",
+                "estado": "running",
                 "error": "",
             }
         return clave
@@ -418,7 +418,7 @@ class _Trabajos:
         with self._cerrojo:
             trabajo = self._trabajos.get(clave)
             if trabajo is not None:
-                trabajo["estado"] = "hecho"
+                trabajo["estado"] = "done"
                 trabajo["respuesta"] = respuesta
 
     def uno(self, clave: str) -> dict | None:

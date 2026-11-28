@@ -5,9 +5,12 @@ call and no step of a generation is decided anywhere else:
 
 1. **the policy** is read from the product's own configuration —the `image_gen`
    section of `prefs.toml`, state layer first and a project's `.mag/` layer over
-   it (P-120), with the reader the gate already uses. There is no second
-   configuration store for these knobs, exactly as there is none for
-   `websearch` (B-41) or `media.image`.
+   it (P-120)— from the FILES, the way the monthly budget reads its
+   `[presupuesto]` section (`presupuesto.budget_in_force`, B-34): the reader
+   `mag_api.leer_prefs` projects only the sections the product announces in
+   `PREFS_DEFECTO`, and a section that reader drops is a knob nobody can turn.
+   The two layers are the same files and the same precedence every other knob
+   uses; there is no second configuration store here.
 2. **the gate** decides what may be refused: the decision is
    `application.command_gate.decidir_herramienta` with the tool's own name and
    the save path as its operand —the same `(tool, input)` mechanism the
@@ -37,6 +40,7 @@ accounting.
 import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from multiagentg.application.command_gate import (
@@ -66,8 +70,10 @@ if TYPE_CHECKING:
 
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
-#: The origin a refusal of this tool carries in the reasons it shows.
-MOTIVO_DE_PUERTA = "image_gen"
+#: The section of `prefs.toml` (and of a project's `.mag/prefs.toml`) the knobs
+#: live in, read from the file because the reader of the product does not
+#: project it (see `politica_de_generacion`).
+SECCION = "image_gen"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,21 +115,52 @@ def fijar_contabilidad(uso) -> None:
 def politica_de_generacion(cwd: str | None = None) -> ImageGenPolicy:
     """The policy in force for a working directory: state layer, then the project's.
 
-    A file that cannot be read, a section the product does not know yet, or a
-    value that is not a knob leaves the DEFAULTS in force —the surface OFF,
-    which is what an experimental one is before anyone turns it on— and says so
-    in the log, the same side the caps of `media.image` and the search policy
-    (B-41) fall to. Writing goes through `mag_api`'s own validation, so this is
-    only the read side of a rule the product has.
-    """
-    from multiagentg.infrastructure.agent_server import mag_api
+    The section is read from the two files it lives in, the way the monthly
+    budget reads `[presupuesto]` (B-34): `mag_api.leer_prefs` projects only the
+    sections announced in `PREFS_DEFECTO`, so a section of `prefs.toml` that
+    reader has never heard of would be silent, and an experimental surface
+    nobody can turn on is not experimental, it is dead.
 
+    A file that cannot be read, a section that is not a table, or a value that
+    is not a knob leaves the DEFAULTS in force —the surface OFF, which is what
+    an experimental one is before anyone turns it on— and says so in the log,
+    the same side the caps of `media.image` and the budget fall to.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.agent_server.mag_api import CARPETA_MAG
+
+    estado = _seccion_de(doctor.default_state_dir() / "prefs.toml")
+    capa: dict[str, Any] = {}
+    if cwd:
+        capa = _seccion_de(Path(cwd) / CARPETA_MAG / "prefs.toml")
     try:
-        bloque = mag_api.leer_prefs(cwd).get("image_gen")
-        return ImageGenPolicy.from_dict(bloque)
-    except (mag_api.MagApiError, ImageGenPolicyError) as exc:
+        # The project layer wins, per key, for the keys it names (P-120).
+        return ImageGenPolicy.from_dict({**estado, **capa})
+    except ImageGenPolicyError as exc:
         _REGISTRO.warning("image_gen invalid (%s): defaults in force", exc)
         return ImageGenPolicy()
+
+
+def _seccion_de(ruta) -> dict[str, Any]:
+    """The `image_gen` section of one file, or {} when it is not there.
+
+    A file that cannot be read or parsed is not there either: a hand-edited
+    file must not stop the product, and the section contributes no keys —the
+    same reading `presupuesto` makes of its own section.
+    """
+    import tomlkit
+
+    try:
+        texto = ruta.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    try:
+        documento = tomlkit.parse(texto)
+    except ValueError as exc:
+        _REGISTRO.warning("%s corrupt (%s): the layer contributes no keys", ruta, exc)
+        return {}
+    bloque = documento.get(SECCION)
+    return dict(bloque) if bloque is not None else {}
 
 
 def autorizar_generacion(ruta: str, cwd: str | None = None) -> Decision:
