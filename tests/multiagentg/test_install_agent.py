@@ -23,6 +23,7 @@ from multiagentg.infrastructure.installer import (
 )
 from multiagentg.presentation import cli
 from tests.multiagentg import gestor_falso
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 
 def _espec(nombre: str) -> str:
@@ -353,7 +354,7 @@ def test_el_entorno_no_pasa_por_un_shell():
             "import sys; print(sys.argv[1])",
             "a b; echo hola $HOME",
         ],
-        30,
+        PLAZO_PROCESO_S,
     )
     assert salida.codigo == 0
     assert salida.texto.strip() == "a b; echo hola $HOME"
@@ -367,7 +368,7 @@ def test_el_entorno_redacta_los_secretos_de_la_salida(monkeypatch):
             "-c",
             "import os; print(os.environ['MI_API_KEY'])",
         ],
-        30,
+        PLAZO_PROCESO_S,
     )
     assert salida.codigo == 0
     assert "clave-larga-de-verdad-123" not in salida.texto
