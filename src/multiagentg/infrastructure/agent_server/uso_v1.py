@@ -231,6 +231,29 @@ class UsoV1:
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
+    def contar_consulta(
+        self, perfil: str, modelo: str, dinero: float | None = None
+    ) -> None:
+        """Una consulta contestada por `perfil`, con su precio por consulta.
+
+        Un proveedor de búsqueda cobra por consulta, no por token: no hay `Usage`
+        que sumar ni precio por millón que aplicar, así que el dinero es el que
+        la política declaró para UNA consulta (`None` si no declaró ninguno, y
+        entonces la consulta se cuenta sin dinero, igual que un perfil sin precio
+        declarado cuenta sus tokens y lo dice). La contabilidad es la misma de
+        siempre —el mismo acumulado, el mismo registro, la misma lectura de
+        `/api/uso/v1`—: esto no es una segunda cuenta, es una llamada más en la
+        única que hay (B-41).
+        """
+        with self._cerrojo:
+            self._llamadas[perfil] = self._llamadas.get(perfil, 0) + 1
+            self._modelos[perfil] = modelo
+            self._acumulado.setdefault(perfil, _Acumulado()).sumar(None, dinero)
+            self._todos.sumar(None, dinero)
+            self._registro.append(Llamada(perfil, modelo, None, dinero))
+            if len(self._registro) > REGISTRO_MAXIMO:
+                del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
+
     def resumen(self) -> dict[str, dict[str, object]]:
         """Lo que se ha gastado, por perfil, para quien lo quiera leer."""
         with self._cerrojo:
