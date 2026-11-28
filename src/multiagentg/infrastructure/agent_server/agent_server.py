@@ -648,6 +648,18 @@ def _registrar_rutas_propias(
     )
 
     _registrar_plugins(app, token, autenticar_peticion)
+    # B-30: los comandos del producto (plantillas de `.mag/comandos/`, de los
+    # plugins y los prompts de MCP como comandos). El mismo sitio y la misma
+    # credencial que los plugins: se autentica sola (clave de sesión o Bearer, más
+    # loopback), así que el middleware de Bearer-antes-del-cuerpo tampoco debe
+    # rechazar a quien llama con la clave de sesión del vendor. El paquete cuelga
+    # de este componente, y la credencial se le pasa desde aquí porque importarla
+    # al revés cerraría un ciclo entre componentes (R5 de `mag capas`).
+    from multiagentg.infrastructure.agent_server.comandos import (
+        registrar_rutas as _registrar_comandos,
+    )
+
+    _registrar_comandos(app, token, autenticar_peticion)
     # P-103: la superficie propia de las automatizaciones. El mismo sitio y la
     # misma credencial que la exportación, las referencias y los plugins: se
     # autentica sola (clave de sesión o Bearer, más loopback), así que el

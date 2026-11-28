@@ -436,6 +436,9 @@ def run(
             f"no hay bucle de agente que correr: {detalle}"
         )
 
+    from multiagentg.infrastructure.agent_server.instrucciones import (
+        encabezado as instrucciones_del_proyecto,
+    )
     from multiagentg.infrastructure.automatizaciones import politica
     from multiagentg.infrastructure.brain_profiles.profiles import (
         BrainProfilesError,
@@ -451,7 +454,9 @@ def run(
 
     permiso, guardado = _permission_of_run(permission, declarado)
     try:
-        prompt_completo = reglas_del_repo(trabajo) + texto
+        prompt_completo = (
+            instrucciones_del_proyecto(trabajo) + reglas_del_repo(trabajo) + texto
+        )
     except Exception:
         prompt_completo = texto
 
