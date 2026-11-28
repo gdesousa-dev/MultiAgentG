@@ -36,6 +36,20 @@ bajo el mismo cerrojo. Lo que no tiene precio declarado no suma dinero a ningún
 nivel (no hay número que sumar), y el mes es UTC: el día 1 a las 00:00 UTC las
 cubetas empiezan en cero.
 
+Desde B-36 cada llamada guardada lleva además el **instante** en que se
+contestó (UTC) y las **identidades** a las que su dinero se atribuye
+(espacio, usuario y agente de B-34): son las dos cosas que el informe de uso
+por día y por persona necesita, y ya existían en esta clase —`contar` recibe
+`ahora` y `ambitos` desde que el presupuesto mensual se decidió aquí—, así que
+no se añade ningún campo nuevo a la ruta ni una segunda contabilidad: se
+guardan en la lista de llamadas, que ya es de donde se lee cada una. Siguen
+siendo los datos que la política de privacidad ya decidió guardar: ni la
+consulta ni su respuesta, ni una dirección, ni un proveedor que no estuviera
+ya en el perfil. Lo que esas identidades no son: un nombre de persona real
+—el servidor escucha en loopback con un único token, así que hay un usuario
+por máquina y su identidad es `user`—, y el "agente" es el declarado en
+`prefs.toml`, no una cuenta de nadie.
+
 La contabilidad por **conversación** no vive aquí: es la que el servidor
 vendido ya acumula en el estado de cada conversación (`stats`) y que la
 interfaz ya enseña. Hasta ahora se rellenaba con lo que litellm estimaba de
@@ -176,12 +190,25 @@ class _Acumulado:
 
 @dataclass(frozen=True, slots=True)
 class Llamada:
-    """Una llamada contestada, tal y como la contabilidad la guarda."""
+    """Una llamada contestada, tal y como la contabilidad la guarda.
+
+    Desde B-36 lleva el instante de la respuesta (`momento`, UTC) y las
+    identidades a las que su dinero se atribuye (`ambitos`, B-34): con ellas el
+    registro se puede agrupar por día y por persona, que es lo que el informe
+    de uso necesita, sin que la contabilidad sume nada nuevo —los acumulados
+    siguen siendo los de siempre y esta lista no cambia ninguna suma—.
+
+    `ambitos` es None cuando quien contó no atribuyó el dinero a ningún nivel
+    (un calentamiento, una consulta de búsqueda): la llamada se cuenta igual,
+    pero no se le inventa una identidad que nadie declaró.
+    """
 
     perfil: str
     modelo: str
     uso: Usage | None
     dinero: float | None
+    momento: datetime
+    ambitos: Scope | None = None
 
     def payload(self) -> dict[str, object]:
         """La llamada como la lee quien pregunte por la contabilidad."""
@@ -190,6 +217,9 @@ class Llamada:
             "modelo": self.modelo,
             "tokens": self.uso.payload() if self.uso is not None else {},
             "dinero": self.dinero,
+            "momento": self.momento.isoformat(),
+            "persona": self.ambitos.user if self.ambitos is not None else "",
+            "agente": self.ambitos.agent if self.ambitos is not None else "",
         }
 
 
@@ -339,7 +369,9 @@ class UsoV1:
             momento = ahora or _ahora_utc()
             self._abrir_mes_si_toca(momento)
             self._sumar_al_presupuesto(ambitos, dinero, momento)
-            self._registro.append(Llamada(perfil, modelo, uso, dinero))
+            self._registro.append(
+                Llamada(perfil, modelo, uso, dinero, momento, ambitos)
+            )
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
@@ -371,7 +403,9 @@ class UsoV1:
             momento = ahora or _ahora_utc()
             self._abrir_mes_si_toca(momento)
             self._sumar_al_presupuesto(ambitos, dinero, momento)
-            self._registro.append(Llamada(perfil, modelo, None, dinero))
+            self._registro.append(
+                Llamada(perfil, modelo, None, dinero, momento, ambitos)
+            )
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
