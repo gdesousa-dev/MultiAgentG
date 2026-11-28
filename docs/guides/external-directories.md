@@ -77,8 +77,9 @@ The rules that make it work:
   project and says nothing about what leaves it.
 - **The pattern is expanded like the path.** `~/docs/*`, `$HOME/docs/*` and the
   absolute path written by hand are the same rule, and all three match
-  `~/docs/guia.txt`. `*` does not cross a `/` in a pattern segment written per
-  segment, and `fnmatch` semantics apply as in the other families.
+  `~/docs/guia.txt`. The patterns are `fnmatch` patterns (`*`, `?`), the same
+  semantics as in the other families: `*` matches across separators, so
+  `~/docs/*` covers everything under the directory.
 - **The last matching rule wins**, exactly as with `read`, `edit` and `bash`.
 - **A deny wins over an allow of another operand**, and a protected path of the
   context (the `.env` of the state, `/proc/*/environ`…) is denied above
@@ -96,10 +97,12 @@ One decision function, the same one every execution goes through
 | MCP tools, the question tool, the web tool | Not here: they have no file path (an MCP identity is named by its own rules, P-042) |
 
 The measured path is the canonical form: expanded (`~`, `$HOME`, `%USERPROFILE%`),
-absolute against the working directory, and normalized. A wildcard is measured
-by its certain preface (`~/docs/*/x` is measured as `~/docs`), because whatever
-the shell expands from there falls under that prefix. Without a workspace there
-is no project to compare against, and the family decides nothing.
+absolute against the working directory, and normalized. A path that is not yet
+whole is measured by its certain preface (`~/docs/*/x` is measured as
+`~/docs`), and an operand that is only a wildcard (`cat *`) by the directory it
+expands from, because whatever the shell takes out of there falls under that
+prefix. Without a workspace there is no project to compare against, and the
+family decides nothing.
 
 What an `allow` rule does **not** do: it does not skip the mode. With `preguntar`
 the confirmation is still asked; what it does is let the path be governed by the
@@ -110,6 +113,8 @@ rules of the inside instead of by the boundary.
 - A command whose operand is only known when it runs (`cat $D/x`, a `python -c`
   that builds the path) is not seen by the gate, as before: the gate does not
   read minds, and the protected-path machinery is what covers the known shapes.
+  A wildcard IS measured, by its certain preface; an operand that is only an
+  unknown variable (`$D/x`) is not, because nothing about it is known.
 - The workspace of a conversation is where its files live. Pointing the product
   at a directory outside it is either a named reference plus an
   `external_directory` rule, or a new conversation with that workspace.
