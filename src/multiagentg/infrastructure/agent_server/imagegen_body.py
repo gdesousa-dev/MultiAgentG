@@ -243,12 +243,21 @@ def _avisar(conversacion: Any):
         return None
 
     def avisar(texto: str) -> None:
-        from openhands.sdk.event.llm_convertible.message import MessageEvent
-        from openhands.sdk.llm import Message, TextContent
+        # `importlib` and not a `from`: the vendor is not a dependency of the
+        # lock —it is the tree under `vendor/`, which the static analyser is
+        # told to exclude— and this module must load without it.
+        import importlib
 
-        aviso = MessageEvent(
+        message_event = importlib.import_module(
+            "openhands.sdk.event.llm_convertible.message"
+        ).MessageEvent
+        sdk_llm = importlib.import_module("openhands.sdk.llm")
+
+        aviso = message_event(
             source="environment",
-            llm_message=Message(role="user", content=[TextContent(text=texto)]),
+            llm_message=sdk_llm.Message(
+                role="user", content=[sdk_llm.TextContent(text=texto)]
+            ),
         )
         con_cerrojo = getattr(conversacion, "_on_event_with_state_lock", None)
         if callable(con_cerrojo):

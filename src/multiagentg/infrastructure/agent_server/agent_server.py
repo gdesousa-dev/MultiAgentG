@@ -1541,6 +1541,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.imagegen_tool import (
+        install as install_imagegen,
+    )
     from multiagentg.infrastructure.agent_server.patch_tool import (
         install as install_patch,
     )
@@ -1567,6 +1570,11 @@ def create_app(
     # already reads, so every path of a patch is decided as an `edit` and one
     # denied path denies the whole patch (ADR 0051).
     install_patch()
+    # La herramienta de generación de imágenes del agente (B-29), en el
+    # registro del vendor de la misma forma, DETRÁS de la bandera experimental:
+    # con `image_gen.enabled` en false —su valor por defecto— no se registra
+    # nada y el agente nunca ve el nombre.
+    install_imagegen()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
@@ -1596,6 +1604,16 @@ def create_app(
         automatizaciones_montadas=servicio is not None,
         workspace_path=workspace_path,
     )
+    # The accounting of the image generation tool (B-29) is THE one above: the
+    # instance the `/v1` routes count with, handed over once so a generation is
+    # counted in the only accumulator the product has. It goes after the routes
+    # because they are what create it on the app state, and before any
+    # conversation can run a tool.
+    from multiagentg.infrastructure.agent_server.imagegen_body import (
+        fijar_contabilidad,
+    )
+
+    fijar_contabilidad(app.state.uso_v1)
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
