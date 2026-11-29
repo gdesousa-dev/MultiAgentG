@@ -82,7 +82,9 @@ def test_emitir_dos_veces_deja_un_solo_enlace_vivo() -> None:
     pareja = emp.Emparejamiento()
     primero = pareja.emitir("http://127.0.0.1:8082")
     pareja.emitir("http://127.0.0.1:8082")
-    assert pareja.enlace().codigo != primero.codigo
+    vivo = pareja.enlace()
+    assert vivo is not None
+    assert vivo.codigo != primero.codigo
     assert pareja.canjear(primero.codigo) == emp.DESCONOCIDO
 
 
