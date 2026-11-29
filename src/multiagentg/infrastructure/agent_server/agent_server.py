@@ -1621,6 +1621,17 @@ def create_app(
     )
 
     instalar_gate_ejecucion(app, token, sesion)
+    # B-11: the depth of an MCP server —its own deadline, a stable name per
+    # tool, its resources, its instructions, its elicitation and the session
+    # metadata of every request— through the one factory the vendor already
+    # has. It goes AFTER the gate, because every opening it makes is a
+    # `create_mcp_tools` call and the gate already wraps that factory
+    # (`gate_superficies.py:121-134`).
+    from multiagentg.infrastructure.agent_server.mcp_profundidad import (
+        instalar_profundidad_mcp,
+    )
+
+    instalar_profundidad_mcp()
     _vendor_add_api_routes(app)
     if servicio is not None:
         servicio.incluir_rutas(app)
