@@ -552,12 +552,29 @@ def test_un_cd_a_una_ruta_absoluta_de_prod_tambien_con_el_cwd(permiso):
 
 
 def test_un_cd_que_no_entra_en_prod_no_hace_que_se_niegue_otra_cosa():
-    for comando in (
-        "cd otro && echo x > config.toml",
+    # Dentro del proyecto la regla `edit` no saca la escritura de su sitio.
+    assert (
+        decidir_comando("cd otro && echo x > config.toml", _ctx(), "/trabajo").accion
+        is Accion.PERMITIR
+    )
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
         "cd /tmp && echo x > prod.txt",
         "cd .. && echo x > fuera.txt",
-    ):
-        assert decidir_comando(comando, _ctx(), "/trabajo").accion is Accion.PERMITIR
+    ],
+)
+def test_escribir_fuera_del_proyecto_pregunta_aunque_no_lo_niegue_una_regla(comando):
+    """Fuera del proyecto ya no se escribe sin más (B-12, frontera externa).
+
+    Estos destinos no los niega ninguna regla `edit`, y aun así caen fuera del
+    proyecto: la familia `external_directory` los pregunta, que es su defecto.
+    """
+    decision = decidir_comando(comando, _ctx(), "/trabajo")
+    assert decision.accion is Accion.CONFIRMAR, decision.motivo
+    assert "fuera del proyecto" in decision.motivo
 
 
 def test_un_cd_previo_tampoco_saca_la_lectura_de_las_reglas_read():

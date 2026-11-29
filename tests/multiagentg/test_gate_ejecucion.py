@@ -317,7 +317,12 @@ def test_autorizar_niega_el_entorno_y_la_linea_de_ordenes_del_servidor(estado, c
     assert error.value.status_code == 403
     assert error.value.detalle["error"] == "comando_denegado"
     assert "protegida" in error.value.detalle["motivo"]
-    autorizar_comando("cat /proc/cpuinfo", str(estado), _confirmaciones()[0])
+    # Lo que no es una ruta protegida ya no pasa sin más si cae fuera del
+    # proyecto: la frontera externa lo pregunta (B-12).
+    with pytest.raises(EjecucionNoAutorizada) as cpuinfo:
+        autorizar_comando("cat /proc/cpuinfo", str(estado), _confirmaciones()[0])
+    assert cpuinfo.value.status_code == 409
+    assert "fuera del proyecto" in cpuinfo.value.detalle["motivo"]
 
 
 def test_quitar_la_regla_read_del_env_no_abre_el_del_estado(estado):
@@ -348,7 +353,13 @@ def test_autorizar_usa_el_cwd_para_las_rutas_relativas(estado):
     with pytest.raises(EjecucionNoAutorizada) as error:
         autorizar_comando("cat ../.env", str(estado / "workspace"), confirmaciones)
     assert error.value.status_code == 403
-    autorizar_comando("cat ../.env", str(estado.parent / "otro"), confirmaciones)
+    # Un `..` desde otro directorio ya no cae en el `.env` del estado, pero SÍ
+    # sale del proyecto: la familia `external_directory` lo pregunta (B-12).
+    with pytest.raises(EjecucionNoAutorizada) as fuera:
+        autorizar_comando("cat ../.env", str(estado.parent / "otro"), confirmaciones)
+    assert fuera.value.status_code == 409
+    assert "fuera del proyecto" in fuera.value.detalle["motivo"]
+    # Sin directorio de trabajo no hay proyecto que comparar: como antes.
     autorizar_comando("cat ../.env", "", confirmaciones)
 
 
@@ -394,8 +405,13 @@ def test_the_plan_mode_does_not_run_a_safe_verb_written_as_a_path(estado):
         autorizar_comando("./cat /etc/hostname", str(estado), confirmaciones)
     assert error.value.status_code == 403
     assert "propone, no ejecuta" in error.value.detalle["motivo"]
-    # Written by name it is still read-only, so plan mode still runs it.
-    autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+    # Written by name it is still read-only, but it leaves the project: the
+    # external boundary asks before anything is read (B-12), and plan mode
+    # keeps its own denial for what it cannot swear is read-only.
+    with pytest.raises(EjecucionNoAutorizada) as por_nombre:
+        autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+    assert por_nombre.value.status_code == 409
+    assert "fuera del proyecto" in por_nombre.value.detalle["motivo"]
 
 
 def test_a_rule_naming_the_binary_does_not_cover_the_path_written_verb(estado):
@@ -413,8 +429,15 @@ def test_a_rule_naming_the_binary_does_not_cover_the_path_written_verb(estado):
         '[agent]\nmode = "build"\npermission = "automatico"\n', encoding="utf-8"
     )
     confirmaciones = _confirmaciones()[0]
-    autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+    # Inside the project the rule dispenses it, as always.
+    autorizar_comando("cat notas.txt", str(estado), confirmaciones)
     with pytest.raises(EjecucionNoAutorizada) as error:
         autorizar_comando("./cat /etc/hostname", str(estado), confirmaciones)
     assert error.value.detalle["riesgo"] == "UNKNOWN"
     assert "bash cat *" not in error.value.detalle["motivo"]
+    # Outside the project the same rule does NOT dispense it: the boundary
+    # asks before anything is read (B-12).
+    with pytest.raises(EjecucionNoAutorizada) as fuera:
+        autorizar_comando("cat /etc/hostname", str(estado), confirmaciones)
+    assert fuera.value.status_code == 409
+    assert "fuera del proyecto" in fuera.value.detalle["motivo"]
