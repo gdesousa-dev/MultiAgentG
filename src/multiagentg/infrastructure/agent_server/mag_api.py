@@ -29,13 +29,29 @@ from multiagentg.infrastructure.git_seguro import endurecer
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
 
+#: The modifiers a keybind may carry, with the single key it binds. It is the
+#: vocabulary the interface already reads a combo with (`mag-shortcuts.ts`:
+#: split on "+", the last part is the key, the rest are modifiers), so the map
+#: cannot declare a combo nothing knows how to press. They live in the
+#: published schema (`domain/config.py`), next to the type that refuses a
+#: combo, so the vocabulary and the refusal are declared once.
+MODIFICADORES_TECLA = config.MODIFICADORES_TECLA
+
+#: The actions the keybind map declares. It is a list and not "whatever keys
+#: the file has" so that a consumer —the interface today, the terminal
+#: interface (B-31) when it reads the map— can walk the map without knowing
+#: which names this revision happened to write. An action is added to the
+#: schema and the interface's Shortcuts section shows it, because it renders
+#: what the map carries.
+ACCIONES_TECLA = config.claves_de("shortcuts")
+
 #: The defaults of `prefs.toml`, and the keys valid without an announced one,
-#: DERIVED from the published schema (`domain/config.py`, B-18). The contract of
-#: the file is declared once —there: types, allowed values, defaults— and what
-#: a read projects where the document says nothing, what a write accepts as a
-#: key and what the validation refuses all follow from it, so no reader carries
-#: a second copy of the same rule. The values are the product's own; the guide
-#: `docs/guides/config-schema.md` says the same in prose.
+#: DERIVED from the published schema (`domain/config.py`, B-18). The contract
+#: of the file is declared once —there: types, allowed values, defaults— and
+#: what a read projects where the document says nothing, what a write accepts
+#: as a key and what the validation refuses all follow from it, so no reader
+#: carries a second copy of the same rule. The values are the product's own;
+#: the guide `docs/guides/config-schema.md` says the same in prose.
 PREFS_DEFECTO = config.defectos()
 
 #: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
@@ -61,6 +77,18 @@ def _base():
     from multiagentg.infrastructure import doctor
 
     return doctor.default_state_dir()
+
+
+def _version_del_producto() -> str:
+    """The version this build runs: the same one `mag version` says (P-037).
+
+    The update check derives it from the installed distribution, and the answer
+    of a disabled policy has to name the same number: an answer that says
+    "unknown" would be a second version of the truth.
+    """
+    from multiagentg import __version__
+
+    return str(__version__)
 
 
 def _leer_toml(ruta: Path, defecto: dict):
@@ -290,7 +318,14 @@ def guardar_prefs(parche: dict) -> dict:
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
-    _validar_prefs(nuevo)
+    # What must be valid is what the file DECLARES seen resolved: a value stored
+    # as a reference is stored as declared, and what the product will honor is
+    # what it resolves to, so the reference is resolved here and the resolved
+    # view is the one validated. A reference that cannot be resolved refuses the
+    # write naming the key and what is missing, never the value.
+    resuelto = dict(nuevo)
+    _sustituir_en(resuelto, _base())
+    _validar_prefs(resuelto)
     _guardar_toml(_base() / "prefs.toml", doc)
     return nuevo
 
@@ -1393,9 +1428,31 @@ def register_mag_api(app, token) -> None:
 
     @app.get("/api/actualizaciones")
     async def actualizaciones_get(request: Request):
+        """The update check, or the reason it does not run (B-42).
+
+        The policy is `updates.mode` of the configuration, read from the state
+        layer and not from a project's: whether this machine looks for a new
+        version is not something a repository decides. `notify` is the check
+        the interface asks for when it opens Preferences, and `disable` never
+        goes to the network and says so. No mode installs anything —the
+        product has no self-updater—, so the answer keeps the same shape
+        either way: local version, remote version, whether there is a new one
+        and the state of the check itself.
+        """
         from multiagentg.infrastructure.actualizar import comprobar
+        from multiagentg.infrastructure.agent_server.runtime_settings import (
+            leer_politica_update,
+        )
 
         _check_bearer_or_401(request, token)
+        if not leer_politica_update().consulta:
+            return {
+                "local": _version_del_producto(),
+                "remota": None,
+                "hay_nueva": False,
+                "estado": "desactivado",
+                "motivo": "updates.mode = disable in the configuration",
+            }
         return await asyncio.to_thread(comprobar)
 
     @app.get("/api/logs")

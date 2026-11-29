@@ -71,9 +71,14 @@ def test_the_published_schema_is_json_ready_and_carries_no_user_value():
         "agent",
         "appearance",
         "general",
+        "idle",
         "media",
         "notifications",
         "shortcuts",
+        "terminal",
+        "tool_output",
+        "updates",
+        "watcher",
     ]
     apariencia = esquema["secciones"]["appearance"]["claves"]["theme"]
     assert apariencia["tipo"] == "enum"

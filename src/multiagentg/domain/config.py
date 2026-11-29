@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from multiagentg.domain.brain import PROFILE_NAME
+from multiagentg.domain.settings import POLITICAS_UPDATE
 
 
 class SchemaError(ValueError):
@@ -98,15 +99,23 @@ RENOMBRES: dict[str, str] = {}
 #: any character but braces, so a path with a colon (`C:/…`) is one.
 _REFERENCIA = re.compile(r"\{(env|file):([^{}]+)\}")
 
+#: The vocabulary of a keybind: the modifiers a combo may carry, each one at
+#: most once, followed by ONE key that is not a modifier. It is declared next
+#: to the type that refuses a combo (`atajo`, below) and not in the reader,
+#: because the reason a keybind is refused names exactly this list —a second
+#: copy of it would be a second list to refuse with.
+MODIFICADORES_TECLA = ("ctrl", "shift", "alt", "meta")
+
 
 @dataclass(frozen=True, slots=True)
 class Clave:
     """One key of the schema: its type, its default and how it is refused.
 
-    `tipo` is one of `bool`, `entero`, `texto`, `enum`, `nombre` or `tabla`:
-    the types this file declares today. `valores` holds the closed list of an
-    enum and `tabla` the keys of a nested table (`media.image`), whose own
-    entries declare their defaults, so a nested table is not a second format.
+    `tipo` is one of `bool`, `entero`, `texto`, `enum`, `nombre`, `atajo`,
+    `globs` or `tabla`: the types this file declares today. `valores` holds the
+    closed list of an enum, the modifier vocabulary of a keybind and `tabla` the
+    keys of a nested table (`media.image`), whose own entries declare their
+    defaults, so a nested table is not a second format.
 
     `defecto` is `SIN_DEFECTO` for a key valid without an announced value, and
     `como` the name the reasons use when it is not `seccion.clave`: the
@@ -115,7 +124,13 @@ class Clave:
     them.
 
     `minimo` is the floor of an `entero` (1 = positive), the check a reader
-    used to write by hand.
+    used to write by hand, and `vacio` whether an empty value is a value the
+    product honors —`terminal.shell` is empty when the mount decides, which is
+    not the same as a text nobody wrote—.
+
+    `razon` is the reason of the key when the product's own words are not the
+    generic ones of its type (`idle.unload_after debe ser segundos (0 =
+    nunca)`): it replaces the type's reason, never the name of the key.
     """
 
     tipo: str
@@ -123,6 +138,8 @@ class Clave:
     defecto: Any = SIN_DEFECTO
     como: str = ""
     minimo: int = 1
+    vacio: bool = False
+    razon: str = ""
     tabla: dict[str, "Clave"] = field(default_factory=dict)
 
     @property
@@ -130,11 +147,11 @@ class Clave:
         """True when a text value may declare a `{env:}`/`{file:}` reference.
 
         Only the types whose value IS text accept one: a reference in a key the
-        schema types as a boolean or a number is refused with its reason
-        instead of being coerced, because a value that is not text cannot
-        become one by wishing.
+        schema types as a boolean, a number or a list is refused with its
+        reason instead of being coerced, because a value that is not text
+        cannot become one by wishing.
         """
-        return self.tipo in ("texto", "enum")
+        return self.tipo in ("texto", "enum", "atajo")
 
 
 #: The sections of `prefs.toml`, in the order a document is validated. Every
@@ -179,8 +196,16 @@ SECCIONES: dict[str, dict[str, Clave]] = {
         "enabled": Clave(tipo="bool", defecto=True),
     },
     "shortcuts": {
-        "command_menu": Clave(tipo="texto", defecto="ctrl+k"),
-        "toggle_theme": Clave(tipo="texto", defecto="ctrl+shift+l"),
+        "command_menu": Clave(
+            tipo="atajo",
+            valores=MODIFICADORES_TECLA,
+            defecto="ctrl+k",
+        ),
+        "toggle_theme": Clave(
+            tipo="atajo",
+            valores=MODIFICADORES_TECLA,
+            defecto="ctrl+shift+l",
+        ),
     },
     "agent": {
         "mode": Clave(
@@ -210,6 +235,50 @@ SECCIONES: dict[str, dict[str, Clave]] = {
                 "max_height": Clave(tipo="entero", defecto=2000),
                 "max_base64_bytes": Clave(tipo="entero", defecto=5242880),
             },
+        ),
+    },
+    # B-42: the runtime knobs of the polish set. What a value MEANS, where it
+    # is applied and what a text becomes under a cap live in `domain/settings.py`
+    # and in `infrastructure/agent_server/runtime_settings.py`, the same split
+    # `domain.media` and `media_limits` already have; the keys, their types and
+    # their defaults are declared HERE, so the reader projects them and the
+    # validation refuses them with the words the product has always used. The
+    # guide `docs/guides/runtime-settings.md` says what each one does.
+    "terminal": {
+        # An empty value is a value: "the mount decides", which is what the
+        # product has always done when nothing is written.
+        "shell": Clave(tipo="texto", defecto="", vacio=True),
+    },
+    "updates": {
+        "mode": Clave(
+            tipo="enum",
+            valores=POLITICAS_UPDATE,
+            defecto="notify",
+        ),
+    },
+    "watcher": {
+        "ignore": Clave(tipo="globs", defecto=[]),
+    },
+    "tool_output": {
+        "max_lines": Clave(
+            tipo="entero",
+            defecto=0,
+            minimo=0,
+            razon="debe ser entero >= 0 (0 = sin tope)",
+        ),
+        "max_bytes": Clave(
+            tipo="entero",
+            defecto=0,
+            minimo=0,
+            razon="debe ser entero >= 0 (0 = sin tope)",
+        ),
+    },
+    "idle": {
+        "unload_after": Clave(
+            tipo="entero",
+            defecto=0,
+            minimo=0,
+            razon="debe ser segundos (0 = nunca)",
         ),
     },
 }
@@ -398,25 +467,72 @@ def _validar_tabla(seccion: str, clave: str, entrada: Clave, valor: Any) -> None
         _validar_valor(f"{como}.{hija}", nieta, valor.get(hija, nieta.defecto))
 
 
+def _atajo_valido(valor: str, modificadores: tuple[str, ...]) -> bool:
+    """A keybind is modifiers plus one key, and nothing else.
+
+    The shape is the one the interface presses: at least one modifier, at most
+    one of each, no repetition, and a last part that is a key and not another
+    modifier. A bare key is refused on purpose —it would fire on every press of
+    that key while typing— and the reason says which vocabulary is accepted.
+    """
+    if not isinstance(valor, str):
+        return False
+    partes = [trozo.strip() for trozo in valor.lower().split("+")]
+    if len(partes) < 2 or len(partes) > len(modificadores) + 1:
+        return False
+    if any(not parte for parte in partes):
+        return False
+    if len(set(partes)) != len(partes):
+        return False
+    if partes[-1] in modificadores:
+        return False
+    return all(parte in modificadores for parte in partes[:-1])
+
+
 def _validar_valor(como: str, entrada: Clave, valor: Any) -> None:
-    """One value of a known type, refused with the reason of its type."""
+    """One value of a known type, refused with the reason of its type.
+
+    `entrada.razon` wins over the generic words of the type when the key has
+    always refused with its own ones, and `entrada.vacio` decides whether the
+    empty string is a value the product honors or one to refuse.
+    """
     if entrada.tipo == "bool":
         if not isinstance(valor, bool):
             raise SchemaError(f"{como} debe ser bool")
         return
     if entrada.tipo == "entero":
         if isinstance(valor, bool) or not isinstance(valor, int):
-            raise SchemaError(f"{como} debe ser entero positivo")
+            raise SchemaError(entrada.razon or f"{como} debe ser entero positivo")
         if valor < entrada.minimo:
-            raise SchemaError(f"{como} debe ser entero positivo")
+            raise SchemaError(entrada.razon or f"{como} debe ser entero positivo")
         return
     if entrada.tipo == "texto":
-        if not isinstance(valor, str) or not valor:
-            raise SchemaError(f"{como} debe ser texto no vacío")
+        if not isinstance(valor, str):
+            raise SchemaError(entrada.razon or f"{como} debe ser texto")
+        if not valor and not entrada.vacio:
+            raise SchemaError(entrada.razon or f"{como} debe ser texto no vacío")
+        return
+    if entrada.tipo == "globs":
+        if isinstance(valor, str) or not isinstance(valor, list | tuple):
+            raise SchemaError(f"{como} debe ser una lista de globs")
+        for glob in valor:
+            if not isinstance(glob, str) or not glob.strip():
+                raise SchemaError(f"cada glob de {como} debe ser texto no vacío")
         return
     if entrada.tipo == "enum":
         if valor not in entrada.valores:
-            raise SchemaError(f"{como} debe ser {_lista(entrada.valores)}")
+            raise SchemaError(
+                entrada.razon or f"{como} debe ser {_lista(entrada.valores)}"
+            )
+        return
+    if entrada.tipo == "atajo":
+        if not isinstance(valor, str) or not valor:
+            raise SchemaError(f"{como} debe ser texto no vacío")
+        if not _atajo_valido(valor, entrada.valores):
+            raise SchemaError(
+                f"{como} no es un atajo: modificadores "
+                f"({', '.join(entrada.valores)}) y una tecla"
+            )
         return
     if entrada.tipo == "nombre":
         if not isinstance(valor, str) or (

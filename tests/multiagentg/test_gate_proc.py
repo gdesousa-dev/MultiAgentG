@@ -383,9 +383,7 @@ def test_un_cd_previo_no_esconde_el_token_ni_el_entorno_del_servidor(comando, pe
 @pytest.mark.parametrize(
     "comando",
     [
-        "cd ~/.multiagentg && ls",
         "cd ~/.multiagentg && cat prefs.toml",
-        "cd ~/.multiagentg && cat *",
         "cd ~/.multiagentg && cat .envrc",
         "cd ~/.multiagentg/workspace && cat .env",
         "cd ~/.multiagentg/workspace && cat a.py",
@@ -393,12 +391,51 @@ def test_un_cd_previo_no_esconde_el_token_ni_el_entorno_del_servidor(comando, pe
         "cd /proc/self && cat status",
         "cd /tmp && cat .env",
         "cd ~ && cat .bashrc",
-        "cd $DESTINO && cat .env",
-        "cd .. && ls",
-        "cat .env",
     ],
 )
-def test_un_cd_que_no_lleva_al_token_no_bloquea_nada(comando):
+def test_fuera_del_proyecto_ya_no_se_permite_por_defecto(comando):
+    """Fuera del proyecto se pregunta, no se permite (B-12, frontera externa).
+
+    Ninguno de estos comandos nombra el `.env` del estado ni una ruta de
+    `/proc` protegida, así que la puerta no los DENIEGA: caen fuera del
+    proyecto —el espacio de trabajo de la conversación— y la familia
+    `external_directory` los pregunta, que es su defecto. Antes pasaban por
+    `bypass` sin más, que es justo el defecto de paridad que B-12 cierra.
+    """
+    decision = decidir_comando(comando, _ctx(), HOGAR + "/trabajo")
+    assert decision.accion is Accion.CONFIRMAR, decision.motivo
+    assert "fuera del proyecto" in decision.motivo
+
+
+def test_un_comodin_suelto_fuera_del_proyecto_tambien_pregunta():
+    """`cat *` se mide por el directorio desde el que se expande (B-12).
+
+    El comodín suelto no nombra nada escrito, pero lo que saque de él cae bajo
+    el directorio en el que está el guion, y ese sí se sabe: fuera del proyecto
+    se pregunta. No llega a la ruta protegida —el `*` del shell no casa con un
+    punto inicial—, así que antes pasaba sin más.
+    """
+    decision = decidir_comando("cd ~/.multiagentg && cat *", _ctx(), HOGAR + "/trabajo")
+    assert decision.accion is Accion.CONFIRMAR
+    assert "fuera del proyecto" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        "cd ~/.multiagentg && ls",
+        "cd .. && ls",
+        "cat .env",
+        "cd $DESTINO && cat .env",
+    ],
+)
+def test_dentro_del_proyecto_y_lo_incierto_siguen_como_antes(comando):
+    """Lo de dentro del proyecto, y lo que solo se sabe al expandir, no cambia.
+
+    `ls` no lee un fichero, `.env` relativo cae dentro del proyecto, y un
+    destino que solo se conoce al ejecutar (`cd $DESTINO`) no se puede medir:
+    la puerta no ve dentro de la variable, como antes.
+    """
     decision = decidir_comando(comando, _ctx(), HOGAR + "/trabajo")
     assert decision.accion is Accion.PERMITIR, decision.motivo
 

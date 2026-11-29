@@ -65,6 +65,16 @@ and which is the name a rule of `permisos.toml` names them with (P-042). A
 dispenses them like the rest; without a rule, they keep depending only on the
 modes, on the hook and on whether they declare themselves read-only.
 
+Y una ruta FUERA del proyecto —el espacio de trabajo de la conversación, que es
+el proyecto— no se decide con las reglas de dentro: la familia
+`external_directory` (`application.external_boundary`) la pregunta o la deniega
+por regla, con `~` y `$HOME` expandidos como los expande el shell, y SIN regla
+que la permita pregunta: ninguna ruta fuera del proyecto se permite porque sí,
+tampoco en `bypass`, que para eso es una familia de seguridad y no una
+preferencia. La frontera se mide sobre los ficheros que un comando lee o
+escribe y sobre la ruta de las herramientas que la tienen, con la forma
+canónica de `gate_rutas`; dentro del proyecto, negocio de siempre.
+
 Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
@@ -74,6 +84,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 
+from multiagentg.application.external_boundary import (
+    forma_fuera,
+    regla_externa,
+    veredicto_externo,
+)
 from multiagentg.application.gate_rutas import (
     Variables,
     es_incierta,
@@ -108,13 +123,17 @@ from multiagentg.domain.risk.modes import (
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla, regla_ganadora
 
 __all__ = [
+    "TOPE_DE_TIMEOUT_MS",
     "Accion",
     "ContextoDePuerta",
     "Decision",
+    "ParametrosDeShell",
     "decidir_comando",
     "decidir_entrada",
     "decidir_herramienta",
     "decidir_recursos",
+    "decidir_shell",
+    "directorio_de_trabajo",
 ]
 
 _HERRAMIENTA_SHELL = "bash"
@@ -388,6 +407,89 @@ def _lectura_denegada(
     return _regla_que_deniega_a("read", guion, palabras, contexto, cwd)
 
 
+#: Las herramientas cuya entrada es una ruta de fichero: las que la frontera
+#: externa mide. Las demás (la identidad de una MCP, la pregunta, la URL de la
+#: web) no tienen ruta que medir.
+_HERRAMIENTAS_DE_RUTA = ("read", "edit")
+
+
+def _frontera_de_herramienta(
+    recurso: tuple[str, str] | None, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str, str] | None:
+    """`(veredicto, motivo)` si la ruta del recurso cae fuera del proyecto.
+
+    `allow` no vuelve: permitida la frontera, mandan las reglas de siempre y el
+    modo sobre esa ruta como sobre cualquier otra. Lo que vuelve es lo que
+    frena: `deny`, que niega la acción en todos los modos, y `ask`, que pide
+    confirmar aunque el modo no pediría nada —el defecto de la familia
+    `external_directory` es preguntar, no permitir—.
+    """
+    if not recurso or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
+        return None
+    canonica, fuera = forma_fuera(recurso[1], contexto.variables, cwd, cwd)
+    if not fuera:
+        return None
+    veredicto = veredicto_externo(contexto.reglas, canonica, contexto.variables)
+    if veredicto == "allow":
+        return None
+    if veredicto == "deny":
+        regla = regla_externa(contexto.reglas, canonica, contexto.variables)
+        return (
+            "deny",
+            f"una regla de permisos deniega «{recurso[1]}» fuera del proyecto "
+            f"(external_directory {regla.patron if regla else '*'})",
+        )
+    return (
+        "ask",
+        f"«{recurso[1]}» cae fuera del proyecto y ninguna regla "
+        "external_directory lo permite: se pide confirmar",
+    )
+
+
+def _frontera_del_guion(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str, str] | None:
+    """`(veredicto, motivo)` de la frontera externa de un guion, si frena.
+
+    Se mide sobre los mismos operandos sobre los que ya mandan las reglas
+    `read` y `edit` —lo que el guion lee y lo que escribe—, y desde cada
+    directorio al que hace `cd`, que es desde donde se lee lo relativo. Gana el
+    veredicto más estricto: un `deny` de la familia no lo deja pasar un `allow`
+    de otro operando. Sin `cwd` no hay proyecto que comparar y la frontera no
+    decide.
+    """
+    if not cwd:
+        return None
+    palabras = (*_palabras_de_lectura(guion), *_palabras_de_escritura(guion))
+    preguntar: str | None = None
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in palabras:
+            for forma in palabra.formas:
+                canonica, fuera = forma_fuera(
+                    forma, contexto.variables, directorio, cwd
+                )
+                if not fuera:
+                    continue
+                veredicto = veredicto_externo(
+                    contexto.reglas, canonica, contexto.variables
+                )
+                if veredicto == "deny":
+                    regla = regla_externa(contexto.reglas, canonica, contexto.variables)
+                    return (
+                        "deny",
+                        f"una regla de permisos deniega «{forma}» fuera del "
+                        f"proyecto (external_directory {regla.patron if regla else '*'})",
+                    )
+                if veredicto != "allow" and preguntar is None:
+                    preguntar = (
+                        f"«{forma}» cae fuera del proyecto y ninguna regla "
+                        "external_directory lo permite: se pide confirmar"
+                    )
+    if preguntar is None:
+        return None
+    return "ask", preguntar
+
+
 def _escritura_denegada(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
 ) -> tuple[str, Regla] | None:
@@ -533,6 +635,9 @@ def decidir_comando(
             f"una regla de permisos deniega escribir «{escritura[0]}» "
             f"(edit {escritura[1].patron})",
         )
+    frontera = _frontera_del_guion(guion, contexto, cwd)
+    if frontera is not None and frontera[0] == "deny":
+        return Decision(Accion.DENEGAR, riesgo, frontera[1])
 
     if _diff_opaco(guion, contexto):
         return Decision(
@@ -548,6 +653,11 @@ def decidir_comando(
         )
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
+
+    if frontera is not None and frontera[0] == "ask":
+        # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
+        # modo no pidiera nada. El defecto de la familia es preguntar.
+        return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
 
     if not politica_de_permiso(contexto.permiso).should_confirm(riesgo):
         if _programa_opaco(guion, contexto):
@@ -638,6 +748,9 @@ def decidir_herramienta(
             f"«{recurso[1]}» es una ruta protegida ({protegida}): "
             "ninguna herramienta la toca",
         )
+    frontera = _frontera_de_herramienta(recurso, contexto, cwd)
+    if frontera is not None and frontera[0] == "deny":
+        return Decision(Accion.DENEGAR, riesgo, frontera[1])
     regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
     if regla is not None and regla.veredicto == "deny" and recurso:
         return Decision(
@@ -647,6 +760,11 @@ def decidir_herramienta(
         )
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
+
+    if frontera is not None and frontera[0] == "ask":
+        # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
+        # modo no pidiera nada. El defecto de la familia es preguntar.
+        return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
 
     efectivo = SecurityRisk.LOW if solo_lectura else riesgo
     if not politica_de_permiso(contexto.permiso).should_confirm(efectivo):
@@ -723,3 +841,115 @@ def decidir_recursos(
         decidir_herramienta(solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto)
     ]
     return max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+
+
+# --- The four parameters of the shell tool (B-27) ---------------------------
+
+#: How much a single command may ask for, in milliseconds: an hour. Anything
+#: longer is a background job, which does not hold the turn.
+TOPE_DE_TIMEOUT_MS = 3_600_000
+
+
+@dataclass(frozen=True, slots=True)
+class ParametrosDeShell:
+    """The four parameters the shell tool accepts besides the command (B-27).
+
+    They are the plain values as they arrive in the action: nothing is read from
+    the disk and nothing is executed here, so the decision stays a pure function.
+    """
+
+    work_dir: str | None = None
+    timeout_ms: int | None = None
+    background: bool = False
+    output_file: str | None = None
+
+
+def directorio_de_trabajo(
+    texto: str | None, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str | None, str]:
+    """The working directory of a command, resolved, or why it cannot be decided.
+
+    A directory that only settles when the shell expands it (`$DIR`, `~/…` with
+    nothing to expand, `proy*`) is not decided: the gate would be deciding a path
+    it does not see, and the command runs somewhere nobody authorised. A relative
+    one is absolute from the `cwd` of the conversation, as any other path the
+    gate compares.
+    """
+
+    if texto is None or not texto.strip():
+        return None, ""
+    forma = texto.strip()
+    if es_incierta(forma):
+        return None, (
+            f"«{texto}» no es un directorio que se pueda decidir: lleva algo que "
+            "solo se sabe al ejecutar"
+        )
+    canonica = forma_canonica(forma, contexto.variables, cwd)
+    if not canonica or canonica in {".", "/"} or es_incierta(canonica):
+        return None, (f"«{texto}» no resuelve a un directorio: no se ejecuta en él")
+    return canonica, ""
+
+
+def decidir_shell(
+    comando: str,
+    parametros: ParametrosDeShell,
+    contexto: ContextoDePuerta,
+    cwd: str | None = None,
+) -> Decision:
+    """What the four parameters ADD to the decision the gate has already made.
+
+    The gate decides every action before executing it —the command included, and
+    the confirmation it asks for is answered in the tray—, so this is not a second
+    decision of the command: it is the decision of what the parameters bring that
+    the command alone did not name. Two things, both only when a `work_dir` is
+    given:
+
+    - the command, decided from that directory: what a relative path names
+      depends on where it runs, so a directory can deny what the same command,
+      without it, had allowed. A refusal of the command is a refusal: it stands.
+      Its confirmation is NOT asked again —asking twice would refuse, once
+      accepted, the command the owner just approved;
+    - the directory itself, as the path it is: the `read` rules and the protected
+      paths of the context, the same rule that already governs any other path
+      outside the working directory. This one nobody else has named, so what it
+      asks for is asked (and a tool, which cannot ask, refuses with the reason).
+
+    `background` adds nothing of its own: a command that runs in the background
+    is judged by the same rules as one that holds the turn, because the same
+    command runs either way. `timeout_ms` and `output_file` neither: they bound
+    a run and say where its output lands, they do not change what runs. With no
+    working directory there is nothing to add at all.
+    """
+
+    riesgo = classify_command(comando)
+    if not parametros.work_dir or not parametros.work_dir.strip():
+        return Decision(
+            Accion.PERMITIR,
+            riesgo,
+            "los parámetros no añaden ninguna ruta que decidir",
+        )
+    resuelta, motivo = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
+    if motivo or resuelta is None:
+        return Decision(Accion.DENEGAR, riesgo, motivo)
+    directorio = resuelta
+    del_comando = decidir_comando(comando, contexto, directorio)
+    if del_comando.accion is Accion.DENEGAR:
+        return del_comando
+    # The directory is decided as a read, not as the command: it is the command
+    # that decides whether anything runs, and `decidir_comando` has already
+    # spoken for it. Deciding the directory as a write would refuse a `ls` with
+    # a directory in the `plan` mode, where reading is allowed.
+    del_directorio = decidir_recursos(
+        solo_lectura=True,
+        riesgo=riesgo,
+        contexto=contexto,
+        recursos=(("read", directorio),),
+        cwd=directorio,
+    )
+    if del_directorio.accion is Accion.CONFIRMAR:
+        return Decision(
+            Accion.CONFIRMAR,
+            riesgo,
+            f"{del_directorio.motivo} (el directorio «{directorio}»)",
+        )
+    return del_directorio

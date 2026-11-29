@@ -40,8 +40,8 @@ against the reader and this guide against the schema.
 | `general.follow_up` | enum | `"steer"` | `steer`, `queue` |
 | `general.tabs` | enum | `"horizontal"` | `horizontal`, `vertical` |
 | `notifications.enabled` | bool | `true` | `true` / `false` |
-| `shortcuts.command_menu` | text | `"ctrl+k"` | any non-empty text |
-| `shortcuts.toggle_theme` | text | `"ctrl+shift+l"` | any non-empty text |
+| `shortcuts.command_menu` | keybind | `"ctrl+k"` | modifiers (`ctrl`, `shift`, `alt`, `meta`) and one key |
+| `shortcuts.toggle_theme` | keybind | `"ctrl+shift+l"` | modifiers (`ctrl`, `shift`, `alt`, `meta`) and one key |
 | `agent.mode` | enum | `"build"` | `plan`, `build` |
 | `agent.permission` | enum | `"preguntar"` | `preguntar`, `automatico`, `bypass` |
 | `agent.definition` | name | *(none)* | an agent name (`a-z`, `0-9`, `_`, `-`) or empty |
@@ -49,6 +49,12 @@ against the reader and this guide against the schema.
 | `media.image.max_width` | integer | `2000` | a positive whole number |
 | `media.image.max_height` | integer | `2000` | a positive whole number |
 | `media.image.max_base64_bytes` | integer | `5242880` | a positive whole number |
+| `terminal.shell` | text | `""` | any text (empty when the mount decides) |
+| `updates.mode` | enum | `"notify"` | `notify`, `disable` |
+| `watcher.ignore` | glob list | `[]` | a list of non-empty globs |
+| `tool_output.max_lines` | integer | `0` | a whole number `>= 0` (`0` = no cap) |
+| `tool_output.max_bytes` | integer | `0` | a whole number `>= 0` (`0` = no cap) |
+| `idle.unload_after` | integer | `0` | seconds (`0` = never) |
 
 A key with **no** default —`agent.definition`— is valid without a value in it:
 it is answered only when the file declares it, because for some keys an absent
