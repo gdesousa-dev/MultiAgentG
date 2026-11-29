@@ -423,48 +423,59 @@ def run(
     estado = Path(state_dir).expanduser() if state_dir else doctor.default_state_dir()
     _prepare_environment(estado)
 
-    # The declared agent is resolved BEFORE the vendor is even looked for
-    # (P-125): an agent that is not in `agents.toml` must be refused with its
-    # reason wherever the vendor is, and the refusal cannot depend on it.
-    definicion = agent.strip()
-    declarado = _agente_declarado(definicion, estado) if definicion else None
-
-    if not agent_server.VENDOR_AVAILABLE:
-        detalle = agent_server._vendor_error or "sin detalle"
-        raise HeadlessNotReady(
-            "el servidor de agentes vendido no está disponible (P-017), y sin él "
-            f"no hay bucle de agente que correr: {detalle}"
-        )
-
-    from multiagentg.infrastructure.agent_server.instrucciones import (
-        encabezado as instrucciones_del_proyecto,
-    )
     from multiagentg.infrastructure.automatizaciones import politica
-    from multiagentg.infrastructure.brain_profiles.profiles import (
-        BrainProfilesError,
-        load_brain_profiles,
-    )
-    from multiagentg.infrastructure.reglas import contexto as reglas_del_repo
 
-    try:
-        almacen = load_brain_profiles(estado)
-    except BrainProfilesError as e:
-        raise HeadlessNotReady(f"sin cerebros configurados en {estado}: {e}") from None
-    perfil = almacen.profiles[almacen.default_profile]
-
-    permiso, guardado = _permission_of_run(permission, declarado)
-    try:
-        prompt_completo = (
-            instrucciones_del_proyecto(trabajo) + reglas_del_repo(trabajo) + texto
-        )
-    except Exception:
-        prompt_completo = texto
-
-    llm = _llm_de_la_corrida(declarado, perfil, estado)
-    herramientas = _herramientas_de_la_corrida(declarado)
-
+    # The run space is registered before anything asks the gate: the
+    # credential of a command account is one of those asks (B-09), and it
+    # happens while the run's LLM is built, long before the first action of
+    # the agent. With nobody in front of a headless run, that ask is DENIED
+    # with the policy's own reason instead of parking the run.
     politica.registrar_raiz_de_corridas(trabajo)
     try:
+        # The declared agent is resolved BEFORE the vendor is even looked for
+        # (P-125): an agent that is not in `agents.toml` must be refused with
+        # its reason wherever the vendor is, and the refusal cannot depend on
+        # it.
+        definicion = agent.strip()
+        declarado = _agente_declarado(definicion, estado) if definicion else None
+
+        if not agent_server.VENDOR_AVAILABLE:
+            detalle = agent_server._vendor_error or "sin detalle"
+            raise HeadlessNotReady(
+                "el servidor de agentes vendido no está disponible (P-017), y sin él "
+                f"no hay bucle de agente que correr: {detalle}"
+            )
+
+        from multiagentg.infrastructure.agent_server.instrucciones import (
+            encabezado as instrucciones_del_proyecto,
+        )
+        from multiagentg.infrastructure.brain_profiles.profiles import (
+            BrainProfilesError,
+            load_brain_profiles,
+        )
+        from multiagentg.infrastructure.reglas import contexto as reglas_del_repo
+
+        try:
+            almacen = load_brain_profiles(estado)
+        except BrainProfilesError as e:
+            raise HeadlessNotReady(
+                f"sin cerebros configurados en {estado}: {e}"
+            ) from None
+        perfil = almacen.profiles[almacen.default_profile]
+
+        _aplicar_cuentas(estado, trabajo, almacen.profiles)
+
+        permiso, guardado = _permission_of_run(permission, declarado)
+        try:
+            prompt_completo = (
+                instrucciones_del_proyecto(trabajo) + reglas_del_repo(trabajo) + texto
+            )
+        except Exception:
+            prompt_completo = texto
+
+        llm = _llm_de_la_corrida(declarado, perfil, estado)
+        herramientas = _herramientas_de_la_corrida(declarado)
+
         with _permission_for_run(permiso, definicion):
             return _run_conversation(
                 llm=llm,
@@ -479,6 +490,20 @@ def run(
             )
     finally:
         politica.retirar_raiz_de_corridas(trabajo)
+
+
+def _aplicar_cuentas(estado: Path, trabajo: Path, perfiles: dict) -> None:
+    """The active account of each provider answers under its profile's variable (B-09).
+
+    It happens with the run space already registered and BEFORE the run's LLM
+    is built, because `resolve_api_key` reads the key from the environment:
+    the variable the profile declares is filled here or nowhere. A command
+    account gets the policy's own refusal —the run space is unsupervised— and
+    the variable is left alone, with the reason in the log.
+    """
+    from multiagentg.infrastructure.cerebros import cuentas
+
+    cuentas.aplicar_a_entorno(estado, os.environ, perfiles, cwd=str(trabajo))
 
 
 def _run_conversation(

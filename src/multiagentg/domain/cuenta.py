@@ -85,10 +85,12 @@ class Cuenta:
     comando: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.nombre, str) or CUENTA_NAME.fullmatch(self.nombre) is None:
+        if (
+            not isinstance(self.nombre, str)
+            or CUENTA_NAME.fullmatch(self.nombre) is None
+        ):
             raise CuentaError(
-                f"nombre de cuenta no válido: {self.nombre!r} "
-                "(a-z, 0-9, _ o -, máx 32)"
+                f"nombre de cuenta no válido: {self.nombre!r} (a-z, 0-9, _ o -, máx 32)"
             )
         if self.metodo not in METODOS:
             raise CuentaError(
@@ -116,3 +118,17 @@ class Cuenta:
     def es_guardada(self) -> bool:
         """True when the credential of this account lives in the protected store."""
         return self.metodo in METODOS_GUARDADOS
+
+
+@dataclass(frozen=True, slots=True)
+class ProveedorDeCuentas:
+    """The accounts of one provider, and which of them answers.
+
+    `activa` is the name of the account the runtime uses, or `""` when the
+    provider has accounts but none answers. `cuentas` is the whole set, in
+    the order the registry file holds them.
+    """
+
+    proveedor: str
+    activa: str
+    cuentas: tuple[Cuenta, ...]

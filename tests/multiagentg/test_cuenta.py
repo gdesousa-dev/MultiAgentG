@@ -8,11 +8,11 @@ in `test_cerebros_cuentas.py`.
 import pytest
 
 from multiagentg.domain.cuenta import (
-    METODOS,
     METODO_CLAVE,
     METODO_COMANDO,
     METODO_ENTORNO,
     METODO_OAUTH,
+    METODOS,
     Cuenta,
     CuentaError,
 )
@@ -32,7 +32,9 @@ def test_los_cuatro_metodos_y_su_orden():
     ],
 )
 def test_una_cuenta_por_metodo(metodo, comando, guardada):
-    cuenta = Cuenta(nombre="personal", metodo=metodo, env="OPENAI_API_KEY", comando=comando)
+    cuenta = Cuenta(
+        nombre="personal", metodo=metodo, env="OPENAI_API_KEY", comando=comando
+    )
     assert cuenta.metodo == metodo
     assert cuenta.es_guardada() is guardada
     assert cuenta.comando == comando

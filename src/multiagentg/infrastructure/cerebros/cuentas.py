@@ -197,7 +197,7 @@ def cuenta_activa(proveedor: ProveedorDeCuentas) -> Cuenta | None:
 
 
 def env_en_uso(
-    state_dir: Path | None, env: str, omitir: tuple[str, str] = ()
+    state_dir: Path | None, env: str, omitir: tuple[str, ...] = ()
 ) -> str | None:
     """The account that already files its credential under `env`, if any.
 
@@ -209,9 +209,12 @@ def env_en_uso(
     """
     for proveedor, bloque in cargar(state_dir).items():
         for cuenta in bloque.cuentas:
-            if cuenta.es_guardada() and cuenta.env == env:
-                if (proveedor, cuenta.nombre) != omitir:
-                    return f"{proveedor}/{cuenta.nombre}"
+            if (
+                cuenta.es_guardada()
+                and cuenta.env == env
+                and (proveedor, cuenta.nombre) != omitir
+            ):
+                return f"{proveedor}/{cuenta.nombre}"
     return None
 
 
@@ -227,8 +230,7 @@ def _exigir_cuenta(
             return bloque, cuenta
     raising = sorted(otra.nombre for otra in bloque.cuentas)
     raise CuentaError(
-        f"la cuenta {proveedor}/{nombre} no existe "
-        f"(las que hay: {', '.join(raising)})"
+        f"la cuenta {proveedor}/{nombre} no existe (las que hay: {', '.join(raising)})"
     )
 
 
@@ -309,7 +311,9 @@ def activar(state_dir: Path | None, proveedor: str, nombre: str) -> Cuenta:
     return _exigir_cuenta(estado, proveedor, nombre)[1]
 
 
-def renombrar(state_dir: Path | None, proveedor: str, nombre: str, nuevo: str) -> Cuenta:
+def renombrar(
+    state_dir: Path | None, proveedor: str, nombre: str, nuevo: str
+) -> Cuenta:
     """Rename an account. Its method, its variable and its credential stay.
 
     A name is an identity, not a credential: renaming moves which account is

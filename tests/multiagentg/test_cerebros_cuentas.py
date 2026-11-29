@@ -21,12 +21,12 @@ from pathlib import Path
 import pytest
 
 from multiagentg.domain.secretos import hallazgos
-from multiagentg.infrastructure.automatizaciones import politica
-from multiagentg.infrastructure.cerebros import cuentas
-from multiagentg.infrastructure.cerebros.cuentas import CuentaError
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     EjecucionNoAutorizada,
 )
+from multiagentg.infrastructure.automatizaciones import politica
+from multiagentg.infrastructure.cerebros import cuentas
+from multiagentg.infrastructure.cerebros.cuentas import CuentaError
 
 # P-105: the tests that store a credential run against a backend that works on
 # this machine, the same probe `test_clave_secretos.py` established.
@@ -567,9 +567,7 @@ def test_un_comando_que_la_puerta_no_autoriza_deja_la_variable_vacia(estado, cap
 
 def test_unas_cuentas_rotas_no_impiden_arrancar(estado, caplog):
     perfiles = _perfiles(estado)
-    (estado / cuentas.CUENTAS_FILENAME).write_text(
-        "esto no es [toml", encoding="utf-8"
-    )
+    (estado / cuentas.CUENTAS_FILENAME).write_text("esto no es [toml", encoding="utf-8")
     with caplog.at_level(
         logging.WARNING, logger="multiagentg.infrastructure.cerebros.cuentas"
     ):
