@@ -205,14 +205,15 @@ def slug_de_uri(uri: str) -> str:
     return nombre[:80]
 
 
-def instrucciones_limpias(texto: str, maximo: int = MAX_INSTRUCCIONES) -> str:
+def instrucciones_limpias(texto: str | None, maximo: int = MAX_INSTRUCCIONES) -> str:
     """A server's instructions, ready to be read by a model.
 
     Nothing is rendered or rewritten: they are the instructions the server sent
     at the handshake, cut at `maximo` characters so one server cannot displace
     the rest of the prompt, and without the leading and trailing blank lines
     they came with. Empty text stays empty: a server with nothing to say adds
-    nothing.
+    nothing, and the handshake's own `instructions` is optional, so a server
+    that says nothing arrives as `None`.
     """
     if not isinstance(texto, str):
         return ""
