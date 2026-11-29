@@ -40,9 +40,9 @@ PROVEEDOR_2 = "fake-anthropic"
 CLAVE = "FAKE_OPENAI_API_KEY"
 CLAVE_2 = "FAKE_OPENAI_API_KEY_TRABAJO"
 TOKEN = "FAKE_OPENAI_OAUTH_TOKEN"
-VALOR = "REDACTED"
-VALOR_2 = "REDACTED"
-TOKEN_FALSO = "REDACTED"
+VALOR = "sk-falso-clave-de-prueba-0123456789"
+VALOR_2 = "sk-falso-segunda-clave-9876543210"
+TOKEN_FALSO = "sk-falso-token-oauth-abcdefghijkl"
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +105,8 @@ def test_varias_cuentas_por_proveedor_se_agregan_y_la_primera_responde(estado):
     tienda = cuentas.cargar(estado)
     assert [c.nombre for c in tienda[PROVEEDOR].cuentas] == ["personal", "trabajo"]
     assert tienda[PROVEEDOR].activa == "personal"
-    assert cuentas.cuenta_activa(tienda[PROVEEDOR]).nombre == "personal"
+    activa = cuentas.cuenta_activa(tienda[PROVEEDOR])
+    assert activa is not None and activa.nombre == "personal"
 
 
 def test_activar_cambia_la_cuenta_que_responde(estado):
