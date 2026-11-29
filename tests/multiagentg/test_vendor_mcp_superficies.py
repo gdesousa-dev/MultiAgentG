@@ -35,6 +35,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 TOKEN = "t" * 32
 
@@ -410,6 +412,28 @@ def _entorno_cli():
     return entorno
 
 
+def _esperar_settings(ruta: Path, aguja: str, plazo_s: float = PLAZO_PROCESO_S) -> str:
+    """The text of the settings file, once it holds `aguja`.
+
+    The vendored store answers before it flushes its file, so a read right
+    after the CLI subprocess returns finds a file that does not exist yet
+    whenever the machine is loaded (P-129). The wait is for the CONTENT the
+    test asserts, never for a fixed time.
+    """
+    import time
+
+    limite = time.monotonic() + plazo_s
+    while time.monotonic() < limite:
+        try:
+            texto = ruta.read_text(encoding="utf-8")
+        except OSError:
+            texto = ""
+        if aguja in texto:
+            return texto
+        time.sleep(0.1)
+    raise AssertionError(f"{ruta} no llegó a tener {aguja!r} en {plazo_s} s")
+
+
 def test_el_cli_escribe_el_mismo_manifiesto(tmp_path, sonda):
     """`mag mcp add` over the real store: the token from the standard input,
     the entry where the server reads it, no secret in the listing."""
@@ -441,8 +465,9 @@ def test_el_cli_escribe_el_mismo_manifiesto(tmp_path, sonda):
     )
     assert alta.returncode == 0, alta.stdout + alta.stderr
     assert "cli-falso" in alta.stdout
-    # The manifest on disk: the url and the encrypted token.
-    ajustes = (estado / "agente" / "settings.json").read_text(encoding="utf-8")
+    # The manifest on disk: the url and the encrypted token. The store answers
+    # before it writes, so the wait is for the url the test then asserts.
+    ajustes = _esperar_settings(estado / "agente" / "settings.json", sonda["url"])
     assert sonda["url"] in ajustes
     assert "tok-cli-de-la-prueba-p126" not in ajustes
     assert "gAAAAA" in ajustes
@@ -524,7 +549,7 @@ def test_el_cli_configura_un_stdio_con_sus_argumentos(tmp_path):
     )
     assert alta.returncode == 0, alta.stdout + alta.stderr
     assert "local" in alta.stdout
-    ajustes = (estado / "agente" / "settings.json").read_text(encoding="utf-8")
+    ajustes = _esperar_settings(estado / "agente" / "settings.json", '"local"')
     manifest = json.loads(ajustes)["agent_settings"]["mcp_config"]["local"]
     assert manifest["command"] == "python"
     assert manifest["args"] == ["-m", "http.server"]
