@@ -336,3 +336,103 @@ def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declar
             "no está declarado en plugins.toml: un plugin que no se declara no corre",
         ),
     )
+
+
+# --- The CLI surface, where the order stays visible ----------------------------
+
+
+@pytest.fixture(scope="module")
+def estado_cli(tmp_path_factory) -> Path:
+    """A state directory for the terminal, with its fake plugins and manifest."""
+    estado = tmp_path_factory.mktemp("estado-terminal") / "estado"
+    (estado / "plugins").mkdir(parents=True)
+    for nombre in ("a-uno", "equipo.aviso", "equipo.estado", "falso-de-b33"):
+        _plugin(estado / "plugins" / nombre)
+    (estado / "plugins_terminal.toml").write_text(
+        'plugins = ["*", "-equipo.aviso", '
+        '{ name = "falso-de-b33", options = { compacto = true, lineas = 3 } }]\n',
+        encoding="utf-8",
+    )
+    return estado
+
+
+@pytest.fixture(scope="module")
+def estado_servidor(tmp_path_factory) -> Path:
+    """What the state folder of a server would say: another list, another plugins."""
+    servidor = tmp_path_factory.mktemp("estado-servidor") / "servidor"
+    (servidor / "plugins").mkdir(parents=True)
+    _plugin(servidor / "plugins" / "del-servidor")
+    (servidor / "plugins_terminal.toml").write_text(
+        'plugins = ["del-servidor"]\n', encoding="utf-8"
+    )
+    return servidor
+
+
+def _lineas(capsys) -> list[str]:
+    return [linea for linea in capsys.readouterr().out.splitlines() if linea]
+
+
+def test_the_cli_lists_the_order_the_state_and_the_options(capsys, estado_cli):
+    """B-33 point 3, first half: the ordered enable/disable stays visible.
+
+    The surface that prints them is the CLI's own list: one line per plugin,
+    in the order the manifest gave them, with the state the last entry left
+    and the options of the object form next to the name —which is also how
+    the options reach whoever mounts the plugin.
+    """
+    from multiagentg.presentation import cli
+
+    assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
+    salida = _lineas(capsys)
+    assert salida[0] == "a-uno\tactivo\t(activado por '*')"
+    assert salida[1] == "equipo.aviso\tapagado\t(apagado por '-equipo.aviso')"
+    assert salida[2] == "equipo.estado\tactivo\t(activado por '*')"
+    assert salida[3] == (
+        "falso-de-b33\tactivo\topciones: compacto=True, lineas=3\t"
+        "(activado por 'falso-de-b33 con opciones')"
+    )
+
+
+def test_the_cli_list_is_the_terminals_own_and_not_the_servers(
+    capsys, estado_cli, estado_servidor, monkeypatch
+):
+    """B-33 point 2, through the CLI: the server's state does not answer.
+
+    The server would run over its own state folder (`mag server
+    --data-dir`), which here declares a different plugin list. The terminal
+    answers from the folder the command names, so what the server's folder
+    says never reaches the list.
+    """
+    from multiagentg.presentation import cli
+
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(estado_servidor))
+    assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
+    salida = capsys.readouterr().out
+    assert "falso-de-b33" in salida
+    assert "del-servidor" not in salida
+
+
+def test_the_cli_says_it_when_nobody_declared_anything(capsys, tmp_path):
+    from multiagentg.presentation import cli
+
+    assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
+    assert "sin plugins de terminal" in capsys.readouterr().out
+
+
+def test_the_cli_says_it_when_the_switch_is_off(capsys, estado_cli, monkeypatch):
+    from multiagentg.presentation import cli
+
+    monkeypatch.setenv("MAG_PLUGINS", "0")
+    assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
+    assert "apagado" in capsys.readouterr().out
+
+
+def test_the_cli_lists_a_refusal_with_its_reason(capsys, tmp_path):
+    from multiagentg.presentation import cli
+
+    _plugin(tmp_path / "plugins" / "falso-de-b33")
+    _manifiesto(tmp_path, 'plugins = ["falso-de-b3"]\n')
+    assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
+    salida = _lineas(capsys)
+    assert salida[0].startswith("rechazado: falso-de-b3")
+    assert "ningún plugin descubierto" in salida[0]

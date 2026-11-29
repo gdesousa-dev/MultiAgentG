@@ -1,7 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion,
-logs, stats)."""
+brain, comando, run, tui, deshacer, formato, env, secreto, mcp,
+plugins-terminal, conversacion, logs, stats)."""
 
 import argparse
 import asyncio
@@ -580,6 +580,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
     quitar_mcp.add_argument("nombre")
+
+    plugins_terminal_parser = subparsers.add_parser(
+        "plugins-terminal",
+        help="Plugins de terminal: los que monta la terminal, con su propio "
+        "manifiesto (B-33).",
+        description=(
+            "Lista los plugins de terminal que están en uso, en el orden que "
+            "los decide. Se configuran aparte de los demás: su manifiesto es "
+            "`plugins_terminal.toml` de la carpeta de estado, no "
+            "`plugins.toml`. La lista es la de esta terminal: se lee de la "
+            "carpeta de estado que se nombre y nunca del servidor, así que un "
+            "servidor que corre con otra carpeta de estado no se la lleva. No "
+            "escribe nada: el manifiesto se escribe a mano, como `plugins.toml` "
+            "y el resto del estado."
+        ),
+    )
+    plugins_terminal_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor): ahí están "
+        "`plugins_terminal.toml` y la carpeta `plugins/`.",
+    )
+    plugins_terminal_sub = plugins_terminal_parser.add_subparsers(
+        dest="plugins_terminal_cmd"
+    )
+    plugins_terminal_sub.add_parser(
+        "list",
+        help="Los plugins en uso, en el orden del manifiesto, con sus opciones.",
+    )
 
     conversacion_parser = subparsers.add_parser(
         "conversacion",
@@ -2275,6 +2304,46 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
+    """`mag plugins-terminal list`: the CLI-only plugins, in the order that decides them.
+
+    The list is the terminal's own: it is read from the state directory this
+    command names and never from the server, so a server that runs with
+    another state directory does not take it away. It writes nothing: the
+    manifest is written by hand, like `plugins.toml` and the rest of the state.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.plugins import terminal
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    resultado = terminal.resolver(
+        entorno={**os.environ, "MULTIAGENTG_HOME": str(estado)}
+    )
+    if not resultado.encendido:
+        stream.write(
+            "el sistema de plugins está apagado (MAG_PLUGINS): no hay nada que listar.\n"
+        )
+        return 0
+    if not resultado.plugins and not resultado.rechazados:
+        stream.write(
+            f"sin plugins de terminal ({terminal.FICHERO} no declara ninguno).\n"
+        )
+        return 0
+    for plugin in resultado.plugins:
+        situacion = "activo" if plugin.activo else "apagado"
+        linea = f"{plugin.nombre}\t{situacion}"
+        if plugin.opciones:
+            opciones = ", ".join(
+                f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
+            )
+            linea += f"\topciones: {opciones}"
+        linea += f"\t({plugin.motivo})"
+        stream.write(linea + "\n")
+    for entrada, motivo in resultado.rechazados:
+        stream.write(f"rechazado: {entrada} — {motivo}\n")
+    return 0
+
+
 def _secreto_de_stdin(autorizacion: str) -> str:
     """El secreto de la estrategia pedida, leído de la entrada estándar.
 
@@ -3145,6 +3214,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_secreto(args, sys.stdout)
     if args.command == "mcp":
         return _run_mcp(args, sys.stdout)
+    if args.command == "plugins-terminal":
+        return _run_plugins_terminal(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
     if args.command == "logs":
