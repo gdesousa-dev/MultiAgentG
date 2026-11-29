@@ -26,6 +26,20 @@ HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
 TEMAS = ("dark", "light", "auto")
 
+#: The modifiers a keybind may carry, with the single key it binds. It is the
+#: vocabulary the interface already reads a combo with (`mag-shortcuts.ts`:
+#: split on "+", the last part is the key, the rest are modifiers), so the map
+#: cannot declare a combo nothing knows how to press.
+MODIFICADORES_TECLA = ("ctrl", "shift", "alt", "meta")
+
+#: The actions the keybind map declares. It is a list and not "whatever keys
+#: the file has" so that a consumer —the interface today, the terminal
+#: interface (B-31) when it reads the map— can walk the map without knowing
+#: which names this revision happened to write. An action is added here and
+#: the interface's Shortcuts section shows it, because it renders what the map
+#: carries.
+ACCIONES_TECLA = ("command_menu", "toggle_theme")
+
 PREFS_DEFECTO = {
     "appearance": {"theme": "dark"},
     "general": {
@@ -37,7 +51,14 @@ PREFS_DEFECTO = {
         "tabs": "horizontal",
     },
     "notifications": {"enabled": True},
-    "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
+    # The keybind map (`ACCIONES_TECLA` names the actions it declares). The map
+    # is configuration and not a list written into the interface: the same
+    # section is what `/api/prefs` answers, what the Shortcuts section of the
+    # interface edits and what the terminal interface reads when it takes it.
+    "shortcuts": {
+        "command_menu": "ctrl+k",
+        "toggle_theme": "ctrl+shift+l",
+    },
     "agent": {"mode": "build", "permission": "preguntar"},
     # Caps of `media.image`: what the vendored read and attachment paths apply
     # to an image before the model sees it (B-26). They live here, and not in a
@@ -55,6 +76,19 @@ PREFS_DEFECTO = {
             "max_base64_bytes": 5242880,
         }
     },
+    # The runtime knobs of the polish set (B-42), each one the configuration the
+    # product already reads —with its defaults, its project layer (P-120) and
+    # its validation—, and not a file of their own: a second store for a knob
+    # would be a second meaning for the same value. The model of each section
+    # and where it is applied live in `domain/settings.py` and in
+    # `infrastructure/agent_server/runtime_settings.py`; the guide
+    # `docs/guides/runtime-settings.md` says what each one does. The defaults
+    # are today's behavior: nothing changes until a value is written.
+    "terminal": {"shell": ""},
+    "updates": {"mode": "notify"},
+    "watcher": {"ignore": []},
+    "tool_output": {"max_lines": 0, "max_bytes": 0},
+    "idle": {"unload_after": 0},
 }
 
 #: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
@@ -80,6 +114,18 @@ def _base():
     from multiagentg.infrastructure import doctor
 
     return doctor.default_state_dir()
+
+
+def _version_del_producto() -> str:
+    """The version this build runs: the same one `mag version` says (P-037).
+
+    The update check derives it from the installed distribution, and the answer
+    of a disabled policy has to name the same number: an answer that says
+    "unknown" would be a second version of the truth.
+    """
+    from multiagentg import __version__
+
+    return str(__version__)
 
 
 def _leer_toml(ruta: Path, defecto: dict):
@@ -294,6 +340,28 @@ def guardar_prefs(parche: dict) -> dict:
     return nuevo
 
 
+def _atajo_valido(combo) -> bool:
+    """A keybind is modifiers plus one key, and nothing else.
+
+    The shape is the one the interface presses: at least one modifier, at most
+    one of each, no repetition, and a last part that is a key and not another
+    modifier. A bare key is refused on purpose —it would fire on every press of
+    that key while typing— and the reason says which vocabulary is accepted.
+    """
+    if not isinstance(combo, str):
+        return False
+    partes = [trozo.strip() for trozo in combo.lower().split("+")]
+    if len(partes) < 2 or len(partes) > len(MODIFICADORES_TECLA) + 1:
+        return False
+    if any(not parte for parte in partes):
+        return False
+    if len(set(partes)) != len(partes):
+        return False
+    if partes[-1] in MODIFICADORES_TECLA:
+        return False
+    return all(parte in MODIFICADORES_TECLA for parte in partes[:-1])
+
+
 def _validar_prefs(actual: dict) -> None:
     if actual["appearance"]["theme"] not in TEMAS:
         raise MagApiError("theme debe ser dark, light o auto")
@@ -308,6 +376,11 @@ def _validar_prefs(actual: dict) -> None:
     for clave, valor in actual["shortcuts"].items():
         if not isinstance(valor, str) or not valor:
             raise MagApiError(f"shortcuts.{clave} debe ser texto no vacío")
+        if not _atajo_valido(valor):
+            raise MagApiError(
+                f"shortcuts.{clave} no es un atajo: modificadores "
+                f"({', '.join(MODIFICADORES_TECLA)}) y una tecla"
+            )
     if actual["agent"]["mode"] not in ("plan", "build"):
         raise MagApiError("agent.mode debe ser plan o build")
     if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
@@ -328,6 +401,33 @@ def _validar_prefs(actual: dict) -> None:
         raise MagApiError(
             "agent.definition debe ser un nombre de agente (a-z, 0-9, _ o -) o vacío"
         )
+    # The runtime knobs of the polish set (B-42). The model of each section
+    # says what a value means; here each one is refused with its name and its
+    # reason, so a project layer cannot declare a value the product does not
+    # have.
+    from multiagentg.domain.settings import POLITICAS_UPDATE
+
+    shell = actual["terminal"]["shell"]
+    if not isinstance(shell, str):
+        raise MagApiError("terminal.shell debe ser texto")
+    modo = actual["updates"]["mode"]
+    if modo not in POLITICAS_UPDATE:
+        raise MagApiError(f"updates.mode debe ser {', '.join(POLITICAS_UPDATE)}")
+    ignorar = actual["watcher"]["ignore"]
+    if isinstance(ignorar, str) or not isinstance(ignorar, list | tuple):
+        raise MagApiError("watcher.ignore debe ser una lista de globs")
+    for glob in ignorar:
+        if not isinstance(glob, str) or not glob.strip():
+            raise MagApiError("cada glob de watcher.ignore debe ser texto no vacío")
+    for clave in ("max_lines", "max_bytes"):
+        valor = actual["tool_output"][clave]
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor < 0:
+            raise MagApiError(
+                f"tool_output.{clave} debe ser entero >= 0 (0 = sin tope)"
+            )
+    inactivo = actual["idle"]["unload_after"]
+    if isinstance(inactivo, bool) or not isinstance(inactivo, int) or inactivo < 0:
+        raise MagApiError("idle.unload_after debe ser segundos (0 = nunca)")
 
 
 def leer_hooks(
@@ -1300,9 +1400,31 @@ def register_mag_api(app, token) -> None:
 
     @app.get("/api/actualizaciones")
     async def actualizaciones_get(request: Request):
+        """The update check, or the reason it does not run (B-42).
+
+        The policy is `updates.mode` of the configuration, read from the state
+        layer and not from a project's: whether this machine looks for a new
+        version is not something a repository decides. `notify` is the check
+        the interface asks for when it opens Preferences, and `disable` never
+        goes to the network and says so. No mode installs anything —the
+        product has no self-updater—, so the answer keeps the same shape
+        either way: local version, remote version, whether there is a new one
+        and the state of the check itself.
+        """
         from multiagentg.infrastructure.actualizar import comprobar
+        from multiagentg.infrastructure.agent_server.runtime_settings import (
+            leer_politica_update,
+        )
 
         _check_bearer_or_401(request, token)
+        if not leer_politica_update().consulta:
+            return {
+                "local": _version_del_producto(),
+                "remota": None,
+                "hay_nueva": False,
+                "estado": "desactivado",
+                "motivo": "updates.mode = disable in the configuration",
+            }
         return await asyncio.to_thread(comprobar)
 
     @app.get("/api/logs")

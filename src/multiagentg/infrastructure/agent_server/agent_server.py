@@ -1550,6 +1550,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.imagegen_tool import (
+        install as install_imagegen,
+    )
     from multiagentg.infrastructure.agent_server.patch_tool import (
         install as install_patch,
     )
@@ -1576,7 +1579,21 @@ def create_app(
     # already reads, so every path of a patch is decided as an `edit` and one
     # denied path denies the whole patch (ADR 0051).
     install_patch()
+    # La herramienta de generación de imágenes del agente (B-29), en el
+    # registro del vendor de la misma forma, DETRÁS de la bandera experimental:
+    # con `image_gen.enabled` en false —su valor por defecto— no se registra
+    # nada y el agente nunca ve el nombre.
+    install_imagegen()
     instalar_tolerancia_de_herramientas()
+    # The caps of `tool_output` (B-42), installed after the tolerance so they
+    # are the outermost hook: the cap reads the observation the caps of
+    # `media.image` and the shell/idle wrappers already produced. With no cap
+    # configured nothing is installed at all.
+    from multiagentg.infrastructure.agent_server.runtime_settings import (
+        instalar_topes_de_salida,
+    )
+
+    instalar_topes_de_salida()
     instalar_git_sin_config_ejecutable()
 
     servicio = _servicio_de_automatizaciones(automatizaciones, token)
@@ -1605,6 +1622,16 @@ def create_app(
         automatizaciones_montadas=servicio is not None,
         workspace_path=workspace_path,
     )
+    # The accounting of the image generation tool (B-29) is THE one above: the
+    # instance the `/v1` routes count with, handed over once so a generation is
+    # counted in the only accumulator the product has. It goes after the routes
+    # because they are what create it on the app state, and before any
+    # conversation can run a tool.
+    from multiagentg.infrastructure.agent_server.imagegen_body import (
+        fijar_contabilidad,
+    )
+
+    fijar_contabilidad(app.state.uso_v1)
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
@@ -1612,6 +1639,17 @@ def create_app(
     )
 
     instalar_gate_ejecucion(app, token, sesion)
+    # B-11: the depth of an MCP server —its own deadline, a stable name per
+    # tool, its resources, its instructions, its elicitation and the session
+    # metadata of every request— through the one factory the vendor already
+    # has. It goes AFTER the gate, because every opening it makes is a
+    # `create_mcp_tools` call and the gate already wraps that factory
+    # (`gate_superficies.py:121-134`).
+    from multiagentg.infrastructure.agent_server.mcp_profundidad import (
+        instalar_profundidad_mcp,
+    )
+
+    instalar_profundidad_mcp()
     _vendor_add_api_routes(app)
     if servicio is not None:
         servicio.incluir_rutas(app)

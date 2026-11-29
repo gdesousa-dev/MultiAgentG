@@ -2857,7 +2857,7 @@ def _uso_de_v1(base_url: str, token: str) -> dict[str, object]:
     try:
         with httpx.Client(
             base_url=base_url,
-            timeout=15.0,
+            timeout=60.0,
             trust_env=False,
             headers={"authorization": f"Bearer {token}"},
         ) as cliente:
