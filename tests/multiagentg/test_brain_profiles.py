@@ -3,6 +3,7 @@ import pytest
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.brain_profiles.profiles import (
     BrainProfilesError,
+    conectar_perfil,
     load_brain_profiles,
     resolve_api_key,
 )
@@ -201,3 +202,153 @@ def test_ventana_invalida_es_error(tmp_path, linea):
     (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
     with pytest.raises(BrainProfilesError, match="contexto_tokens"):
         load_brain_profiles(tmp_path)
+
+
+_PERFIL_B40 = (
+    'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+    'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+    'model = "gpt-5"\nband = "B"\napi_key_env = ""\n'
+    'transport = "websocket"\nvariants = { high = "-high", mini = "-mini" }\n'
+    "cache = { ttl_s = 900 }\n"
+)
+
+
+def test_perfil_de_un_modelo_declara_variante_transporte_y_cache(tmp_path):
+    (tmp_path / "brains.toml").write_text(_PERFIL_B40, encoding="utf-8")
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    assert perfil.transport == "websocket"
+    assert perfil.cache_ttl_s == 900.0
+    assert [v.name for v in perfil.variants] == ["high", "mini"]
+    assert perfil.variants[0].suffix == "-high"
+
+
+def test_modelo_declara_las_tres_cosas_y_los_lectores_las_ven(tmp_path):
+    from multiagentg.domain.brain import cache_ttl_of, transport_of, variants_of
+
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "m-1"\nband = "B"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m-1"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\n'
+        'transport = "websocket"\nvariants = { high = "-high" }\n'
+        "cache = { ttl_s = 60 }\n",
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    assert transport_of(perfil, "m-1") == "websocket"
+    assert cache_ttl_of(perfil, "m-1") == 60.0
+    assert [v.name for v in variants_of(perfil, "m-1")] == ["high"]
+
+
+def test_sin_declarar_nada_los_valores_son_los_de_siempre(tmp_path):
+    from multiagentg.domain.brain import TRANSPORTE_HTTP, cache_ttl_of, transport_of
+
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE, encoding="utf-8")
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.variants == ()
+    assert perfil.transport == TRANSPORTE_HTTP
+    assert perfil.cache_ttl_s is None
+    assert transport_of(perfil, "qwen3:8b") == TRANSPORTE_HTTP
+    assert cache_ttl_of(perfil, "qwen3:8b") is None
+
+
+def test_las_tres_declaraciones_no_cambian_la_escalera(tmp_path):
+    """B-40: declararlas no reordena la escalera ni cambia el perfil elegido.
+
+    Este test carga brains.toml tal cual lo usa el producto y deja los ids y
+    las bandas como están."""
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "a"\n[[profiles]]\nname = "a"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "gpt-5"\nband = "A"\napi_key_env = ""\n'
+        'transport = "websocket"\nvariants = { high = "-high" }\n'
+        "cache = { ttl_s = 900 }\n"
+        '[[profiles]]\nname = "b"\n'
+        'kind = "openai_compatible"\nbase_url = "https://y.example/v1"\n'
+        'model = "gpt-5-mini"\nband = "B"\napi_key_env = ""\n',
+        encoding="utf-8",
+    )
+    store = load_brain_profiles(tmp_path)
+    assert store.default_profile == "a"
+    assert store.profiles["a"].band == "A"
+    assert store.profiles["b"].band == "B"
+    assert store.profiles["b"].variants == ()
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        'transport = "grpc"\n',
+        "transport = 5\n",
+        "variants = []\n",
+        'variants = { high = "" }\n',
+        'variants = { "" = "-x" }\n',
+        'variants = { high = "#high" }\n',
+        "cache = { ttl_s = 0 }\n",
+        "cache = { ttl_s = -1 }\n",
+        'cache = { ttl_s = "mucho" }\n',
+        "cache = 900\n",
+    ],
+)
+def test_declaraciones_invalidas_de_b40_son_error(tmp_path, linea):
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
+    with pytest.raises(BrainProfilesError, match=r"transport|variante|nombre|cache"):
+        load_brain_profiles(tmp_path)
+
+
+def test_modelo_con_la_marca_en_el_id_es_error(tmp_path):
+    """La variante se pide al usar el modelo; declararla dentro del id haría
+    ambiguo el partido (B-40)."""
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "l"\n[[profiles]]\nname = "l"\nkind = "local"\n'
+        'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b#high"\n'
+        'band = "A"\napi_key_env = ""\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainProfilesError, match="#"):
+        load_brain_profiles(tmp_path)
+
+
+def test_modelo_con_id_marcado_es_error(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "m-1"\nband = "B"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m-1#high"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainProfilesError, match="#"):
+        load_brain_profiles(tmp_path)
+
+
+def test_conectar_perfil_guarda_las_declaraciones_del_modelo(tmp_path):
+    from multiagentg.domain.brain import BrainModel, ModelVariant
+
+    # Sin fichero: `conectar_perfil` lo crea con su default_profile.
+    conectar_perfil(
+        tmp_path,
+        name="g",
+        kind="openai_compatible",
+        base_url="https://x.example/v1",
+        band="B",
+        api_key_env="",
+        modelos=[
+            BrainModel(
+                id="gpt-5",
+                enabled=True,
+                status="active",
+                origen="manual",
+                variants=(ModelVariant(name="high", suffix="-high"),),
+                transport="websocket",
+                cache_ttl_s=900.0,
+            )
+        ],
+        modelo_por_defecto="gpt-5",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    modelo = perfil.models[0]
+    assert modelo.transport == "websocket"
+    assert modelo.cache_ttl_s == 900.0
+    assert [(v.name, v.suffix) for v in modelo.variants] == [("high", "-high")]

@@ -7,6 +7,46 @@ PROFILE_NAME = re.compile(r"[a-z0-9_-]{1,32}")
 BRAIN_KINDS = ("local", "openai_compatible")
 MODEL_STATUS = ("active", "beta", "deprecated")
 
+# The transports a model can declare. `http` is the call the product has always
+# made --LiteLLM, `openai/<modelo>` against `base_url`--; `websocket` is the
+# same chat over a websocket to the same `base_url`, with the scheme swapped
+# (http->ws, https->wss). The transport is chosen per model, and choosing
+# does not touch the failover: the router keeps one transport and the ladder
+# keeps its order, whatever each profile declares (B-40).
+TRANSPORTE_HTTP = "http"
+TRANSPORTE_WEBSOCKET = "websocket"
+TRANSPORTES = (TRANSPORTE_HTTP, TRANSPORTE_WEBSOCKET)
+
+# The marker between the model and the variant the user writes
+# (`<modelo>#<variante>`, B-40). It is not part of any model id: a declared
+# model id carrying it is refused, so `#` only ever means "the variant that
+# follows".
+MARCA_VARIANTE = "#"
+#: A variant name is what the user types after the marker: short, and without
+#: the marker itself.
+VARIANT_NAME = re.compile(r"[a-z0-9_-]{1,32}")
+
+
+class VarianteDesconocida(ValueError):
+    """The request named a variant the model does not declare."""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelVariant:
+    """A variant a model declares, and what it resolves to (B-40).
+
+    `name` is what the user writes after `#`; `suffix` is what that name
+    appends to the base model id to form the id the provider receives. The
+    declaration carries the suffix and not the resolved id on purpose: the
+    same variant name can sit on several base ids, and what a provider calls
+    a variant today is a string the profile owns, not a rule the product
+    infers from a model name.
+    """
+
+    name: str
+    suffix: str
+
+
 # Límites por defecto de cada llamada al cerebro (P-033). Sin ellos litellm
 # espera hasta 6000 s y no acota la salida. Se cambian por perfil en
 # brains.toml (`timeout_s`, `max_tokens`).
@@ -53,6 +93,17 @@ class BrainModel:
     #: El precio declarado de este modelo, o None si el perfil no lo declara.
     #: Solo con él se puede hablar de dinero (P-115).
     price: Price | None = None
+    #: The variants this model declares, by the name the user writes after `#`
+    #: (B-40). Empty when it declares none: a request that writes a variant
+    #: then does not resolve, instead of resolving to a guess.
+    variants: tuple[ModelVariant, ...] = ()
+    #: The transport this model is called over (B-40): `http` (the one of
+    #: always) or `websocket`. `http` when it declares none.
+    transport: str = TRANSPORTE_HTTP
+    #: How long this model's provider cache lives, in seconds, when the profile
+    #: declares it (B-40). None when it does not: a cache nobody measured gets
+    #: no lifetime invented for it, as with a price.
+    cache_ttl_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +126,13 @@ class BrainProfile:
     #: `model = "..."` sin bloque `models`). Con bloque `models` el precio es
     #: de cada modelo: uno solo para todos sería un número inventado (P-115).
     price: Price | None = None
+    #: The same three declarations for the single-model profile (the one of
+    #: `model = "..."` without a `models` block, B-40). With a `models` block
+    #: they are read from each model: one value for all of them would be a
+    #: statement nobody wrote, as with the price.
+    variants: tuple[ModelVariant, ...] = ()
+    transport: str = TRANSPORTE_HTTP
+    cache_ttl_s: float | None = None
 
 
 def price_of(perfil: BrainProfile, modelo: str) -> Price | None:
@@ -97,3 +155,83 @@ def modelos_activos(perfil: BrainProfile) -> list[str]:
     if not perfil.models:
         return [perfil.model]
     return [m.id for m in perfil.models if m.enabled]
+
+
+def variants_of(perfil: BrainProfile, modelo: str) -> tuple[ModelVariant, ...]:
+    """The variants `modelo` declares inside `perfil`, or none (B-40).
+
+    The variant is of the model, not of the profile: a profile with several
+    models at different variants cannot inherit one list. Without a `models`
+    block the profile declares those of its single model, which is the one
+    that will answer.
+    """
+    for entrada in perfil.models:
+        if entrada.id == modelo:
+            return entrada.variants
+    if not perfil.models and modelo == perfil.model:
+        return perfil.variants
+    return ()
+
+
+def transport_of(perfil: BrainProfile, modelo: str) -> str:
+    """The transport `modelo` is called over (B-40): `http` unless declared.
+
+    Same shape as `variants_of`: per model with a `models` block, the
+    profile's own one for the single-model profile, and `http` --the call of
+    always-- when nothing is declared.
+    """
+    for entrada in perfil.models:
+        if entrada.id == modelo:
+            return entrada.transport
+    if not perfil.models and modelo == perfil.model:
+        return perfil.transport
+    return TRANSPORTE_HTTP
+
+
+def cache_ttl_of(perfil: BrainProfile, modelo: str) -> float | None:
+    """How long `modelo`'s provider cache lives, in seconds, if declared.
+
+    None when nobody declared it: a lifetime is not inferred from a model
+    name, exactly as a price is not (B-40).
+    """
+    for entrada in perfil.models:
+        if entrada.id == modelo:
+            return entrada.cache_ttl_s
+    if not perfil.models and modelo == perfil.model:
+        return perfil.cache_ttl_s
+    return None
+
+
+def partir_variante(modelo: str) -> tuple[str, str | None]:
+    """(`<base>`, `<variante>` o None) of the model as requested (B-40).
+
+    The variant rides after `#` and is not part of the base id. A request
+    without the marker carries no variant; a marker with nothing after it
+    carries none either, and the base goes as written.
+    """
+    base, marca, variante = modelo.partition(MARCA_VARIANTE)
+    if not marca:
+        return modelo, None
+    variante = variante.strip()
+    return base, variante or None
+
+
+def resolver_variante(modelo: str, variantes: tuple[ModelVariant, ...]) -> str:
+    """The model id the provider receives: base + the declared suffix (B-40).
+
+    Without a declared variant the request is the base id as written, which is
+    the behaviour of always. A variant name the model does not declare is a
+    `VarianteDesconocida`: resolving it to a guess would send a model nobody
+    asked for.
+    """
+    base, nombre = partir_variante(modelo)
+    if nombre is None:
+        return base
+    for entrada in variantes:
+        if entrada.name == nombre:
+            return base + entrada.suffix
+    nombres = ", ".join(entrada.name for entrada in variantes)
+    raise VarianteDesconocida(
+        f"variant {nombre!r} is not declared by {base!r} "
+        f"(declared: {nombres or 'none'})"
+    )

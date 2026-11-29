@@ -12,6 +12,15 @@ conversation in time, P-119) and a ``[profiles.price]`` table with the price
 per million tokens that the `/v1` accounting needs to show money (P-115); the
 defaults are in ``multiagentg.domain.brain``. A price is never inferred: a
 profile without one counts tokens and says it has no price.
+
+Since B-40 the same declaration names, per profile and per model, the
+``variants`` the user can request (``modelo#variante`` resolves to the base
+plus the declared suffix), the ``transport`` the model is called over
+(``http``, the one of always, or ``websocket``) and the ``cache`` table with
+``ttl_s`` --how long that model's provider cache lives, in seconds. All three
+are read exactly where the price is: on the model of a ``models`` block, and
+on the profile when it has a single model. None of the three changes the
+ladder or the meaning of a band.
 """
 
 import os
@@ -23,12 +32,17 @@ from multiagentg.application.ladder.ranking import Band
 from multiagentg.domain.brain import (
     BRAIN_KINDS,
     CONTEXTO_MINIMO,
+    MARCA_VARIANTE,
     MAX_TOKENS_DEFECTO,
     MODEL_STATUS,
     PROFILE_NAME,
     TIMEOUT_S_DEFECTO,
+    TRANSPORTE_HTTP,
+    TRANSPORTES,
+    VARIANT_NAME,
     BrainModel,
     BrainProfile,
+    ModelVariant,
     Price,
 )
 from multiagentg.infrastructure import doctor
@@ -109,6 +123,13 @@ def _parse_profile(entry: object) -> BrainProfile:
     ):
         if not isinstance(value, str):
             raise BrainProfilesError(f"perfil {name!r}: {field_name} debe ser texto")
+    if MARCA_VARIANTE in model:
+        # La variante se pide al usar el modelo (`modelo#variante`), no se
+        # declara dentro del id: un id con la marca sería ambiguo al resolver.
+        raise BrainProfilesError(
+            f"perfil {name!r}: el model {model!r} no puede llevar "
+            f"{MARCA_VARIANTE!r}; la variante se pide al usar el modelo"
+        )
     return BrainProfile(
         name=name,
         kind=kind,
@@ -121,7 +142,81 @@ def _parse_profile(entry: object) -> BrainProfile:
         max_tokens=_parse_max_tokens(name, entry.get("max_tokens", MAX_TOKENS_DEFECTO)),
         contexto_tokens=_parse_contexto(name, entry.get("contexto_tokens")),
         price=_parse_price(name, entry.get("price")),
+        variants=_parse_variantes(name, entry.get("variants")),
+        transport=_parse_transporte(name, entry.get("transport", TRANSPORTE_HTTP)),
+        cache_ttl_s=_parse_cache_ttl(name, entry.get("cache")),
     )
+
+
+def _parse_transporte(perfil: str, raw: object) -> str:
+    """El transporte declarado, o `http` si el perfil no declara ninguno.
+
+    `http` es la llamada de siempre; `websocket` habla el mismo chat por un
+    websocket contra el mismo `base_url`. Un valor que no es uno de los dos es
+    un error de configuración, no un transporte adivinado (B-40).
+    """
+    if not isinstance(raw, str) or raw not in TRANSPORTES:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: transport {raw!r} no válido "
+            f"(esperado uno de {', '.join(TRANSPORTES)})"
+        )
+    return raw
+
+
+def _parse_variantes(perfil: str, raw: object) -> tuple[ModelVariant, ...]:
+    """Las variantes declaradas como tabla `{ nombre = "sufijo" }`, o ninguna.
+
+    El nombre es lo que el usuario escribe tras `#`; el sufijo es lo que ese
+    nombre añade al id base. Se declaran los dos y ninguno se inventa: un
+    nombre corto sin el sufijo no resuelve ningún modelo, y un sufijo con la
+    marca dentro haría ambiguo el partido (B-40).
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise BrainProfilesError(
+            f'perfil {perfil!r}: variants debe ser una tabla {{ nombre = "sufijo" }}'
+        )
+    variantes: list[ModelVariant] = []
+    for nombre, sufijo in raw.items():
+        if not isinstance(nombre, str) or VARIANT_NAME.fullmatch(nombre) is None:
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: nombre de variante {nombre!r} no válido "
+                "(a-z, 0-9, _ o -, máx 32)"
+            )
+        if not isinstance(sufijo, str) or not sufijo:
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: el sufijo de la variante {nombre!r} debe "
+                "ser texto no vacío"
+            )
+        if MARCA_VARIANTE in sufijo:
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: el sufijo de la variante {nombre!r} no "
+                f"puede llevar {MARCA_VARIANTE!r}"
+            )
+        variantes.append(ModelVariant(name=nombre, suffix=sufijo))
+    return tuple(sorted(variantes, key=lambda variante: variante.name))
+
+
+def _parse_cache_ttl(perfil: str, raw: object) -> float | None:
+    """La vida de la caché declarada en `[profiles.cache]`, o None si no está.
+
+    Se declara en segundos y por encima de cero, como `timeout_s`: un cero
+    sería una caché que no existe. Sin declaración no hay vida de caché: no se
+    infiere de un nombre de modelo, igual que un precio (B-40).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: cache debe ser una tabla [profiles.cache] con ttl_s"
+        )
+    ttl = raw.get("ttl_s")
+    if isinstance(ttl, bool) or not isinstance(ttl, int | float) or ttl <= 0:
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: cache.ttl_s debe ser un número de segundos mayor que 0"
+        )
+    return float(ttl)
 
 
 def _parse_timeout(perfil: str, raw: object) -> float:
@@ -211,6 +306,11 @@ def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
         origen = item.get("origen", "manual")
         if not isinstance(mid, str) or not mid:
             raise BrainProfilesError(f"perfil {perfil!r}: modelo sin id")
+        if MARCA_VARIANTE in mid:
+            raise BrainProfilesError(
+                f"perfil {perfil!r}: el id del modelo {mid!r} no puede llevar "
+                f"{MARCA_VARIANTE!r}; la variante se pide al usar el modelo"
+            )
         if not isinstance(enabled, bool):
             raise BrainProfilesError(
                 f"perfil {perfil!r}: enabled de {mid!r} no es bool"
@@ -234,6 +334,11 @@ def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
                 status=status,
                 origen=origen,
                 price=_parse_price(perfil, item.get("price")),
+                variants=_parse_variantes(perfil, item.get("variants")),
+                transport=_parse_transporte(
+                    perfil, item.get("transport", TRANSPORTE_HTTP)
+                ),
+                cache_ttl_s=_parse_cache_ttl(perfil, item.get("cache")),
             )
         )
     return tuple(modelos)
@@ -318,6 +423,17 @@ def conectar_perfil(
         fila["enabled"] = modelo.enabled
         fila["status"] = modelo.status
         fila["origen"] = modelo.origen
+        # Las declaraciones de B-40 viajan con el modelo, y solo cuando están
+        # declaradas: un `transport = "http"` escrito por defecto sería ruido
+        # en un fichero que el usuario lee.
+        if modelo.transport != TRANSPORTE_HTTP:
+            fila["transport"] = modelo.transport
+        if modelo.variants:
+            fila["variants"] = {
+                variante.name: variante.suffix for variante in modelo.variants
+            }
+        if modelo.cache_ttl_s is not None:
+            fila["cache"] = {"ttl_s": modelo.cache_ttl_s}
         lista.append(fila)
     tabla["models"] = lista
     perfiles.append(tabla)
