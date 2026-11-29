@@ -16,6 +16,9 @@ import pytest
 
 from multiagentg.infrastructure.plugins.manifiesto import PluginNoDeclarado
 from multiagentg.infrastructure.plugins.registro import (
+    cargar_declarados,
+)
+from multiagentg.infrastructure.plugins.registro import (
     leer_manifiesto as leer_manifiesto_general,
 )
 from multiagentg.infrastructure.plugins.terminal import (
@@ -306,3 +309,30 @@ def test_a_manifest_that_names_nothing_claims_nothing(tmp_path, monkeypatch):
     assert ids_declarados() == frozenset()
     _manifiesto(estado, 'plugins = ["falso-de-b3"]\n')
     assert ids_declarados() == frozenset()
+
+
+def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declares(
+    tmp_path, monkeypatch
+):
+    """One plugins folder, two families: a directory carries both entries together.
+
+    A folder declared only in the terminal manifest is not an undeclared
+    plugin for the general family, so the sweep of `plugins.toml` does not
+    report it —and it still runs no hook of the turn, because declaring it in
+    `plugins.toml` remains the only way to give it hooks.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "falso-de-b33")
+    _manifiesto(estado, 'plugins = ["falso-de-b33"]\n')
+    resultado = cargar_declarados()
+    assert resultado.cargados == ()
+    assert resultado.rechazados == ()
+
+    # Declared in NEITHER file, the same folder is refused with that fact:
+    (estado / "plugins_terminal.toml").unlink()
+    assert cargar_declarados().rechazados == (
+        (
+            "falso-de-b33",
+            "no está declarado en plugins.toml: un plugin que no se declara no corre",
+        ),
+    )
