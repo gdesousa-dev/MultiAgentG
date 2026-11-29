@@ -352,3 +352,48 @@ def test_conectar_perfil_guarda_las_declaraciones_del_modelo(tmp_path):
     assert modelo.transport == "websocket"
     assert modelo.cache_ttl_s == 900.0
     assert [(v.name, v.suffix) for v in modelo.variants] == [("high", "-high")]
+
+
+# --- cache.ttl: la ventana que el ttl declarado respeta (B-40) ---------------
+
+
+def test_el_ttl_de_cada_modelo_manda_en_su_ventana(tmp_path):
+    """La vida de caché es del modelo: 60 s para uno y 900 s para el otro."""
+    from multiagentg.domain.brain import cache_a_punto_de_caducar, cache_ttl_of
+
+    (tmp_path / "brains.toml").write_text(
+        'default_profile = "g"\n[[profiles]]\nname = "g"\n'
+        'kind = "openai_compatible"\nbase_url = "https://x.example/v1"\n'
+        'model = "m-1"\nband = "B"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m-1"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\ncache = { ttl_s = 60 }\n'
+        '[[profiles.models]]\nid = "m-2"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\ncache = { ttl_s = 900 }\n',
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    # Los dos modelos recibieron su última llamada en el instante 0.
+    for modelo, ttl in (("m-1", 60.0), ("m-2", 900.0)):
+        assert cache_ttl_of(perfil, modelo) == ttl
+        assert not cache_a_punto_de_caducar(ttl, ultimo_contacto_s=0.0, ahora_s=ttl - 1)
+        assert cache_a_punto_de_caducar(ttl, ultimo_contacto_s=0.0, ahora_s=ttl)
+
+
+def test_la_anticipacion_adelanta_la_ventana_y_no_la_retrasa():
+    """La misma cuenta que el calentamiento (B-16): sale ANTES de la caducidad.
+
+    Un keep-alive que sale tarde no sirve: el proveedor ya tiró la caché y la
+    primera llamada real paga el arranque en frío igual.
+    """
+    from multiagentg.domain.brain import cache_a_punto_de_caducar
+
+    ttl = 900.0
+    assert not cache_a_punto_de_caducar(
+        ttl, ultimo_contacto_s=0.0, ahora_s=869.0, anticipacion_s=30.0
+    )
+    assert cache_a_punto_de_caducar(
+        ttl, ultimo_contacto_s=0.0, ahora_s=870.0, anticipacion_s=30.0
+    )
+    assert cache_a_punto_de_caducar(
+        ttl, ultimo_contacto_s=0.0, ahora_s=901.0, anticipacion_s=30.0
+    )

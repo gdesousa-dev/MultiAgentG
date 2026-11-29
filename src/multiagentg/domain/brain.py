@@ -202,6 +202,28 @@ def cache_ttl_of(perfil: BrainProfile, modelo: str) -> float | None:
     return None
 
 
+def cache_a_punto_de_caducar(
+    ttl_s: float,
+    *,
+    ultimo_contacto_s: float,
+    ahora_s: float,
+    anticipacion_s: float = 0.0,
+) -> bool:
+    """Whether the cache of a model is about to expire, or has already (B-40).
+
+    The arithmetic is the warming loop's (B-16, `warming.py`): the keep-alive
+    goes out `anticipacion_s` BEFORE `ttl_s` since the last contact, never
+    after --late, the first real call pays the cold start anyway--. The
+    instants arrive from outside, measured with the same clock that loop
+    uses: this function decides with them, it does not keep a second one.
+
+    `ttl_s` is the one declared for the model (`cache.ttl_s`), and a model
+    that declares none is not warmed by this path: its window is the one the
+    service configures as a whole, which is where it lived before B-40.
+    """
+    return ahora_s + anticipacion_s >= ultimo_contacto_s + ttl_s
+
+
 def partir_variante(modelo: str) -> tuple[str, str | None]:
     """(`<base>`, `<variante>` o None) of the model as requested (B-40).
 
