@@ -123,13 +123,17 @@ from multiagentg.domain.risk.modes import (
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla, regla_ganadora
 
 __all__ = [
+    "TOPE_DE_TIMEOUT_MS",
     "Accion",
     "ContextoDePuerta",
     "Decision",
+    "ParametrosDeShell",
     "decidir_comando",
     "decidir_entrada",
     "decidir_herramienta",
     "decidir_recursos",
+    "decidir_shell",
+    "directorio_de_trabajo",
 ]
 
 _HERRAMIENTA_SHELL = "bash"
@@ -837,3 +841,115 @@ def decidir_recursos(
         decidir_herramienta(solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto)
     ]
     return max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+
+
+# --- The four parameters of the shell tool (B-27) ---------------------------
+
+#: How much a single command may ask for, in milliseconds: an hour. Anything
+#: longer is a background job, which does not hold the turn.
+TOPE_DE_TIMEOUT_MS = 3_600_000
+
+
+@dataclass(frozen=True, slots=True)
+class ParametrosDeShell:
+    """The four parameters the shell tool accepts besides the command (B-27).
+
+    They are the plain values as they arrive in the action: nothing is read from
+    the disk and nothing is executed here, so the decision stays a pure function.
+    """
+
+    work_dir: str | None = None
+    timeout_ms: int | None = None
+    background: bool = False
+    output_file: str | None = None
+
+
+def directorio_de_trabajo(
+    texto: str | None, contexto: ContextoDePuerta, cwd: str | None
+) -> tuple[str | None, str]:
+    """The working directory of a command, resolved, or why it cannot be decided.
+
+    A directory that only settles when the shell expands it (`$DIR`, `~/…` with
+    nothing to expand, `proy*`) is not decided: the gate would be deciding a path
+    it does not see, and the command runs somewhere nobody authorised. A relative
+    one is absolute from the `cwd` of the conversation, as any other path the
+    gate compares.
+    """
+
+    if texto is None or not texto.strip():
+        return None, ""
+    forma = texto.strip()
+    if es_incierta(forma):
+        return None, (
+            f"«{texto}» no es un directorio que se pueda decidir: lleva algo que "
+            "solo se sabe al ejecutar"
+        )
+    canonica = forma_canonica(forma, contexto.variables, cwd)
+    if not canonica or canonica in {".", "/"} or es_incierta(canonica):
+        return None, (f"«{texto}» no resuelve a un directorio: no se ejecuta en él")
+    return canonica, ""
+
+
+def decidir_shell(
+    comando: str,
+    parametros: ParametrosDeShell,
+    contexto: ContextoDePuerta,
+    cwd: str | None = None,
+) -> Decision:
+    """What the four parameters ADD to the decision the gate has already made.
+
+    The gate decides every action before executing it —the command included, and
+    the confirmation it asks for is answered in the tray—, so this is not a second
+    decision of the command: it is the decision of what the parameters bring that
+    the command alone did not name. Two things, both only when a `work_dir` is
+    given:
+
+    - the command, decided from that directory: what a relative path names
+      depends on where it runs, so a directory can deny what the same command,
+      without it, had allowed. A refusal of the command is a refusal: it stands.
+      Its confirmation is NOT asked again —asking twice would refuse, once
+      accepted, the command the owner just approved;
+    - the directory itself, as the path it is: the `read` rules and the protected
+      paths of the context, the same rule that already governs any other path
+      outside the working directory. This one nobody else has named, so what it
+      asks for is asked (and a tool, which cannot ask, refuses with the reason).
+
+    `background` adds nothing of its own: a command that runs in the background
+    is judged by the same rules as one that holds the turn, because the same
+    command runs either way. `timeout_ms` and `output_file` neither: they bound
+    a run and say where its output lands, they do not change what runs. With no
+    working directory there is nothing to add at all.
+    """
+
+    riesgo = classify_command(comando)
+    if not parametros.work_dir or not parametros.work_dir.strip():
+        return Decision(
+            Accion.PERMITIR,
+            riesgo,
+            "los parámetros no añaden ninguna ruta que decidir",
+        )
+    resuelta, motivo = directorio_de_trabajo(parametros.work_dir, contexto, cwd)
+    if motivo or resuelta is None:
+        return Decision(Accion.DENEGAR, riesgo, motivo)
+    directorio = resuelta
+    del_comando = decidir_comando(comando, contexto, directorio)
+    if del_comando.accion is Accion.DENEGAR:
+        return del_comando
+    # The directory is decided as a read, not as the command: it is the command
+    # that decides whether anything runs, and `decidir_comando` has already
+    # spoken for it. Deciding the directory as a write would refuse a `ls` with
+    # a directory in the `plan` mode, where reading is allowed.
+    del_directorio = decidir_recursos(
+        solo_lectura=True,
+        riesgo=riesgo,
+        contexto=contexto,
+        recursos=(("read", directorio),),
+        cwd=directorio,
+    )
+    if del_directorio.accion is Accion.CONFIRMAR:
+        return Decision(
+            Accion.CONFIRMAR,
+            riesgo,
+            f"{del_directorio.motivo} (el directorio «{directorio}»)",
+        )
+    return del_directorio

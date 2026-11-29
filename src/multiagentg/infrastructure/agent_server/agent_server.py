@@ -1538,6 +1538,15 @@ def create_app(
     )
 
     install_media_limits()
+    # The four parameters of the shell tool (B-27): `work_dir`, a timeout in
+    # milliseconds, `background` and `output_file`. They go on the same hook the
+    # caps use, after them and before the tolerance, so the caps wrap the
+    # vendored executor innermost and the parameters decide what reaches it.
+    from multiagentg.infrastructure.agent_server.terminal_params import (
+        instalar_parametros_de_shell,
+    )
+
+    instalar_parametros_de_shell()
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
