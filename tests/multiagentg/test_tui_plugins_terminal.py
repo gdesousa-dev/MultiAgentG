@@ -19,32 +19,37 @@ from pathlib import Path
 import pytest
 from textual.widgets import OptionList
 
-from multiagentg.infrastructure.agent_server.tui_client import ErrorTui
+from multiagentg.infrastructure.agent_server.tui_client import ClienteTui, ErrorTui
 from multiagentg.infrastructure.plugins.terminal import PluginTerminal
 from multiagentg.presentation.tui import TuiApp, _linea_de_terminal
 
 MARCA = "plugin falso de la prueba B-33: no es un plugin real"
 
 
-class ClienteMudo:
-    """A client that refuses every call: a server that does not answer."""
+class ClienteMudo(ClienteTui):
+    """A client that refuses every call: a server that does not answer.
 
-    base = "http://127.0.0.1:1"
+    It is the real client over an address that answers nothing —127.0.0.1:9,
+    the discard port—, with the routes the interface asks on mount overridden
+    to say that the server does not answer. No socket is opened: the
+    interface's own routes are the ones that would open one, and none of them
+    survives this client.
+    """
 
-    def informacion(self):
+    def __init__(self) -> None:
+        super().__init__("http://127.0.0.1:9", "clave-falsa-de-la-prueba-b33")
+
+    def informacion(self) -> dict:
         raise ErrorTui(503, "el servidor no contesta")
 
-    def conversaciones(self, limit: int = 50):
+    def conversaciones(self, limit: int = 50) -> list:
         raise ErrorTui(503, "el servidor no contesta")
 
-    def sesion_viva(self):
+    def sesion_viva(self) -> dict:
         raise ErrorTui(503, "el servidor no contesta")
 
-    def bandeja(self):
+    def bandeja(self) -> list:
         raise ErrorTui(503, "el servidor no contesta")
-
-    def close(self) -> None:
-        return None
 
 
 def _plugin(ruta: Path) -> None:

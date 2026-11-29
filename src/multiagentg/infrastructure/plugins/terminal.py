@@ -314,8 +314,9 @@ def resolver(
     if not activado(entorno):
         return Resultado(encendido=False)
     ids, rechazados = _descubrir(entorno)
+    ruta = ruta if ruta is not None else ruta_del_manifiesto(entorno)
     try:
-        entradas = leer_manifiesto(ruta if ruta is not None else ruta_del_manifiesto(entorno))
+        entradas = leer_manifiesto(ruta)
     except PluginNoDeclarado as exc:
         return Resultado(rechazados=(*rechazados, (FICHERO, str(exc))))
     estado: dict[str, PluginTerminal] = {}
@@ -355,8 +356,9 @@ def ids_declarados(
     this family's own answer says what is wrong with the file.
     """
     ids, _ = _descubrir(entorno)
+    ruta = ruta if ruta is not None else ruta_del_manifiesto(entorno)
     try:
-        entradas = leer_manifiesto(ruta if ruta is not None else ruta_del_manifiesto(entorno))
+        entradas = leer_manifiesto(ruta)
     except PluginNoDeclarado:
         return frozenset()
     nombrados: set[str] = set()
