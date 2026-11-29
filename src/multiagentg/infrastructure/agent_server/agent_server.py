@@ -52,6 +52,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -583,6 +584,7 @@ def _registrar_rutas_propias(
     sesion=None,
     *,
     automatizaciones_montadas: bool = False,
+    workspace_path=None,
 ) -> None:
     """/v1, cerebros, `mag_api`, la sesión, export/import, referencias y automatizaciones.
 
@@ -605,7 +607,9 @@ def _registrar_rutas_propias(
     # de cuerpo, que así queda por fuera y responde 413 antes que la auth.
     app.add_middleware(_AuthAntesDelCuerpo, rutas=propias, token=token)
     antes = len(app.router.routes)
-    _register_brain_v1_routes(app, token, _db_junto_a(conversations_path))
+    _register_brain_v1_routes(
+        app, token, _db_junto_a(conversations_path), workspace_path=workspace_path
+    )
     _register_brains_routes(app, token)
     register_mag_api(app, token)
     if sesion is not None:
@@ -686,13 +690,17 @@ def _db_junto_a(conversations_path) -> Path | None:
     return Path(conversations_path).parent / "mag.db"
 
 
-def _register_brain_v1_routes(app, token, db_path=None):
+def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
     """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
 
     Misma función en las dos ramas de create_app (stub sin vendor y servidor
     completo con vendor): en la rama con vendor se llama ANTES de
     _vendor_add_api_routes para ganar al match por orden de registro.
     db_path activa el ledger persistido (Fase B); sin él, solo memoria.
+    workspace_path es el directorio de trabajo con el que arrancó el servidor
+    (B-34): identifica el nivel "workspace" del presupuesto mensual. Una
+    petición de /v1 no es una conversación, así que no trae cwd propio: el
+    workspace es este, y la capa `.mag/` de un proyecto no aplica aquí.
     """
     from fastapi import HTTPException, Request
     from fastapi.responses import JSONResponse, Response
@@ -723,6 +731,11 @@ def _register_brain_v1_routes(app, token, db_path=None):
     # escrito se vea al arrancar y no en la primera conversación.
     uso = UsoV1(tope_del_entorno())
     app.state.uso_v1 = uso
+    # El presupuesto mensual (B-34) se declara en `prefs.toml` (`[presupuesto]`,
+    # con la capa `.mag/` de un proyecto) y se lee en cada petición, como el
+    # modo y las reglas: un tope cambiado en caliente vale ya. Sin topes
+    # declarados no hay presupuesto y nada se frena.
+    from multiagentg.infrastructure.agent_server import presupuesto as presupuesto_v1
 
     # El resolvedor de claves que `/v1` usa, publicado en el estado para quien no
     # puede importar este componente: el calentamiento (B-16) vive en
@@ -851,6 +864,12 @@ def _register_brain_v1_routes(app, token, db_path=None):
                     + " no está definida"
                 ),
             )
+        # El presupuesto mensual de dinero se mira antes que el tope de llamadas
+        # (B-34): es el límite que no tolera nada, y un nivel agotado corta con
+        # el 429 de siempre y su `Retry-After` hasta el 1 de mes a las 00:00 UTC.
+        ahora = datetime.now(UTC)
+        ambitos = presupuesto_v1.scopes(workspace=workspace_path)
+        uso.exigir_presupuesto(ambitos, presupuesto_v1.budget_in_force(), ahora)
         # El tope se mira antes de llamar a ningún cerebro (P-053).
         uso.exigir_cupo(profile.name)
         try:
@@ -909,6 +928,8 @@ def _register_brain_v1_routes(app, token, db_path=None):
             result.responded_model,
             result.usage,
             price_of(respondio, result.responded_model),
+            ambitos=ambitos,
+            ahora=ahora,
         )
         routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
         if result.band_drop:
@@ -1438,7 +1459,9 @@ def create_app(
             description="MultiAgentG Agent Server (stub, vendor no disponible en 3.11)",
         )
 
-        _registrar_rutas_propias(app, token, conversations_path, sesion)
+        _registrar_rutas_propias(
+            app, token, conversations_path, sesion, workspace_path=workspace_path
+        )
         _register_server_info(app, vendor_disponible=False)
 
         ui_built = _mount_own_static(app, static_files_path, sesion=sesion)
@@ -1527,6 +1550,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
+    from multiagentg.infrastructure.agent_server.patch_tool import (
+        install as install_patch,
+    )
     from multiagentg.infrastructure.agent_server.pregunta_tool import (
         install as install_pregunta,
     )
@@ -1545,6 +1571,11 @@ def create_app(
     # vía que usan las suyas. Va antes de la tolerancia para que la lista de
     # herramientas registradas que ésta consulta ya la lleve.
     install_webfetch()
+    # The patch tool of the agent (B-28), in the vendor's registry the same
+    # way. Its name and its `patch` argument are the ones the execution gate
+    # already reads, so every path of a patch is decided as an `edit` and one
+    # denied path denies the whole patch (ADR 0051).
+    install_patch()
     instalar_tolerancia_de_herramientas()
     instalar_git_sin_config_ejecutable()
 
@@ -1572,6 +1603,7 @@ def create_app(
         conversations_path,
         sesion,
         automatizaciones_montadas=servicio is not None,
+        workspace_path=workspace_path,
     )
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)

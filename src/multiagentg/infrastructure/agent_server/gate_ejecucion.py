@@ -125,6 +125,8 @@ from multiagentg.domain.risk.modes import (
 )
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
 from multiagentg.domain.secretos import hallazgos
+from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
+from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.api.security import (
@@ -1320,6 +1322,23 @@ def _recurso_de_web(accion) -> tuple[str, str] | None:
     return (_WEB, url) if isinstance(url, str) and url else None
 
 
+def _recurso_de_skill(accion) -> tuple[str, str] | None:
+    """`(skill, name)` of an action of the vendored `invoke_skill` tool (B-30).
+
+    The vendored agent loads a skill ONLY through `invoke_skill`
+    (`vendor/openhands/sdk/tool/builtins/invoke_skill.py`, and
+    `sdk/skills/skill.py` closes every other path), and its single operand is the
+    name of the skill. That is the very shape `webfetch` uses for a URL and the MCP
+    identity for its arguments, so a rule of `permisos.toml` names a skill by its
+    own name with the same mechanism and there is no second permission family for
+    skills. Until now only the `!`cmd`` inside a skill's content was decided
+    (`gate_superficies`, `ORIGEN_SKILL`); the skill itself was free.
+    """
+    if getattr(accion, "tool_name", "") != _SKILL_VENDOR:
+        return None
+    return _skill_como_recurso(getattr(accion.action, "name", None))
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -1331,8 +1350,9 @@ def decidir_accion(
     (file editor, `grep`, `glob`, `apply_patch`) bring it to the `read`/`edit`
     rules. MCP tools bring their identity (`mcp:<server>:<tool>`, P-042), so a
     rule of `permisos.toml` can name them, and so do our own question tool
-    (`pregunta`, P-123) with its question and our own web tool (`webfetch`,
-    P-117) with its URL. The rest depend only on the modes, on the hook and on
+    (`pregunta`, P-123) with its question, our own web tool (`webfetch`,
+    P-117) with its URL and the vendored `invoke_skill` (B-30) with the name of
+    the skill it loads. The rest depend only on the modes, on the hook and on
     whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
@@ -1354,6 +1374,9 @@ def decidir_accion(
     recurso_web = _recurso_de_web(accion)
     if recurso_web is not None:
         recursos = (*recursos, recurso_web)
+    recurso_skill = _recurso_de_skill(accion)
+    if recurso_skill is not None:
+        recursos = (*recursos, recurso_skill)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
