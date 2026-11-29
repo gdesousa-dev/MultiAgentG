@@ -49,8 +49,12 @@ from multiagentg.domain.comando_def import deducir as nombre_sin_colision
 from multiagentg.domain.secretos import hallazgos
 
 #: How long one server may take to say what prompts it has. A server that is down
-#: must not park the start of a conversation.
-TIMEOUT_S = 20.0
+#: must not park the start of a conversation. A local server is a child process
+#: that boots Python and imports the MCP stack: that took more than twenty
+#: seconds on a loaded machine, and the read then answered with no prompts at
+#: all instead of the menu. Sixty is the ceiling a slow start does not turn into
+#: a silent "this server has nothing".
+TIMEOUT_S = 60.0
 
 
 class PromptsMcpError(ValueError):
