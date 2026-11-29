@@ -695,15 +695,15 @@ def _registrar_emparejamiento(app, token: str, *, emparejar: bool):
     devuelve para que quede en `app.state` y `mag pair` pueda emitir el enlace
     con el puerto por el que se sirve de verdad.
     """
-    from multiagentg.infrastructure.agent_server.emparejamiento import Emparejamiento
     from multiagentg.infrastructure.agent_server.emparejamiento import (
-        registrar_rutas as _colgar_la_ruta,
+        Emparejamiento,
+        registrar_rutas,
     )
 
     if not emparejar:
         return None
     pareja = Emparejamiento()
-    _colgar_la_ruta(app, token, pareja)
+    registrar_rutas(app, token, pareja)
     return pareja
 
 
