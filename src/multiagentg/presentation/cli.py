@@ -1120,11 +1120,15 @@ def _aplicar_cuentas(data_dir: Path, entorno: MutableMapping[str, str]) -> None:
     el entorno ya tiene gana, igual que en `cargar_claves`, y una credencial
     que la puerta de ejecución no autoriza deja la variable como está, con su
     aviso en el registro: un proveedor sin clave es un estado que el producto
-    ya maneja.
+    ya maneja. El comando de una cuenta se pregunta a la puerta con el
+    directorio de estado, no con un espacio de corrida.
     """
+    from multiagentg.infrastructure.agent_server.puerta_de_cuentas import (
+        autorizar_comando_de_cuenta,
+    )
     from multiagentg.infrastructure.cerebros import cuentas
 
-    cuentas.aplicar_a_entorno(data_dir, entorno)
+    cuentas.aplicar_a_entorno(data_dir, entorno, autorizar=autorizar_comando_de_cuenta)
 
 
 def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:

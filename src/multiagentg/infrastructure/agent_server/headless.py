@@ -498,12 +498,22 @@ def _aplicar_cuentas(estado: Path, trabajo: Path, perfiles: dict) -> None:
     It happens with the run space already registered and BEFORE the run's LLM
     is built, because `resolve_api_key` reads the key from the environment:
     the variable the profile declares is filled here or nowhere. A command
-    account gets the policy's own refusal —the run space is unsupervised— and
-    the variable is left alone, with the reason in the log.
+    account is asked of the gate with this workspace, so an unsupervised run
+    gets the policy's own refusal instead of a parked wait, and the variable
+    is left alone, with the reason in the log.
     """
+    from multiagentg.infrastructure.agent_server.puerta_de_cuentas import (
+        autorizar_comando_de_cuenta,
+    )
     from multiagentg.infrastructure.cerebros import cuentas
 
-    cuentas.aplicar_a_entorno(estado, os.environ, perfiles, cwd=str(trabajo))
+    cuentas.aplicar_a_entorno(
+        estado,
+        os.environ,
+        perfiles,
+        cwd=str(trabajo),
+        autorizar=autorizar_comando_de_cuenta,
+    )
 
 
 def _run_conversation(

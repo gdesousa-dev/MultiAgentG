@@ -104,7 +104,13 @@ list`, `mag doctor` and the run already handle.
 The command of a `comando` account runs **only after the execution gate says
 so** (`agent_server/gate_ejecucion.autorizar_comando`), the same gate every
 command surface of the product goes through, with the origin `cerebro` so the
-confirmation tray names the surface that asks:
+confirmation tray names the surface that asks. The account manager itself
+never imports the gate —that would be a cycle between the two components
+(R5, `tooling/layers`)— and receives it as a port instead: whoever resolves a
+credential passes `autorizar` in, and the adapter that wires the real gate to
+it lives beside the gate (`agent_server/puerta_de_cuentas.py`). Without that
+port a command account resolves to nothing: the account manager does not
+decide over a command by itself. The three answers the gate gives:
 
 - **allowed** (an `allow` rule in `permisos.toml`, or the `bypass` mode): the
   command runs, its standard output —stripped— is the credential, and it is

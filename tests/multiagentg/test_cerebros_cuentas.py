@@ -21,12 +21,15 @@ from pathlib import Path
 import pytest
 
 from multiagentg.domain.secretos import hallazgos
-from multiagentg.infrastructure.agent_server.gate_ejecucion import (
-    EjecucionNoAutorizada,
+from multiagentg.infrastructure.agent_server.puerta_de_cuentas import (
+    autorizar_comando_de_cuenta as _PUERTA_REAL,
 )
 from multiagentg.infrastructure.automatizaciones import politica
 from multiagentg.infrastructure.cerebros import cuentas
-from multiagentg.infrastructure.cerebros.cuentas import CuentaError
+from multiagentg.infrastructure.cerebros.cuentas import (
+    ComandoNoAutorizada,
+    CuentaError,
+)
 
 # P-105: the tests that store a credential run against a backend that works on
 # this machine, the same probe `test_clave_secretos.py` established.
@@ -333,7 +336,7 @@ def test_el_comando_permitido_por_la_puerta_devuelve_su_salida(estado):
         env=CLAVE,
         comando=_guion(estado, "guion_permitido", VALOR, marca),
     )
-    assert cuentas.credencial_de(estado, cuenta) == VALOR
+    assert cuentas.credencial_de(estado, cuenta, autorizar=_PUERTA_REAL) == VALOR
     assert marca.read_text(encoding="utf-8") == "el comando corrio"
 
 
@@ -349,10 +352,9 @@ def test_la_puerta_que_pide_confirmacion_no_deja_correr_el_comando(estado):
         env=CLAVE,
         comando=_guion(estado, "guion_pregunta", VALOR, marca),
     )
-    with pytest.raises(EjecucionNoAutorizada) as error:
-        cuentas.credencial_de(estado, cuenta)
-    assert error.value.status_code == 409
-    assert error.value.detalle["error"] == "requiere_confirmacion"
+    with pytest.raises(ComandoNoAutorizada) as error:
+        cuentas.credencial_de(estado, cuenta, autorizar=_PUERTA_REAL)
+    assert "modo preguntar" in str(error.value)
     assert not marca.exists()
 
 
@@ -370,10 +372,9 @@ def test_una_regla_deny_no_deja_correr_el_comando(estado):
         env=CLAVE,
         comando=_guion(estado, "guion_denegado", VALOR, marca),
     )
-    with pytest.raises(EjecucionNoAutorizada) as error:
-        cuentas.credencial_de(estado, cuenta)
-    assert error.value.status_code == 403
-    assert error.value.detalle["error"] == "comando_denegado"
+    with pytest.raises(ComandoNoAutorizada) as error:
+        cuentas.credencial_de(estado, cuenta, autorizar=_PUERTA_REAL)
+    assert "una regla de permisos deniega" in str(error.value)
     assert not marca.exists()
 
 
@@ -393,13 +394,34 @@ def test_en_una_corrida_sin_nadie_delante_la_puerta_deniega_sin_preguntar(estado
             env=CLAVE,
             comando=_guion(estado, "guion_corrida", VALOR, marca),
         )
-        with pytest.raises(EjecucionNoAutorizada) as error:
-            cuentas.credencial_de(estado, cuenta, cwd=str(trabajo))
-        assert error.value.status_code == 403
-        assert error.value.detalle["motivo"] == politica.MOTIVO_SIN_SUPERVISION
+        with pytest.raises(ComandoNoAutorizada) as error:
+            cuentas.credencial_de(
+                estado, cuenta, cwd=str(trabajo), autorizar=_PUERTA_REAL
+            )
+        assert politica.MOTIVO_SIN_SUPERVISION in str(error.value)
         assert not marca.exists()
     finally:
         politica.retirar_raiz_de_corridas(trabajo)
+
+
+def test_sin_la_puerta_el_comando_no_corre(estado, caplog):
+    """Without an `autorizar` nothing runs: the account manager never decides
+    over a command by itself."""
+    marca = estado / "prueba-de-sin-puerta.txt"
+    cuenta = cuentas.agregar(
+        estado,
+        proveedor=PROVEEDOR,
+        nombre="personal",
+        metodo="comando",
+        env=CLAVE,
+        comando=_guion(estado, "guion_sin_puerta", VALOR, marca),
+    )
+    with caplog.at_level(
+        logging.WARNING, logger="multiagentg.infrastructure.cerebros.cuentas"
+    ):
+        assert cuentas.credencial_de(estado, cuenta) is None
+    assert not marca.exists()
+    assert "no trae la puerta" in caplog.text
 
 
 def test_el_comando_que_no_imprime_nada_no_da_credencial(estado):
@@ -415,50 +437,31 @@ def test_el_comando_que_no_imprime_nada_no_da_credencial(estado):
         env=CLAVE,
         comando=_guion(estado, "guion_mudo", "", marca),
     )
-    assert cuentas.credencial_de(estado, cuenta) is None
+    assert cuentas.credencial_de(estado, cuenta, autorizar=_PUERTA_REAL) is None
     assert marca.read_text(encoding="utf-8") == "el comando corrio"
 
 
 class _PuertaFalsa:
-    """A FAKE gate, marked as fake: it records what it is asked and answers
-    allow/ask/deny on demand. The real gate is the one asserted by the tests
-    that write prefs.toml and permisos.toml above."""
+    """A FAKE gate port, marked as fake: it records what it is asked and
+    answers allow/ask/deny on demand, in the shape the account manager
+    expects. The REAL gate is the one the tests that write prefs.toml and
+    permisos.toml above exercise through `puerta_de_cuentas`."""
 
     def __init__(self, veredicto: str):
         self.veredicto = veredicto
         self.vistas: list[dict] = []
 
-    def __call__(
-        self, comando, cwd, confirmaciones=None, *, sin_supervision=False, origen=""
-    ):
-        self.vistas.append(
-            {
-                "comando": comando,
-                "cwd": cwd,
-                "origen": origen,
-                "sin_supervision": sin_supervision,
-            }
-        )
+    def __call__(self, comando, cwd):
+        self.vistas.append({"comando": comando, "cwd": cwd})
         if self.veredicto == "allow":
             return None
-        codigo = 409 if self.veredicto == "ask" else 403
-        raise EjecucionNoAutorizada(
-            codigo,
-            {"error": "puerta-falsa", "motivo": f"veredicto falso: {self.veredicto}"},
-        )
+        raise ComandoNoAutorizada(f"veredicto falso: {self.veredicto}")
 
 
-@pytest.mark.parametrize(
-    "veredicto,codigo", [("allow", None), ("ask", 409), ("deny", 403)]
-)
-def test_la_puerta_es_la_que_decide(estado, monkeypatch, veredicto, codigo):
-    """The credential command does not run without the gate's yes, and the
-    surface that asks is named (`ORIGEN_CEREBRO`)."""
-    from multiagentg.infrastructure.agent_server import gate_ejecucion
-
+def test_el_puerto_de_la_puerta_es_el_que_decide(estado):
+    """The credential command does not run without the port's yes, and the
+    port is asked with the command and the workspace it was given."""
     marca = estado / "prueba-de-puerta-falsa.txt"
-    puerta = _PuertaFalsa(veredicto)
-    monkeypatch.setattr(gate_ejecucion, "autorizar_comando", puerta)
     cuenta = cuentas.agregar(
         estado,
         proveedor=PROVEEDOR,
@@ -467,18 +470,16 @@ def test_la_puerta_es_la_que_decide(estado, monkeypatch, veredicto, codigo):
         env=CLAVE,
         comando=_guion(estado, "guion_puerta", VALOR, marca),
     )
-    if codigo is None:
-        assert cuentas.credencial_de(estado, cuenta) == VALOR
-        assert marca.read_text(encoding="utf-8") == "el comando corrio"
-    else:
-        with pytest.raises(EjecucionNoAutorizada) as error:
-            cuentas.credencial_de(estado, cuenta)
-        assert error.value.status_code == codigo
-        assert not marca.exists()
-    assert len(puerta.vistas) == 1
-    assert puerta.vistas[0]["comando"] == cuenta.comando
-    assert puerta.vistas[0]["origen"] == "cerebro"
-    assert puerta.vistas[0]["sin_supervision"] is False
+    puerta = _PuertaFalsa("allow")
+    assert cuentas.credencial_de(estado, cuenta, autorizar=puerta) == VALOR
+    assert marca.read_text(encoding="utf-8") == "el comando corrio"
+    assert puerta.vistas == [{"comando": cuenta.comando, "cwd": ""}]
+
+    for veredicto in ("ask", "deny"):
+        puerta = _PuertaFalsa(veredicto)
+        with pytest.raises(ComandoNoAutorizada):
+            cuentas.credencial_de(estado, cuenta, autorizar=puerta)
+        assert puerta.vistas == [{"comando": cuenta.comando, "cwd": ""}]
 
 
 # --- What the runtime exports, and when it does not ---------------------------
@@ -559,10 +560,14 @@ def test_un_comando_que_la_puerta_no_autoriza_deja_la_variable_vacia(estado, cap
         logging.WARNING, logger="multiagentg.infrastructure.cerebros.cuentas"
     ):
         entorno: dict[str, str] = {}
-        assert cuentas.aplicar_a_entorno(estado, entorno, perfiles) == []
+        assert (
+            cuentas.aplicar_a_entorno(estado, entorno, perfiles, autorizar=_PUERTA_REAL)
+            == []
+        )
     assert entorno == {}
     assert not marca.exists()
     assert "no autorizó su comando" in caplog.text
+    assert "modo preguntar" in caplog.text
 
 
 def test_unas_cuentas_rotas_no_impiden_arrancar(estado, caplog):

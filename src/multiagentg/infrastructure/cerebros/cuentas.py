@@ -17,13 +17,25 @@ where the registry is and what each operation does:
 - where the credential of an account comes from (`credencial_de`): the
   environment for `entorno`, the protected store for `clave` and `oauth`, and
   for `comando` a command that prints it --which does not run until the
-  execution gate authorizes it (`agent_server.gate_ejecucion
-  .autorizar_comando`, with `ORIGEN_CEREBRO` so the tray names the surface).
+  execution gate authorizes it.
 - `aplicar_a_entorno`: at `mag server` and `mag run`, the active account of a
   provider answers under the variable its profile declares (`api_key_env`),
   which is the only place `resolve_api_key` reads a key from. What the
   environment already has wins, like `cargar_claves`: the one who starts the
   server decides.
+
+The gate is a PORT this module does not import. That a command runs is the
+execution gate's decision (`agent_server.gate_ejecucion.autorizar_comando`,
+with `ORIGEN_CEREBRO` so the tray names the surface), and importing it from
+here would make a cycle between the two components (R5,
+`tooling/layers`): the run and the server already import this module to apply
+their accounts. So whoever resolves a `comando` credential passes `autorizar`
+in --the one callable that asks the gate-- and the adapter that wires the real
+gate to it lives beside the gate itself
+(`agent_server/puerta_de_cuentas.py`). Without an `autorizar` a command
+account resolves to nothing and says so in the log: the command does not run.
+The gate's refusal reaches the caller as `ComandoNoAutorizada`, carrying the
+gate's own motive and never the credential.
 
 No operation of this module writes a credential to `cuentas.toml`, to an
 argument or to a log: the registry names methods, variables, commands and the
@@ -34,7 +46,7 @@ import logging
 import os
 import subprocess
 import tomllib
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 
 from multiagentg.domain.brain import PROFILE_NAME
@@ -49,6 +61,17 @@ from multiagentg.domain.secretos import contiene_secreto
 from multiagentg.infrastructure import clave_secretos, doctor
 
 log = logging.getLogger(__name__)
+
+
+class ComandoNoAutorizada(RuntimeError):
+    """The gate refused the credential command, so the command did not run.
+
+    The message is the gate's own motive --the rule that denied it, the
+    confirmation nobody gave-- and never the credential: an account whose
+    command is refused answers as a profile with a missing key, which the
+    product already knows how to be.
+    """
+
 
 #: The registry file, in the state folder, next to `brains.toml`. The accounts
 #: of every provider live under one `[cuentas.<proveedor>]` table each.
@@ -379,22 +402,26 @@ def borrar(state_dir: Path | None, proveedor: str, nombre: str) -> str:
 
 
 def credencial_de(
-    state_dir: Path | None, cuenta: Cuenta, *, cwd: str = ""
+    state_dir: Path | None,
+    cuenta: Cuenta,
+    *,
+    cwd: str = "",
+    autorizar: Callable[[str, str], None] | None = None,
 ) -> str | None:
     """The credential of one account, from where its method says.
 
     `entorno` reads the variable of this process. `clave` and `oauth` read the
     protected store with its own reader (`cargar_claves`), so there is no
-    second path to the disk the secrets live on. `comando` runs the command
-    --and it does not run at all unless the execution gate authorizes it
-    first, with `ORIGEN_CEREBRO` as the surface that asks.
+    second path to the disk the secrets live on. `comando` asks the gate first
+    through `autorizar` --the one callable that asks it-- and runs the command
+    only after the gate says yes.
 
-    A command the gate refuses does not run: `autorizar_comando` says no
-    before anything is executed, and its `EjecucionNoAutorizada` (403 for a
-    denial, 409 for a confirmation nobody gave) reaches the caller, which
-    decides what a missing credential means. A command that runs and prints
-    nothing, or fails, leaves the account without a credential and says so in
-    the log.
+    A command the gate refuses does not run: the refusal reaches the caller as
+    `ComandoNoAutorizada`, carrying the gate's motive. Without an `autorizar`
+    nothing runs either: a `comando` account resolves to nothing and says so in
+    the log, because this module never decides over a command by itself. A
+    command that runs and prints nothing, or fails, also leaves the account
+    without a credential, and says so in the log too.
     """
     estado = _estado(state_dir)
     if cuenta.metodo == METODO_ENTORNO:
@@ -403,31 +430,28 @@ def credencial_de(
         entorno: dict[str, str] = {}
         clave_secretos.cargar_claves(estado, entorno)
         return entorno.get(cuenta.env) or None
-    return _credencial_por_comando(cuenta, cwd)
+    return _credencial_por_comando(cuenta, cwd, autorizar)
 
 
-def _credencial_por_comando(cuenta: Cuenta, cwd: str) -> str | None:
+def _credencial_por_comando(
+    cuenta: Cuenta, cwd: str, autorizar: Callable[[str, str], None] | None
+) -> str | None:
     """The credential a command prints, after the gate authorized the command."""
-    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
-        ORIGEN_CEREBRO,
-        autorizar_comando,
-    )
-    from multiagentg.infrastructure.automatizaciones import politica
-
-    destino = cwd or ""
-    autorizar_comando(
-        cuenta.comando,
-        destino,
-        sin_supervision=politica.es_espacio_de_corrida(destino or None),
-        origen=ORIGEN_CEREBRO,
-    )
+    if autorizar is None:
+        log.warning(
+            "la cuenta %s es de método comando y esta llamada no trae la puerta "
+            "que lo autoriza: no se ejecuta nada",
+            cuenta.nombre,
+        )
+        return None
+    autorizar(cuenta.comando, cwd or "")
     try:
         resultado = subprocess.run(
             cuenta.comando,
             shell=True,
             capture_output=True,
             text=True,
-            cwd=destino or None,
+            cwd=cwd or None,
             timeout=SEGUNDOS_DEL_COMANDO,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -475,6 +499,7 @@ def aplicar_a_entorno(
     perfiles: dict | None = None,
     *,
     cwd: str = "",
+    autorizar: Callable[[str, str], None] | None = None,
 ) -> list[str]:
     """The active account of each provider answers under its profile's variable.
 
@@ -482,6 +507,9 @@ def aplicar_a_entorno(
     `perfiles` the profiles already loaded --`name -> BrainProfile`-- or
     `None` to read them here. A profile is served when it declares
     `api_key_env` and a provider with its name has an active account.
+    `autorizar` is the port a `comando` account needs (the gate's decision,
+    see `autorizar_comando_de_cuenta` in `agent_server/puerta_de_cuentas.py`);
+    without it, a command account answers as a profile with a missing key.
 
     What the environment already has wins, like `cargar_claves`: the one who
     starts the server decides. A credential the gate refuses to produce
@@ -499,9 +527,6 @@ def aplicar_a_entorno(
         return []
     if not tienda:
         return []
-    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
-        EjecucionNoAutorizada,
-    )
 
     if perfiles is None:
         perfiles = _perfiles(estado)
@@ -517,15 +542,14 @@ def aplicar_a_entorno(
         if cuenta is None:
             continue
         try:
-            valor = credencial_de(estado, cuenta, cwd=cwd)
-        except EjecucionNoAutorizada as error:
-            detalle = error.detalle if isinstance(error.detalle, dict) else {}
+            valor = credencial_de(estado, cuenta, cwd=cwd, autorizar=autorizar)
+        except ComandoNoAutorizada as error:
             log.warning(
                 "la cuenta %s/%s no dio su credencial: la puerta no autorizó su "
                 "comando (%s)",
                 proveedor,
                 cuenta.nombre,
-                detalle.get("motivo", ""),
+                error,
             )
             continue
         if valor:
