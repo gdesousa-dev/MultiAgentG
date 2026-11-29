@@ -318,15 +318,10 @@ def test_el_env_del_estado_tambien_esta_protegido_con_rutas_de_windows(
     "comando",
     [
         f"cat {ESTADO}/workspace/notas.txt",
-        f"cat {ESTADO}/prefs.toml",
-        f"cat {ESTADO}/.envrc",
-        f"cat {ESTADO}/.env.bak",
         f"ls {ESTADO}",
         "cat ~/.multiagentg/workspace/a.py",
         "cat $MULTIAGENTG_HOME/workspace/a.py",
         "cat .env",
-        f"cat {HOGAR}/.env",
-        f"cat {ESTADO}x/.env",
         'python3 -c "print(1)"',
         f"python3 -c \"print(open('{TOKEN}.bak').read())\"",
         f"python3 -c \"print(open('{ESTADO}/.envrc').read())\"",
@@ -334,10 +329,42 @@ def test_el_env_del_estado_tambien_esta_protegido_con_rutas_de_windows(
     ],
 )
 def test_solo_esta_protegido_el_env_del_estado_y_no_lo_que_se_le_parece(comando):
+    """Lo que no es el `.env` del estado no lo DENIEGA la ruta protegida.
+
+    Dos grupos: lo que cae dentro del espacio de trabajo (`notas.txt`, `ls`,
+    el guion que la puerta no lee por dentro) pasa como siempre, y lo que se
+    parece al token sin serlo (`.envrc`, `.env.bak`, `x/.env`) no lo niega
+    ninguna ruta protegida. Que además caigan FUERA del proyecto y la familia
+    `external_directory` los pregunte es otra cosa, y es lo que se comprueba
+    aparte (B-12).
+    """
     contexto = _ctx(PermissionMode.BYPASS, reglas=(), protegidas=[TOKEN])
     assert decidir_comando(comando, contexto, f"{ESTADO}/workspace").accion is (
         Accion.PERMITIR
     )
+
+
+@pytest.mark.parametrize(
+    "comando",
+    [
+        f"cat {ESTADO}/prefs.toml",
+        f"cat {ESTADO}/.envrc",
+        f"cat {ESTADO}/.env.bak",
+        f"cat {HOGAR}/.env",
+        f"cat {ESTADO}x/.env",
+    ],
+)
+def test_lo_que_se_parece_al_token_fuera_del_proyecto_pregunta(comando):
+    """Fuera del proyecto se pregunta, no se permite (B-12, frontera externa).
+
+    Ninguno de estos es el `.env` del estado —la ruta protegida no los
+    deniega—, pero caen fuera del espacio de trabajo, y una ruta fuera del
+    proyecto pregunta aunque ninguna regla la niegue.
+    """
+    contexto = _ctx(PermissionMode.BYPASS, reglas=(), protegidas=[TOKEN])
+    decision = decidir_comando(comando, contexto, f"{ESTADO}/workspace")
+    assert decision.accion is Accion.CONFIRMAR, decision.motivo
+    assert "fuera del proyecto" in decision.motivo
 
 
 def test_una_ruta_protegida_puede_ser_un_directorio():

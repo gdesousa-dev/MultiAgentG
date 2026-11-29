@@ -4,10 +4,11 @@ Everything the search route needs, in one function, so the route itself stays a
 call and no step of a search is decided anywhere else:
 
 1. **the policy** is read from the product's own configuration —the `websearch`
-   section of `prefs.toml`, state layer first and a project's `.mag/` layer over
-   it (P-120), with the reader the gate already uses. There is no second
-   configuration store for these knobs, exactly as there is none for
-   `media.image`.
+   section of `prefs.toml`, in the state folder first and in a project's
+   `.mag/prefs.toml` layer over it (P-120), the project winning key by key, with
+   the reader `presupuesto.budget_in_force` already reads `[presupuesto]` with
+   (`presupuesto.section_in_force`). There is no second configuration store for
+   these knobs, exactly as there is none for `media.image`.
 2. **the gate** decides: a web search is one more action, and its identity for a
    rule of `permisos.toml` is `websearch.use` with the query as its operand —the
    same `(tool, input)` mechanism the `read`/`edit` paths, the MCP identity
@@ -46,6 +47,9 @@ ORIGEN_BUSQUEDA = "websearch"
 ACCION_DE_BUSQUEDA = "websearch.use"
 #: The name the accounting counts a search under, beside the profiles of `/v1`.
 PERFIL_DE_BUSQUEDA = "websearch"
+#: The section of `prefs.toml` (and of a project's `.mag/prefs.toml`) the knobs
+#: live in: the four of `domain.websearch.WebsearchPolicy` name one key each.
+SECCION_BUSQUEDA = "websearch"
 
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
@@ -53,18 +57,25 @@ _REGISTRO = logging.getLogger("multiagentg.agent_server")
 def politica_de_busqueda(cwd: str | None = None) -> WebsearchPolicy:
     """The policy in force for a working directory: state layer, then the project's.
 
-    A file that cannot be read, a section the product does not know yet, or a
-    value that is not a knob leaves the DEFAULTS in force and says so in the log,
-    because a policy that cannot be read is not a reason to stop searching —the
-    same side the caps of `media.image` fall to. Writing goes through `mag_api`'s
-    own validation, so this is only the read side of a rule the product has.
+    A file that cannot be read, a section that is not a table, or a value that
+    is not a knob leaves the DEFAULTS in force and says so in the log, because a
+    policy that cannot be read is not a reason to stop searching —the same side
+    the caps of `media.image` fall to. Writing goes through `mag_api`'s own
+    validation, so this is only the read side of a rule the product has.
+
+    The section is read from its two files with the reader `[presupuesto]` (B-34)
+    uses, not through `mag_api.leer_prefs`: that reader projects only the
+    sections `PREFS_DEFECTO` announces, and `websearch` is not one of them, so
+    nothing the user writes in the file the product points him at would ever
+    come back from it.
     """
-    from multiagentg.infrastructure.agent_server import mag_api
+    from multiagentg.infrastructure.agent_server import presupuesto
 
     try:
-        bloque = mag_api.leer_prefs(cwd).get("websearch")
-        return WebsearchPolicy.from_dict(bloque)
-    except (mag_api.MagApiError, WebsearchPolicyError) as exc:
+        return WebsearchPolicy.from_dict(
+            presupuesto.section_in_force(SECCION_BUSQUEDA, cwd)
+        )
+    except WebsearchPolicyError as exc:
         _REGISTRO.warning("websearch invalid (%s): defaults in force", exc)
         return WebsearchPolicy()
 

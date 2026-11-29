@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.140"
+version = "6.2.148"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -294,12 +294,18 @@ allowed-unresolved-imports = [
     "openhands.agent_server.conversation_router",
     "openhands.agent_server.server_details_router",
     "openhands.agent_server.mcp_router",
+    "openhands.agent_server.mcp_oauth_store",
     # Engram door (P-121): the SDK's MCP models, the same reason as the rest.
     "openhands.sdk.mcp.config",
+    "openhands.sdk.mcp",
     "openhands.sdk.conversation.state",
     "openhands.sdk.security.confirmation_policy",
     "openhands.sdk.hooks.executor",
     "openhands.sdk.mcp.utils",
+    "openhands.sdk.mcp.client",
+    "openhands.sdk.mcp.definition",
+    "openhands.sdk.mcp.tool",
+    "openhands.sdk.conversation.impl",
     "openhands.sdk.skills.execute",
     "openhands.agent_server.file_router",
     "openhands.sdk.git.utils",
