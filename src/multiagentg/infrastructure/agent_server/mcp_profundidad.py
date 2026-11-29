@@ -65,6 +65,10 @@ OAuth token storage of the settings store is kept —the credentials of a server
 stay where B-10 encrypted them— and every server still goes through
 `autorizar_servidores_mcp`, because the openings below are `create_mcp_tools`
 calls and that factory is already wrapped (`gate_superficies.py:121-134`).
+A server the gate refuses is NOT left out with the rest of the failures: its
+`EjecucionNoAutorizada` reaches whoever asked for the tools, because reading
+it as one more dead server would open the server without asking and leave the
+request with no confirmation to offer.
 
 Layer: infrastructure. It talks to processes and to the network through the
 client the vendored SDK already builds, and it writes into an agent's prompt.
@@ -952,7 +956,10 @@ class ProveedorMcp:
         per server.
 
         A server that cannot be opened is left out with its reason and the rest
-        are kept: a dead server must not take the tools of the live ones down,
+        are kept. What is NOT left out is the surfaces gate's NO: a server that
+        nobody confirmed raises `EjecucionNoAutorizada` and it reaches the
+        caller, because opening it would be the gate bypassed. A dead server, on the
+        other hand, must not take the tools of the live ones down,
         which is what one config for all of them did (the transport of a
         composite skips a server it cannot connect to, silently, and then the
         listing of the whole conversation lost it without a word).
@@ -965,19 +972,27 @@ class ProveedorMcp:
         servidores = enabled_mcp_servers(dict(mcp_config))
         config = FastMCPConfig.model_validate(to_fastmcp_mcp_config(servidores))
         caras: dict[str, CaraDeServidor] = {}
-        for nombre, servidor in sorted(servidores.items()):
-            cara = self._abrir_servidor(
-                nombre,
-                servidor,
-                plazo_de(servidor, timeout),
-                config,
-                create_mcp_tools,
-                almacen_oauth,
-                on_tools_changed,
-                on_tools_reconciled,
-            )
-            if cara is not None:
-                caras[nombre] = cara
+        try:
+            for nombre, servidor in sorted(servidores.items()):
+                cara = self._abrir_servidor(
+                    nombre,
+                    servidor,
+                    plazo_de(servidor, timeout),
+                    config,
+                    create_mcp_tools,
+                    almacen_oauth,
+                    on_tools_changed,
+                    on_tools_reconciled,
+                )
+                if cara is not None:
+                    caras[nombre] = cara
+        except BaseException:
+            # The gate said NO —or the caller went away— in the middle of the
+            # group: the servers already opened close now, because nobody will
+            # hand their tools to a conversation that never started. `cerrar`
+            # is best effort and never raises, so the NO travels as it came.
+            GrupoMcp(config, caras).cerrar()
+            raise
         return GrupoMcp(config, caras)
 
     def _abrir_servidor(
@@ -991,7 +1006,11 @@ class ProveedorMcp:
         on_tools_changed: Any,
         on_tools_reconciled: Any,
     ) -> CaraDeServidor | None:
-        """The connection of ONE server, or None with the reason in the log."""
+        """The connection of ONE server, None with the reason in the log.
+
+        The one thing that is NOT "None with the reason in the log" is the
+        NO of the surfaces gate: see the clause below, which lets it travel.
+        """
         cara: CaraDeServidor | None = None
 
         def _cambios(herramientas: Sequence[Any]) -> None:
@@ -1018,6 +1037,20 @@ class ProveedorMcp:
                     "the tools of %r could not be reconciled", nombre, exc_info=True
                 )
 
+        # The NO of the surfaces gate is not "a server that could not be
+        # opened". The ONE factory this provider calls is wrapped by the gate
+        # (`create_mcp_tools` → `_prepare_mcp_config`, which
+        # `gate_superficies._envolver_servidores_mcp` wraps), and when the
+        # gate says no it raises `EjecucionNoAutorizada` BEFORE the server of
+        # this name is started. Reading that here as one more failure is the
+        # worst of both worlds: the conversation would open the server
+        # without anyone confirming it, and the request would never get the
+        # confirmation it has to answer with. So it travels, unchanged, to
+        # whoever asked for the tools.
+        from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+            EjecucionNoAutorizada,
+        )
+
         try:
             cliente = fabrica(
                 {nombre: servidor},
@@ -1026,6 +1059,13 @@ class ProveedorMcp:
                 on_tools_reconciled=_reconciliado,
                 mcp_oauth_token_storage=almacen_oauth,
             )
+        except EjecucionNoAutorizada:
+            # Nothing of this server was opened: the gate stopped it before,
+            # so there is no connection and no tools to close either. The
+            # exception travels to whoever asked for the tools —the request
+            # of the conversation, which answers 403 or 409 with the
+            # confirmation the gate left in the tray.
+            raise
         except Exception as exc:
             logger.warning(
                 "the MCP server %r was not opened: %s: %s",
@@ -1127,6 +1167,9 @@ def instalar_profundidad_mcp() -> None:
 
     The surfaces gate is not touched: every opening below is a `create_mcp_tools`
     call, and that factory is already wrapped (`gate_superficies.py:121-134`).
+    The gate's NO is not read here as a server that failed to open either: it
+    travels to whoever asked for the tools, with its confirmation detail,
+    which is the only way a conversation gets the 403/409 it owes.
     """
     from openhands.agent_server import mcp_oauth_store as almacen_oauth
     from openhands.sdk.conversation.impl import local_conversation as conversacion

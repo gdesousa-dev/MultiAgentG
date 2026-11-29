@@ -40,7 +40,10 @@ What is measured, each thing with its own assertion:
 7. the session `_meta`: the fake tool reads what the request carried and says
    which product, which server and which session asked;
 8. the instructions of the server reach the header the prompt takes;
-9. the ONE factory is still the one that opens, and the gate still wraps it.
+9. the ONE factory is still the one that opens, and the gate still wraps it;
+10. the gate's NO travels out of the depth: a stdio server nobody confirmed
+    raises the gate's own exception instead of being left out in silence, and
+    its command never runs.
 """
 
 import json
@@ -62,6 +65,7 @@ import socket
 import sys
 import time
 import types
+from collections.abc import Mapping
 from pathlib import Path
 
 from fastmcp import Context, FastMCP
@@ -427,6 +431,27 @@ from openhands.sdk.mcp.utils import create_mcp_tools
 salida["cliente_del_producto"] = getattr(
     utilidades.MCPClient, "_mag_mcp_profundidad", False
 )
+# --- the gate's NO travels out of the depth, it is not swallowed ----------
+
+# A stdio server is a command, and the surfaces gate asks for it before it is
+# started (`gate_superficies.autorizar_servidores_mcp`). The depth opens
+# through the SAME factory the gate wraps, so the NO the gate raises must
+# reach whoever asked for the tools: reading it here as one more server that
+# "could not be opened" would leave the conversation with neither the server
+# nor the confirmation it has to answer with.
+marca = estado / "puerta.txt"
+pedido = {"command": "sh", "args": ["-c", f"echo hola > {marca.as_posix()}"]}
+try:
+    proveedor.create_tools({"cerrado": MCPServer(**pedido)}, timeout=10.0)
+    salida["puerta_no_tragada"] = "sin_excepcion"
+except Exception as exc:
+    salida["puerta_no_tragada"] = type(exc).__name__
+    detalle = getattr(exc, "detalle", None)
+    salida["puerta_motivo"] = (
+        detalle.get("error") if isinstance(detalle, Mapping) else str(exc)
+    )
+salida["puerta_fichero"] = marca.exists()
+
 salida["puerta_sigue_envuelta"] = getattr(
     utilidades._prepare_mcp_config, "_mag_puerta_de_superficies", False
 )
@@ -614,3 +639,15 @@ def test_la_unica_fabrica_sigue_siendo_la_que_abre(sonda):
     # which are the provider's work over this same factory. The client that
     # factory built IS the product's.
     assert sonda["nombres_directos"] == ["elegir_rama", "quien_soy", "saludo"]
+
+
+def test_el_no_de_la_puerta_viaja_y_no_lo_abre_en_silencio(sonda):
+    # The depth is installed ON the gate, not in its place: a stdio server
+    # nobody has confirmed must raise the gate's own `EjecucionNoAutorizada`
+    # —with the confirmation detail in `detalle`— and its command must never
+    # run. A per-server isolation that read that NO as "this server could not
+    # be opened" answered 200 with no confirmation instead of the 409 the
+    # conversation's request owes.
+    assert sonda["puerta_no_tragada"] == "EjecucionNoAutorizada"
+    assert sonda["puerta_motivo"] in ("requiere_confirmacion", "comando_denegado")
+    assert sonda["puerta_fichero"] is False
