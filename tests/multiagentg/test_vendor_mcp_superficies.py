@@ -35,6 +35,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 TOKEN = "t" * 32
 
@@ -410,7 +412,7 @@ def _entorno_cli():
     return entorno
 
 
-def _esperar_settings(ruta: Path, aguja: str, plazo_s: float = 30.0) -> str:
+def _esperar_settings(ruta: Path, aguja: str, plazo_s: float = PLAZO_PROCESO_S) -> str:
     """The text of the settings file, once it holds `aguja`.
 
     The vendored store answers before it flushes its file, so a read right
