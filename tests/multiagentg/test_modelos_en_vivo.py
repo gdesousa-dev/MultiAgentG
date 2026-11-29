@@ -27,7 +27,7 @@ from tests.multiagentg.servidor_falso import ServidorFalso, puerto_libre
 VIAS = ["vivo", "sonda"]
 
 
-def _listar(via: str, url: str, clave: str | None = None, plazo: int = MARGEN_S):
+def _listar(via: str, url: str, clave: str | None = None, plazo: float = MARGEN_S):
     """Los ids que ve cada puerta de entrada, como lista.
 
     El plazo por defecto es el margen que la repo da a lo medido con el
@@ -36,7 +36,7 @@ def _listar(via: str, url: str, clave: str | None = None, plazo: int = MARGEN_S)
     camino— contestaba.
     """
     if via == "vivo":
-        return discovery.vivo(url, clave or "", plazo)
+        return discovery.vivo(url, clave or "", int(plazo))
     return list(SondaHttp().probar(url, clave, plazo).modelos)
 
 
