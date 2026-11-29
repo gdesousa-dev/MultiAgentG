@@ -14,10 +14,12 @@ dictionary, so a consumer reads the contract without importing a reader:
 ```python
 from multiagentg.domain import config
 
-schema = config.esquema()   # the file, the two layers and their precedence,
-                            # the two substitution forms, every section with
-                            # its keys, and the migration table
+schema = config.esquema()
 ```
+
+The answer carries the file the schema governs, the two layers with their
+precedence, the two substitution forms, every section with its keys and the
+migration table.
 
 The reader (`infrastructure/agent_server/mag_api.py`) derives its defaults, its
 valid keys and its validation FROM that schema: what a read projects where the
