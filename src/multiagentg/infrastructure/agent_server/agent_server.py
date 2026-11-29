@@ -1576,6 +1576,15 @@ def create_app(
     # nada y el agente nunca ve el nombre.
     install_imagegen()
     instalar_tolerancia_de_herramientas()
+    # The caps of `tool_output` (B-42), installed after the tolerance so they
+    # are the outermost hook: the cap reads the observation the caps of
+    # `media.image` and the shell/idle wrappers already produced. With no cap
+    # configured nothing is installed at all.
+    from multiagentg.infrastructure.agent_server.runtime_settings import (
+        instalar_topes_de_salida,
+    )
+
+    instalar_topes_de_salida()
     instalar_git_sin_config_ejecutable()
 
     servicio = _servicio_de_automatizaciones(automatizaciones, token)

@@ -257,7 +257,15 @@ with TestClient(
     salida["raiz_codigo"] = raiz.status_code
     salida["raiz_destino"] = raiz.headers.get("location")
     cid = salida["sesion"]["conversation"]["id"]
+    # El titulo lo escribe el vendor cuando arranca el turno: se espera el
+    # contenido, nunca un tiempo fijo (la leccion de P-129).
+    aguja = "EJECUTA: echo hola > vivo.txt"
     info = c.get(f"/api/conversations/{cid}", headers=SESION).json()
+    for _ in range(360):
+        if aguja in (info.get("title") or ""):
+            break
+        time.sleep(0.25)
+        info = c.get(f"/api/conversations/{cid}", headers=SESION).json()
     salida["conversacion"] = {
         k: info.get(k)
         for k in (
