@@ -1,6 +1,13 @@
-"""Adaptador LiteLLM del puerto LLMTransport (infrastructure)."""
+"""Adaptador LiteLLM del puerto LLMTransport (infrastructure).
+
+Es además donde se resuelven, por modelo, la variante (`modelo#variante` ->
+id base + sufijo declarado) y el transporte declarado (`websocket` en vez del
+HTTP de siempre): B-40. Las dos decisiones viven aquí para que el router, la
+escalera y los bandas no cambien.
+"""
 
 import json
+from dataclasses import replace
 
 import litellm
 import openai
@@ -12,6 +19,14 @@ from multiagentg.application.brain_routing.transport import (
     ToolCall,
     TransportFailure,
     Usage,
+)
+from multiagentg.domain.brain import (
+    TRANSPORTE_WEBSOCKET,
+    VarianteDesconocida,
+    partir_variante,
+    resolver_variante,
+    transport_of,
+    variants_of,
 )
 from multiagentg.domain.failures import FailureKind
 
@@ -54,24 +69,50 @@ _CON_RETRY_AFTER = (FailureKind.RATE_LIMIT, FailureKind.OVERLOADED)
 
 
 class LiteLLMTransport(LLMTransport):
-    def __init__(self, complete_fn=None):
+    """El transporte que el producto cablea en todas partes (B-40).
+
+    Es el mismo de siempre --HTTP con LiteLLM-- salvo que ahora resuelve, por
+    perfil, las dos cosas que ``brains.toml`` declara junto a las bandas: la
+    variante pedida como `modelo#variante`, que se resuelve al id base más el
+    sufijo declarado, y el transporte del modelo, que puede ser `websocket`
+    en vez de HTTP. Las dos se deciden AQUÍ, y no en el router, a propósito:
+    quien llama (el router con su escalera, el calentamiento, el bench, la
+    CLI) no cambia nada, así que el failover tampoco.
+    """
+
+    def __init__(self, complete_fn=None, transporte_websocket=None):
         self.complete_fn = complete_fn or litellm.completion
+        #: El transporte websocket, para cuando un modelo lo declara. Se
+        #: construye al primero que lo pide: importarlo siempre sería pagar
+        #: el módulo (y su comprobación) en cada proceso que solo habla HTTP.
+        self._transporte_websocket = transporte_websocket
 
     def complete(self, profile, messages, api_key, *, tools=None):
+        base, _ = partir_variante(profile.model)
+        perfil = profile if base == profile.model else replace(profile, model=base)
         try:
-            model_ref = (
-                profile.model if "/" in profile.model else f"openai/{profile.model}"
-            )
+            modelo = resolver_variante(profile.model, variants_of(perfil, base))
+        except VarianteDesconocida as e:
+            # Una variante que el modelo no declara es una petición inválida:
+            # el router NO salta de cerebro ante ella (NO_SALTAN, P-080), así
+            # que el error queda a la vista en vez de resolverse a un modelo
+            # que nadie pidió.
+            raise TransportFailure(FailureKind.INVALID_REQUEST, str(e)) from e
+        destino = perfil if modelo == perfil.model else replace(perfil, model=modelo)
+        if transport_of(perfil, base) == TRANSPORTE_WEBSOCKET:
+            return self._websocket().complete(destino, messages, api_key, tools=tools)
+        try:
+            model_ref = modelo if "/" in modelo else f"openai/{modelo}"
             kwargs = {
                 "model": model_ref,
                 "messages": messages,
                 "api_key": api_key or NO_KEY_SENTINEL,
-                "timeout": profile.timeout_s,
-                "max_tokens": profile.max_tokens,
+                "timeout": perfil.timeout_s,
+                "max_tokens": perfil.max_tokens,
                 "max_retries": REINTENTOS_DEL_CLIENTE,
             }
-            if profile.base_url:
-                kwargs["api_base"] = profile.base_url
+            if perfil.base_url:
+                kwargs["api_base"] = perfil.base_url
             if tools:
                 # Sin herramientas no se manda el campo: un `tools: []` es un
                 # error en varias APIs, y la petición de siempre no cambia.
@@ -86,6 +127,15 @@ class LiteLLMTransport(LLMTransport):
             ),
             _uso_de(response),
         )
+
+    def _websocket(self):
+        if self._transporte_websocket is None:
+            from multiagentg.infrastructure.brain_profiles.transporte_websocket import (
+                TransporteWebsocket,
+            )
+
+            self._transporte_websocket = TransporteWebsocket()
+        return self._transporte_websocket
 
 
 def _fallo_de(exc: openai.APIError) -> TransportFailure:
