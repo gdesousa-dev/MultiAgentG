@@ -38,6 +38,14 @@ cost_per_query = 0.004
 enabled = false
 ```
 
+Both files are read, in that order, with the same precedence the monthly budget
+(`[presupuesto]`, see `docs/guides/monthly-budget.md`) is read with: one key
+keeps one meaning in the two layers and there is no second configuration store
+for these knobs. The section is edited by hand in either file —the prefs API
+that writes and validates `prefs.toml` projects only the sections it declares
+(P-118), and this section is not one of them, so nothing the product writes on
+its own overwrites it.
+
 An invalid value is refused with the reason that names the key
 (`websearch.max_per_minute debe ser positivo`). A hand-edited file that cannot be
 read leaves the DEFAULTS in force and says so in the log, because a policy that
