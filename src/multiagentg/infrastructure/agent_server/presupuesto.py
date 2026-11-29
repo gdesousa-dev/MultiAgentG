@@ -27,10 +27,16 @@ and who the three identities are: the workspace the product works in, the user
 (this product has one: loopback with a single bearer token), and the declared
 agent in force (`agent.definition` of `prefs.toml`, P-125 —or `no-agent` when
 none is). The money those identities spend is `UsoV1`'s, the one accounting;
-nothing here sums anything.
+The two reads that force is made of —the state folder's `prefs.toml` and a
+project's `.mag/prefs.toml` layer, the project winning per key— are
+`section_in_force` and `section_of_file`, at the end of this file. They are
+shared with `websearch_route.politica_de_busqueda` (B-41): `[websearch]` is the
+same problem, also a section `leer_prefs` does not project, and a third copy of
+the same two reads would be a third place where the precedence could go wrong.
 """
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -48,21 +54,14 @@ def budget_in_force(cwd: str | None = None) -> Budget:
     A file that cannot be read, a section that is not a table, or a value that
     is not a cap leaves the product with NO caps —the state it ships in— and
     the log names the key that is wrong. This is the read side of a rule the
-    product declares in its own configuration, exactly as
-    `websearch_route.politica_de_busqueda` reads `[websearch]`; writing the
-    keys into the state file needs `mag_api`'s own validation (see the guide,
-    `docs/guides/monthly-budget.md`).
+    product declares in its own configuration, with the same reader
+    `websearch_route.politica_de_busqueda` reads `[websearch]` with
+    (`section_in_force`); writing the keys into the state file needs `mag_api`'s
+    own validation (see the guide, `docs/guides/monthly-budget.md`).
     """
-    from multiagentg.infrastructure import doctor
-    from multiagentg.infrastructure.agent_server.mag_api import CARPETA_MAG
-
-    estado: dict[str, Any] = _section_of(doctor.default_state_dir() / "prefs.toml")
-    capa: dict[str, Any] = {}
-    if cwd:
-        capa = _section_of(Path(cwd) / CARPETA_MAG / "prefs.toml")
+    declarado = section_in_force(SECTION, cwd)
     try:
-        # The project layer wins, per key, for the keys it names.
-        return Budget.from_dict({**estado, **capa})
+        return Budget.from_dict(declarado)
     except (BudgetError, ValueError) as exc:
         _REGISTRO.warning("presupuesto invalid (%s): no caps in force", exc)
         return Budget.off()
@@ -104,11 +103,36 @@ def _agent_in_force(cwd: str | None) -> str:
     return declarado.strip()
 
 
-def _section_of(ruta: Path) -> dict[str, Any]:
-    """The `presupuesto` section of one file, or {} when it is not there.
+def section_in_force(seccion: str, cwd: str | None = None) -> dict[str, Any]:
+    """The keys one section declares in the two layers: the state's, then the project's.
 
-    A file that cannot be read or parsed is not there either: a hand-edited
-    file must not stop the product, and the section simply contributes no keys.
+    `seccion` is a section of `prefs.toml` —the knobs `media.image` (B-26),
+    `presupuesto` (B-34) and `websearch` (B-41) live in sections of that file, in
+    the state folder and in a project's `.mag/prefs.toml` layer (P-120), and all
+    of them need the same two reads with the same precedence. `leer_prefs` does
+    not serve these sections: it projects only the ones `PREFS_DEFECTO`
+    announces, so a knob written by hand in the file the product points the user
+    at would go unread for every knob of them. Reading both files here is what
+    keeps one meaning per key and no second configuration store.
+
+    The project layer wins, per key, for the keys it names.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.agent_server.mag_api import CARPETA_MAG
+
+    estado = section_of_file(doctor.default_state_dir() / "prefs.toml", seccion)
+    capa = (
+        section_of_file(Path(cwd) / CARPETA_MAG / "prefs.toml", seccion) if cwd else {}
+    )
+    return {**estado, **capa}
+
+
+def section_of_file(ruta: Path, seccion: str) -> dict[str, Any]:
+    """The section `seccion` of one file, or {} when it is not there.
+
+    A file that cannot be read, cannot be parsed, or does not declare the
+    section as a table contributes no keys and says so in the log: a
+    hand-edited file must not stop the product, and the log names the file.
     """
     import tomlkit
 
@@ -119,7 +143,17 @@ def _section_of(ruta: Path) -> dict[str, Any]:
     try:
         doc = tomlkit.parse(texto)
     except ValueError as exc:
-        _REGISTRO.warning("%s corrupt (%s): the layer contributes no caps", ruta, exc)
+        _REGISTRO.warning("%s corrupt (%s): the layer contributes no keys", ruta, exc)
         return {}
-    bloque = doc.get(SECTION)
-    return dict(bloque) if bloque is not None else {}
+    bloque = doc.get(seccion)
+    if bloque is None:
+        return {}
+    if not isinstance(bloque, Mapping):
+        _REGISTRO.warning(
+            "%s: [%s] is not a table (%s): the layer contributes no keys",
+            ruta,
+            seccion,
+            type(bloque).__name__,
+        )
+        return {}
+    return dict(bloque)
