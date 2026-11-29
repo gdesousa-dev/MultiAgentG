@@ -6,13 +6,17 @@ Git real para worktrees, solo dentro de proyectos registrados.
 
 import asyncio
 import json
+import logging
 import math
+import os
 import re
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
+from multiagentg.domain import config
 from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentDefinitionError,
@@ -24,44 +28,21 @@ from multiagentg.infrastructure.git_seguro import endurecer
 
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
-TEMAS = ("dark", "light", "auto")
 
-PREFS_DEFECTO = {
-    "appearance": {"theme": "dark"},
-    "general": {
-        "auto_accept": False,
-        "wrap_lines": True,
-        "pinch_zoom": False,
-        "terminal_placement": "side",
-        "follow_up": "steer",
-        "tabs": "horizontal",
-    },
-    "notifications": {"enabled": True},
-    "shortcuts": {"command_menu": "ctrl+k", "toggle_theme": "ctrl+shift+l"},
-    "agent": {"mode": "build", "permission": "preguntar"},
-    # Caps of `media.image`: what the vendored read and attachment paths apply
-    # to an image before the model sees it (B-26). They live here, and not in a
-    # file of their own, because this is the configuration the product already
-    # reads per decision, with its defaults, its project layer (P-120) and its
-    # validation: a second store for this would be a second meaning for the
-    # same knob. The default is one section with the keys of
-    # `domain.media.ImageCaps`; the guide `docs/guides/media-caps.md` says what
-    # each one does and where it is enforced.
-    "media": {
-        "image": {
-            "auto_resize": True,
-            "max_width": 2000,
-            "max_height": 2000,
-            "max_base64_bytes": 5242880,
-        }
-    },
-}
+#: The defaults of `prefs.toml`, and the keys valid without an announced one,
+#: DERIVED from the published schema (`domain/config.py`, B-18). The contract of
+#: the file is declared once —there: types, allowed values, defaults— and what
+#: a read projects where the document says nothing, what a write accepts as a
+#: key and what the validation refuses all follow from it, so no reader carries
+#: a second copy of the same rule. The values are the product's own; the guide
+#: `docs/guides/config-schema.md` says the same in prose.
+PREFS_DEFECTO = config.defectos()
 
 #: Keys that are valid without a value in the default (`PREFS_DEFECTO`): the
 #: default is a contract another revision compares (P-118), so a key can be
 #: valid —written, read and validated— without being announced in it.
-#: `agent.definition` (P-125) is the one today.
-CLAVES_SIN_DEFECTO = {"agent": ("definition",)}
+#: `agent.definition` (P-125) is the one today, and the schema says so per key.
+CLAVES_SIN_DEFECTO = config.claves_sin_defecto()
 
 #: Folder of the per-project configuration layer (P-120), inside the project's
 #: working directory. It carries the SAME file names as the state folder
@@ -106,9 +87,9 @@ def _guardar_toml(ruta: Path, doc) -> None:
 
 
 def _claves_validas(seccion: str) -> tuple[str, ...]:
-    """The keys a section accepts: the ones in the default plus the ones valid
-    without a value in it (`CLAVES_SIN_DEFECTO`)."""
-    return tuple(PREFS_DEFECTO[seccion]) + CLAVES_SIN_DEFECTO.get(seccion, ())
+    """The keys a section accepts, from the published schema: the ones in the
+    default plus the ones valid without a value in it (`CLAVES_SIN_DEFECTO`)."""
+    return config.claves_de(seccion)
 
 
 def _proyectar(doc) -> dict:
@@ -156,6 +137,15 @@ def _aplicar(doc, parche: dict) -> None:
             doc[seccion] = bloque
         for clave, valor in valores.items():
             if clave not in _claves_validas(seccion):
+                nueva = config.renombre(f"{seccion}.{clave}")
+                if nueva:
+                    # A key the product no longer uses is refused naming the
+                    # one that holds it now: the same reason the read warns
+                    # with (B-18), so the write does not answer "unknown" to a
+                    # file written by an older revision.
+                    raise MagApiError(
+                        f"clave desconocida: {seccion}.{clave} (se llama ahora {nueva})"
+                    )
                 raise MagApiError(f"clave desconocida: {seccion}.{clave}")
             bloque[clave] = valor
 
@@ -274,10 +264,21 @@ def leer_prefs(cwd: str | None = None) -> dict:
     it does not name keeps the value of the state folder; the merged result is
     validated as a whole, with the same validation writing the state file uses.
     Without one this is exactly the state layer, as before.
+
+    Each layer is read on its own terms before the merge (B-18): a
+    `{env:VAR}`/`{file:ruta}` reference is resolved against the folder of the
+    layer that declares it, and a key written under a name the product no
+    longer uses warns in the state file —where an unknown key would be dropped
+    in silence— and is refused naming the new one in a project's layer —where
+    an unknown key must not configure anything (P-120). Neither touches the
+    files: what a file declares is what a write stores.
     """
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    _avisar_migracion(doc, "prefs.toml")
+    _sustituir_en(doc, _base())
     capa = _capa_de_prefs(cwd)
-    if capa:
+    if capa and cwd is not None:
+        _sustituir_en(capa, Path(cwd))
         _aplicar(doc, capa)
     nuevo = _proyectar(doc)
     if capa:
@@ -295,39 +296,131 @@ def guardar_prefs(parche: dict) -> dict:
 
 
 def _validar_prefs(actual: dict) -> None:
-    if actual["appearance"]["theme"] not in TEMAS:
-        raise MagApiError("theme debe ser dark, light o auto")
-    if actual["general"]["terminal_placement"] not in ("side", "bottom"):
-        raise MagApiError("terminal_placement debe ser side o bottom")
-    if actual["general"]["follow_up"] not in ("steer", "queue"):
-        raise MagApiError("follow_up debe ser steer o queue")
-    if actual["general"]["tabs"] not in ("horizontal", "vertical"):
-        raise MagApiError("tabs debe ser horizontal o vertical")
-    if not isinstance(actual["notifications"]["enabled"], bool):
-        raise MagApiError("notifications.enabled debe ser bool")
-    for clave, valor in actual["shortcuts"].items():
-        if not isinstance(valor, str) or not valor:
-            raise MagApiError(f"shortcuts.{clave} debe ser texto no vacío")
-    if actual["agent"]["mode"] not in ("plan", "build"):
-        raise MagApiError("agent.mode debe ser plan o build")
-    if actual["agent"]["permission"] not in ("preguntar", "automatico", "bypass"):
-        raise MagApiError("agent.permission debe ser preguntar, automatico o bypass")
-    imagen = actual["media"]["image"]
-    if not isinstance(imagen, dict):
-        raise MagApiError("media.image debe ser una tabla")
-    if not isinstance(imagen.get("auto_resize", True), bool):
-        raise MagApiError("media.image.auto_resize debe ser bool")
-    for clave in ("max_width", "max_height", "max_base64_bytes"):
-        valor = imagen.get(clave, 1)
-        if isinstance(valor, bool) or not isinstance(valor, int) or valor < 1:
-            raise MagApiError(f"media.image.{clave} debe ser entero positivo")
-    definicion = actual["agent"].get("definition", "")
-    if not isinstance(definicion, str) or (
-        definicion and _NOMBRE.fullmatch(definicion) is None
-    ):
+    """The merged configuration against the PUBLISHED schema (`domain/config`).
+
+    The contract is declared once, in the schema, and refused with the reasons
+    it carries —the same words the product has always answered, because they
+    are part of the contract and not decoration—. A project's layer is not
+    validated by a copy of the rule: the merged result reaches here whole, so
+    one validation serves the state file, a project's layer and the write.
+    """
+    try:
+        config.validar(actual)
+    except config.SchemaError as exc:
+        raise MagApiError(str(exc)) from exc
+
+
+#: The migration warnings already emitted in this process. A read happens per
+#: decision (the gate reads the configuration on every one), so the same line
+#: is logged once per process and per key, not once per read.
+_AVISADOS: set[str] = set()
+
+_REGISTRO = logging.getLogger("multiagentg.agent_server")
+
+
+def _sustituir_en(doc, base: Path) -> None:
+    """The `{env:}` and `{file:}` references of one layer, resolved in place.
+
+    A value the schema types as text may be written as a reference instead of
+    its value: `{env:VAR}` reads the environment of the process and
+    `{file:ruta}` reads a file, relative to the folder of the layer that
+    declares it —the state folder for `prefs.toml`, the project's directory
+    for a project's `.mag/prefs.toml`—, so a project's layer travels with the
+    repository and its machine-specific values do not.
+
+    A reference that cannot be resolved is an error naming the key and what is
+    missing, never an empty value: a knob that silently reads as empty is a
+    knob nobody can debug. A reference in a key the schema does not type as
+    text is refused with its reason instead of being coerced, and a key the
+    schema does not declare is left alone —its own refusal comes when the
+    patch is applied—.
+
+    This is the READ path only: what a file declares is what a write stores,
+    so resolving here never rewrites a file with the value it resolved to.
+    """
+    for seccion in list(doc):
+        bloque = doc[seccion]
+        if not isinstance(bloque, Mapping):
+            continue
+        for clave in list(bloque):
+            _sustituir_clave(seccion, clave, bloque, base)
+
+
+def _sustituir_clave(seccion: str, clave: str, bloque, base: Path) -> None:
+    """One key of one layer: its reference resolved, or the reason it cannot."""
+    entrada = config.entrada(seccion, clave)
+    if entrada is None:
+        return
+    if entrada.tipo == "tabla":
+        anidado = bloque.get(clave)
+        if not isinstance(anidado, Mapping):
+            return  # the schema refuses the shape, with its reason
+        for hija in list(anidado):
+            nieta = entrada.tabla.get(hija)
+            if nieta is None:
+                continue
+            _sustituir_valor(anidado, hija, f"{seccion}.{clave}.{hija}", nieta, base)
+        return
+    _sustituir_valor(bloque, clave, f"{seccion}.{clave}", entrada, base)
+
+
+def _sustituir_valor(destino, clave: str, donde: str, entrada, base: Path) -> None:
+    """The value of a known key, replaced by what its reference resolves to."""
+    valor = destino.get(clave)
+    if not isinstance(valor, str):
+        return
+    pedido = config.referencia(valor)
+    if pedido is None:
+        return
+    if not entrada.sustituible:
         raise MagApiError(
-            "agent.definition debe ser un nombre de agente (a-z, 0-9, _ o -) o vacío"
+            f"{donde} no acepta una referencia: el esquema la declara {entrada.tipo}"
         )
+    destino[clave] = _resolver(pedido, donde, base)
+
+
+def _resolver(pedido: tuple[str, str], donde: str, base: Path) -> str:
+    """What a reference resolves to, or the error naming what is missing.
+
+    The answer is the value and nothing else: neither this error nor any other
+    message of the read path carries the resolved text, because a value that
+    came from the environment or from a file with credentials is exactly the
+    one that must not travel into a reason, a log or a listing. Only the key
+    and the name of what was missing are named.
+    """
+    tipo, objetivo = pedido
+    if tipo == "env":
+        try:
+            return os.environ[objetivo]
+        except KeyError:
+            raise MagApiError(
+                f"{donde}: la variable de entorno {objetivo} no está: una "
+                "referencia sin valor es un error, no un valor vacío"
+            ) from None
+    ruta = Path(objetivo)
+    if not ruta.is_absolute():
+        ruta = base / ruta
+    try:
+        return ruta.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise MagApiError(f"{donde}: no se puede leer {ruta}: {exc}") from exc
+
+
+def _avisar_migracion(doc, nombre: str) -> None:
+    """The legacy keys one layer carries, warned once per process.
+
+    A key written under a name the product no longer uses would otherwise be
+    dropped in silence by the projection: the file would keep working while
+    the knob it declares does nothing. The warning names the old key and the
+    new one, and no file is touched and no value is moved: renaming is the
+    user's, warned with what to write (P-120: reading a layer never writes).
+    """
+    for aviso in config.avisos_de_migracion(doc):
+        marca = f"{nombre}: {aviso}"
+        if marca in _AVISADOS:
+            continue
+        _AVISADOS.add(marca)
+        _REGISTRO.warning("%s", marca)
 
 
 def leer_hooks(
