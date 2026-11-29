@@ -14,7 +14,8 @@ from multiagentg.application.brain_routing.transport import (
     ToolCall,
     TransportFailure,
 )
-from multiagentg.domain.brain import BrainProfile
+from multiagentg.application.ladder.ranking import Band
+from multiagentg.domain.brain import BrainProfile, ModelVariant
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
 
@@ -601,3 +602,119 @@ def test_servidor_falso_que_contesta_tool_calls_las_entrega():
     (llamada,) = trozos[0].tool_calls
     assert llamada.name == "get_time"
     assert json.loads(llamada.arguments) == {"timezone": "Europe/Paris"}
+
+
+# --- B-40: las declaraciones nuevas no cambian la escalera -------------------
+
+
+def _tienda_b40(*, con_b40: bool) -> BrainProfileStore:
+    """Dos perfiles, uno en banda A y otro en B, con y sin lo de B-40."""
+    primero = BrainProfile(
+        "uno", "openai_compatible", "https://x.example/v1", "m-uno", "A", ""
+    )
+    segundo = BrainProfile(
+        "dos", "openai_compatible", "https://y.example/v1", "m-dos", "B", ""
+    )
+    if con_b40:
+        primero = BrainProfile(
+            "uno",
+            "openai_compatible",
+            "https://x.example/v1",
+            "m-uno",
+            "A",
+            "",
+            variants=(ModelVariant(name="high", suffix="-high"),),
+            transport="websocket",
+            cache_ttl_s=900.0,
+        )
+        segundo = BrainProfile(
+            "dos",
+            "openai_compatible",
+            "https://y.example/v1",
+            "m-dos",
+            "B",
+            "",
+            variants=(ModelVariant(name="low", suffix="-low"),),
+            transport="http",
+            cache_ttl_s=120.0,
+        )
+    return BrainProfileStore(
+        profiles={"uno": primero, "dos": segundo}, default_profile="uno"
+    )
+
+
+def _transporte_de_guion(guion: dict[str, object]) -> tuple:
+    """(`LiteLLMTransport`, lo visto por cada camino).
+
+    Lo falso está marcado: no hay ningún proveedor. La gracia es que las dos
+    mitades del transporte real se ejecutan --el despacho por perfil y la
+    resolución de la variante-- y solo la conexión se sustituye.
+    """
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+
+    vistos: list[tuple[str, str]] = []
+
+    def por_http(**kwargs):
+        vistos.append(("http", kwargs["model"]))
+        if kwargs["model"].endswith("/m-uno"):
+            raise TransportFailure(FailureKind.UPSTREAM, "el primero falla")
+        return {"choices": [{"message": {"content": "desde el segundo"}}]}
+
+    class PorWebsocket:
+        def complete(self, profile, messages, api_key, *, tools=None):
+            vistos.append(("websocket", profile.model))
+            if profile.name == "uno":
+                raise TransportFailure(FailureKind.UPSTREAM, "el primero falla")
+            return Completion((TextChunk("desde el segundo"),))
+
+    return (
+        LiteLLMTransport(complete_fn=por_http, transporte_websocket=PorWebsocket()),
+        vistos,
+    )
+
+
+@pytest.mark.parametrize("con_b40", [False, True])
+def test_las_declaraciones_de_b40_no_mueven_la_escalera(con_b40):
+    """El mismo guion con y sin B-40: mismo salto, mismas bandas, mismo texto.
+
+    `uno` (banda A) falla con UPSTREAM y `dos` (banda B) contesta. La
+    escalera tiene que saltar de A a B igual en las dos tiendas: ni la
+    variante, ni el transporte websocket, ni el `cache.ttl` reordenan nada.
+    """
+    tienda = _tienda_b40(con_b40=con_b40)
+    transporte, vistos = _transporte_de_guion({"uno": "falla", "dos": "ok"})
+    router = BrainRouter(tienda, transporte)
+    resultado = router.chat([{"role": "user", "content": "hi"}], model="uno")
+    assert resultado.text == "desde el segundo"
+    assert resultado.profile_name == "dos"
+    assert resultado.hopped is True
+    assert resultado.band_drop is True
+    assert (resultado.from_band, resultado.to_band) == (Band.A, Band.B)
+    assert [camino for camino, _ in vistos] == [
+        "websocket" if con_b40 else "http",
+        "http",
+    ]
+
+
+def test_la_variante_salta_igual_y_se_resuelve_en_el_transporte():
+    """Pedir `m-uno#high` no cambia el failover: mismo salto a `dos`.
+
+    Y se ve que la resolución es del transporte, no del router: el camino HTTP
+    recibe `openai/m-uno-high` (base + sufijo declarado) mientras el router
+    sigue informando del modelo que se pidió.
+    """
+    tienda = _tienda_b40(con_b40=True)
+    transporte, vistos = _transporte_de_guion({"uno": "falla", "dos": "ok"})
+    router = BrainRouter(tienda, transporte)
+    resultado = router.chat([{"role": "user", "content": "hi"}], model="uno/m-uno#high")
+    assert resultado.text == "desde el segundo"
+    assert resultado.profile_name == "dos"
+    assert resultado.hopped is True
+    assert (resultado.from_band, resultado.to_band) == (Band.A, Band.B)
+    # Lo que vio el transporte: el id resuelto, sin la marca.
+    assert vistos == [("websocket", "m-uno-high"), ("http", "openai/m-dos")]
+    # Lo que informa el router: el modelo con el que contestó `dos`, que es de
+    # quien es la respuesta; el pedido con variante no cambió esa cuenta.
+    assert resultado.responded_model == "m-dos"
