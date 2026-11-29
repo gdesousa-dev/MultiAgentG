@@ -82,15 +82,27 @@ class LimiteFrecuencia:
             return 0.0
 
 
+def cupo_agotado(espera: float, detalle: str) -> HTTPException:
+    """El 429 con `Retry-After` de un cupo agotado, el que sea.
+
+    Lo construye UN solo sitio (el 429 del presupuesto mensual, B-34, usa este
+    mismo) para que la cabecera no se calcule de dos maneras: los segundos son
+    `ceil(espera)` y viajan en `Retry-After`, igual que en la bóveda.
+    """
+    segundos = math.ceil(espera)
+    return HTTPException(
+        status_code=429,
+        detail=detalle,
+        headers={"Retry-After": str(segundos)},
+    )
+
+
 def exigir_cupo(limite: LimiteFrecuencia) -> None:
     """Deja pasar o lanza un 429 con `Retry-After`, igual que el de la bóveda."""
     espera = limite.reservar()
     if espera > 0:
-        segundos = math.ceil(espera)
-        raise HTTPException(
-            status_code=429,
-            detail=f"demasiadas peticiones: reintenta en {segundos} s",
-            headers={"Retry-After": str(segundos)},
+        raise cupo_agotado(
+            espera, f"demasiadas peticiones: reintenta en {math.ceil(espera)} s"
         )
 
 

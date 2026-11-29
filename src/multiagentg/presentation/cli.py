@@ -5,6 +5,8 @@ logs, stats)."""
 
 import argparse
 import asyncio
+import csv
+import io
 import json
 import os
 import platform
@@ -12,7 +14,7 @@ import sys
 import zipfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from multiagentg import __version__
@@ -666,7 +668,10 @@ def build_parser() -> argparse.ArgumentParser:
             "publica (la contabilidad de UsoV1, la única que hay): aquí no se "
             "recalcula ni se acumula nada. Esa contabilidad vive en memoria "
             "mientras el servidor vive, así que reiniciarlo la reinicia. Con "
-            "--json, el mismo resumen en una línea JSON."
+            "--json, el mismo resumen en una línea JSON. Con --csv, las mismas "
+            "cifras por día, persona, agente y modelo en un CSV que se genera "
+            "y se guarda en la máquina: ningún servicio de informes recibe "
+            "nada."
         ),
     )
     stats_parser.add_argument(
@@ -684,10 +689,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--dias",
         type=int,
         default=None,
+        choices=DIAS_DEL_INFORME,
         metavar="N",
-        help="Rango de días. NO DISPONIBLE: la contabilidad de /v1 no guarda la "
-        "fecha de cada llamada, así que no hay rango que aplicar; con el flag el "
-        "comando lo dice y no inventa el filtro.",
+        help="Rango del informe en días: 7, 30 o 90 (por defecto, todo lo "
+        "contado desde que el servidor arrancó). Se aplica al registro de "
+        "llamadas, que guarda un número acotado de ellas: las más antiguas "
+        "pueden no estar ya.",
+    )
+    stats_parser.add_argument(
+        "--csv",
+        type=Path,
+        default=None,
+        metavar="FICHERO",
+        help="Escribe el informe en CSV (una fila por día, persona, agente y "
+        "modelo) en un fichero local, o en la salida estándar con '-'. Se "
+        "genera y se guarda en la máquina: nada se manda a ningún servicio. "
+        "El texto pasa por `domain.secretos.hallazgos` antes de escribirse, "
+        "así que un CSV con una credencial no se escribe.",
     )
     stats_parser.add_argument(
         "--proyecto",
@@ -2478,38 +2496,139 @@ def _acumulado_publicado(valor: object) -> dict[str, object]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _Fila:
+    """A kept call, read as it is: day, person, agent and model.
+
+    Nothing is calculated here: these are the fields the call publishes, and
+    what it does not publish is absent. An identity nobody declared reads as
+    `(sin identidad)` instead of being invented, and an instant nobody left
+    reads as `None` instead of being moved to today —a row with an invented
+    date would claim a day nobody answered on.
+    """
+
+    dia: str
+    persona: str
+    agente: str
+    modelo: str
+    tokens: dict[str, int]
+    dinero: float | None
+    momento: datetime | None
+
+
+def _identidad(llamada: Mapping[str, object], campo: str, vacio: str) -> str:
+    """The identity the call publishes for `campo`, or the marker when empty."""
+    valor = str(llamada.get(campo) or "").strip()
+    return valor or vacio
+
+
+def _momento_publicado(valor: object) -> datetime | None:
+    """The published instant, in UTC, or None when it is not there.
+
+    `Llamada` carries the moment as ISO 8601 with its offset (B-36), written
+    by `datetime.isoformat()` on a UTC instant. An instant without an offset
+    is read as UTC —the accounting's own calendar—, and a value that cannot be
+    read at all is None: the row then has no day, which is said instead of
+    being placed in one.
+    """
+    if not isinstance(valor, str) or not valor.strip():
+        return None
+    try:
+        leido = datetime.fromisoformat(valor.strip())
+    except ValueError:
+        return None
+    if leido.tzinfo is None:
+        return leido.replace(tzinfo=UTC)
+    return leido.astimezone(UTC)
+
+
+def _filas_del_registro(
+    contabilidad: Mapping[str, object],
+    filtro: str = "",
+    desde: datetime | None = None,
+) -> list[_Fila]:
+    """The kept calls as rows, with the profile filter and the range applied.
+
+    The registry is the only place where each call's day, identities and model
+    are left, so every registry view of the report is read from here and from
+    nowhere else. `desde` is the start of the range; a range is a question
+    about the KEPT calls —the registry holds the last ones, not all of them—,
+    which is why the report says which is which.
+    """
+    filas: list[_Fila] = []
+    registro = contabilidad.get("llamadas")
+    if not isinstance(registro, list):
+        return filas
+    for llamada in registro:
+        if not isinstance(llamada, Mapping):
+            continue
+        if filtro and str(llamada.get("perfil") or "") != filtro:
+            continue
+        momento = _momento_publicado(llamada.get("momento"))
+        if desde is not None and (momento is None or momento < desde):
+            continue
+        filas.append(
+            _Fila(
+                dia=momento.date().isoformat() if momento is not None else "",
+                persona=_identidad(llamada, "persona", "(sin identidad)"),
+                agente=_identidad(llamada, "agente", "(sin agente)"),
+                modelo=str(llamada.get("modelo") or "(sin modelo)"),
+                tokens=_tokens_publicados(llamada.get("tokens")),
+                dinero=_flotante(llamada.get("dinero")),
+                momento=momento,
+            )
+        )
+    return filas
+
+
 def _resumen_de_uso(
-    contabilidad: Mapping[str, object], perfil: str = ""
+    contabilidad: Mapping[str, object],
+    perfil: str = "",
+    dias: int | None = None,
+    ahora: datetime | None = None,
 ) -> dict[str, object]:
     """The readable summary of the `/v1` accounting, recalculating nothing.
 
     `perfiles` and `totales` are the accumulators the server publishes as they
-    are. The per-model rows come from the call registry, the only place where
-    each call's model is left; that registry keeps a bounded number of calls, so
-    when more were counted than kept, the summary says it: the model rows sum
-    the kept ones and the accumulators are of all the counted ones. The price is
-    not looked up here: it arrives with each call, and without it the money is
-    None.
+    are. Every registry view —by model, by day and by person— is read from the
+    call registry, the only place where each call's day, identities and model
+    are left; that registry keeps a bounded number of calls, so when more were
+    counted than kept, the summary says it: the model rows sum the kept ones
+    and the accumulators are of all the counted ones. The price is not looked
+    up here: it arrives with each call, and without it the money is None.
+
+    `dias` is the range report: 7, 30 or 90 days ending now. It filters the
+    registry rows by the instant each call was answered (`Llamada.momento`,
+    B-36); the accumulators and the totals keep being of everything counted
+    since the server started, because that is what they are. A row with no
+    instant cannot be placed in a range and is left out of one, which is
+    counted and said instead of being moved to "today" —and it is counted over
+    the whole registry, not over the range, because a call with no instant is
+    not a call that fell outside the range.
     """
     filtro = perfil.strip()
-    por_modelo: dict[str, _Cuenta] = {}
+    desde = _desde_de_rango(dias, ahora)
     guardadas = 0
-    registro = contabilidad.get("llamadas")
-    if isinstance(registro, list):
-        for llamada in registro:
-            if not isinstance(llamada, Mapping):
-                continue
-            if filtro and str(llamada.get("perfil") or "") != filtro:
-                continue
-            guardadas += 1
-            modelo = str(llamada.get("modelo") or "(sin modelo)")
-            cuenta = por_modelo.setdefault(modelo, _Cuenta())
-            cuenta.sumar(
-                _tokens_publicados(llamada.get("tokens")),
-                _flotante(llamada.get("dinero")),
-            )
-    # Most calls first, and the name at a tie: this is a spending report.
+    por_modelo: dict[str, _Cuenta] = {}
+    por_dia: dict[str, _Cuenta] = {}
+    por_persona: dict[tuple[str, str], _Cuenta] = {}
+    sin_fecha = sum(
+        1
+        for fila in _filas_del_registro(contabilidad, filtro=filtro)
+        if fila.momento is None
+    )
+    for fila in _filas_del_registro(contabilidad, filtro=filtro, desde=desde):
+        guardadas += 1
+        por_modelo.setdefault(fila.modelo, _Cuenta()).sumar(fila.tokens, fila.dinero)
+        if fila.dia:
+            por_dia.setdefault(fila.dia, _Cuenta()).sumar(fila.tokens, fila.dinero)
+            clave = (fila.persona, fila.agente)
+            por_persona.setdefault(clave, _Cuenta()).sumar(fila.tokens, fila.dinero)
+    # Most calls first, and the name at a tie: this is a spending report. The
+    # days read as a calendar, so they are not reordered by size.
     orden = sorted(por_modelo, key=lambda m: (-por_modelo[m].llamadas, m))
+    orden_dias = sorted(por_dia)
+    orden_personas = sorted(por_persona, key=lambda c: (-por_persona[c].llamadas, c))
 
     perfiles: list[dict[str, object]] = []
     publicados = contabilidad.get("perfiles")
@@ -2538,13 +2657,39 @@ def _resumen_de_uso(
     )
     return {
         "fuente": "/api/uso/v1",
-        "filtros": {"perfil": filtro or None},
+        "filtros": {"perfil": filtro or None, "dias": dias},
         "tope": tope if isinstance(tope, int) and not isinstance(tope, bool) else None,
         "totales": totales,
         "perfiles": perfiles,
         "por_modelo": [{"modelo": m, **por_modelo[m].fila()} for m in orden],
+        "por_dia": [{"dia": d, **por_dia[d].fila()} for d in orden_dias],
+        "por_persona": [
+            {
+                "persona": persona,
+                "agente": agente,
+                **por_persona[(persona, agente)].fila(),
+            }
+            for persona, agente in orden_personas
+        ],
         "llamadas_guardadas": guardadas,
+        "rango": _rango_publicado(dias, desde),
+        "llamadas_sin_fecha": sin_fecha,
     }
+
+
+def _desde_de_rango(dias: int | None, ahora: datetime | None) -> datetime | None:
+    """The start of the range, or None when the whole accounting is asked for."""
+    if dias is None:
+        return None
+    momento = ahora or datetime.now(UTC)
+    return momento - timedelta(days=dias)
+
+
+def _rango_publicado(dias: int | None, desde: datetime | None) -> dict | None:
+    """The range as it reads back: which days the rows are from, and until when."""
+    if dias is None or desde is None:
+        return None
+    return {"dias": dias, "desde": desde.isoformat()}
 
 
 def _texto_tokens(tokens: object) -> str:
@@ -2596,12 +2741,18 @@ def _guardadas_de(informe: Mapping[str, object]) -> int:
 
 
 def _imprimir_uso(informe: Mapping[str, object], url: str, stream) -> None:
-    """The report as text: one row per model, one per profile, and the totals."""
+    """The report as text: by day, by model, by person, per profile, totals."""
     filtros = informe.get("filtros")
     perfil = filtros.get("perfil") if isinstance(filtros, Mapping) else None
     filtro = str(perfil) if isinstance(perfil, str) else ""
     de_quien = f" del perfil «{filtro}»" if filtro else ""
     stream.write(f"mag stats — contabilidad de /v1 de {url} (vive en memoria)\n")
+    rango = informe.get("rango")
+    if isinstance(rango, Mapping):
+        stream.write(
+            f"rango: últimos {_entero(rango.get('dias'))} días "
+            f"(desde {rango.get('desde', '')})\n"
+        )
     tope = informe.get("tope")
     if isinstance(tope, int) and not isinstance(tope, bool):
         stream.write(
@@ -2612,6 +2763,25 @@ def _imprimir_uso(informe: Mapping[str, object], url: str, stream) -> None:
     filas_modelo = _filas(informe.get("por_modelo"))
     filas_perfil = _filas(informe.get("perfiles"))
     guardadas = _guardadas_de(informe)
+
+    filas_dia = _filas(informe.get("por_dia"))
+    if filas_dia:
+        stream.write(f"por día{de_quien}:\n")
+        for fila in filas_dia:
+            stream.write(
+                "  " + _texto_de_fila(str(fila.get("dia") or "-"), fila) + "\n"
+            )
+    else:
+        stream.write("por día: sin llamadas guardadas con fecha\n")
+
+    filas_persona = _filas(informe.get("por_persona"))
+    if filas_persona:
+        stream.write(f"por persona{de_quien}:\n")
+        for fila in filas_persona:
+            quien = f"{fila.get('persona') or '-'} / {fila.get('agente') or '-'}"
+            stream.write("  " + _texto_de_fila(str(quien), fila) + "\n")
+    else:
+        stream.write("por persona: sin llamadas guardadas con identidad\n")
 
     if filas_modelo:
         stream.write(f"por modelo{de_quien}:\n")
@@ -2644,11 +2814,28 @@ def _imprimir_uso(informe: Mapping[str, object], url: str, stream) -> None:
         "(`[profiles.price]`, o el de un modelo del perfil): sin precio se "
         "cuentan tokens y se dice.\n"
     )
-    if guardadas < contadas:
+    sin_fecha = _entero(informe.get("llamadas_sin_fecha"))
+    if sin_fecha:
+        stream.write(
+            f"  - {sin_fecha} llamadas guardadas no llevan fecha ni identidad "
+            "(las contó un servidor anterior a B-36, o quien las contó no las "
+            "atribuyó a nadie): no se agrupan por día ni por persona, y no se "
+            "les inventa ninguna de las dos cosas.\n"
+        )
+    if rango is not None:
+        stream.write(
+            "  - el rango se aplica al registro de llamadas, que guarda un "
+            "número acotado de ellas: las filas son de las guardadas que caen "
+            "dentro del rango; los acumulados y los totales son de todas las "
+            "contadas desde que el servidor arrancó, y una llamada sin instante "
+            "no cae en ningún día.\n"
+        )
+    elif guardadas < contadas:
         stream.write(
             f"  - el registro de llamadas de UsoV1 guarda un número acotado: las "
-            f"{guardadas} guardadas son las que suman las filas por modelo; los "
-            f"acumulados y los totales son de las {contadas} contadas.\n"
+            f"{guardadas} guardadas son las que suman las filas por modelo, por "
+            f"día y por persona; los acumulados y los totales son de las "
+            f"{contadas} contadas.\n"
         )
     if guardadas == 0:
         stream.write(
@@ -2670,7 +2857,7 @@ def _uso_de_v1(base_url: str, token: str) -> dict[str, object]:
     try:
         with httpx.Client(
             base_url=base_url,
-            timeout=15.0,
+            timeout=60.0,
             trust_env=False,
             headers={"authorization": f"Bearer {token}"},
         ) as cliente:
@@ -2718,36 +2905,161 @@ def _lectura_de_stats(url: str):
     return leer
 
 
-#: What the `/v1` accounting does not record, with the proof of where it shows.
-_SIN_FECHA = (
-    "el registro de llamadas de /v1 no guarda la fecha de cada llamada: "
-    "GET /api/uso/v1 publica `tope`, `perfiles`, `llamadas` y `totales`, y cada "
-    "llamada guardada (`infrastructure/agent_server/uso_v1.py`, `Llamada`) lleva "
-    "perfil, modelo, tokens y dinero. Sin fecha no hay rango de días que aplicar, "
-    "y aquí no se inventa: el informe es todo lo contado desde que el servidor "
-    "arrancó."
+#: The day ranges the report can be asked for, in days. A range is not a free
+#: number on purpose: the CSV reads the call registry, which is bounded, and a
+#: range someone invents is a report nobody asked for. The three are the ones
+#: the deep audit (B-36) names.
+DIAS_DEL_INFORME = (7, 30, 90)
+
+#: The counted token fields, in the order the CSV writes them. A field nobody
+#: counted is an empty cell: an empty cell means "the provider said nothing",
+#: and a zero in its place would read as "the provider counted zero" —the same
+#: rule the accumulator of `UsoV1` applies (`CAMPOS_DE_TOKENS`).
+CAMPOS_DEL_CSV = (
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
 )
+
+#: The CSV columns: the grain of the report —one row per day, person, agent and
+#: model— and exactly what the accounting counted for them.
+CABECERA_DEL_CSV = (
+    "dia",
+    "persona",
+    "agente",
+    "modelo",
+    "llamadas",
+    *CAMPOS_DEL_CSV,
+    "dinero_usd",
+    "llamadas_con_precio",
+)
+
+#: What the `/v1` accounting does not record, with the proof of where it shows.
 _SIN_PROYECTO = (
     "la contabilidad de /v1 no une cada llamada a un proyecto: GET /api/uso/v1 "
     "publica `tope`, `perfiles`, `llamadas` y `totales`, y cada llamada guardada "
     "(`infrastructure/agent_server/uso_v1.py`, `Llamada`) lleva perfil, modelo, "
-    "tokens y dinero. Los proyectos registrados se listan en otra ruta "
+    "tokens, dinero, el instante de la respuesta y las identidades de su "
+    "dinero. Los proyectos registrados se listan en otra ruta "
     "(GET /api/projects) y no están unidos a la contabilidad, así que no hay "
     "filtro por proyecto que aplicar."
 )
 
 
-def _run_stats(args: argparse.Namespace, stream, lectura=None) -> int:
-    """`mag stats`: what the `/v1` gate answered, by model and by profile.
+def _filas_csv(filas: list[_Fila]) -> list[list[str]]:
+    """The CSV rows: one per day, person, agent and model, sorted by that key.
+
+    The grain is the one the report asks for (B-36): a row per day, person,
+    agent and model, with the sum of the calls of that group —the same sum the
+    per-model rows show, at a finer key. A group with no counted field leaves
+    the cell empty, and a group with no priced call leaves the money empty:
+    an empty cell is "nobody counted that", and a zero would be a number.
+    """
+    grupos: dict[tuple[str, str, str, str], _Cuenta] = {}
+    for fila in filas:
+        if not fila.dia:
+            # Without an instant the call has no day to sit in, and a day is
+            # not invented for it.
+            continue
+        clave = (fila.dia, fila.persona, fila.agente, fila.modelo)
+        grupos.setdefault(clave, _Cuenta()).sumar(fila.tokens, fila.dinero)
+    salida: list[list[str]] = []
+    for clave in sorted(grupos):
+        cuenta = grupos[clave]
+        carga = cuenta.fila()
+        tokens = carga.get("tokens")
+        contados = tokens if isinstance(tokens, Mapping) else {}
+        dinero = carga.get("dinero")
+        # One cell per column of the header, counted or empty: the columns do
+        # not move, so a spreadsheet reads the same name in every row.
+        celdas = [
+            str(contados[campo]) if campo in contados else ""
+            for campo in CAMPOS_DEL_CSV
+        ]
+        salida.append(
+            [
+                *clave,
+                str(_entero(carga.get("llamadas"))),
+                *celdas,
+                "" if not isinstance(dinero, float) else f"{dinero:.6f}",
+                str(_entero(carga.get("llamadas_con_precio"))),
+            ]
+        )
+    return salida
+
+
+def _texto_csv(filas: list[_Fila]) -> str:
+    """The CSV text: header plus one row per group, with CRLF line endings."""
+    buffer = io.StringIO(newline="")
+    escritor = csv.writer(buffer)
+    escritor.writerow(CABECERA_DEL_CSV)
+    for fila in _filas_csv(filas):
+        escritor.writerow(fila)
+    return buffer.getvalue()
+
+
+def _escribir_csv(texto: str, destino: Path, stream) -> int:
+    """The CSV goes to one local file (or to stdout), and nowhere else.
+
+    Before a byte is written the whole text goes through
+    `domain.secretos.hallazgos`, the same rule the log export applies: a CSV
+    never carries a credential, so if one were seen the file is not written and
+    the kinds are said, never the value. The generating itself opens no socket:
+    the figures came from the local server read and the CSV is written with the
+    standard library on this machine.
+    """
+    from multiagentg.domain.secretos import hallazgos
+
+    vistos = hallazgos(texto)
+    if vistos:
+        stream.write(
+            "Error: el CSV lleva una credencial ("
+            + ", ".join(vistos)
+            + "): no se escribe ningún fichero.\n"
+        )
+        return 1
+    if str(destino) == "-":
+        stream.write(texto)
+        return 0
+    try:
+        destino.write_text(texto, encoding="utf-8", newline="")
+    except OSError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    filas = texto.count("\r\n") - 1
+    stream.write(f"CSV escrito en {destino}: {filas} filas de uso.\n")
+    return 0
+
+
+def _run_stats(
+    args: argparse.Namespace, stream, lectura=None, ahora: datetime | None = None
+) -> int:
+    """`mag stats`: what the `/v1` gate answered, by day, model, person and
+    profile.
 
     The figures are the ones `GET /api/uso/v1` publishes: the per-profile
-    accumulators and the totals are read as they are, and the per-model rows are
-    the sum of the call registry, the only place where each one's model is left.
-    Nothing is recalculated and nothing is invented: what the accounting does
-    not have, this report does not have.
+    accumulators and the totals are read as they are, and the per-day,
+    per-person and per-model rows are the sum of the call registry —the only
+    place where each call's day, identities and model are left (`Llamada`,
+    B-36). Nothing is recalculated and nothing is invented: what the accounting
+    does not have, this report does not have.
+
+    `--dias` (7, 30 or 90) filters the registry by the instant each call was
+    answered, which is a question about the calls the registry still keeps.
+    `--csv` writes the report to one local file (or to stdout with `-`) as a
+    row per day, person, agent and model: the CSV is generated and read on
+    this machine, with the standard library, and its text goes through
+    `domain.secretos.hallazgos` before anything is written.
     """
-    if args.dias is not None:
-        stream.write(f"Error: --dias no se puede aplicar: {_SIN_FECHA}\n")
+    if args.csv is not None and args.json:
+        stream.write(
+            "Error: --csv y --json no se combinan: el CSV se escribe en un "
+            "fichero (o en la salida estándar con '-') y la línea JSON es el "
+            "resumen. Pide uno de los dos.\n"
+        )
         return 2
     if args.proyecto:
         stream.write(f"Error: --proyecto no se puede aplicar: {_SIN_PROYECTO}\n")
@@ -2758,7 +3070,16 @@ def _run_stats(args: argparse.Namespace, stream, lectura=None) -> int:
     except ErrorStats as e:
         stream.write(f"Error: {e}\n")
         return 1
-    informe = _resumen_de_uso(contabilidad, perfil=args.perfil)
+    informe = _resumen_de_uso(
+        contabilidad, perfil=args.perfil, dias=args.dias, ahora=ahora
+    )
+    if args.csv is not None:
+        filas = _filas_del_registro(
+            contabilidad,
+            filtro=args.perfil.strip(),
+            desde=_desde_de_rango(args.dias, ahora),
+        )
+        return _escribir_csv(_texto_csv(filas), args.csv, stream)
     if args.json:
         stream.write(json.dumps(informe, ensure_ascii=False) + "\n")
         return 0

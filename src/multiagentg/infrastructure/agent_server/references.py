@@ -12,7 +12,11 @@ looks like. This module is the rest, and everything it needs already exists:
   conversation are the ones `exportacion` already applies to that folder: one
   conversation, one folder, one id, and no second identifier here. Being one
   more file of that folder, the record also travels with the conversation when
-  it is exported and comes back when it is imported.
+  it is exported and comes back when it is imported. The record also carries
+  the NAME a conversation calls a reference by —a named local directory or git
+  repository is reached by that name—, and a path target is stored with `~` and
+  `$HOME` already expanded, because the stored path is the one the gate decides
+  on.
 - **the destination gate** for a URL is `brain_health.destinos.motivo_de_bloqueo_web`
   (P-055, P-117), the same function the agent's `webfetch` applies when it
   reads the page, plus the schemes that reader accepts
@@ -43,6 +47,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from multiagentg.application.gate_rutas import Variables, forma_canonica
 from multiagentg.domain.references import (
     FILE_NAME,
     InvalidReference,
@@ -51,7 +56,9 @@ from multiagentg.domain.references import (
     kind_of,
     next_id,
     references_of,
+    referencia_por_nombre,
     refuse_secrets,
+    valid_nombre,
     valid_note,
     valid_target,
 )
@@ -138,18 +145,38 @@ def _refuse_web_target(target: str) -> None:
         raise InvalidReference(motivo)
 
 
+def _variables_de_expansion() -> Variables:
+    """The pair the gate expands paths with, for `~` and `$HOME`.
+
+    It is not a second definition of the home: it is the one the gate itself
+    builds (`gate_ejecucion._rutas_y_variables`), read the same way, so a
+    reference named `~/docs` resolves to the same path the gate will compare
+    against its `external_directory` rules.
+    """
+    try:
+        hogar = str(Path.home())
+    except RuntimeError:
+        hogar = ""
+    if not hogar:
+        return ()
+    return (("HOME", hogar), ("USERPROFILE", hogar))
+
+
 def _resolve_path(target: str, workspace: str | None) -> tuple[str, bool]:
     """The path resolved against the workspace, and whether it leaves it.
 
     The resolution is the gate's own: a relative path means what the workspace
-    says it means, and the resolved path is the one an action on it names.
-    Nothing is expanded (`~` and the variables are the gate's business, not the
-    record's), and without a workspace the path stays as it was given: the gate
-    will resolve it when there is something to decide.
+    says it means, and the resolved path is the one an action on it names. `~`
+    and the variables are expanded with the gate's expansion
+    (`application.gate_rutas.forma_canonica`, the one the permission rules and
+    the protected paths already use), because the record's path IS the path the
+    gate decides on; without a workspace the path stays as it was given: the
+    gate will resolve it when there is something to decide.
     """
+    expandida = forma_canonica(target, _variables_de_expansion(), None)
     if not workspace:
         return "", False
-    path = Path(target)
+    path = Path(expandida or target)
     if not path.is_absolute():
         path = Path(workspace) / path
     resolved = Path(os.path.realpath(path))
@@ -206,17 +233,26 @@ class References:
         """Every reference of this conversation, in the order they were added."""
         return self._referencias
 
-    def add(self, target: Any, note: Any = None) -> Reference:
+    def add(self, target: Any, note: Any = None, name: Any = None) -> Reference:
         """Validate and store one reference; answer the one that was stored.
 
         Validated with the rules that already exist and with none of its own:
         no credential (`domain.secretos`, P-121), the destination gate for a
-        URL (`brain_health.destinos`), and the workspace of the gate for a path
-        (`gate_ejecucion._directorio_de_trabajo`, read from `meta.json`). A
-        refused target leaves the record untouched.
+        URL (`brain_health.destinos`), the workspace of the gate for a path
+        (`gate_ejecucion._directorio_de_trabajo`, read from `meta.json`) and,
+        when the reference is named, that the name is one and is not already
+        taken in this conversation —one name, one reference, or a name would
+        not name anything—. The name grants nothing: using what it names is
+        the gate's decision, as with every reference. A refused target leaves
+        the record untouched.
         """
         text = valid_target(target)
         refuse_secrets(text)
+        nombre = valid_nombre(name)
+        if nombre and referencia_por_nombre(self._referencias, nombre) is not None:
+            raise InvalidReference(
+                f"the name {nombre!r} is already a reference of this conversation"
+            )
         path = ""
         outside = False
         if kind_of(text) == KIND_URL:
@@ -229,6 +265,7 @@ class References:
             target=text,
             note=valid_note(note),
             created_at=datetime.now(UTC).isoformat(),
+            name=nombre,
             path=path,
             outside=outside,
         )
@@ -256,17 +293,22 @@ def registrar_rutas(app, token: str, conversations_path: Path | None) -> None:
 
     `GET /api/conversations/{id}/references` answers the references of one
     conversation, `POST /api/conversations/{id}/references` adds one and answers
-    the one stored, and `DELETE /api/conversations/{id}/references/{ref}`
-    removes it. None of them reads what the reference names: the agent does
-    that with its own tools, and the gate decides.
+    the one stored, `GET /api/conversations/{id}/references/by-name/{name}`
+    answers the reference that conversation calls by that name —the path a named
+    directory or git repository resolved to— and
+    `DELETE /api/conversations/{id}/references/{ref}` removes one by id. None of
+    them reads what the reference names: the agent does that with its own tools,
+    and the gate decides —with the `external_directory` family for what falls
+    outside the project.
 
     Their credentials are the ones of the conversation surface (the session key
     or our Bearer, plus loopback), not the Bearer-only ones of `/v1`: they hang
     from `/api/conversations/`, which is where the clients of that surface
     already talk. They are registered after our own routes, so the middleware
     that checks Bearer before the body does not reject the session key, and the
-    body is read raw: its schema is two fields, and a request without a
-    credential is answered with a refusal and not with a schema.
+    body is read raw: its schema is three fields —`target`, `note` and the
+    optional `name`—, and a request without a credential is answered with a
+    refusal and not with a schema.
 
     **Hook point.** The mount calls this from
     `infrastructure/agent_server/agent_server.py`, in
@@ -311,12 +353,37 @@ def registrar_rutas(app, token: str, conversations_path: Path | None) -> None:
             raise HTTPException(status_code=400, detail="the body is not a JSON object")
         try:
             folder = folder_of(conversations_path, conversation_id)
-            reference = References(folder).add(body.get("target"), body.get("note"))
+            reference = References(folder).add(
+                body.get("target"), body.get("note"), body.get("name")
+            )
         except NoSuchConversation as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
         except InvalidReference as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         return reference.payload()
+
+    @app.get("/api/conversations/{conversation_id}/references/by-name/{name}")
+    async def get_reference_by_name(conversation_id: str, name: str, request: Request):
+        """The reference a conversation calls by that name, or 404.
+
+        It answers the record —id, name, kind, target and the path a path
+        target resolved to, with `~` and `$HOME` already expanded— and reads
+        nothing of what it names: a named directory or git repository is
+        reached BY NAME, and reading it is the agent's action, which the gate
+        decides like every other one.
+        """
+        autenticar_peticion(request, token)
+        try:
+            folder = folder_of(conversations_path, conversation_id)
+            hallada = referencia_por_nombre(References(folder).list(), name)
+        except NoSuchConversation as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        if hallada is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"there is no reference named {name!r} in this conversation",
+            )
+        return hallada.payload()
 
     @app.delete("/api/conversations/{conversation_id}/references/{reference_id}")
     async def delete_reference(

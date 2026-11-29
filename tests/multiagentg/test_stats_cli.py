@@ -18,9 +18,12 @@ nothing and invents nothing:
   fewer calls than were counted, the report says so instead of silently showing
   a smaller number as if it were the total.
 - **What the accounting does not record, the command does not invent.**
-  `Llamada` carries profile, model, tokens and money —no date, no project—, so
-  `--dias` and `--proyecto` are refused with the reason, before any socket
-  exists, rather than applied to nothing.
+  `Llamada` carries profile, model, tokens and money —no project—, so
+  `--proyecto` is refused with the reason, before any socket exists, rather than
+  applied to nothing. Since B-36 it also carries the instant of the answer and
+  the identities of its money, so `--dias` (7, 30 or 90) is a range over the
+  call registry: the rows it leaves are the kept ones that fall inside it, and
+  a call with no instant has no day instead of being moved to today.
 
 With a fake transport no provider is contacted and no real token exists.
 """
@@ -272,15 +275,30 @@ def test_un_perfil_sin_llamadas_no_ensena_nada():
 # --- What the accounting does not record ----------------------------------------
 
 
-def test_el_rango_de_dias_se_rechaza_con_su_motivo():
-    """`--dias` cannot be applied: no call carries a date, so no filter exists."""
+def test_el_rango_de_dias_se_aplica_al_registro_y_no_a_los_acumulados():
+    """`--dias` is a question about the calls the registry still keeps.
+
+    The three calls of this accounting were counted before B-36 and carry no
+    instant, so a range of 7 days leaves no row by day and says so: no call is
+    moved to today to fill one. The accumulators keep being of everything
+    counted, because that is what they are.
+    """
     codigo, salida = _correr("--dias", "7")
 
-    assert codigo == 2
-    assert "no guarda la fecha de cada llamada" in salida
-    assert "infrastructure/agent_server/uso_v1.py" in salida
-    # Nothing is read: the refusal happens before any socket.
-    assert "por modelo" not in salida
+    assert codigo == 0
+    assert "por día: sin llamadas guardadas con fecha" in salida
+    assert "3 llamadas guardadas no llevan fecha ni identidad" in salida
+    # The published accumulators are not filtered by the range.
+    assert "totales: 3 llamadas" in salida
+    assert "último modelo: m-otro" in salida
+
+
+def test_un_rango_que_no_es_7_30_ni_90_se_rechaza_antes_de_leer():
+    """A range nobody asked for is refused before any socket exists."""
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser().parse_args(["stats", "--dias", "5"])
+
+    assert exc.value.code == 2
 
 
 def test_el_filtro_por_proyecto_se_rechaza_con_su_motivo():
@@ -324,7 +342,7 @@ def test_json_lleva_el_mismo_resumen():
     assert perfiles["empobrecido"]["dinero"] is None
     assert informe["totales"]["llamadas"] == 3
     assert informe["totales"]["dinero"] == 0.00325
-    assert informe["filtros"] == {"perfil": None}
+    assert informe["filtros"] == {"perfil": None, "dias": None}
 
 
 def test_json_con_filtro_de_perfil():
@@ -333,7 +351,7 @@ def test_json_con_filtro_de_perfil():
 
     assert codigo == 0
     informe = json.loads(salida)
-    assert informe["filtros"] == {"perfil": "local"}
+    assert informe["filtros"] == {"perfil": "local", "dias": None}
     assert [fila["perfil"] for fila in informe["perfiles"]] == ["local"]
     assert [fila["modelo"] for fila in informe["por_modelo"]] == ["m-local"]
 

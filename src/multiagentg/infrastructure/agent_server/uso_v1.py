@@ -21,9 +21,34 @@ Qué se cuenta y qué se puede topar, con lo que el repo sabe medir hoy:
   ninguna se deduce de un nombre de modelo: un nombre no dice lo que un
   proveedor cobra hoy por él. Sin precio se cuentan tokens y se dice que no hay
   precio, que es lo honesto, en vez de enseñar un número que nadie midió;
-- el tope sigue siendo de **llamadas** (`MAG_V1_MAX_LLAMADAS`), no de dinero:
-  un tope en dinero llegará cuando un perfil declare su precio, y mientras
-  tanto frenar sin que nadie lo haya pedido rompería la CLI y el instalador.
+- el tope seguía siendo de **llamadas** (`MAG_V1_MAX_LLAMADAS`), no de dinero:
+  frenar sin que nadie lo hubiera pedido rompía la CLI y el instalador. Desde
+  que un perfil puede declarar su precio (P-115, B-01) hay dinero que topar, y
+  el tope de dinero existe (B-34, el párrafo que sigue).
+
+Desde B-34 hay también **topes mensuales de dinero** por nivel (workspace,
+usuario y agente), declarados en `prefs.toml` (`[presupuesto]`, con la capa
+`.mag/` de un proyecto encima). El dinero que topan es EL MISMO de esta
+contabilidad —el que `dinero_de` calcula con el precio declarado—: los topes
+son cubetas sobre esta única suma, no una segunda cuenta, y la comprobación
+vive aquí (`exigir_presupuesto`) porque la cuenta y el tope se deciden juntos,
+bajo el mismo cerrojo. Lo que no tiene precio declarado no suma dinero a ningún
+nivel (no hay número que sumar), y el mes es UTC: el día 1 a las 00:00 UTC las
+cubetas empiezan en cero.
+
+Desde B-36 cada llamada guardada lleva además el **instante** en que se
+contestó (UTC) y las **identidades** a las que su dinero se atribuye
+(espacio, usuario y agente de B-34): son las dos cosas que el informe de uso
+por día y por persona necesita, y ya existían en esta clase —`contar` recibe
+`ahora` y `ambitos` desde que el presupuesto mensual se decidió aquí—, así que
+no se añade ningún campo nuevo a la ruta ni una segunda contabilidad: se
+guardan en la lista de llamadas, que ya es de donde se lee cada una. Siguen
+siendo los datos que la política de privacidad ya decidió guardar: ni la
+consulta ni su respuesta, ni una dirección, ni un proveedor que no estuviera
+ya en el perfil. Lo que esas identidades no son: un nombre de persona real
+—el servidor escucha en loopback con un único token, así que hay un usuario
+por máquina y su identidad es `user`—, y el "agente" es el declarado en
+`prefs.toml`, no una cuenta de nadie.
 
 La contabilidad por **conversación** no vive aquí: es la que el servidor
 vendido ya acumula en el estado de cada conversación (`stats`) y que la
@@ -44,11 +69,20 @@ import os
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
 from multiagentg.application.brain_routing.transport import Usage
 from multiagentg.domain.brain import Price
+from multiagentg.domain.budget import (
+    LEVELS,
+    Budget,
+    Scope,
+    month_key,
+    seconds_until_reset,
+)
+from multiagentg.infrastructure.agent_server.limite_frecuencia import cupo_agotado
 
 #: Tope de llamadas contestadas por perfil, mientras el servidor vive.
 CAP_ENV = "MAG_V1_MAX_LLAMADAS"
@@ -66,6 +100,11 @@ CAMPOS_DE_TOKENS = (
 
 class TopeInvalido(ValueError):
     """El tope escrito en el entorno no es un número de llamadas."""
+
+
+def _ahora_utc() -> datetime:
+    """El instante actual, en UTC, para el mes del presupuesto (B-34)."""
+    return datetime.now(UTC)
 
 
 def tope_del_entorno(entorno: Mapping[str, str] | None = None) -> int | None:
@@ -151,12 +190,25 @@ class _Acumulado:
 
 @dataclass(frozen=True, slots=True)
 class Llamada:
-    """Una llamada contestada, tal y como la contabilidad la guarda."""
+    """Una llamada contestada, tal y como la contabilidad la guarda.
+
+    Desde B-36 lleva el instante de la respuesta (`momento`, UTC) y las
+    identidades a las que su dinero se atribuye (`ambitos`, B-34): con ellas el
+    registro se puede agrupar por día y por persona, que es lo que el informe
+    de uso necesita, sin que la contabilidad sume nada nuevo —los acumulados
+    siguen siendo los de siempre y esta lista no cambia ninguna suma—.
+
+    `ambitos` es None cuando quien contó no atribuyó el dinero a ningún nivel
+    (un calentamiento, una consulta de búsqueda): la llamada se cuenta igual,
+    pero no se le inventa una identidad que nadie declaró.
+    """
 
     perfil: str
     modelo: str
     uso: Usage | None
     dinero: float | None
+    momento: datetime
+    ambitos: Scope | None = None
 
     def payload(self) -> dict[str, object]:
         """La llamada como la lee quien pregunte por la contabilidad."""
@@ -165,6 +217,9 @@ class Llamada:
             "modelo": self.modelo,
             "tokens": self.uso.payload() if self.uso is not None else {},
             "dinero": self.dinero,
+            "momento": self.momento.isoformat(),
+            "persona": self.ambitos.user if self.ambitos is not None else "",
+            "agente": self.ambitos.agent if self.ambitos is not None else "",
         }
 
 
@@ -186,6 +241,13 @@ class UsoV1:
         self._acumulado: dict[str, _Acumulado] = {}
         self._todos = _Acumulado()
         self._registro: list[Llamada] = []
+        # El presupuesto mensual por nivel (B-34): el MISMO dinero de esta
+        # contabilidad, en cubetas de un mes UTC. Las claves son
+        # (nivel, identidad) y solo existen mientras el mes vive: el día 1 UTC
+        # se vacían y el gasto del mes anterior no se arrastra. Sin topes
+        # declarados nadie mira estas cubetas y nada se frena.
+        self._mes = ""
+        self._gasto: dict[tuple[str, str], float] = {}
 
     def exigir_cupo(self, perfil: str) -> None:
         """Deja pasar o lanza un 429 que nombra al perfil y su tope.
@@ -208,18 +270,95 @@ class UsoV1:
                     ),
                 )
 
+    def exigir_presupuesto(
+        self,
+        ambitos: Scope,
+        politico: Budget,
+        ahora: datetime,
+    ) -> None:
+        """Deja pasar, o lanza el 429 del presupuesto mensual agotado (B-34).
+
+        Se comprueba antes de llamar a ningún cerebro, igual que el tope de
+        llamadas: un presupuesto existe para que una conversación que se pasó
+        deje de gastar, no para cobrarle el aviso después. Cada nivel con tope
+        declarado se mira con SU identidad, y el primero agotado corta.
+
+        El 429 es el de `limite_frecuencia.cupo_agotado` —el mismo que el
+        limitador de frecuencia y la bóveda— con el `Retry-After` que le queda
+        al mes: los segundos hasta el día 1 a las 00:00 UTC. Un tope en `0`
+        corta desde la primera llamada: cero gastado ya está en cero, que es lo
+        que significa haber declarado un tope de cero dólares.
+        """
+        with self._cerrojo:
+            self._abrir_mes_si_toca(ahora)
+            for nivel, tope in politico.declared():
+                identidad = ambitos.identity(nivel)
+                if not identidad:
+                    continue
+                gasto = self._gasto.get((nivel, identidad), 0.0)
+                if gasto >= tope:
+                    raise cupo_agotado(
+                        seconds_until_reset(ahora),
+                        "el presupuesto mensual de "
+                        f"{nivel} {identidad!r} está agotado "
+                        f"({round(gasto, 6)} de {tope} USD); "
+                        "se reinicia el 1 de mes a las 00:00 UTC; "
+                        "no se llamó a ningún cerebro",
+                    )
+
+    def _abrir_mes_si_toca(self, ahora: datetime) -> None:
+        """El mes en vigor, y las cubetas vacías si el mes cambió.
+
+        Se llama con el cerrojo puesto. El mes es UTC: el día 1 a las 00:00 UTC
+        las cubetas empiezan en cero, que es el reinicio que el presupuesto
+        promete, y el gasto del mes anterior no se arrastra.
+        """
+        mes = month_key(ahora)
+        if mes != self._mes:
+            self._mes = mes
+            self._gasto.clear()
+
+    def _sumar_al_presupuesto(
+        self,
+        ambitos: Scope | None,
+        dinero: float | None,
+        ahora: datetime,
+    ) -> None:
+        """El dinero de una llamada, en las cubetas de sus niveles (B-34).
+
+        Se llama con el cerrojo puesto. Sin ámbitos o sin dinero no hay nada que
+        atribuir: una llamada sin precio declarado no suma a ningún nivel,
+        porque no hay número que sumar —se cuenta, pero no gasta.
+        """
+        if ambitos is None or dinero is None:
+            return
+        for nivel in LEVELS:
+            identidad = ambitos.identity(nivel)
+            if not identidad:
+                continue
+            clave = (nivel, identidad)
+            self._gasto[clave] = self._gasto.get(clave, 0.0) + dinero
+
     def contar(
         self,
         perfil: str,
         modelo: str,
         uso: Usage | None = None,
         precio: Price | None = None,
+        ambitos: Scope | None = None,
+        ahora: datetime | None = None,
     ) -> None:
         """Una llamada contestada por `perfil`, con su modelo y su uso.
 
         `uso` es lo que el proveedor dijo (None si no dijo nada) y `precio` el
         que el perfil declara (None si no declara ninguno): el dinero sale de
         los dos, y sin uno de los dos no hay dinero que guardar.
+
+        `ambitos` son las identidades a las que el dinero de esta llamada se
+        atribuye (workspace, usuario, agente, B-34): con ellas el MISMO dinero
+        de esta contabilidad suma a las cubetas del presupuesto mensual. Sin
+        ellas la llamada se cuenta como siempre y no gasta presupuesto de nadie,
+        que es lo que hacía esta clase antes de que existiera.
         """
         with self._cerrojo:
             self._llamadas[perfil] = self._llamadas.get(perfil, 0) + 1
@@ -227,12 +366,22 @@ class UsoV1:
             dinero = dinero_de(uso, precio)
             self._acumulado.setdefault(perfil, _Acumulado()).sumar(uso, dinero)
             self._todos.sumar(uso, dinero)
-            self._registro.append(Llamada(perfil, modelo, uso, dinero))
+            momento = ahora or _ahora_utc()
+            self._abrir_mes_si_toca(momento)
+            self._sumar_al_presupuesto(ambitos, dinero, momento)
+            self._registro.append(
+                Llamada(perfil, modelo, uso, dinero, momento, ambitos)
+            )
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
     def contar_consulta(
-        self, perfil: str, modelo: str, dinero: float | None = None
+        self,
+        perfil: str,
+        modelo: str,
+        dinero: float | None = None,
+        ambitos: Scope | None = None,
+        ahora: datetime | None = None,
     ) -> None:
         """Una consulta contestada por `perfil`, con su precio por consulta.
 
@@ -243,14 +392,20 @@ class UsoV1:
         declarado cuenta sus tokens y lo dice). La contabilidad es la misma de
         siempre —el mismo acumulado, el mismo registro, la misma lectura de
         `/api/uso/v1`—: esto no es una segunda cuenta, es una llamada más en la
-        única que hay (B-41).
+        única que hay (B-41). Con `ambitos` también suma al presupuesto mensual
+        de sus niveles, con ese mismo dinero (B-34).
         """
         with self._cerrojo:
             self._llamadas[perfil] = self._llamadas.get(perfil, 0) + 1
             self._modelos[perfil] = modelo
             self._acumulado.setdefault(perfil, _Acumulado()).sumar(None, dinero)
             self._todos.sumar(None, dinero)
-            self._registro.append(Llamada(perfil, modelo, None, dinero))
+            momento = ahora or _ahora_utc()
+            self._abrir_mes_si_toca(momento)
+            self._sumar_al_presupuesto(ambitos, dinero, momento)
+            self._registro.append(
+                Llamada(perfil, modelo, None, dinero, momento, ambitos)
+            )
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
