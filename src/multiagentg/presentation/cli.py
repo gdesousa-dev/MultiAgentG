@@ -1,7 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
-install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, tui, deshacer, formato, env, secreto, mcp, conversacion,
-logs, stats)."""
+pair, install-agent, uninstall, bench, ladder, health, reset, capas,
+loop-post-pr, brain, comando, run, tui, deshacer, formato, env, secreto, mcp,
+conversacion, logs, stats)."""
 
 import argparse
 import asyncio
@@ -22,6 +22,27 @@ from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor, proceso_privado
 from multiagentg.infrastructure.brain_health import red
 from multiagentg.infrastructure.git_seguro import endurecer
+
+
+def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
+    """Los que `server` y `pair` comparten: mismo servidor, mismo bind, mismo canal.
+
+    `mag pair` arranca EL MISMO servidor que `mag server` (`_run_server`), con
+    la misma política de loopback y el mismo canal privado del token (P-075):
+    no hay segundo servidor, ni segundo puerto, ni otro transporte (B-37).
+    """
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
+    )
+    parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument(
+        "--app",
+        action="store_true",
+        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,23 +88,28 @@ def build_parser() -> argparse.ArgumentParser:
     server_parser = subparsers.add_parser(
         "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
     )
-    server_parser.add_argument(
-        "--host",
-        default="127.0.0.1",
-        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
-    )
-    server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
-    server_parser.add_argument("--data-dir", type=Path, default=None)
+    _argumentos_del_servidor(server_parser)
     # P-092: sin flag de token. P-075: el token de sesión entra por el canal
     # privado, una tubería en la entrada estándar con un marco `mag-canal-v1`
     # (`infrastructure/canal_token.py`); no queda en disco, en el entorno, en
     # argv ni en los scripts ni en los registros. El entorno MAG_AUTH_TOKEN solo
     # se acepta en compatibilidad con lanzadores antiguos.
     server_parser.add_argument(
-        "--app",
+        "--pair",
         action="store_true",
-        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+        help="Además emite un enlace de emparejamiento: un solo uso, cinco "
+        "minutos, solo de loopback (B-37).",
     )
+
+    # B-37: el emparejamiento es `server` con el enlace emitido. No es un
+    # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
+    # privado del token y el mismo bind, con una puerta más que se cierra a los
+    # cinco minutos.
+    pair_parser = subparsers.add_parser(
+        "pair",
+        help="Emparejar esta máquina: un enlace de un uso, 5 minutos, loopback.",
+    )
+    _argumentos_del_servidor(pair_parser)
 
     ia_parser = subparsers.add_parser(
         "install-agent",
@@ -1090,7 +1116,39 @@ def _credenciales_del_canal(
     return None, aprobacion
 
 
-def _run_server(args: argparse.Namespace, stream) -> int:
+def _imprimir_enlace_de_emparejamiento(
+    args: argparse.Namespace, app, mount, stream
+) -> None:
+    """El enlace de un solo uso de `mag pair`, en la terminal que arrancó el servidor.
+
+    Lo emite el registro que vive en el estado de la app (`emparejamiento.py`),
+    con el puerto por el que este servidor se sirve de verdad: el código no lo
+    inventa la CLI ni viaja por ningún sitio que no sea la memoria del proceso.
+    Un solo uso, cinco minutos, y solo desde esta máquina.
+    """
+    from multiagentg.infrastructure.agent_server.emparejamiento import (
+        Emparejamiento,
+        lineas_del_enlace,
+    )
+
+    pareja = getattr(app.state, "emparejamiento", None)
+    if not isinstance(pareja, Emparejamiento):
+        stream.write(
+            "Aviso: el emparejamiento no quedó montado: el servidor arrancó sin "
+            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n"
+        )
+        return
+    enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
+    stream.write("  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n")
+    for linea in lineas_del_enlace(enlace):
+        stream.write(f"    {linea}\n")
+    stream.write(
+        "    ábrelo en esta máquina; no hay codificador de QR vendido, así que el "
+        "enlace se imprime como texto.\n"
+    )
+
+
+def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
     from multiagentg.infrastructure import canal_token
 
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
@@ -1220,6 +1278,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             conversations_path=conversations_path,
             workspace_path=workspace_path,
             static_files_path=static_dir,
+            emparejar=emparejar,
         )
 
         stream.write(
@@ -1236,6 +1295,8 @@ def _run_server(args: argparse.Namespace, stream) -> int:
                 "  Aviso: el servidor de agentes vendido no se pudo importar "
                 "(faltan sus dependencias, P-017): solo hay /v1/* y las rutas propias.\n"
             )
+        if emparejar:
+            _imprimir_enlace_de_emparejamiento(args, app, mount, stream)
 
         import threading
         import webbrowser
@@ -3110,7 +3171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _print_doctor(args, sys.stdout)
     if args.command == "server":
-        return _run_server(args, sys.stdout)
+        return _run_server(args, sys.stdout, emparejar=args.pair)
+    if args.command == "pair":
+        return _run_server(args, sys.stdout, emparejar=True)
     if args.command == "install-agent":
         return _run_install_agent(args, sys.stdout)
     if args.command == "uninstall":
