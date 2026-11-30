@@ -361,7 +361,7 @@ def test_fetch_reads_a_page_through_the_products_own_reader(tmp_path, monkeypatc
             self.end_headers()
             self.wfile.write(cuerpo_pagina)
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), Pagina)

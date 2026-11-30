@@ -722,13 +722,18 @@ def _definicion_de(conversacion: Any, nombre: str) -> Any:
     )
     if especificacion is None:
         return None
-    from openhands.sdk.tool import Tool
-    from openhands.sdk.tool.registry import resolve_tool
+    # `importlib` and not a `from`: the vendor is not a dependency of the lock
+    # —it is the tree under `vendor/`, which the static analyser is told to
+    # exclude— and this module must load without it.
+    import importlib
+
+    especificacion_tool = importlib.import_module("openhands.sdk.tool")
+    registro = importlib.import_module("openhands.sdk.tool.registry")
 
     parametros = dict(getattr(especificacion, "params", None) or {})
     try:
-        resueltas = resolve_tool(
-            Tool(name=nombre, params=parametros),
+        resueltas = registro.resolve_tool(
+            especificacion_tool.Tool(name=nombre, params=parametros),
             getattr(conversacion, "state", None),
         )
     except Exception as exc:
@@ -887,8 +892,15 @@ def _operar_sesion(
     """
     if not isinstance(args, dict):
         raise ValueError("the arguments of a session operation are a JSON object")
-    destino = args.get("sessionID") or getattr(conversacion, "id", None)
-    if not isinstance(destino, str) or not destino.strip():
+    # The current session is the conversation the script runs in: its id is the
+    # one the vendored conversation answers for, and it arrives as a UUID, so it
+    # is read as text —the same text a `sessionID` of another one carries.
+    actual = getattr(getattr(conversacion, "state", None), "id", None) or getattr(
+        conversacion, "id", None
+    )
+    pedido = args.get("sessionID") or actual
+    destino = str(pedido).strip() if pedido is not None else ""
+    if not destino:
         raise ValueError("no session to operate on: no sessionID and no conversation")
     espacio = _cwd_de_conversacion(conversacion) or cwd
     if nombre == "rename":
