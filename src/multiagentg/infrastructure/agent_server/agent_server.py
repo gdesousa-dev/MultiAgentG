@@ -20,6 +20,10 @@ Tres decisiones propias del montaje:
   servidor ya guarda: la conversación en la que está el usuario y la bandeja de
   confirmaciones pendientes, que es lo que hace que cerrar la app y volver a
   abrirla continúe en el mismo sitio. El token de sesión no está ahí.
+- el emparejamiento (B-37) NO es un canal nuevo: es un enlace de un solo uso,
+  de cinco minutos y solo de loopback (`emparejamiento.py`), que se canjea
+  contra la cookie del espacio de trabajo que el producto ya acuña, con el
+  token que el canal privado entregó. Sin `emparejar` no hay ruta nueva.
 
 Montaje completo:
 
@@ -45,6 +49,7 @@ Montaje completo:
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import json
 import os
@@ -56,6 +61,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.domain.clave_api import ClaveApi
 from multiagentg.infrastructure.agent_server import sesion_viva
 from multiagentg.infrastructure.agent_server.cookie_workspace import (
     HardenedWorkspaceCookie,
@@ -413,8 +419,9 @@ def _check_bearer_or_401(request, token) -> None:
     from multiagentg.infrastructure.api import aprobacion
 
     auth = request.headers.get("authorization")
+    presented = aprobacion.credential(request.headers)
     veredicto = aprobacion.verdict(
-        aprobacion.credential(request.headers),
+        presented,
         request.url.path,
         token,
         getattr(request.app.state, "approval_token", None),
@@ -423,6 +430,19 @@ def _check_bearer_or_401(request, token) -> None:
         # P-075: una credencial válida de este servidor, usada donde no le
         # corresponde: 403 por alcance, no 401 por token equivocado.
         raise HTTPException(status_code=403, detail=aprobacion.SCOPE_MESSAGE)
+    # B-35: una clave con permiso es la tercera credencial que esta puerta
+    # admite, y no es un segundo token de sesión: es una de alcance menor, con
+    # nombre, ámbito, fecha y presupuesto, que resuelve a una clave concreta
+    # (`agent_server/puerta_de_claves.py`). Cuando la petición la trae, la
+    # clave se deja en el estado de la petición: es lo que /v1 lee para saber a
+    # qué identidad se atribuye el dinero de la llamada. Si la credencial no
+    # lleva la marca de una clave nuestra, `autorizar` contesta None y la
+    # comprobación de siempre sigue siendo la que decide.
+    if veredicto == "":
+        clave = _autorizar_clave(request, presented)
+        if clave is not None:
+            request.state.clave = clave
+            return
     try:
         check_request_security(
             request.client.host if request.client else None,
@@ -434,6 +454,30 @@ def _check_bearer_or_401(request, token) -> None:
     except SecurityError as e:
         # Solo el rechazo de la comprobación es un 401/403. Cualquier otra
         # excepción es un fallo nuestro y no se vuelca como texto al cliente.
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+
+
+def _autorizar_clave(request, presented: str | None):
+    """La clave con permiso que autoriza esta petición, o None (B-35).
+
+    El rechazo de `puerta_de_claves` ya trae su 401 o su 403 con el motivo: aquí
+    solo se convierte en la respuesta HTTP que esta puerta contesta siempre. Que
+    el registro se lea en cada petición es lo que hace que una clave revocada
+    muera en la siguiente, no en el siguiente rearranque.
+    """
+    from fastapi import HTTPException
+
+    from multiagentg.infrastructure.agent_server import puerta_de_claves
+
+    try:
+        return puerta_de_claves.autorizar(
+            request.headers,
+            request.client.host if request.client else None,
+            request.url.path,
+            request.method,
+            presented,
+        )
+    except SecurityError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
 
@@ -502,16 +546,40 @@ class _AuthAntesDelCuerpo:
                 # by any other route with a body.
                 rechazo = (403, aprobacion.SCOPE_MESSAGE)
             elif veredicto != aprobacion.APPROVAL:
+                # B-35: the same third credential the check inside the handler
+                # admits, decided here too --this is the earliest check, before
+                # the body is validated-- so a route with a body cannot be
+                # reached with a key whose scope does not cover it. `autorizar`
+                # answers None when the credential is not one of our keys, and
+                # then the usual check is the one that decides. The key it
+                # answers is left in the scope's state, which is where the
+                # handler's `request.state` reads from.
+                from multiagentg.infrastructure.agent_server import puerta_de_claves
+
+                clave = None
                 try:
-                    check_request_security(
+                    clave = puerta_de_claves.autorizar(
+                        cabeceras,
                         cliente[0] if cliente else None,
-                        cabeceras.get("host"),
-                        cabeceras.get("origin"),
-                        cabeceras.get("authorization"),
-                        self.token,
+                        ruta,
+                        scope.get("method", ""),
+                        aprobacion.credential(cabeceras),
                     )
                 except SecurityError as e:
                     rechazo = (e.status_code, e.detail)
+                if rechazo is None and clave is not None:
+                    scope.setdefault("state", {})["clave"] = clave
+                if rechazo is None and clave is None:
+                    try:
+                        check_request_security(
+                            cliente[0] if cliente else None,
+                            cabeceras.get("host"),
+                            cabeceras.get("origin"),
+                            cabeceras.get("authorization"),
+                            self.token,
+                        )
+                    except SecurityError as e:
+                        rechazo = (e.status_code, e.detail)
             if rechazo is not None:
                 respuesta = JSONResponse({"detail": rechazo[1]}, status_code=rechazo[0])
                 await respuesta(scope, receive, send)
@@ -681,6 +749,26 @@ def _registrar_rutas_propias(
             leer_toml=_leer_toml,
             guardar_toml=_guardar_toml,
         )
+
+
+def _registrar_emparejamiento(app, token: str, *, emparejar: bool):
+    """La superficie de emparejamiento (B-37), o None si no se pidió.
+
+    Va en las dos ramas de `create_app` —con y sin vendor— porque es una ruta
+    nuestra: no cuelga del servidor vendido y no lo necesita. El registro se
+    devuelve para que quede en `app.state` y `mag pair` pueda emitir el enlace
+    con el puerto por el que se sirve de verdad.
+    """
+    from multiagentg.infrastructure.agent_server.emparejamiento import (
+        Emparejamiento,
+        registrar_rutas,
+    )
+
+    if not emparejar:
+        return None
+    pareja = Emparejamiento()
+    registrar_rutas(app, token, pareja)
+    return pareja
 
 
 def _db_junto_a(conversations_path) -> Path | None:
@@ -869,7 +957,23 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         # el 429 de siempre y su `Retry-After` hasta el 1 de mes a las 00:00 UTC.
         ahora = datetime.now(UTC)
         ambitos = presupuesto_v1.scopes(workspace=workspace_path)
-        uso.exigir_presupuesto(ambitos, presupuesto_v1.budget_in_force(), ahora)
+        presupuesto_en_vigor = presupuesto_v1.budget_in_force()
+        # B-35: si la petición entró con una clave con permiso, su dinero es
+        # suyo y su tope es el que la clave declara. La identidad del nivel
+        # `user` pasa a ser el nombre de la clave —el punto que `domain.budget`
+        # ya tenía marcado para cuando este producto tuviera más de una—, y el
+        # presupuesto en vigor sustituye `monthly_user` por el de la clave
+        # cuando lo declara. La cuenta NO es otra: es la misma `UsoV1` de
+        # siempre, con la misma llamada y el mismo cerrojo, así que lo que una
+        # clave gasta se ve en `/api/uso/v1` como el resto.
+        clave = getattr(request.state, "clave", None)
+        if isinstance(clave, ClaveApi):
+            ambitos = dataclasses.replace(ambitos, user=clave.nombre)
+            if clave.dinero_declarado():
+                presupuesto_en_vigor = dataclasses.replace(
+                    presupuesto_en_vigor, monthly_user=clave.monthly_usd
+                )
+        uso.exigir_presupuesto(ambitos, presupuesto_en_vigor, ahora)
         # El tope se mira antes de llamar a ningún cerebro (P-053).
         uso.exigir_cupo(profile.name)
         try:
@@ -1533,6 +1637,7 @@ def create_app(
     static_files_path: Path | None = None,
     automatizaciones: ConfigAutomatizaciones | None = None,
     puerto_propio: int | None = None,
+    emparejar: bool = False,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag.
 
@@ -1549,6 +1654,14 @@ def create_app(
     además la general. Si no se da, el servidor acuña una propia por arranque:
     nunca se guarda en disco, no se reutiliza entre arranques y se olvida al
     cerrar (`infrastructure/api/aprobacion.py`).
+
+    `emparejar` monta la superficie de emparejamiento (B-37): un enlace de un
+    solo uso, de cinco minutos y solo de loopback, que se canjea en
+    `/pair/{codigo}` y firma al navegador con la cookie del espacio de trabajo
+    que el producto ya acuña. Sin él no hay ruta nueva de ninguna clase, que es
+    el comportamiento de siempre. El registro vive en `app.state.emparejamiento`
+    para que quien arranca el servidor (`mag pair`) pueda emitir el enlace con
+    el puerto real.
     """
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
@@ -1571,6 +1684,10 @@ def create_app(
         _registrar_rutas_propias(
             app, token, conversations_path, sesion, workspace_path=workspace_path
         )
+        # B-37: el enlace de emparejamiento, si se pidió. Va aquí y no en
+        # `_registrar_rutas_propias` porque no es una ruta con credencial: es
+        # la puerta de un solo uso, y su ciclo de vida lo maneja `mag pair`.
+        pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
         _register_server_info(app, vendor_disponible=False)
 
         ui_built = _mount_own_static(app, static_files_path, sesion=sesion)
@@ -1590,6 +1707,7 @@ def create_app(
         app.state.__dict__["approval_token"] = aprobacion
         app.state.__dict__["vendor_available"] = False
         app.state.__dict__["puerto_propio"] = puerto_propio
+        app.state.__dict__["emparejamiento"] = pareja
         _invalidar_aprobacion_al_cerrar(app)
         return app
 
@@ -1742,6 +1860,10 @@ def create_app(
         automatizaciones_montadas=servicio is not None,
         workspace_path=workspace_path,
     )
+    # B-37: the pairing surface, when it was asked for. Here and not in
+    # `_registrar_rutas_propias` because it is not a credentialed route: it is
+    # the one-time door, and its lifecycle belongs to `mag pair`.
+    pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
     # The accounting of the image generation tool (B-29) is THE one above: the
     # instance the `/v1` routes count with, handed over once so a generation is
     # counted in the only accumulator the product has. It goes after the routes
@@ -1814,6 +1936,7 @@ def create_app(
     app.state.__dict__["approval_token"] = aprobacion
     app.state.__dict__["vendor_available"] = True
     app.state.__dict__["puerto_propio"] = puerto_propio
+    app.state.__dict__["emparejamiento"] = pareja
     _invalidar_aprobacion_al_cerrar(app)
 
     return app
@@ -1854,6 +1977,7 @@ def create_app_for_mag(
     conversations_path: Path | None = None,
     workspace_path: Path | None = None,
     static_files_path: Path | None = None,
+    emparejar: bool = False,
 ):
     """Helper que usa mag server: valida bind y crea app con almacén epoch/cursor."""
     mount = mount_for_mag(store, host=host, port=port, auth_token=auth_token)
@@ -1865,6 +1989,7 @@ def create_app_for_mag(
         static_files_path=static_files_path,
         automatizaciones=_config_de_automatizaciones(mount, conversations_path),
         puerto_propio=mount.port,
+        emparejar=emparejar,
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount

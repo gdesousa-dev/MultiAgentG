@@ -1,7 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
-install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, cerebro, comando, run, acp, tui, deshacer, formato, env, secreto, mcp,
-plugins-terminal, conversacion, logs, stats)."""
+pair, install-agent, uninstall, bench, ladder, health, reset, capas,
+loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
+secreto, mcp, plugins-terminal, conversacion, logs, stats)."""
 
 import argparse
 import asyncio
@@ -22,6 +22,27 @@ from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
 from multiagentg.infrastructure import doctor, proceso_privado
 from multiagentg.infrastructure.brain_health import red
 from multiagentg.infrastructure.git_seguro import endurecer
+
+
+def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
+    """Los que `server` y `pair` comparten: mismo servidor, mismo bind, mismo canal.
+
+    `mag pair` arranca EL MISMO servidor que `mag server` (`_run_server`), con
+    la misma política de loopback y el mismo canal privado del token (P-075):
+    no hay segundo servidor, ni segundo puerto, ni otro transporte (B-37).
+    """
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
+    )
+    parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument(
+        "--app",
+        action="store_true",
+        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,23 +88,28 @@ def build_parser() -> argparse.ArgumentParser:
     server_parser = subparsers.add_parser(
         "server", help="Arrancar servidor API local (127.0.0.1 + auth)."
     )
-    server_parser.add_argument(
-        "--host",
-        default="127.0.0.1",
-        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
-    )
-    server_parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
-    server_parser.add_argument("--data-dir", type=Path, default=None)
+    _argumentos_del_servidor(server_parser)
     # P-092: sin flag de token. P-075: el token de sesión entra por el canal
     # privado, una tubería en la entrada estándar con un marco `mag-canal-v1`
     # (`infrastructure/canal_token.py`); no queda en disco, en el entorno, en
     # argv ni en los scripts ni en los registros. El entorno MAG_AUTH_TOKEN solo
     # se acepta en compatibilidad con lanzadores antiguos.
     server_parser.add_argument(
-        "--app",
+        "--pair",
         action="store_true",
-        help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+        help="Además emite un enlace de emparejamiento: un solo uso, cinco "
+        "minutos, solo de loopback (B-37).",
     )
+
+    # B-37: el emparejamiento es `server` con el enlace emitido. No es un
+    # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
+    # privado del token y el mismo bind, con una puerta más que se cierra a los
+    # cinco minutos.
+    pair_parser = subparsers.add_parser(
+        "pair",
+        help="Emparejar esta máquina: un enlace de un uso, 5 minutos, loopback.",
+    )
+    _argumentos_del_servidor(pair_parser)
 
     ia_parser = subparsers.add_parser(
         "install-agent",
@@ -435,6 +461,71 @@ def build_parser() -> argparse.ArgumentParser:
     )
     auth_remove.add_argument("proveedor")
     auth_remove.add_argument("nombre")
+
+    claves_parser = subparsers.add_parser(
+        "claves",
+        help="Claves con permiso de la API: ámbito, presupuesto, caducidad y "
+        "revocación (B-35).",
+        description=(
+            "Las claves con permiso (B-35) son credenciales de alcance menor que "
+            "el token de sesión: una de solo lectura lee y no escribe en ningún "
+            "sitio, y una restringida hace solo lo que nombra su restricción. "
+            "Cada una declara su presupuesto de dinero por mes UTC y su fecha de "
+            "caducidad, y se revoca surtiendo efecto en la siguiente petición. "
+            "El valor se muestra UNA sola vez, al crearla: el registro guarda su "
+            "huella y nadie puede recuperarlo, así que guárdala antes de cerrar "
+            "la terminal."
+        ),
+    )
+    claves_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con claves.toml (por defecto el del doctor).",
+    )
+    claves_sub = claves_parser.add_subparsers(dest="claves_cmd")
+
+    claves_crear = claves_sub.add_parser(
+        "crear", help="Crea una clave y muestra su valor una sola vez."
+    )
+    claves_crear.add_argument("nombre", help="Nombre de la clave (a-z, 0-9, _ o -).")
+    claves_crear.add_argument(
+        "--scope",
+        default="read-only",
+        choices=["read-only", "restricted"],
+        help="Ámbito: solo lectura, o restringido a las rutas que se nombren.",
+    )
+    claves_crear.add_argument(
+        "--ruta",
+        dest="rutas",
+        action="append",
+        default=[],
+        help="Ruta que cubre la clave (repetible). Obligatoria con --scope restricted.",
+    )
+    claves_crear.add_argument(
+        "--metodo",
+        dest="metodos",
+        action="append",
+        default=[],
+        help="Método admitido en sus rutas (repetible; por defecto GET, HEAD y OPTIONS).",
+    )
+    claves_crear.add_argument(
+        "--presupuesto",
+        type=float,
+        default=None,
+        help="Dinero que la clave puede gastar en un mes UTC (sin valor, sin tope).",
+    )
+    claves_crear.add_argument(
+        "--caduca",
+        default="",
+        help="Fecha y hora ISO en que la clave muere (2027-01-31, o con hora).",
+    )
+
+    claves_sub.add_parser("list", help="Las claves guardadas, sin ningún valor.")
+
+    claves_revocar = claves_sub.add_parser(
+        "revocar", help="Revoca una clave: surte efecto en la siguiente petición."
+    )
+    claves_revocar.add_argument("nombre", help="Nombre de la clave a revocar.")
 
     comando_parser = subparsers.add_parser(
         "comando", help="Comandos custom (/test...) y /init del repo."
@@ -1258,7 +1349,39 @@ def _credenciales_del_canal(
     return None, aprobacion
 
 
-def _run_server(args: argparse.Namespace, stream) -> int:
+def _imprimir_enlace_de_emparejamiento(
+    args: argparse.Namespace, app, mount, stream
+) -> None:
+    """El enlace de un solo uso de `mag pair`, en la terminal que arrancó el servidor.
+
+    Lo emite el registro que vive en el estado de la app (`emparejamiento.py`),
+    con el puerto por el que este servidor se sirve de verdad: el código no lo
+    inventa la CLI ni viaja por ningún sitio que no sea la memoria del proceso.
+    Un solo uso, cinco minutos, y solo desde esta máquina.
+    """
+    from multiagentg.infrastructure.agent_server.emparejamiento import (
+        Emparejamiento,
+        lineas_del_enlace,
+    )
+
+    pareja = getattr(app.state, "emparejamiento", None)
+    if not isinstance(pareja, Emparejamiento):
+        stream.write(
+            "Aviso: el emparejamiento no quedó montado: el servidor arrancó sin "
+            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n"
+        )
+        return
+    enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
+    stream.write("  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n")
+    for linea in lineas_del_enlace(enlace):
+        stream.write(f"    {linea}\n")
+    stream.write(
+        "    ábrelo en esta máquina; no hay codificador de QR vendido, así que el "
+        "enlace se imprime como texto.\n"
+    )
+
+
+def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
     from multiagentg.infrastructure import canal_token
 
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
@@ -1388,6 +1511,7 @@ def _run_server(args: argparse.Namespace, stream) -> int:
             conversations_path=conversations_path,
             workspace_path=workspace_path,
             static_files_path=static_dir,
+            emparejar=emparejar,
         )
 
         stream.write(
@@ -1404,6 +1528,8 @@ def _run_server(args: argparse.Namespace, stream) -> int:
                 "  Aviso: el servidor de agentes vendido no se pudo importar "
                 "(faltan sus dependencias, P-017): solo hay /v1/* y las rutas propias.\n"
             )
+        if emparejar:
+            _imprimir_enlace_de_emparejamiento(args, app, mount, stream)
 
         import threading
         import webbrowser
@@ -2445,6 +2571,95 @@ def _run_cerebro(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _run_claves(args: argparse.Namespace, stream) -> int:
+    """Claves con permiso de la API (B-35): crear, listar y revocar.
+
+    El valor de una clave se muestra UNA vez, al crearla, y no se admite por la
+    línea de órdenes en ningún sentido: ni como argumento para crearla --se
+    acuña aquí, con `secrets`-- ni para entregarla a nadie. Lo que queda en
+    disco es su huella (`claves.toml` del directorio de estado), así que una
+    clave perdida se revoca y se crea otra: no se recupera.
+    """
+    from multiagentg.domain.clave_api import ClaveApiError
+    from multiagentg.infrastructure.cerebros import claves_api
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    try:
+        if args.claves_cmd == "crear":
+            valor = claves_api.crear(
+                estado,
+                args.nombre,
+                args.scope,
+                rutas=tuple(args.rutas),
+                metodos=tuple(args.metodos),
+                monthly_usd=args.presupuesto,
+                caduca_en=args.caduca or None,
+            )
+            limites = _limites_de_la_clave(args)
+            stream.write(
+                f"clave {args.nombre!r} creada ({args.scope}{limites}). "
+                "Su valor, que no se vuelve a mostrar:\n"
+            )
+            stream.write(f"{valor}\n")
+            stream.write(
+                "El registro guarda su huella, no su valor: guárdala ahora o "
+                "revócala y crea otra.\n"
+            )
+            return 0
+        if args.claves_cmd == "list":
+            guardadas = claves_api.listar(estado)
+            if not guardadas:
+                stream.write(
+                    "sin claves con permiso: mag claves crear <nombre> "
+                    "[--scope read-only|restricted] [--ruta RUTA] [--metodo METODO] "
+                    "[--presupuesto USD] [--caduca FECHA]\n"
+                )
+                return 0
+            for clave in guardadas:
+                vivo = "viva" if clave.vigente() else "muerta"
+                stream.write(
+                    f" {vivo:>5}  {clave.nombre}  {clave.scope}"
+                    f"  rutas={','.join(clave.rutas) or '-'}"
+                    f"  metodos={','.join(sorted(clave.metodos))}"
+                    f"  presupuesto={_dinero(clave.monthly_usd)}"
+                    f"  caduca={_fecha(clave.caduca_en)}\n"
+                )
+            return 0
+        if args.claves_cmd == "revocar":
+            if claves_api.revocar(estado, args.nombre):
+                stream.write(
+                    f"clave {args.nombre!r} revocada: la siguiente petición con "
+                    "ella es 401, sin rearrancar nada.\n"
+                )
+                return 0
+            stream.write(f"no hay ninguna clave llamada {args.nombre!r}.\n")
+            return 1
+    except ClaveApiError as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag claves {crear,list,revocar}\n")
+    return 1
+
+
+def _limites_de_la_clave(args: argparse.Namespace) -> str:
+    """Lo que la nueva clave declara, en una línea para el terminal."""
+    from multiagentg.domain.clave_api import RESTRINGIDO
+
+    if args.scope != RESTRINGIDO:
+        return ""
+    rutas = ",".join(args.rutas) or "ninguna"
+    metodos = ",".join(args.metodos) or "GET,HEAD,OPTIONS"
+    return f"; rutas: {rutas}; métodos: {metodos}"
+
+
+def _dinero(valor: float | None) -> str:
+    return "-" if valor is None else f"{valor} USD/mes"
+
+
+def _fecha(instante) -> str:
+    return "-" if instante is None else instante.isoformat()
+
+
 def _run_cerebro_auth(args: argparse.Namespace, estado: Path, stream, cuentas) -> int:
     if args.auth_cmd == "list":
         tienda = cuentas.cargar(estado)
@@ -3475,7 +3690,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _print_doctor(args, sys.stdout)
     if args.command == "server":
-        return _run_server(args, sys.stdout)
+        return _run_server(args, sys.stdout, emparejar=args.pair)
+    if args.command == "pair":
+        return _run_server(args, sys.stdout, emparejar=True)
     if args.command == "install-agent":
         return _run_install_agent(args, sys.stdout)
     if args.command == "uninstall":
@@ -3496,6 +3713,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_brain(args, sys.stdout)
     if args.command == "cerebro":
         return _run_cerebro(args, sys.stdout)
+    if args.command == "claves":
+        return _run_claves(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
     if args.command == "run":
