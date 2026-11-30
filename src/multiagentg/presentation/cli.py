@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, comando, run, acp, tui, deshacer, formato, env, secreto, mcp,
+brain, cerebro, comando, run, acp, tui, deshacer, formato, env, secreto, mcp,
 conversacion, logs, stats)."""
 
 import argparse
@@ -362,6 +362,79 @@ def build_parser() -> argparse.ArgumentParser:
     use_parser = brain_sub.add_parser("use", help="Modelo por defecto.")
     use_parser.add_argument("perfil")
     use_parser.add_argument("modelo")
+
+    cerebro_parser = subparsers.add_parser(
+        "cerebro",
+        help="Cuentas de proveedor: varias por cerebro, con activar/renombrar/borrar.",
+        description=(
+            "Las cuentas de un proveedor (B-09): varias por cerebro, cada una "
+            "con su método de autenticación —clave, oauth, comando o entorno— "
+            "y una sola activa. La credencial de una cuenta nunca viaja por la "
+            "línea de órdenes: la clave y el token entran por la entrada "
+            "estándar, igual que `mag secreto guardar` (P-092), y quedan en el "
+            "almacén protegido del sistema (ADR 0061)."
+        ),
+    )
+    cerebro_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con cuentas.toml (por defecto el del doctor).",
+    )
+    cerebro_sub = cerebro_parser.add_subparsers(dest="cerebro_cmd")
+    auth_parser = cerebro_sub.add_parser("auth", help="Las cuentas de los proveedores.")
+    auth_sub = auth_parser.add_subparsers(dest="auth_cmd")
+
+    auth_list = auth_sub.add_parser(
+        "list", help="Las cuentas por proveedor, sin ninguna credencial."
+    )
+    auth_list.add_argument(
+        "proveedor", nargs="?", default="", help="Solo las cuentas de este proveedor."
+    )
+
+    auth_add = auth_sub.add_parser(
+        "add",
+        help="Añade una cuenta. `clave` y `oauth` leen su credencial de la "
+        "entrada estándar.",
+    )
+    auth_add.add_argument("proveedor", help="Nombre del perfil (ej. fake-openai).")
+    auth_add.add_argument("nombre", help="Nombre de la cuenta dentro del proveedor.")
+    auth_add.add_argument(
+        "--method",
+        required=True,
+        choices=["clave", "oauth", "comando", "entorno"],
+        help="Método de autenticación de la cuenta.",
+    )
+    auth_add.add_argument(
+        "--env",
+        required=True,
+        help="Variable de entorno con la que responde la cuenta (MAYÚSCULAS).",
+    )
+    auth_add.add_argument(
+        "--command",
+        dest="comando",
+        default="",
+        help="Solo con --method comando: el comando que imprime la credencial. "
+        "Pasa por la puerta de ejecución cada vez que hace falta.",
+    )
+
+    auth_activate = auth_sub.add_parser(
+        "activate", help="La cuenta del proveedor que responde."
+    )
+    auth_activate.add_argument("proveedor")
+    auth_activate.add_argument("nombre")
+
+    auth_rename = auth_sub.add_parser(
+        "rename", help="Renombra una cuenta (su credencial no se toca)."
+    )
+    auth_rename.add_argument("proveedor")
+    auth_rename.add_argument("nombre")
+    auth_rename.add_argument("nuevo")
+
+    auth_remove = auth_sub.add_parser(
+        "remove", help="Borra una cuenta y su credencial guardada."
+    )
+    auth_remove.add_argument("proveedor")
+    auth_remove.add_argument("nombre")
 
     comando_parser = subparsers.add_parser(
         "comando", help="Comandos custom (/test...) y /init del repo."
@@ -1076,12 +1149,32 @@ def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> P
     # proveedores que dejó el instalador (`mag secreto guardar`).
     asegurar_en_entorno(data_dir, entorno)
     cargar_claves(data_dir, entorno)
+    _aplicar_cuentas(data_dir, entorno)
     elegida = entorno.get("OH_PERSISTENCE_DIR")
     if elegida:
         return Path(elegida)
     ruta = (data_dir / "agente").resolve()
     entorno["OH_PERSISTENCE_DIR"] = str(ruta)
     return ruta
+
+
+def _aplicar_cuentas(data_dir: Path, entorno: MutableMapping[str, str]) -> None:
+    """La cuenta activa de cada proveedor responde bajo la variable de su perfil (B-09).
+
+    Después de cargar las claves guardadas: una cuenta activa llena el
+    `api_key_env` de su perfil, que es de donde `resolve_api_key` lee. Lo que
+    el entorno ya tiene gana, igual que en `cargar_claves`, y una credencial
+    que la puerta de ejecución no autoriza deja la variable como está, con su
+    aviso en el registro: un proveedor sin clave es un estado que el producto
+    ya maneja. El comando de una cuenta se pregunta a la puerta con el
+    directorio de estado, no con un espacio de corrida.
+    """
+    from multiagentg.infrastructure.agent_server.puerta_de_cuentas import (
+        autorizar_comando_de_cuenta,
+    )
+    from multiagentg.infrastructure.cerebros import cuentas
+
+    cuentas.aplicar_a_entorno(data_dir, entorno, autorizar=autorizar_comando_de_cuenta)
 
 
 def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
@@ -2276,6 +2369,132 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _aviso_sin_perfil(estado: Path, proveedor: str, stream) -> None:
+    """Aviso cuando ningún perfil con ese nombre declarará la variable (solo lee).
+
+    La cuenta se guarda igual: responde en cuanto exista un perfil con su
+    nombre y declare su `api_key_env`. El aviso nombra los dos casos —sin
+    `brains.toml` legible y con perfiles que no lo nombran— porque en los dos
+    la cuenta queda esperando a que el perfil exista.
+    """
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        perfiles = load_brain_profiles(estado).profiles
+    except BrainProfilesError:
+        perfiles = {}
+    if proveedor not in perfiles:
+        stream.write(
+            f"aviso: la cuenta responde cuando un perfil llamado {proveedor!r} "
+            "declare su api_key_env; hoy no hay ninguno.\n"
+        )
+
+
+def _run_cerebro(args: argparse.Namespace, stream) -> int:
+    """Cuentas de proveedor (B-09): varias por cerebro, una sola activa.
+
+    La credencial no se muestra, no se acepta por argv y no se escribe en
+    claro en ningún sito: `clave` y `oauth` la leen de la entrada estándar y
+    la guarda el almacén protegido (ADR 0061), `entorno` la lee del entorno y
+    `comando` la obtiene de un comando que la puerta de ejecución autoriza.
+    """
+    from multiagentg.domain.cuenta import CuentaError
+    from multiagentg.infrastructure import clave_secretos
+    from multiagentg.infrastructure.cerebros import cuentas
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    try:
+        if args.cerebro_cmd == "auth":
+            return _run_cerebro_auth(args, estado, stream, cuentas)
+    except (CuentaError, clave_secretos.ClaveSecretosError) as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag cerebro auth {list,add,activate,rename,remove}\n")
+    return 1
+
+
+def _run_cerebro_auth(args: argparse.Namespace, estado: Path, stream, cuentas) -> int:
+    if args.auth_cmd == "list":
+        tienda = cuentas.cargar(estado)
+        if args.proveedor:
+            bloque = tienda.get(args.proveedor)
+            if bloque is None:
+                stream.write(f"el proveedor {args.proveedor!r} no tiene cuentas.\n")
+                return 1
+            tienda = {args.proveedor: bloque}
+        if not tienda:
+            stream.write(
+                "sin cuentas: mag cerebro auth add <proveedor> <nombre> "
+                "--method {clave,oauth,comando,entorno} --env VARIABLE\n"
+            )
+            return 0
+        for proveedor, bloque in tienda.items():
+            stream.write(f"{proveedor} (activa: {bloque.activa or 'ninguna'})\n")
+            for cuenta in bloque.cuentas:
+                marca = "*" if cuenta.nombre == bloque.activa else " "
+                extra = f"  {cuenta.comando}" if cuenta.comando else ""
+                stream.write(
+                    f" {marca} {cuenta.nombre}  {cuenta.metodo}  {cuenta.env}{extra}\n"
+                )
+        return 0
+    if args.auth_cmd == "add":
+        secreto = ""
+        if args.method in ("clave", "oauth"):
+            # Por la entrada estándar: un argumento se vería en la lista de
+            # procesos del usuario (P-092), igual que `mag secreto guardar`.
+            secreto = sys.stdin.read()
+        cuenta = cuentas.agregar(
+            estado,
+            proveedor=args.proveedor,
+            nombre=args.nombre,
+            metodo=args.method,
+            env=args.env,
+            comando=args.comando,
+            secreto=secreto,
+        )
+        if cuenta.es_guardada():
+            stream.write(
+                f"cuenta {args.proveedor}/{cuenta.nombre} guardada "
+                f"({cuenta.metodo}, variable {cuenta.env}): su credencial quedó "
+                "en el almacén protegido y no se muestra.\n"
+            )
+        else:
+            stream.write(
+                f"cuenta {args.proveedor}/{cuenta.nombre} guardada "
+                f"({cuenta.metodo}, variable {cuenta.env}): no guarda ninguna "
+                "credencial.\n"
+            )
+        _aviso_sin_perfil(estado, args.proveedor, stream)
+        return 0
+    if args.auth_cmd == "activate":
+        cuenta = cuentas.activar(estado, args.proveedor, args.nombre)
+        stream.write(f"{args.proveedor}: responde {cuenta.nombre} ({cuenta.metodo}).\n")
+        return 0
+    if args.auth_cmd == "rename":
+        cuenta = cuentas.renombrar(estado, args.proveedor, args.nombre, args.nuevo)
+        stream.write(
+            f"{args.proveedor}/{args.nombre} ahora se llama {cuenta.nombre}.\n"
+        )
+        return 0
+    if args.auth_cmd == "remove":
+        activa = cuentas.borrar(estado, args.proveedor, args.nombre)
+        if activa:
+            stream.write(
+                f"{args.proveedor}: borrada {args.nombre}; ahora responde {activa}.\n"
+            )
+        else:
+            stream.write(
+                f"{args.proveedor}: borrada {args.nombre}; el proveedor se quedó "
+                "sin cuentas.\n"
+            )
+        return 0
+    stream.write("uso: mag cerebro auth {list,add,activate,rename,remove}\n")
+    return 1
+
+
 def _run_mcp(args: argparse.Namespace, stream) -> int:
     """Servidores MCP desde la línea de órdenes (P-126).
 
@@ -3206,6 +3425,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_loop_postpr(args, sys.stdout)
     if args.command == "brain":
         return _run_brain(args, sys.stdout)
+    if args.command == "cerebro":
+        return _run_cerebro(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
     if args.command == "run":
