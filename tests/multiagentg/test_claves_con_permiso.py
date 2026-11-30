@@ -528,3 +528,137 @@ def test_ningun_camino_deja_el_valor_en_argv(tmp_path):
         texto = modulo.read_text(encoding="utf-8")
         for prohibido in ("subprocess", "os.environ", "sys.argv", "environ["):
             assert prohibido not in texto, f"{modulo.name} no debe usar {prohibido}"
+
+
+def test_el_filtro_de_logs_tapa_el_valor_de_una_clave_con_permiso(tmp_path):
+    """La marca de una clave nuestra es pública, y eso es justo lo que permite
+    tapar su valor en un log sin que nadie guarde el valor para reconocerlo."""
+    import logging
+
+    from multiagentg.infrastructure.agent_server.guardia import (
+        TAPADO,
+        RedactaClaveDeSesion,
+    )
+
+    valor = acunar()
+    filtro = RedactaClaveDeSesion()
+    linea = f"Bearer {valor} en /sockets/events?session_api_key=otra-cosa"
+    registro = logging.LogRecord(
+        "uvicorn.access", logging.INFO, "x", 1, linea, (), None
+    )
+    assert filtro.filter(registro) is True
+    assert valor not in registro.getMessage()
+    assert PREFIJO not in registro.msg
+    assert TAPADO in registro.msg
+
+
+def test_el_filtro_no_se_lleva_por_delante_el_resto_del_texto():
+    """Tapar el valor no tapa la línea: el motivo del rechazo sigue entero."""
+    import logging
+
+    from multiagentg.infrastructure.agent_server.guardia import (
+        TAPADO,
+        RedactaClaveDeSesion,
+    )
+
+    filtro = RedactaClaveDeSesion()
+    registro = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        "x",
+        1,
+        "rechazado: %s (%s)",
+        (f"{PREFIJO}un-valor-falso", "403"),
+        None,
+    )
+    filtro.filter(registro)
+    assert "rechazado:" in registro.msg
+    assert "403" in registro.args
+    assert TAPADO in registro.args[0]
+
+
+# --- The command line: creating is the only moment the value exists ----------
+
+
+def _cli(argv: list[str]) -> int:
+    from multiagentg.presentation.cli import main
+
+    return main(argv)
+
+
+def test_el_comando_crea_y_muestra_el_valor_una_vez(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    estado = ["--state-dir", str(tmp_path)]
+    assert _cli(["claves", *estado, "crear", "lector"]) == 0
+    texto = capsys.readouterr().out
+    assert "magpk_" in texto
+    valor = next(line for line in texto.splitlines() if line.startswith("magpk_"))
+    # Y no se vuelve a mostrar: el registro no lo tiene, así que nadie puede.
+    assert valor not in (tmp_path / claves_api.CLAVES_FILENAME).read_text(
+        encoding="utf-8"
+    )
+    assert claves_api.resolver(tmp_path, valor).nombre == "lector"
+    # Listar no muestra valores: solo lo que hay en disco, que es la huella.
+    assert _cli(["claves", *estado, "list"]) == 0
+    listado = capsys.readouterr().out
+    assert valor not in listado
+    assert "lector" in listado
+    assert "read-only" in listado
+
+
+def test_el_comando_restringido_exige_sus_rutas(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    estado = ["--state-dir", str(tmp_path)]
+    # Un ámbito restringido sin rutas no cubre nada: no se crea.
+    assert _cli(["claves", *estado, "crear", "solo", "--scope", "restricted"]) == 1
+    assert "Error:" in capsys.readouterr().out
+    assert claves_api.listar(tmp_path) == []
+    assert (
+        _cli(
+            [
+                "claves",
+                *estado,
+                "crear",
+                "escritor",
+                "--scope",
+                "restricted",
+                "--ruta",
+                "/v1/chat/completions",
+                "--metodo",
+                "POST",
+                "--presupuesto",
+                "5",
+                "--caduca",
+                "2027-01-31",
+            ]
+        )
+        == 0
+    )
+    clave = claves_api.listar(tmp_path)[0]
+    assert clave.scope == RESTRINGIDO
+    assert clave.rutas == ("/v1/chat/completions",)
+    assert clave.metodos == frozenset({"POST"})
+    assert clave.monthly_usd == 5.0
+    assert clave.caduca_en is not None
+    assert clave.permite("/v1/chat/completions", "POST")
+    assert not clave.permite("/v1/models", "GET")
+
+
+def test_el_comando_revoca_y_lo_dice(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    estado = ["--state-dir", str(tmp_path)]
+    _cli(["claves", *estado, "crear", "lector"])
+    capsys.readouterr()
+    assert _cli(["claves", *estado, "revocar", "lector"]) == 0
+    assert "401" in capsys.readouterr().out
+    assert not claves_api.listar(tmp_path)[0].vigente()
+    assert _cli(["claves", *estado, "revocar", "nadie"]) == 1
+
+
+def test_el_comando_no_admite_el_valor_por_argv(tmp_path, monkeypatch):
+    """La marca de una clave nuestra como argumento sería material de clave en
+    la lista de procesos: `mag claves` no acepta ningún valor."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    with pytest.raises(SystemExit):
+        _cli(["claves", "crear", "lector", f"{PREFIJO}valor-ajeno"])
+    assert claves_api.listar(tmp_path) == []
