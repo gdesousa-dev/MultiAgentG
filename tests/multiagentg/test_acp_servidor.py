@@ -1046,10 +1046,15 @@ class SesionACP:
         if self.editor is not None:
             self.editor.vigia.cancel()
         if self.proceso is not None:
-            entrada = self.proceso.stdin
-            if entrada is not None:
-                with contextlib.suppress(Exception):
-                    entrada.close()
+            # The three pipes of a Popen are files the interpreter finalizes
+            # LATER if nobody closes them, and on Windows closing a pipe whose
+            # child is gone raises: that exception surfaces as an unraisable
+            # one, in whichever test happens to be running when the collector
+            # gets to it (P-130). All three are closed here, deterministically.
+            for tubo in (self.proceso.stdin, self.proceso.stdout):
+                if tubo is not None:
+                    with contextlib.suppress(Exception):
+                        tubo.close()
             try:
                 self.proceso.wait(timeout=PLAZO_PROCESO_S)
             except subprocess.TimeoutExpired:  # pragma: no cover - stuck
