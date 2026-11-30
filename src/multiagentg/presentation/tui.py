@@ -22,6 +22,14 @@ through `infrastructure.agent_server.tui_client`:
   the tray's own route —the one the canvas answers its buttons with—, never
   with an approval without an option.
 
+There is ONE list on the screen that is not a route: the terminal plugins
+(B-33). They are the terminal's own configuration, declared in
+`plugins_terminal.toml` of the state directory and apart from `plugins.toml`,
+so they are read from here and never from the server —a server that runs
+somewhere else, or one that does not answer, leaves the list exactly as it is
+declared. The list paints the order that decides them, the options each one
+carries, and what is off too, with the entry that turned it off.
+
 What governs is the gate, in the server (P-021): the terminal only reads,
 sends and answers. Nothing here executes a command, edits a file or answers
 the model. And nothing of this leaves the machine: the client refuses any
@@ -51,6 +59,8 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
 
 from multiagentg.infrastructure.agent_server import tui_client
+from multiagentg.infrastructure.plugins import terminal
+from multiagentg.infrastructure.plugins.terminal import PluginTerminal
 
 #: How often the screen is refreshed from the server, in seconds. The agent's
 #: answer and a new pending confirmation appear without touching anything.
@@ -64,6 +74,22 @@ def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
     estado = str(info.get("execution_status") or "")
     base = titulo or identificador[:8]
     return f"{base} [{estado}]" if estado else base
+
+
+def _linea_de_terminal(plugin: PluginTerminal) -> str:
+    """One line for the terminal plugin list: its name, its state, its options.
+
+    The state is the one the last entry of the manifest left and the options
+    the object form gave it, and both travel with the plugin: whoever mounts
+    it receives the entry, not only the name.
+    """
+    situacion = "activo" if plugin.activo else "apagado"
+    if plugin.opciones:
+        opciones = ", ".join(
+            f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
+        )
+        return f"{plugin.nombre} [{situacion}] {opciones}"
+    return f"{plugin.nombre} [{situacion}]"
 
 
 def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
@@ -105,6 +131,7 @@ class TuiApp(App):
     #lateral { width: 46; border-right: solid $primary; }
     #conversaciones { height: 1fr; }
     #bandeja { height: 12; }
+    #plugins { height: 1fr; }
     #centro { width: 1fr; }
     #transcripcion { height: 1fr; padding: 0 1; }
     #estado { height: 1; padding: 0 1; color: $text-muted; }
@@ -160,6 +187,11 @@ class TuiApp(App):
                 yield OptionList(id="conversaciones")
                 yield Static("Bandeja de confirmaciones", classes="etiqueta")
                 yield OptionList(id="bandeja")
+                # The terminal plugins are the terminal's own (B-33): this list
+                # is not a route of the server and is painted even when the
+                # server does not answer.
+                yield Static("Plugins de terminal", classes="etiqueta")
+                yield OptionList(id="plugins")
             with Vertical(id="centro"):
                 yield RichLog(id="transcripcion", markup=False, wrap=True)
                 yield Static("", id="estado")
@@ -184,6 +216,10 @@ class TuiApp(App):
         line in the transcript, never a dead screen.
         """
         transcripcion = self.query_one("#transcripcion", RichLog)
+        # The terminal plugins first, and before the server is asked at all:
+        # the list is the terminal's own, so a server that does not answer
+        # must not leave it unpainted.
+        self._ver_plugins()
         try:
             info = self.cliente.informacion()
             version = str(info.get("version") or "")
@@ -213,6 +249,21 @@ class TuiApp(App):
         await self._ver_transcripcion(transcripcion)
         await self._ver_estado()
         self._ver_bandeja()
+
+    def _ver_plugins(self) -> None:
+        """The terminal plugins, in the order that decides them (B-33).
+
+        Read from the state directory of this machine and never from the
+        server: the terminal's own configuration has to survive a server that
+        runs somewhere else, or one that does not answer. What is off is on
+        the list too, with the entry that turned it off, because an ordered
+        enable/disable nobody can see is an ordered enable/disable nobody can
+        check.
+        """
+        lista = self.query_one("#plugins", OptionList)
+        lista.clear_options()
+        for plugin in terminal.resolver().plugins:
+            lista.add_option(_linea_de_terminal(plugin))
 
     def on_option_list_option_selected(self, evento: OptionList.OptionSelected) -> None:
         """Open the conversation the person chose from the list.

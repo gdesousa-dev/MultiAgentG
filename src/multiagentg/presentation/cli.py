@@ -1,7 +1,7 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 pair, install-agent, uninstall, bench, ladder, health, reset, capas,
-loop-post-pr, brain, comando, run, tui, deshacer, formato, env, secreto, mcp,
-conversacion, logs, stats)."""
+loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
+secreto, mcp, plugins-terminal, conversacion, logs, stats)."""
 
 import argparse
 import asyncio
@@ -389,6 +389,79 @@ def build_parser() -> argparse.ArgumentParser:
     use_parser.add_argument("perfil")
     use_parser.add_argument("modelo")
 
+    cerebro_parser = subparsers.add_parser(
+        "cerebro",
+        help="Cuentas de proveedor: varias por cerebro, con activar/renombrar/borrar.",
+        description=(
+            "Las cuentas de un proveedor (B-09): varias por cerebro, cada una "
+            "con su método de autenticación —clave, oauth, comando o entorno— "
+            "y una sola activa. La credencial de una cuenta nunca viaja por la "
+            "línea de órdenes: la clave y el token entran por la entrada "
+            "estándar, igual que `mag secreto guardar` (P-092), y quedan en el "
+            "almacén protegido del sistema (ADR 0061)."
+        ),
+    )
+    cerebro_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con cuentas.toml (por defecto el del doctor).",
+    )
+    cerebro_sub = cerebro_parser.add_subparsers(dest="cerebro_cmd")
+    auth_parser = cerebro_sub.add_parser("auth", help="Las cuentas de los proveedores.")
+    auth_sub = auth_parser.add_subparsers(dest="auth_cmd")
+
+    auth_list = auth_sub.add_parser(
+        "list", help="Las cuentas por proveedor, sin ninguna credencial."
+    )
+    auth_list.add_argument(
+        "proveedor", nargs="?", default="", help="Solo las cuentas de este proveedor."
+    )
+
+    auth_add = auth_sub.add_parser(
+        "add",
+        help="Añade una cuenta. `clave` y `oauth` leen su credencial de la "
+        "entrada estándar.",
+    )
+    auth_add.add_argument("proveedor", help="Nombre del perfil (ej. fake-openai).")
+    auth_add.add_argument("nombre", help="Nombre de la cuenta dentro del proveedor.")
+    auth_add.add_argument(
+        "--method",
+        required=True,
+        choices=["clave", "oauth", "comando", "entorno"],
+        help="Método de autenticación de la cuenta.",
+    )
+    auth_add.add_argument(
+        "--env",
+        required=True,
+        help="Variable de entorno con la que responde la cuenta (MAYÚSCULAS).",
+    )
+    auth_add.add_argument(
+        "--command",
+        dest="comando",
+        default="",
+        help="Solo con --method comando: el comando que imprime la credencial. "
+        "Pasa por la puerta de ejecución cada vez que hace falta.",
+    )
+
+    auth_activate = auth_sub.add_parser(
+        "activate", help="La cuenta del proveedor que responde."
+    )
+    auth_activate.add_argument("proveedor")
+    auth_activate.add_argument("nombre")
+
+    auth_rename = auth_sub.add_parser(
+        "rename", help="Renombra una cuenta (su credencial no se toca)."
+    )
+    auth_rename.add_argument("proveedor")
+    auth_rename.add_argument("nombre")
+    auth_rename.add_argument("nuevo")
+
+    auth_remove = auth_sub.add_parser(
+        "remove", help="Borra una cuenta y su credencial guardada."
+    )
+    auth_remove.add_argument("proveedor")
+    auth_remove.add_argument("nombre")
+
     comando_parser = subparsers.add_parser(
         "comando", help="Comandos custom (/test...) y /init del repo."
     )
@@ -452,6 +525,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Salida legible por máquina: un objeto JSON con el resultado.",
+    )
+
+    acp_parser = subparsers.add_parser(
+        "acp",
+        help="Servidor ACP sobre stdio: un editor conduce una conversación "
+        "del producto (B-39).",
+        description=(
+            "El producto SIRVE ACP (Agent Client Protocol) por la entrada y "
+            "salida estándar de este proceso: un editor que entiende ACP lo "
+            "lanza, hace el apretones de manos y conduce una conversación de "
+            "las de verdad, la misma que ve el canvas. Cada acción pasa por la "
+            "puerta de ejecución, con su allow/ask/deny y su bandeja de "
+            "confirmaciones, igual que en el resto del producto. No escucha en "
+            "ningún puerto: el transporte es stdio, y ninguna credencial viaja "
+            "por él. Se acaba cuando el editor cierra su lado del tubo."
+        ),
+    )
+    acp_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Carpeta de trabajo con la que se crean las conversaciones.",
+    )
+    acp_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml, prefs y la puerta (por defecto el del doctor).",
+    )
+    acp_parser.add_argument(
+        "--agent",
+        default="",
+        help="Agente declarado en agents.toml con el que corren las sesiones "
+        "(P-125): su cerebro, su modo, sus reglas y sus herramientas.",
+    )
+    acp_parser.add_argument(
+        "--permission",
+        choices=["preguntar", "automatico", "bypass"],
+        default="",
+        help="Modo de permisos de las sesiones. Por defecto el guardado en el "
+        "estado, «preguntar» incluido: hay un editor delante y su bandeja de "
+        "confirmaciones es la que responde.",
+    )
+    acp_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600.0,
+        help="Segundos máximos de un turno conducido (por defecto 600).",
     )
 
     tui_parser = subparsers.add_parser(
@@ -606,6 +725,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
     quitar_mcp.add_argument("nombre")
+
+    plugins_terminal_parser = subparsers.add_parser(
+        "plugins-terminal",
+        help="Plugins de terminal: los que monta la terminal, con su propio "
+        "manifiesto (B-33).",
+        description=(
+            "Lista los plugins de terminal que están en uso, en el orden que "
+            "los decide. Se configuran aparte de los demás: su manifiesto es "
+            "`plugins_terminal.toml` de la carpeta de estado, no "
+            "`plugins.toml`. La lista es la de esta terminal: se lee de la "
+            "carpeta de estado que se nombre y nunca del servidor, así que un "
+            "servidor que corre con otra carpeta de estado no se la lleva. No "
+            "escribe nada: el manifiesto se escribe a mano, como `plugins.toml` "
+            "y el resto del estado."
+        ),
+    )
+    plugins_terminal_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor): ahí están "
+        "`plugins_terminal.toml` y la carpeta `plugins/`.",
+    )
+    plugins_terminal_sub = plugins_terminal_parser.add_subparsers(
+        dest="plugins_terminal_cmd"
+    )
+    plugins_terminal_sub.add_parser(
+        "list",
+        help="Los plugins en uso, en el orden del manifiesto, con sus opciones.",
+    )
 
     conversacion_parser = subparsers.add_parser(
         "conversacion",
@@ -1056,12 +1204,32 @@ def _persistencia_vendor(data_dir: Path, entorno: MutableMapping[str, str]) -> P
     # proveedores que dejó el instalador (`mag secreto guardar`).
     asegurar_en_entorno(data_dir, entorno)
     cargar_claves(data_dir, entorno)
+    _aplicar_cuentas(data_dir, entorno)
     elegida = entorno.get("OH_PERSISTENCE_DIR")
     if elegida:
         return Path(elegida)
     ruta = (data_dir / "agente").resolve()
     entorno["OH_PERSISTENCE_DIR"] = str(ruta)
     return ruta
+
+
+def _aplicar_cuentas(data_dir: Path, entorno: MutableMapping[str, str]) -> None:
+    """La cuenta activa de cada proveedor responde bajo la variable de su perfil (B-09).
+
+    Después de cargar las claves guardadas: una cuenta activa llena el
+    `api_key_env` de su perfil, que es de donde `resolve_api_key` lee. Lo que
+    el entorno ya tiene gana, igual que en `cargar_claves`, y una credencial
+    que la puerta de ejecución no autoriza deja la variable como está, con su
+    aviso en el registro: un proveedor sin clave es un estado que el producto
+    ya maneja. El comando de una cuenta se pregunta a la puerta con el
+    directorio de estado, no con un espacio de corrida.
+    """
+    from multiagentg.infrastructure.agent_server.puerta_de_cuentas import (
+        autorizar_comando_de_cuenta,
+    )
+    from multiagentg.infrastructure.cerebros import cuentas
+
+    cuentas.aplicar_a_entorno(data_dir, entorno, autorizar=autorizar_comando_de_cuenta)
 
 
 def _abrir_cuando_listo(url: str, espera_seg: int = 120) -> bool:
@@ -2042,6 +2210,37 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
     return resultado.exit_code()
 
 
+def _run_acp(args: argparse.Namespace, stream) -> int:
+    """`mag acp`: el producto sirve ACP por stdio (B-39).
+
+    No hay salida que imprimir: este proceso ES el transporte. Todo lo que
+    escribe en su salida estándar son las tramas JSON-RPC del protocolo, así
+    que los diagnósticos van a la salida de error y nada más. Lo que no se
+    puede montar —sin cerebros, sin servidor vendido, un repo que no existe—
+    se dice con su motivo y devuelve 1 sin abrir el tubo.
+    """
+    from multiagentg.infrastructure.agent_server.acp_servidor import (
+        ACPNoListo,
+        montar_y_servir,
+    )
+
+    try:
+        montar_y_servir(
+            repo=args.repo,
+            state_dir=args.state_dir or None,
+            agent=args.agent,
+            permission=args.permission,
+            timeout_s=args.timeout,
+        )
+    except ACPNoListo as e:
+        sys.stderr.write(f"Error: {e}\n")
+        return 1
+    except KeyboardInterrupt:
+        # El editor cerró su lado o alguien paró el proceso: no es un fallo.
+        pass
+    return 0
+
+
 def _run_tui(args: argparse.Namespace, stream) -> int:
     """`mag tui`: la interfaz de terminal contra el servidor local (P-112).
 
@@ -2260,6 +2459,132 @@ def _run_secreto(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+def _aviso_sin_perfil(estado: Path, proveedor: str, stream) -> None:
+    """Aviso cuando ningún perfil con ese nombre declarará la variable (solo lee).
+
+    La cuenta se guarda igual: responde en cuanto exista un perfil con su
+    nombre y declare su `api_key_env`. El aviso nombra los dos casos —sin
+    `brains.toml` legible y con perfiles que no lo nombran— porque en los dos
+    la cuenta queda esperando a que el perfil exista.
+    """
+    from multiagentg.infrastructure.brain_profiles.profiles import (
+        BrainProfilesError,
+        load_brain_profiles,
+    )
+
+    try:
+        perfiles = load_brain_profiles(estado).profiles
+    except BrainProfilesError:
+        perfiles = {}
+    if proveedor not in perfiles:
+        stream.write(
+            f"aviso: la cuenta responde cuando un perfil llamado {proveedor!r} "
+            "declare su api_key_env; hoy no hay ninguno.\n"
+        )
+
+
+def _run_cerebro(args: argparse.Namespace, stream) -> int:
+    """Cuentas de proveedor (B-09): varias por cerebro, una sola activa.
+
+    La credencial no se muestra, no se acepta por argv y no se escribe en
+    claro en ningún sito: `clave` y `oauth` la leen de la entrada estándar y
+    la guarda el almacén protegido (ADR 0061), `entorno` la lee del entorno y
+    `comando` la obtiene de un comando que la puerta de ejecución autoriza.
+    """
+    from multiagentg.domain.cuenta import CuentaError
+    from multiagentg.infrastructure import clave_secretos
+    from multiagentg.infrastructure.cerebros import cuentas
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    try:
+        if args.cerebro_cmd == "auth":
+            return _run_cerebro_auth(args, estado, stream, cuentas)
+    except (CuentaError, clave_secretos.ClaveSecretosError) as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write("uso: mag cerebro auth {list,add,activate,rename,remove}\n")
+    return 1
+
+
+def _run_cerebro_auth(args: argparse.Namespace, estado: Path, stream, cuentas) -> int:
+    if args.auth_cmd == "list":
+        tienda = cuentas.cargar(estado)
+        if args.proveedor:
+            bloque = tienda.get(args.proveedor)
+            if bloque is None:
+                stream.write(f"el proveedor {args.proveedor!r} no tiene cuentas.\n")
+                return 1
+            tienda = {args.proveedor: bloque}
+        if not tienda:
+            stream.write(
+                "sin cuentas: mag cerebro auth add <proveedor> <nombre> "
+                "--method {clave,oauth,comando,entorno} --env VARIABLE\n"
+            )
+            return 0
+        for proveedor, bloque in tienda.items():
+            stream.write(f"{proveedor} (activa: {bloque.activa or 'ninguna'})\n")
+            for cuenta in bloque.cuentas:
+                marca = "*" if cuenta.nombre == bloque.activa else " "
+                extra = f"  {cuenta.comando}" if cuenta.comando else ""
+                stream.write(
+                    f" {marca} {cuenta.nombre}  {cuenta.metodo}  {cuenta.env}{extra}\n"
+                )
+        return 0
+    if args.auth_cmd == "add":
+        secreto = ""
+        if args.method in ("clave", "oauth"):
+            # Por la entrada estándar: un argumento se vería en la lista de
+            # procesos del usuario (P-092), igual que `mag secreto guardar`.
+            secreto = sys.stdin.read()
+        cuenta = cuentas.agregar(
+            estado,
+            proveedor=args.proveedor,
+            nombre=args.nombre,
+            metodo=args.method,
+            env=args.env,
+            comando=args.comando,
+            secreto=secreto,
+        )
+        if cuenta.es_guardada():
+            stream.write(
+                f"cuenta {args.proveedor}/{cuenta.nombre} guardada "
+                f"({cuenta.metodo}, variable {cuenta.env}): su credencial quedó "
+                "en el almacén protegido y no se muestra.\n"
+            )
+        else:
+            stream.write(
+                f"cuenta {args.proveedor}/{cuenta.nombre} guardada "
+                f"({cuenta.metodo}, variable {cuenta.env}): no guarda ninguna "
+                "credencial.\n"
+            )
+        _aviso_sin_perfil(estado, args.proveedor, stream)
+        return 0
+    if args.auth_cmd == "activate":
+        cuenta = cuentas.activar(estado, args.proveedor, args.nombre)
+        stream.write(f"{args.proveedor}: responde {cuenta.nombre} ({cuenta.metodo}).\n")
+        return 0
+    if args.auth_cmd == "rename":
+        cuenta = cuentas.renombrar(estado, args.proveedor, args.nombre, args.nuevo)
+        stream.write(
+            f"{args.proveedor}/{args.nombre} ahora se llama {cuenta.nombre}.\n"
+        )
+        return 0
+    if args.auth_cmd == "remove":
+        activa = cuentas.borrar(estado, args.proveedor, args.nombre)
+        if activa:
+            stream.write(
+                f"{args.proveedor}: borrada {args.nombre}; ahora responde {activa}.\n"
+            )
+        else:
+            stream.write(
+                f"{args.proveedor}: borrada {args.nombre}; el proveedor se quedó "
+                "sin cuentas.\n"
+            )
+        return 0
+    stream.write("uso: mag cerebro auth {list,add,activate,rename,remove}\n")
+    return 1
+
+
 def _run_mcp(args: argparse.Namespace, stream) -> int:
     """Servidores MCP desde la línea de órdenes (P-126).
 
@@ -2334,6 +2659,46 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
         return 1
     stream.write("uso: mag mcp {list,add,remove}\n")
     return 1
+
+
+def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
+    """`mag plugins-terminal list`: the CLI-only plugins, in the order that decides them.
+
+    The list is the terminal's own: it is read from the state directory this
+    command names and never from the server, so a server that runs with
+    another state directory does not take it away. It writes nothing: the
+    manifest is written by hand, like `plugins.toml` and the rest of the state.
+    """
+    from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.plugins import terminal
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    resultado = terminal.resolver(
+        entorno={**os.environ, "MULTIAGENTG_HOME": str(estado)}
+    )
+    if not resultado.encendido:
+        stream.write(
+            "el sistema de plugins está apagado (MAG_PLUGINS): no hay nada que listar.\n"
+        )
+        return 0
+    if not resultado.plugins and not resultado.rechazados:
+        stream.write(
+            f"sin plugins de terminal ({terminal.FICHERO} no declara ninguno).\n"
+        )
+        return 0
+    for plugin in resultado.plugins:
+        situacion = "activo" if plugin.activo else "apagado"
+        linea = f"{plugin.nombre}\t{situacion}"
+        if plugin.opciones:
+            opciones = ", ".join(
+                f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
+            )
+            linea += f"\topciones: {opciones}"
+        linea += f"\t({plugin.motivo})"
+        stream.write(linea + "\n")
+    for entrada, motivo in resultado.rechazados:
+        stream.write(f"rechazado: {entrada} — {motivo}\n")
+    return 0
 
 
 def _secreto_de_stdin(autorizacion: str) -> str:
@@ -3192,10 +3557,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_loop_postpr(args, sys.stdout)
     if args.command == "brain":
         return _run_brain(args, sys.stdout)
+    if args.command == "cerebro":
+        return _run_cerebro(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
     if args.command == "run":
         return _run_headless(args, sys.stdout)
+    if args.command == "acp":
+        return _run_acp(args, sys.stdout)
     if args.command == "tui":
         return _run_tui(args, sys.stdout)
     if args.command == "deshacer":
@@ -3208,6 +3577,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_secreto(args, sys.stdout)
     if args.command == "mcp":
         return _run_mcp(args, sys.stdout)
+    if args.command == "plugins-terminal":
+        return _run_plugins_terminal(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
     if args.command == "logs":

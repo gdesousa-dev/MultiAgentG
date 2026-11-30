@@ -10,6 +10,12 @@ The manifest is read the way the rest of the state directory is read: TOML with
 tomlkit, the same shape as `mag_api.leer_agentes` for `agents.toml`. With no
 `plugins.toml` the manifest is simply empty: nobody has declared a plugin, so
 nothing runs, which is the safe side.
+
+This is the turn's side of the plugin system. The terminal's own side is
+`terminal` (B-33), which reads its own manifest from the same state directory;
+the only thing the two families share here is the sweep of undeclared
+folders, which asks the terminal manifest what it declares so a folder is not
+reported as undeclared twice.
 """
 
 from collections.abc import Mapping
@@ -34,6 +40,7 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     es_fuente_local,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
+from multiagentg.infrastructure.plugins.terminal import ids_declarados
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,12 +145,20 @@ def _resolver(declaracion: PluginDeclarado, carpeta: Path) -> Path:
     return ruta
 
 
-def _sin_declarar(carpeta: Path, usadas: list[Path]) -> tuple[tuple[str, str], ...]:
+def _sin_declarar(
+    carpeta: Path, usadas: list[Path], tambien_de: frozenset[str] = frozenset()
+) -> tuple[tuple[str, str], ...]:
     """Every folder of the plugins folder that no declaration names.
 
     The reason is the declaration itself: a directory that nobody wrote in
     `plugins.toml` is refused with that fact, and only its name is read —the
     manifest of an undeclared plugin is never opened, so nothing of it runs.
+
+    `tambien_de` is the set of ids the terminal manifest declares (B-33): a
+    folder claimed there is a declared plugin too, so refusing it here would
+    report the same directory as undeclared twice. It still runs no hook of
+    the turn, which is the only thing an adoption would mean: declaring it in
+    `plugins.toml` remains the only way to give it hooks.
     """
     if not carpeta.is_dir():
         return ()
@@ -164,6 +179,8 @@ def _sin_declarar(carpeta: Path, usadas: list[Path]) -> tuple[tuple[str, str], .
         except OSError:  # pragma: no cover
             continue
         if any(resuelto == usada for usada in resolutas):
+            continue
+        if hijo.name in tambien_de:
             continue
         rechazos.append(
             (
@@ -225,7 +242,10 @@ def cargar_declarados(
                 decisiones=verificar_plugin(declaracion, plugin, topes),
             )
         )
-    rechazos_finales = list(rechazados) + list(_sin_declarar(carpeta, usadas))
+    del_terminal = ids_declarados(entorno=entorno)
+    rechazos_finales = list(rechazados) + list(
+        _sin_declarar(carpeta, usadas, tambien_de=del_terminal)
+    )
     return Resultado(
         cargados=tuple(cargados), rechazados=tuple(rechazos_finales), encendido=True
     )
