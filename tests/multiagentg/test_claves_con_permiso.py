@@ -59,10 +59,27 @@ def test_la_huella_no_es_el_valor_y_no_se_puede_volver():
     assert huella != huella_de(OTRA_FALSA)
 
 
-def _clave(**kwargs) -> ClaveApi:
-    datos = {"nombre": "lector", "huella": huella_de(FALSA)}
-    datos.update(kwargs)
-    return ClaveApi(**datos)
+def _clave(
+    *,
+    nombre: str = "lector",
+    huella: str = "",
+    scope: str = SOLO_LECTURA,
+    rutas: tuple[str, ...] = (),
+    metodos: frozenset[str] = METODOS_DE_LECTURA,
+    monthly_usd: float | None = None,
+    caduca_en: datetime | None = None,
+    revocada: bool = False,
+) -> ClaveApi:
+    return ClaveApi(
+        nombre=nombre,
+        huella=huella or huella_de(FALSA),
+        scope=scope,
+        rutas=rutas,
+        metodos=metodos,
+        monthly_usd=monthly_usd,
+        caduca_en=caduca_en,
+        revocada=revocada,
+    )
 
 
 def test_solo_lectura_lee_y_no_escribe():
@@ -159,7 +176,9 @@ def test_crear_guarda_la_huella_y_nunca_el_valor(tmp_path):
 
 def test_resolver_encuentra_la_clave_por_su_valor(tmp_path):
     valor = claves_api.crear(tmp_path, "lector", SOLO_LECTURA)
-    assert claves_api.resolver(tmp_path, valor).nombre == "lector"
+    clave = claves_api.resolver(tmp_path, valor)
+    assert clave is not None
+    assert clave.nombre == "lector"
     assert claves_api.resolver(tmp_path, OTRA_FALSA) is None
     assert claves_api.resolver(tmp_path, "") is None
 
@@ -174,7 +193,9 @@ def test_un_nombre_repetido_no_sustituye_en_silencio(tmp_path):
 def test_la_revocacion_surte_en_la_siguiente_lectura(tmp_path):
     """Sin reiniciar nada: el registro se lee en cada petición."""
     valor = claves_api.crear(tmp_path, "lector")
-    assert claves_api.resolver(tmp_path, valor).vigente()
+    viva = claves_api.resolver(tmp_path, valor)
+    assert viva is not None
+    assert viva.vigente()
     assert claves_api.revocar(tmp_path, "lector") is True
     clave = claves_api.resolver(tmp_path, valor)
     assert clave is not None
@@ -481,6 +502,7 @@ def test_el_presupuesto_de_la_clave_se_declara_en_la_clave(tmp_path, monkeypatch
     servidor = _fake(tmp_path, monkeypatch)
     valor = _escritor(tmp_path, "escritor", monthly_usd=DINERO_DE_UNA_LLAMADA)
     clave = claves_api.resolver(tmp_path, valor)
+    assert clave is not None
     assert clave.monthly_usd == DINERO_DE_UNA_LLAMADA
     cliente = _cliente(_app(tmp_path, monkeypatch, servidor.url))
     primera = cliente.post("/v1/chat/completions", headers=_con(valor), json=_TURNO)
@@ -573,8 +595,12 @@ def test_el_filtro_no_se_lleva_por_delante_el_resto_del_texto():
     )
     filtro.filter(registro)
     assert "rechazado:" in registro.msg
-    assert "403" in registro.args
-    assert TAPADO in registro.args[0]
+    argumentos = registro.args
+    assert isinstance(argumentos, tuple)
+    assert "403" in argumentos
+    primero = argumentos[0]
+    assert isinstance(primero, str)
+    assert TAPADO in primero
 
 
 # --- The command line: creating is the only moment the value exists ----------
@@ -597,7 +623,9 @@ def test_el_comando_crea_y_muestra_el_valor_una_vez(tmp_path, monkeypatch, capsy
     assert valor not in (tmp_path / claves_api.CLAVES_FILENAME).read_text(
         encoding="utf-8"
     )
-    assert claves_api.resolver(tmp_path, valor).nombre == "lector"
+    clave = claves_api.resolver(tmp_path, valor)
+    assert clave is not None
+    assert clave.nombre == "lector"
     # Listar no muestra valores: solo lo que hay en disco, que es la huella.
     assert _cli(["claves", *estado, "list"]) == 0
     listado = capsys.readouterr().out
