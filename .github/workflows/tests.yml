@@ -97,6 +97,14 @@ jobs:
             # check-run, que es lo único legible por API.
             run: uv run --locked ty check --python-platform linux --output-format github
           - id: pytest
+            # El techo es del matrix (30) más lo que la cola de esta máquina
+            # añade: la suite entera ya pasa de los 30 minutos cuando las sondas
+            # levantan servidores de verdad (B-15 las levantó, y tres corridas
+            # quedaron canceladas con el reloj del trabajo, no con un fallo).
+            # El trabajo se cancela antes por el slot de scripts/ci-slot.ps1
+            # cuando otra cosa de la máquina lo pide; este techo es solo el
+            # último recurso.
+            timeout-minutes: 60
             run: uv run --locked pytest -v --tb=short --junitxml=test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
