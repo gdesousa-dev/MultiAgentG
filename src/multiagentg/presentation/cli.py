@@ -1,6 +1,6 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 install-agent, uninstall, bench, ladder, health, reset, capas, loop-post-pr,
-brain, cerebro, comando, run, tui, deshacer, formato, env, secreto, mcp,
+brain, cerebro, comando, run, acp, tui, deshacer, formato, env, secreto, mcp,
 conversacion, logs, stats)."""
 
 import argparse
@@ -499,6 +499,52 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         help="Salida legible por máquina: un objeto JSON con el resultado.",
+    )
+
+    acp_parser = subparsers.add_parser(
+        "acp",
+        help="Servidor ACP sobre stdio: un editor conduce una conversación "
+        "del producto (B-39).",
+        description=(
+            "El producto SIRVE ACP (Agent Client Protocol) por la entrada y "
+            "salida estándar de este proceso: un editor que entiende ACP lo "
+            "lanza, hace el apretones de manos y conduce una conversación de "
+            "las de verdad, la misma que ve el canvas. Cada acción pasa por la "
+            "puerta de ejecución, con su allow/ask/deny y su bandeja de "
+            "confirmaciones, igual que en el resto del producto. No escucha en "
+            "ningún puerto: el transporte es stdio, y ninguna credencial viaja "
+            "por él. Se acaba cuando el editor cierra su lado del tubo."
+        ),
+    )
+    acp_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Carpeta de trabajo con la que se crean las conversaciones.",
+    )
+    acp_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Dir con brains.toml, prefs y la puerta (por defecto el del doctor).",
+    )
+    acp_parser.add_argument(
+        "--agent",
+        default="",
+        help="Agente declarado en agents.toml con el que corren las sesiones "
+        "(P-125): su cerebro, su modo, sus reglas y sus herramientas.",
+    )
+    acp_parser.add_argument(
+        "--permission",
+        choices=["preguntar", "automatico", "bypass"],
+        default="",
+        help="Modo de permisos de las sesiones. Por defecto el guardado en el "
+        "estado, «preguntar» incluido: hay un editor delante y su bandeja de "
+        "confirmaciones es la que responde.",
+    )
+    acp_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600.0,
+        help="Segundos máximos de un turno conducido (por defecto 600).",
     )
 
     tui_parser = subparsers.add_parser(
@@ -2074,6 +2120,37 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
     return resultado.exit_code()
 
 
+def _run_acp(args: argparse.Namespace, stream) -> int:
+    """`mag acp`: el producto sirve ACP por stdio (B-39).
+
+    No hay salida que imprimir: este proceso ES el transporte. Todo lo que
+    escribe en su salida estándar son las tramas JSON-RPC del protocolo, así
+    que los diagnósticos van a la salida de error y nada más. Lo que no se
+    puede montar —sin cerebros, sin servidor vendido, un repo que no existe—
+    se dice con su motivo y devuelve 1 sin abrir el tubo.
+    """
+    from multiagentg.infrastructure.agent_server.acp_servidor import (
+        ACPNoListo,
+        montar_y_servir,
+    )
+
+    try:
+        montar_y_servir(
+            repo=args.repo,
+            state_dir=args.state_dir or None,
+            agent=args.agent,
+            permission=args.permission,
+            timeout_s=args.timeout,
+        )
+    except ACPNoListo as e:
+        sys.stderr.write(f"Error: {e}\n")
+        return 1
+    except KeyboardInterrupt:
+        # El editor cerró su lado o alguien paró el proceso: no es un fallo.
+        pass
+    return 0
+
+
 def _run_tui(args: argparse.Namespace, stream) -> int:
     """`mag tui`: la interfaz de terminal contra el servidor local (P-112).
 
@@ -3354,6 +3431,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_comando(args, sys.stdout)
     if args.command == "run":
         return _run_headless(args, sys.stdout)
+    if args.command == "acp":
+        return _run_acp(args, sys.stdout)
     if args.command == "tui":
         return _run_tui(args, sys.stdout)
     if args.command == "deshacer":
