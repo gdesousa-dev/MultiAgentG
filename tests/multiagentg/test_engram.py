@@ -8,6 +8,8 @@ controlled fake server. The rule about credentials is in `test_secretos.py` and
 what the gate does with a memory write, in `test_gate_mcp.py`.
 """
 
+import sys
+
 import pytest
 
 from multiagentg.infrastructure.brain_health import destinos
@@ -136,9 +138,25 @@ def test_seeding_with_nothing_configured_writes_nothing():
     assert sembrar(None, entorno={}) == "sin configurar"
 
 
-def test_a_wrong_configuration_is_said_and_does_not_raise():
+def test_a_wrong_configuration_is_said_and_does_not_raise(tmp_path, monkeypatch):
     # With a destination set and no vendor on the path, the seeding says why it
     # could not be done instead of stopping the server from starting.
+    #
+    # This file's own contract is that the pure half runs WITHOUT the vendored
+    # tree: `sembrar(None)` then fails to build the store it writes to and says
+    # why, instead of seeding an Engram server into whatever settings a previous
+    # test (or the runner) left in the process. A test that calls
+    # `headless._vendor_on_path()` leaves `vendor/` on `sys.path` for the rest
+    # of the process, and the settings store is a global singleton: with both,
+    # the seeding answers "sembrado" and this test measures nothing. The vendor
+    # is taken off the path here, so the half that talks to a real MCP server
+    # keeps living in `test_engram_sonda.py`, as the docstring says.
+    for ruta in list(sys.path):
+        if ruta.endswith("vendor") or "/vendor" in ruta.replace("\\", "/"):
+            sys.path.remove(ruta)
+    for modulo in list(sys.modules):
+        if modulo == "openhands" or modulo.startswith("openhands."):
+            del sys.modules[modulo]
     assert sembrar(None, entorno={"MAG_ENGRAM_COMANDO": "engram-mcp"}).startswith(
         "sin sembrar"
     )
