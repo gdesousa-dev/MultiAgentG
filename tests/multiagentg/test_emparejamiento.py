@@ -18,6 +18,7 @@ The last test is P-114's: the routes that do ask for a credential still answer
 cannot shadow or hide the old surface.
 """
 
+import os
 import types
 from pathlib import Path
 
@@ -217,7 +218,28 @@ def _arrancar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]):
     monkeypatch.setattr(uvicorn, "run", _run_registrado)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", _arrancar_vacio)
     monkeypatch.chdir(tmp_path)
+    # `mag server` fixes OH_SECRET_KEY and OH_PERSISTENCE_DIR in the process
+    # environment where it runs (P-027, P-030), both pointing at the state
+    # directory this probe hands it. Left as they are, a later test's CLI
+    # subprocess inherits them and reads a cipher key created for a folder that
+    # no longer exists (P-131). Declaring them here is what makes monkeypatch
+    # restore them on teardown, as chdir already is.
+    # `mag server` fixes OH_SECRET_KEY and OH_PERSISTENCE_DIR in the process
+    # environment where it runs (P-027, P-030), both pointing at the state
+    # directory this probe hands it. Left in place, a later test's CLI
+    # subprocess inherits them and asks for a cipher key created for a folder
+    # that no longer exists, which fails with the 503-shaped error of P-131.
+    # Declaring them before running puts monkeypatch on their side, so it
+    # restores on teardown whatever was there before the probe; popping after
+    # the run is what keeps the run from leaving its own keys behind.
+    for nombre in ("OH_SECRET_KEY", "OH_PERSISTENCE_DIR"):
+        if nombre in os.environ:
+            monkeypatch.setenv(nombre, os.environ[nombre])
+        else:
+            monkeypatch.delenv(nombre, raising=False)
     codigo = main(argv)
+    for nombre in ("OH_SECRET_KEY", "OH_PERSISTENCE_DIR"):
+        os.environ.pop(nombre, None)
     return codigo, vistos
 
 
