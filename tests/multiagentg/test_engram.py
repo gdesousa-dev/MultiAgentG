@@ -9,7 +9,7 @@ what the gate does with a memory write, in `test_gate_mcp.py`.
 """
 
 import sys
-import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,18 +148,20 @@ def test_a_wrong_configuration_is_said_and_does_not_raise(monkeypatch):
     # that already has one (this repo's own CI runner), the answer is
     # "sembrado" and this test then measures nothing. The vendor's own contract
     # is that a store which cannot be built RAISES, and that is the case this
-    # test is about. The store is made unavailable where the seeding resolves
-    # it -- the module it imports the function from -- so the answer is the
-    # reason, whatever the rest of the process has built. Nothing else is
-    # touched: the module is restored on teardown.
-
-    modulo = types.ModuleType("openhands.agent_server.persistence")
+    # test is about, so the store is made unavailable where the seeding
+    # RESOLVES it: a stand-in for the module it imports the function from,
+    # whose get_settings_store raises. The answer is then the reason, whatever
+    # the rest of the process has built, and nothing else is touched, because
+    # monkeypatch restores the entry on teardown.
 
     def sin_almacen(*args, **kwargs):
         raise OSError("el almacen de ajustes no esta construido")
 
-    modulo.get_settings_store = sin_almacen  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "openhands.agent_server.persistence", modulo)
+    monkeypatch.setitem(
+        sys.modules,
+        "openhands.agent_server.persistence",
+        SimpleNamespace(get_settings_store=sin_almacen),
+    )
     assert sembrar(None, entorno={"MAG_ENGRAM_COMANDO": "engram-mcp"}).startswith(
         "sin sembrar"
     )
