@@ -78,7 +78,15 @@ jobs:
     name: ${{ matrix.id }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, windows, x64, mag-ci]
-    timeout-minutes: 30
+    # The ceiling is per JOB, and a matrix include entry cannot override it: the
+    # previous attempt put 60 on the pytest include and the job still stopped at
+    # 30m39s (the matrix's value won). Three CI runs came back cancelled with
+    # every other gate green for exactly this. The whole suite passes 30 minutes
+    # now that probes raise real uvicorn servers (B-15's live suite). The other
+    # matrix entries finish in minutes; the machine's single slot
+    # (scripts/ci-slot.ps1) is what actually cancels before this when something
+    # else claims the queue.
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
@@ -97,14 +105,10 @@ jobs:
             # check-run, que es lo único legible por API.
             run: uv run --locked ty check --python-platform linux --output-format github
           - id: pytest
-            # El techo es del matrix (30) más lo que la cola de esta máquina
-            # añade: la suite entera ya pasa de los 30 minutos cuando las sondas
-            # levantan servidores de verdad (B-15 las levantó, y tres corridas
-            # quedaron canceladas con el reloj del trabajo, no con un fallo).
-            # El trabajo se cancela antes por el slot de scripts/ci-slot.ps1
-            # cuando otra cosa de la máquina lo pide; este techo es solo el
-            # último recurso.
-            timeout-minutes: 60
+            # The ceiling that governs this job is the job-level one, raised to 60
+            # below: a matrix include entry cannot override a job-level
+            # timeout-minutes, and the first attempt to put it here left the job
+            # stopping at 30m39s with everything else green.
             run: uv run --locked pytest -v --tb=short --junitxml=test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
