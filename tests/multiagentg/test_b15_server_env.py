@@ -221,10 +221,10 @@ def test_los_origenes_cors_los_admite_la_decision_de_origen(estado):
         entorno_servidor.fijar_origen("http://example.com", carpeta=estado)
     with pytest.raises(entorno_servidor.EntornoServidorError):
         entorno_servidor.fijar_origen("http://127.0.0.1:5173/app", carpeta=estado)
-    assert (
-        entorno_servidor.quitar_origen("http://127.0.0.1:5173", carpeta=estado).cors
-        == ()
+    cambiado, estado = entorno_servidor.quitar_origen(
+        "http://127.0.0.1:5173", carpeta=estado
     )
+    assert cambiado and estado.cors == ()
     assert entorno_servidor.origenes_cors() == []
 
 

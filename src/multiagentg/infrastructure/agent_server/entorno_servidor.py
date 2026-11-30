@@ -206,6 +206,13 @@ def _escribir_seccion(seccion: dict[str, Any], carpeta: str | Path | None) -> No
     """
     ruta = _ruta_del_estado(carpeta)
     doc = _leer_documento(ruta)
+    if not seccion:
+        # Nothing left to declare: the section goes, rather than staying as an
+        # empty table nobody wrote.
+        if doc.get(SECCION) is not None:
+            del doc[SECCION]
+        _guardar_documento(ruta, doc)
+        return
     tabla = doc.get(SECCION)
     if tabla is None or not isinstance(tabla, Mapping):
         import tomlkit
@@ -219,53 +226,61 @@ def _escribir_seccion(seccion: dict[str, Any], carpeta: str | Path | None) -> No
     _guardar_documento(ruta, doc)
 
 
-def _transicion(nueva: ServerEnv, carpeta: str | Path | None) -> ServerEnv:
-    """Apply a change to the file and answer with what is in force now.
+def _transicion(nueva: ServerEnv, carpeta: str | Path | None) -> tuple[bool, ServerEnv]:
+    """Apply a change to the file and answer (cambió, lo que queda en fuerza).
 
     Nothing is written when nothing changed: a `set` of a value that is already
     stored, or an `unset` of a variable that was never there, leaves the file
     byte for byte as it was —which is also what makes the restart that follows
-    a change the only restart there is.
+    a change the only restart there is (B-15).
     """
     if nueva == leer(carpeta=carpeta):
-        return nueva
+        return False, nueva
     _escribir_seccion(nueva.documento(), carpeta)
-    return nueva
+    return True, nueva
 
 
 def fijar_variable(
     nombre: str, valor: str, carpeta: str | Path | None = None
-) -> ServerEnv:
+) -> tuple[bool, ServerEnv]:
     """Store one variable in the state file."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.con_variable(nombre, valor), carpeta)
 
 
-def quitar_variable(nombre: str, carpeta: str | Path | None = None) -> ServerEnv:
+def quitar_variable(
+    nombre: str, carpeta: str | Path | None = None
+) -> tuple[bool, ServerEnv]:
     """Take one variable out of the state file; an absent one changes nothing."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.sin_variable(nombre), carpeta)
 
 
-def fijar_hostname(hostname: str, carpeta: str | Path | None = None) -> ServerEnv:
+def fijar_hostname(
+    hostname: str, carpeta: str | Path | None = None
+) -> tuple[bool, ServerEnv]:
     """Store the loopback name the server binds."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.con_hostname(_hostname_admitido(hostname)), carpeta)
 
 
-def quitar_hostname(carpeta: str | Path | None = None) -> ServerEnv:
+def quitar_hostname(carpeta: str | Path | None = None) -> tuple[bool, ServerEnv]:
     """Forget the stored name: the bind's own default comes back."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.con_hostname(""), carpeta)
 
 
-def fijar_origen(origen: str, carpeta: str | Path | None = None) -> ServerEnv:
+def fijar_origen(
+    origen: str, carpeta: str | Path | None = None
+) -> tuple[bool, ServerEnv]:
     """Admit one more origin in the CORS policy."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.con_origen(_origen_admitido(origen)), carpeta)
 
 
-def quitar_origen(origen: str, carpeta: str | Path | None = None) -> ServerEnv:
+def quitar_origen(
+    origen: str, carpeta: str | Path | None = None
+) -> tuple[bool, ServerEnv]:
     """Stop admitting one origin; an absent one changes nothing."""
     estado = leer(carpeta=carpeta)
     return _transicion(estado.sin_origen(origen), carpeta)

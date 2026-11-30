@@ -1,0 +1,480 @@
+"""The relay restart: how a change of `[server]` reaches the server that runs (B-15).
+
+Layer: infrastructure. It lives with the mount of the vendored server, and it
+answers one question: a knob is persisted —how does the server that is already
+listening learn it, without anyone typing `mag server` again?
+
+Three decisions, each taken from what the product already does:
+
+**The credentials stay in the process that has them.** The session token and the
+approval credential arrive once, on a pipe, and are never written anywhere
+(P-075). A restart therefore is not a second `mag server` started by whoever
+types the command: that process has no token, and minting one in silence would
+leave `/v1` unusable and the window's session dead (P-016). So the restart
+belongs to the RUNNING SERVER: it spawns its own replacement, hands it the two
+credentials it holds over the same private channel the launcher used
+(`infrastructure/canal_token.py`), and then exits. The replacement is a real new
+process —new pid, a fresh app, the persisted knobs read again at boot— and the
+credentials never leave memory.
+
+**The predecessor lets go of the port before the replacement binds it.** One
+marker in the child's environment, `MAG_RELEVO=<port>`, tells the replacement to
+wait for that port to stop answering `/api/server_info` —the public probe the
+window already makes (`desktop-tauri/src/motor.rs`)— with a bounded wait. The
+marker carries a number and no credential, and it is the only thing the child
+needs to know about a handover.
+
+**Only the person who changed the knob asks for a restart.** The server writes
+one small record at boot, `motor.json` in the state folder, with its pid, port,
+the run id it publishes and a nonce it keeps in memory. The command that asks for
+a restart must present that nonce, over loopback, like every other request of
+this product: without it the route answers 400. The record holds no credential
+and the route answers with the new run id and nothing else.
+
+What the run id is for: `GET /api/server_info` publishes it, so a caller can tell
+one run of the server from the next without reading the pid of another process,
+and the command that changed the knob can say —having measured it— that the
+previous process died and a new one is answering.
+"""
+
+import contextlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, cast
+from urllib.error import URLError
+
+#: Aliased so the name is not the one the restart route needs for its own
+#: `Request`: FastAPI decides from the annotation where a body comes from, and
+#: two `Request` in one module is one name too many.
+from urllib.request import Request as PedidoHTTP
+from urllib.request import urlopen
+
+#: The name of the boot record, in the state folder next to `prefs.toml`.
+NOMBRE_DEL_FICHERO = "motor.json"
+
+#: The marker that makes a fresh server a replacement: its value is the port of
+#: the run being replaced, which is the port it must wait for.
+MARCA = "MAG_RELEVO"
+
+#: How long a replacement waits for its predecessor to let go of the port, in
+#: seconds. A graceful shutdown of a server a browser holds open takes seconds;
+#: a minute is far past that, and past it the replacement binds anyway and fails
+#: with the product's own reason instead of hanging forever.
+ESPERA_S = 60.0
+
+#: The interval of that wait, and of the wait for the new run, in seconds.
+SONDEO_S = 0.25
+
+#: How long the caller waits for the new run to answer, in seconds: the handover
+#: above plus the boot of a whole server.
+ESPERA_ARRANQUE_S = 180.0
+
+#: The route that asks for a restart. Loopback only, like every route of this
+#: product; the nonce is what makes the request the one this machine asked for.
+RUTA = "/api/motor/reiniciar"
+
+#: The route a caller reads to tell one run from the next. Public, like the one
+#: the window polls to know the server is ready.
+RUTA_DE_INFO = "/api/server_info"
+
+
+class RelevoError(RuntimeError):
+    """A restart that could not be asked for, or that did not happen."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reinicio:
+    """How a restart request ended, with the evidence that goes with it.
+
+    `estado` is one of `reiniciado`, `sin-servidor` or `registro-ajeno`;
+    `arranque` is the run id now serving the port —empty when nothing answers—,
+    which is the only thing that says "this is another process" without reading
+    a pid that belongs to another process.
+    """
+
+    estado: str
+    arranque: str = ""
+    anterior: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Registro:
+    """What one run of the server declares about itself at boot.
+
+    `arranque` is the run id: eight hexadecimal characters from `secrets`, which
+    `/api/server_info` publishes and a caller compares. It is not a credential
+    and it is not stored in a second place: it is how one says "this is another
+    process" without reading a pid that belongs to another process.
+    """
+
+    pid: int
+    port: int
+    host: str
+    nonce: str
+    arranque: str
+
+
+# --- The record on disk ------------------------------------------------------
+
+
+def _ruta(carpeta: str | Path | None) -> Path:
+    """The record's path: the state folder, where `prefs.toml` already lives."""
+    from multiagentg.infrastructure import doctor
+
+    base = Path(carpeta).expanduser() if carpeta else doctor.default_state_dir()
+    return base / NOMBRE_DEL_FICHERO
+
+
+def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
+    """Write this run's record and answer with it, nonce and run id included.
+
+    Written atomically, and left for its owner only: the nonce is not a
+    credential, but it is what lets a request restart the server, and a file
+    another user can read is a file another user can ask with.
+    """
+    registro = Registro(
+        pid=os.getpid(),
+        port=int(port),
+        host=str(host),
+        nonce=secrets.token_hex(16),
+        arranque=secrets.token_hex(4),
+    )
+    carga = {
+        "version": 1,
+        "pid": registro.pid,
+        "port": registro.port,
+        "host": registro.host,
+        "nonce": registro.nonce,
+        "arranque": registro.arranque,
+    }
+    ruta = _ruta(carpeta)
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        temporal = ruta.with_name(f"{ruta.name}.{registro.pid}.tmp")
+        descriptor = os.open(temporal, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as fichero:
+            fichero.write(json.dumps(carga, ensure_ascii=False, indent=2))
+        os.chmod(temporal, 0o600)
+        os.replace(temporal, ruta)
+    except OSError:
+        # A record that cannot be written is a server that no command can
+        # restart: it still starts, and `mag server set` says so instead of
+        # pretending there is nothing to restart.
+        pass
+    return registro
+
+
+def leer(carpeta: str | Path | None = None) -> Registro | None:
+    """The record of the last boot, or None when there is none.
+
+    A file that is not there, that is not a JSON object, or that is missing one
+    of the fields is read as no record: a corrupt file must not stop the command,
+    and a half record cannot identify a run anyway.
+    """
+    try:
+        texto = _ruta(carpeta).read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    try:
+        datos = json.loads(texto)
+    except ValueError:
+        return None
+    if not isinstance(datos, dict):
+        return None
+    try:
+        return Registro(
+            pid=int(datos["pid"]),
+            port=int(datos["port"]),
+            host=str(datos["host"]),
+            nonce=str(datos["nonce"]),
+            arranque=str(datos["arranque"]),
+        )
+    except KeyError, TypeError, ValueError:
+        return None
+
+
+def borrar(carpeta: str | Path | None = None) -> None:
+    """Forget the record: it named a run that is not there any more."""
+    with contextlib.suppress(OSError):
+        _ruta(carpeta).unlink()
+
+
+# --- The handover, server side ----------------------------------------------
+
+
+def _orden_del_relevo(registro: Registro) -> list[str]:
+    """The command line of the replacement: the same one the window starts.
+
+    The entry point is the product's own
+    (`multiagentg.presentation.cli server`), the same module and the same
+    arguments `desktop-tauri/src/motor.rs` uses, with the port and the host of
+    the run being replaced. `--data-dir` is deliberately absent: the replacement
+    inherits the environment, and `OH_PERSISTENCE_DIR` already points at the
+    folder this run used (P-027), so a handover cannot move the store.
+    """
+    return [
+        sys.executable,
+        "-m",
+        "multiagentg.presentation.cli",
+        "server",
+        "--port",
+        str(registro.port),
+        "--host",
+        registro.host,
+    ]
+
+
+@contextlib.contextmanager
+def _destino_de_la_salida(salida_a: Path | None):
+    """Where the replacement writes its output, and for how long.
+
+    Without a file it is DEVNULL; with one, a file opened in append. If nobody
+    read that file, the server would stop the moment it wrote a line to it --
+    the same reason the window hands it a log-- so the file stays open until the
+    frame has been handed over and the replacement is on its feet.
+    """
+    if salida_a is None:
+        yield subprocess.DEVNULL
+        return
+    with contextlib.suppress(OSError):
+        salida_a.parent.mkdir(parents=True, exist_ok=True)
+    with open(salida_a, "a", encoding="utf-8", errors="replace") as archivo:
+        yield archivo
+
+
+def lanzar_relevo(
+    registro: Registro,
+    token: str,
+    aprobacion: str,
+    entorno: dict[str, str] | None = None,
+    salida_a: Path | None = None,
+) -> int:
+    """Spawn the replacement and hand it the credentials over the pipe.
+
+    The frame is written with `canal_token.write`'s own bytes, which is the
+    launcher side of the channel the product already has: the two credentials go
+    to the child's standard input and nowhere else, and the pipe closes right
+    after, exactly as when the window starts the server.
+
+    Answers with the pid of the new process.
+    """
+    from multiagentg.infrastructure import canal_token
+
+    base = dict(os.environ if entorno is None else entorno)
+    base[MARCA] = str(registro.port)
+    banderas = 0
+    if sys.platform == "win32":
+        # CREATE_NO_WINDOW: the replacement has no window of its own, whatever
+        # the console of the process that died was doing (the window of the
+        # product spawns the server the same way, `motor.rs`).
+        banderas = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with _destino_de_la_salida(salida_a) as destino:
+        hijo = subprocess.Popen(
+            _orden_del_relevo(registro),
+            stdin=subprocess.PIPE,
+            stdout=destino,
+            stderr=subprocess.STDOUT,
+            env=base,
+            creationflags=banderas,
+        )
+        # `stdin=PIPE` hands a buffered writer; the parameter of the frame's
+        # writer asks for `BinaryIO`, which the stubs type as a union with None.
+        # The cast states what the pipe already is, and a pipe that is not there
+        # is an OSError of the write, which is handled below.
+        try:
+            canal_token.write(cast("BinaryIO", hijo.stdin), token, aprobacion)
+        except OSError:
+            hijo.kill()
+            raise
+    return hijo.pid
+
+
+def esperar_relevo(entorno: Any, stream=None, espera_s: float = ESPERA_S) -> bool:
+    """The replacement's wait: nothing binds until the port stops answering.
+
+    Only for a child born with the marker: a `mag server` a person typed has no
+    predecessor to wait for and starts immediately. The wait measures the PUBLIC
+    probe —`GET /api/server_info`— which is the same one the window polls, so it
+    observes content and never a fixed time: it ends when that route stops
+    answering, or when `espera_s` runs out, and either way it says which.
+
+    Answers True when the port stopped answering, False when the wait ran out
+    with the port still answering.
+    """
+    puerto = _puerto_del_relevo(entorno)
+    if puerto is None:
+        return False
+    url = f"http://127.0.0.1:{puerto}{RUTA_DE_INFO}"
+    plazo = time.monotonic() + espera_s
+    while time.monotonic() < plazo:
+        if responde(url):
+            time.sleep(SONDEO_S)
+            continue
+        return True
+    if stream is not None:
+        with contextlib.suppress(Exception):
+            stream.write(
+                f"Aviso: el servidor anterior no soltó el puerto {puerto} en "
+                f"{espera_s:g} s; se sigue con el arranque.\n"
+            )
+    return False
+
+
+def _puerto_del_relevo(entorno: Any) -> int | None:
+    """The port of the run being replaced, from the marker in the environment."""
+    if not entorno:
+        return None
+    marca = str(entorno.get(MARCA, "")).strip()
+    if not marca:
+        return None
+    try:
+        return int(marca)
+    except ValueError:
+        return None
+
+
+def responde(url: str, timeout: float = 2.0) -> bool:
+    """True when the public probe answers, which is what "there is a server"
+    means to anything on this machine."""
+    try:
+        with urlopen(url, timeout=timeout) as respuesta:
+            return respuesta.status == 200
+    except URLError, OSError, ValueError:
+        return False
+
+
+def info_en(url_base: str) -> dict[str, Any]:
+    """What the public probe answers, or {} when it answers nothing.
+
+    The route is public by design —the window polls it to know the server is
+    ready— and it carries the title, the version and the run id: never a value a
+    user wrote, and never a credential.
+    """
+    try:
+        with urlopen(f"{url_base}{RUTA_DE_INFO}", timeout=2) as respuesta:
+            datos = json.loads(respuesta.read().decode("utf-8") or "{}")
+    except URLError, OSError, ValueError:
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def solicitar_reinicio(
+    carpeta: str | Path | None = None,
+    espera_s: float = ESPERA_ARRANQUE_S,
+) -> Reinicio:
+    """Ask the running server to restart itself, and measure that it did.
+
+    `mag server set` comes here once the change is persisted. Four answers, all
+    of them the truth:
+
+    - "sin-servidor" —no record, or a record whose port does not answer: nothing
+      was restarted, and the change applies to the next start;
+    - "registro-ajeno" —the port answers with a run id that is not the one the
+      record names: the record is stale and is forgotten, nothing is restarted;
+    - "reiniciado" —the port answered, stopped answering, and answered again
+      with a DIFFERENT run id, which is the only way to say "this is another
+      process";
+    - `RelevoError` —the request was refused, or the new run never answered.
+    """
+    registro = leer(carpeta)
+    if registro is None:
+        return Reinicio("sin-servidor")
+    base = f"http://127.0.0.1:{registro.port}"
+    if not responde(f"{base}{RUTA_DE_INFO}"):
+        borrar(carpeta)
+        return Reinicio("sin-servidor", anterior=registro.arranque)
+    vivo = info_en(base).get("arranque")
+    if vivo and vivo != registro.arranque:
+        borrar(carpeta)
+        return Reinicio(
+            "registro-ajeno", arranque=str(vivo), anterior=registro.arranque
+        )
+    pedido = PedidoHTTP(
+        f"{base}{RUTA}",
+        data=json.dumps({"nonce": registro.nonce}).encode("utf-8"),
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(pedido, timeout=60) as respuesta:
+            json.loads(respuesta.read().decode("utf-8") or "{}")
+    except (URLError, OSError, ValueError) as exc:
+        raise RelevoError(f"el servidor no aceptó el reinicio: {exc}") from exc
+    plazo = time.monotonic() + espera_s
+    while time.monotonic() < plazo:
+        actual = info_en(base).get("arranque")
+        if actual and actual != registro.arranque:
+            return Reinicio(
+                "reiniciado", arranque=str(actual), anterior=registro.arranque
+            )
+        time.sleep(SONDEO_S)
+    raise RelevoError(
+        f"el servidor no volvió a responder en el puerto {registro.port} "
+        f"tras {espera_s:g} s"
+    )
+
+
+# --- The exit, server side --------------------------------------------------
+
+#: The uvicorn server of this process, installed by `_run_server`. The route
+#: asks it to exit, which is the graceful shutdown uvicorn already has: the
+#: listener closes, the connections finish, the process ends.
+_SERVIDOR: list[Any] = []
+
+
+def instalar_servidor(servidor: Any) -> None:
+    """Remember the server this process runs, so a request can stop it."""
+    _SERVIDOR.append(servidor)
+
+
+def solicitar_salida() -> None:
+    """Ask uvicorn to stop serving: the graceful exit of a running server.
+
+    uvicorn checks `should_exit` between requests, so a request that answers
+    first —this one— is answered, and the shutdown starts afterwards.
+    """
+    for servidor in _SERVIDOR:
+        with contextlib.suppress(AttributeError, TypeError):
+            servidor.should_exit = True
+
+
+def instalar_ruta(app, token: str, aprobacion: str, registro: Registro | None) -> None:
+    """Install the restart route, when this run has a record to be restarted by.
+
+    `create_app` calls it in both of its branches —the stub and the full mount—
+    because the route belongs to the product's own surface and not to the
+    vendored one. It answers 400 without the nonce, 200 with the run id and the
+    pid of the replacement, and no credential travels in either direction: the
+    frame with the two credentials goes to the child's pipe, not to the body of
+    a response.
+    """
+    if registro is None:
+        return
+
+    # `Request` is what makes FastAPI hand the body to this route instead of
+    # reading it as a query field, so a call without a body is refused HERE
+    # with 400 and not by the framework's own 422.
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+
+    @app.post(RUTA)
+    async def reiniciar(peticion: Request):
+        carga: Any = {}
+        with contextlib.suppress(Exception):
+            carga = await peticion.json()
+        nonce = carga.get("nonce") if isinstance(carga, dict) else None
+        if not isinstance(nonce, str) or not secrets.compare_digest(
+            nonce, registro.nonce
+        ):
+            return JSONResponse(
+                {"detail": "falta el nonce de este arranque"}, status_code=400
+            )
+        pid = lanzar_relevo(registro, token, aprobacion)
+        solicitar_salida()
+        return {"arranque": registro.arranque, "relevo": pid}
