@@ -8,6 +8,9 @@ controlled fake server. The rule about credentials is in `test_secretos.py` and
 what the gate does with a memory write, in `test_gate_mcp.py`.
 """
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
 from multiagentg.infrastructure.brain_health import destinos
@@ -136,9 +139,29 @@ def test_seeding_with_nothing_configured_writes_nothing():
     assert sembrar(None, entorno={}) == "sin configurar"
 
 
-def test_a_wrong_configuration_is_said_and_does_not_raise():
+def test_a_wrong_configuration_is_said_and_does_not_raise(monkeypatch):
     # With a destination set and no vendor on the path, the seeding says why it
     # could not be done instead of stopping the server from starting.
+    #
+    # The settings store of the vendored tree is a global singleton, so what a
+    # previous test left built is the one this seeding writes into: on a machine
+    # that already has one (this repo's own CI runner), the answer is
+    # "sembrado" and this test then measures nothing. The vendor's own contract
+    # is that a store which cannot be built RAISES, and that is the case this
+    # test is about, so the store is made unavailable where the seeding
+    # RESOLVES it: a stand-in for the module it imports the function from,
+    # whose get_settings_store raises. The answer is then the reason, whatever
+    # the rest of the process has built, and nothing else is touched, because
+    # monkeypatch restores the entry on teardown.
+
+    def sin_almacen(*args, **kwargs):
+        raise OSError("el almacen de ajustes no esta construido")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "openhands.agent_server.persistence",
+        SimpleNamespace(get_settings_store=sin_almacen),
+    )
     assert sembrar(None, entorno={"MAG_ENGRAM_COMANDO": "engram-mcp"}).startswith(
         "sin sembrar"
     )
