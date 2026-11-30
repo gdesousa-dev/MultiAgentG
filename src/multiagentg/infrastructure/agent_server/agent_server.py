@@ -49,6 +49,7 @@ Montaje completo:
 
 import asyncio
 import contextlib
+import dataclasses
 import functools
 import json
 import os
@@ -60,6 +61,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.domain.clave_api import ClaveApi
 from multiagentg.infrastructure.agent_server import sesion_viva
 from multiagentg.infrastructure.agent_server.cookie_workspace import (
     HardenedWorkspaceCookie,
@@ -417,8 +419,9 @@ def _check_bearer_or_401(request, token) -> None:
     from multiagentg.infrastructure.api import aprobacion
 
     auth = request.headers.get("authorization")
+    presented = aprobacion.credential(request.headers)
     veredicto = aprobacion.verdict(
-        aprobacion.credential(request.headers),
+        presented,
         request.url.path,
         token,
         getattr(request.app.state, "approval_token", None),
@@ -427,6 +430,19 @@ def _check_bearer_or_401(request, token) -> None:
         # P-075: una credencial válida de este servidor, usada donde no le
         # corresponde: 403 por alcance, no 401 por token equivocado.
         raise HTTPException(status_code=403, detail=aprobacion.SCOPE_MESSAGE)
+    # B-35: una clave con permiso es la tercera credencial que esta puerta
+    # admite, y no es un segundo token de sesión: es una de alcance menor, con
+    # nombre, ámbito, fecha y presupuesto, que resuelve a una clave concreta
+    # (`agent_server/puerta_de_claves.py`). Cuando la petición la trae, la
+    # clave se deja en el estado de la petición: es lo que /v1 lee para saber a
+    # qué identidad se atribuye el dinero de la llamada. Si la credencial no
+    # lleva la marca de una clave nuestra, `autorizar` contesta None y la
+    # comprobación de siempre sigue siendo la que decide.
+    if veredicto == "":
+        clave = _autorizar_clave(request, presented)
+        if clave is not None:
+            request.state.clave = clave
+            return
     try:
         check_request_security(
             request.client.host if request.client else None,
@@ -438,6 +454,30 @@ def _check_bearer_or_401(request, token) -> None:
     except SecurityError as e:
         # Solo el rechazo de la comprobación es un 401/403. Cualquier otra
         # excepción es un fallo nuestro y no se vuelca como texto al cliente.
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
+
+
+def _autorizar_clave(request, presented: str | None):
+    """La clave con permiso que autoriza esta petición, o None (B-35).
+
+    El rechazo de `puerta_de_claves` ya trae su 401 o su 403 con el motivo: aquí
+    solo se convierte en la respuesta HTTP que esta puerta contesta siempre. Que
+    el registro se lea en cada petición es lo que hace que una clave revocada
+    muera en la siguiente, no en el siguiente rearranque.
+    """
+    from fastapi import HTTPException
+
+    from multiagentg.infrastructure.agent_server import puerta_de_claves
+
+    try:
+        return puerta_de_claves.autorizar(
+            request.headers,
+            request.client.host if request.client else None,
+            request.url.path,
+            request.method,
+            presented,
+        )
+    except SecurityError as e:
         raise HTTPException(status_code=e.status_code, detail=e.detail) from e
 
 
@@ -506,16 +546,40 @@ class _AuthAntesDelCuerpo:
                 # by any other route with a body.
                 rechazo = (403, aprobacion.SCOPE_MESSAGE)
             elif veredicto != aprobacion.APPROVAL:
+                # B-35: the same third credential the check inside the handler
+                # admits, decided here too --this is the earliest check, before
+                # the body is validated-- so a route with a body cannot be
+                # reached with a key whose scope does not cover it. `autorizar`
+                # answers None when the credential is not one of our keys, and
+                # then the usual check is the one that decides. The key it
+                # answers is left in the scope's state, which is where the
+                # handler's `request.state` reads from.
+                from multiagentg.infrastructure.agent_server import puerta_de_claves
+
+                clave = None
                 try:
-                    check_request_security(
+                    clave = puerta_de_claves.autorizar(
+                        cabeceras,
                         cliente[0] if cliente else None,
-                        cabeceras.get("host"),
-                        cabeceras.get("origin"),
-                        cabeceras.get("authorization"),
-                        self.token,
+                        ruta,
+                        scope.get("method", ""),
+                        aprobacion.credential(cabeceras),
                     )
                 except SecurityError as e:
                     rechazo = (e.status_code, e.detail)
+                if rechazo is None and clave is not None:
+                    scope.setdefault("state", {})["clave"] = clave
+                if rechazo is None and clave is None:
+                    try:
+                        check_request_security(
+                            cliente[0] if cliente else None,
+                            cabeceras.get("host"),
+                            cabeceras.get("origin"),
+                            cabeceras.get("authorization"),
+                            self.token,
+                        )
+                    except SecurityError as e:
+                        rechazo = (e.status_code, e.detail)
             if rechazo is not None:
                 respuesta = JSONResponse({"detail": rechazo[1]}, status_code=rechazo[0])
                 await respuesta(scope, receive, send)
@@ -893,7 +957,23 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         # el 429 de siempre y su `Retry-After` hasta el 1 de mes a las 00:00 UTC.
         ahora = datetime.now(UTC)
         ambitos = presupuesto_v1.scopes(workspace=workspace_path)
-        uso.exigir_presupuesto(ambitos, presupuesto_v1.budget_in_force(), ahora)
+        presupuesto_en_vigor = presupuesto_v1.budget_in_force()
+        # B-35: si la petición entró con una clave con permiso, su dinero es
+        # suyo y su tope es el que la clave declara. La identidad del nivel
+        # `user` pasa a ser el nombre de la clave —el punto que `domain.budget`
+        # ya tenía marcado para cuando este producto tuviera más de una—, y el
+        # presupuesto en vigor sustituye `monthly_user` por el de la clave
+        # cuando lo declara. La cuenta NO es otra: es la misma `UsoV1` de
+        # siempre, con la misma llamada y el mismo cerrojo, así que lo que una
+        # clave gasta se ve en `/api/uso/v1` como el resto.
+        clave = getattr(request.state, "clave", None)
+        if isinstance(clave, ClaveApi):
+            ambitos = dataclasses.replace(ambitos, user=clave.nombre)
+            if clave.dinero_declarado():
+                presupuesto_en_vigor = dataclasses.replace(
+                    presupuesto_en_vigor, monthly_user=clave.monthly_usd
+                )
+        uso.exigir_presupuesto(ambitos, presupuesto_en_vigor, ahora)
         # El tope se mira antes de llamar a ningún cerebro (P-053).
         uso.exigir_cupo(profile.name)
         try:

@@ -20,7 +20,8 @@ esa URL en su log. En vez de parchear el vendor, `create_app` monta estas piezas
   qué Host y qué Origin son admisibles vive en `infrastructure/api/security.py`;
   esta pieza solo la aplica.
 - `RedactaClaveDeSesion`: tapa la clave en el log de uvicorn, que también anota
-  las peticiones rechazadas.
+  las peticiones rechazadas, y tapa también el valor de una clave con permiso
+  (B-35), que lleva su marca pública y por tanto se reconoce sin guardarla.
 """
 
 import logging
@@ -32,6 +33,7 @@ from urllib.parse import parse_qs
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from multiagentg.domain.clave_api import PREFIJO
 from multiagentg.infrastructure.api.security import check_host_and_origin, como_bytes
 
 NOMBRE_DE_LA_CLAVE = "session_api_key"
@@ -42,6 +44,12 @@ TAPADO = "<redactado>"
 _CLAVE_EN_EL_TEXTO = re.compile(
     "(" + re.escape(NOMBRE_DE_LA_CLAVE) + r"=)[^&\s\"']*", re.IGNORECASE
 )
+
+#: El valor de una clave con permiso, por su marca (B-35). La marca es pública
+#: a propósito (`domain.clave_api.PREFIJO`): es lo que permite tapar el valor en
+#: un log sin que nadie guarde el valor para reconocerlo. Un carácter de más o
+#: de menos no delata nada: el valor real son 43 de `token_urlsafe`.
+_CLAVE_DE_PERMISO_EN_EL_TEXTO = re.compile(re.escape(PREFIJO) + r"[A-Za-z0-9_\-]+")
 
 
 class ClavesDeSesion(list[str]):
@@ -159,14 +167,18 @@ class HostOriginGuard:
 
 
 def _tapar(texto: str) -> str:
-    return _CLAVE_EN_EL_TEXTO.sub(r"\1" + TAPADO, texto)
+    tapado = _CLAVE_EN_EL_TEXTO.sub(r"\1" + TAPADO, texto)
+    return _CLAVE_DE_PERMISO_EN_EL_TEXTO.sub(TAPADO, tapado)
 
 
 class RedactaClaveDeSesion(logging.Filter):
-    """Tapa `session_api_key=...` en las líneas de log antes de escribirlas.
+    """Tapa la clave en las líneas de log antes de escribirlas.
 
-    Tapa dentro del mensaje y de cada argumento, sin juntarlos: el formateador
-    del access log de uvicorn desempaqueta `record.args` como una tupla de cinco.
+    Tapa `session_api_key=...`, que es la que el servidor vendido admite por la
+    URL de un WebSocket y uvicorn anota, y el valor de una clave con permiso
+    (B-35), que lleva su marca pública y se reconoce por ella. Tapa dentro del
+    mensaje y de cada argumento, sin juntarlos: el formateador del access log de
+    uvicorn desempaqueta `record.args` como una tupla de cinco.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
