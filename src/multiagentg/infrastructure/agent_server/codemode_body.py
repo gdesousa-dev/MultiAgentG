@@ -59,6 +59,7 @@ line on the child's stdout, one answer line on its stdin), a deadline that
 kills the process, and a folder that is deleted when the run ends.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -70,7 +71,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from multiagentg.application.command_gate import Accion, Decision, decidir_herramienta
 from multiagentg.domain.codemode import CodeModePolicy, CodeModePolicyError
@@ -322,7 +323,7 @@ def _correr(
     (carpeta / "harness.cjs").write_text(_HARNESS_JS, encoding="utf-8")
     (carpeta / "guard.mjs").write_text(_GUARD_MJS, encoding="utf-8")
     (carpeta / "hook.mjs").write_text(
-        _HOOK_MJS.format(carpeta=carpeta.as_uri()), encoding="utf-8"
+        _HOOK_MJS.replace("__CARPETA__", carpeta.as_uri()), encoding="utf-8"
     )
     (carpeta / "code.js").write_text(codigo, encoding="utf-8")
     catalogo = _catalogo(conversacion)
@@ -433,8 +434,14 @@ def _protocolo(
                         pendientes = cola[indice:]
                     for resto in pendientes:
                         resultado = _responder(
-                resto, consola, cwd, conversacion, catalogo, proceso, politica
-            )
+                            resto,
+                            consola,
+                            cwd,
+                            conversacion,
+                            catalogo,
+                            proceso,
+                            politica,
+                        )
                         if resultado is not None:
                             return resultado
                     break
@@ -537,7 +544,7 @@ def _escribir_al_hijo(proceso: Any, respuesta: dict[str, Any]) -> None:
     try:
         proceso.stdin.write(json.dumps(respuesta, ensure_ascii=False) + "\n")
         proceso.stdin.flush()
-    except (OSError, ValueError):
+    except OSError, ValueError:
         # The child is gone: its run ends with the "ended without an answer"
         # error, which is what happened.
         pass
@@ -584,26 +591,11 @@ def _cerrar(proceso: Any) -> None:
     """Close the child: no run outlives the tool call that started it."""
     if proceso.poll() is None:
         proceso.kill()
-    with _suprimir(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError):
         if proceso.stdin is not None:
             proceso.stdin.close()
-    try:
+    with contextlib.suppress(Exception):
         proceso.wait(timeout=CIERRE_S)
-    except Exception:
-        pass
-
-
-class _suprimir:
-    """The smallest context manager that swallows a closing child's noise."""
-
-    def __init__(self, *errores: type[BaseException]) -> None:
-        self._errores = errores
-
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, tipo, valor, rastro) -> bool:
-        return tipo is not None and issubclass(tipo, self._errores)
 
 
 # --- What the script can call ------------------------------------------------
@@ -629,7 +621,7 @@ def _catalogo(conversacion: Any) -> dict[str, dict[str, str]]:
 
 def _nombres_del_agente(conversacion: Any) -> list[str]:
     """The names of the agent of a conversation: its list and its live tools."""
-    agente = getattr(getattr(conversation, "state", None), "agent", None)
+    agente = getattr(getattr(conversacion, "state", None), "agent", None)
     if agente is None:
         return []
     vistos: list[str] = []
@@ -685,9 +677,7 @@ def _llamar_herramienta(
         raise ValueError("the arguments of a tool are a JSON object")
     definicion = _definicion_de(conversacion, nombre)
     if definicion is None:
-        raise ValueError(
-            f"the tool {nombre!r} is not available in this server"
-        )
+        raise ValueError(f"the tool {nombre!r} is not available in this server")
     accion = _accion_de(definicion, args)
     decision = _decision_de_llamada(
         {nombre: definicion},
@@ -709,7 +699,7 @@ def _definicion_de(conversacion: Any, nombre: str) -> Any:
     has not materialized is resolved through the ONE registry resolution path
     the agent uses (`resolve_tool`), so there is no second resolver here.
     """
-    agente = getattr(getattr(conversation, "state", None), "agent", None)
+    agente = getattr(getattr(conversacion, "state", None), "agent", None)
     if agente is None:
         return None
     materializadas = getattr(agente, "_tools", None) or {}
@@ -733,7 +723,7 @@ def _definicion_de(conversacion: Any, nombre: str) -> Any:
     try:
         resueltas = resolve_tool(
             Tool(name=nombre, params=parametros),
-            getattr(conversation, "state", None),
+            getattr(conversacion, "state", None),
         )
     except Exception as exc:
         raise ValueError(f"the tool {nombre!r} could not be resolved: {exc}") from exc
@@ -771,7 +761,9 @@ def _decision_de_llamada(
     turn code mode into the bypass the permission rules forbid.
     """
     from multiagentg.infrastructure.agent_server import gate_ejecucion
-    from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+    from multiagentg.infrastructure.automatizaciones import (
+        politica as politica_de_corridas,
+    )
 
     contexto = gate_ejecucion.leer_contexto(cwd)
     decision = gate_ejecucion.decidir_accion(herramientas, accion, contexto, cwd)
@@ -793,7 +785,7 @@ def _decision_de_llamada(
 
 def _cwd_de_conversacion(conversacion: Any) -> str | None:
     """The working directory of the conversation, if the state says it."""
-    estado = getattr(conversation, "state", None)
+    estado = getattr(conversacion, "state", None)
     espacio = getattr(estado, "workspace", None)
     ruta = getattr(espacio, "working_dir", "")
     return str(ruta) if ruta else None
@@ -828,8 +820,8 @@ def _leer_pagina(args: Any, cwd: str | None) -> Any:
     url = args.get("url")
     if not isinstance(url, str) or not url.strip():
         raise ValueError("fetch needs a URL")
-    from multiagentg.infrastructure.agent_server import gate_ejecucion
     from multiagentg.domain.risk import SecurityRisk as Riesgo
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
 
     contexto = gate_ejecucion.leer_contexto(cwd)
     decision = decidir_herramienta(
@@ -889,7 +881,7 @@ def _operar_sesion(
     """
     if not isinstance(args, dict):
         raise ValueError("the arguments of a session operation are a JSON object")
-    destino = args.get("sessionID") or getattr(conversation, "id", None)
+    destino = args.get("sessionID") or getattr(conversacion, "id", None)
     if not isinstance(destino, str) or not destino.strip():
         raise ValueError("no session to operate on: no sessionID and no conversation")
     espacio = _cwd_de_conversacion(conversacion) or cwd
@@ -965,7 +957,9 @@ def _mover_sesion(destino: str, directorio: Any, cwd: str | None) -> Any:
 
 def _motivo_de_sesion(motivo: str, cwd: str | None) -> str:
     """The refusal of a session operation, with the unattended reason when it is."""
-    from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+    from multiagentg.infrastructure.automatizaciones import (
+        politica as politica_de_corridas,
+    )
 
     if politica_de_corridas.es_espacio_de_corrida(cwd):
         return politica_de_corridas.MOTIVO_SIN_SUPERVISION
@@ -1143,7 +1137,16 @@ async function principal() {
     '"use strict";\nreturn (async () => {\n' + codigo + "\n})();"
   );
   const valor = await compilada(herramientas, sesion, fetch);
-  await escribir({ m: "fin", ok: true, valor: seguro(valor) });
+  const texto = seguro(valor);
+  let enviado;
+  try {
+    // The answer travels as the value itself, not as its serialization, so the
+    // host can put it back in one JSON object without double quoting it.
+    enviado = JSON.parse(texto);
+  } catch (e) {
+    enviado = texto;
+  }
+  await escribir({ m: "fin", ok: true, valor: enviado });
 }
 
 principal().catch(async (e) => {
@@ -1162,7 +1165,7 @@ _GUARD_MJS = 'import { register } from "node:module";\nregister("./hook.mjs", im
 
 
 _HOOK_MJS = r"""
-const CARPETA = "{carpeta}";
+const CARPETA = "__CARPETA__";
 const PROPIOS = new Set([
   CARPETA + "/harness.cjs",
   CARPETA + "/hook.mjs",
