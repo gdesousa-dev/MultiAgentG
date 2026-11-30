@@ -129,6 +129,7 @@ from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
+from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
@@ -1322,6 +1323,23 @@ def _recurso_de_web(accion) -> tuple[str, str] | None:
     return (_WEB, url) if isinstance(url, str) and url else None
 
 
+def _recurso_de_ejecuta(accion) -> tuple[str, str] | None:
+    """`(execute, *)` of an action of the Code Mode tool (B-24).
+
+    Code Mode has no single operand: what a script does is the catalog it calls,
+    and a rule cannot enumerate those before the script runs. So its resource is
+    `*`, the one the reference product documents for it: denying `execute *`
+    removes Code Mode from a profile, in every mode and whatever the rules of
+    the tools it would reach say, and an `allow` one is what leaves it available
+    under the same conditions any other tool has. It is ONE resource, so there is
+    no second permission family for code mode: the decisions inside it are taken
+    per call, by the very `decidir_accion` this feeds.
+    """
+    if getattr(accion, "tool_name", "") != _EJECUTA:
+        return None
+    return (_EJECUTA, "*")
+
+
 def _recurso_de_skill(accion) -> tuple[str, str] | None:
     """`(skill, name)` of an action of the vendored `invoke_skill` tool (B-30).
 
@@ -1352,8 +1370,10 @@ def decidir_accion(
     rule of `permisos.toml` can name them, and so do our own question tool
     (`pregunta`, P-123) with its question, our own web tool (`webfetch`,
     P-117) with its URL and the vendored `invoke_skill` (B-30) with the name of
-    the skill it loads. The rest depend only on the modes, on the hook and on
-    whether they declare themselves read-only.
+    the skill it loads. Code Mode (`execute`, B-24) brings `*`: it has no single
+    operand —what a script does is the catalog it calls— so denying `execute *`
+    removes it from a profile in every mode. The rest depend only on the modes,
+    on the hook and on whether they declare themselves read-only.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
@@ -1377,6 +1397,9 @@ def decidir_accion(
     recurso_skill = _recurso_de_skill(accion)
     if recurso_skill is not None:
         recursos = (*recursos, recurso_skill)
+    recurso_ejecuta = _recurso_de_ejecuta(accion)
+    if recurso_ejecuta is not None:
+        recursos = (*recursos, recurso_ejecuta)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))

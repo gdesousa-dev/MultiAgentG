@@ -1501,6 +1501,115 @@ def _con_automatizaciones(ciclo_del_vendor, servicio):
     return ciclo
 
 
+#: How long the rename of a conversation waits on the loop of the server, in
+#: seconds: a bounded wait, so a name that cannot be changed is an answer and
+#: not a wedged tool call.
+ESPERA_DEL_RENOMBRE_S = 30.0
+
+
+def _ciclo_con_bucle_del_servidor(ciclo_del_vendor):
+    """The lifespan of the vendored server, which records the loop it runs on.
+
+    The loop is recorded on the app state, where the tools of the agent can read
+    it: a call an agent makes from its own thread —the rename of a conversation,
+    for example— is published on THAT loop, because the services the vendor
+    creates on it are not ours to drive from another one. It changes nothing
+    else about the lifespan: it records and yields.
+    """
+
+    @contextlib.asynccontextmanager
+    async def ciclo(app):
+        app.state.__dict__["mag_bucle"] = asyncio.get_running_loop()
+        async with ciclo_del_vendor(app):
+            yield
+
+    return ciclo
+
+
+def _renombre_de_conversacion(app):
+    """The rename of a conversation, for the `session.rename` of Code Mode (B-24).
+
+    It is the vendored conversation service, read from the app state on every
+    call because that service is born with the vendor lifespan and not with
+    `create_app`: the same one `PATCH /api/conversations/{id}` uses, so a title
+    changed from a script and a title changed from the interface are the same
+    change on the same record.
+
+    The service is asynchronous and this is called from a tool's thread, so the
+    work is PUBLISHED on the loop the service lives on —the one
+    `_ciclo_con_bucle_del_servidor` records when the vendor lifespan starts— and
+    not on a loop of its own: a service bound to another loop is not ours to
+    drive, and a rename that wedges a server is worse than a rename that
+    refuses. It waits a bounded time and answers False with the reason in the
+    log when the loop is gone or does not take it.
+
+    The rename of the conversation the script runs in does NOT go through
+    `update_conversation`: its getter takes the per-conversation lock of the
+    service, and the turn asking for the rename is what holds it while the tool
+    runs —measured: the call does not return until the turn is over. What is
+    written instead is the very record that route writes
+    (`event_service.stored.title` plus its own `save_meta`), with the service
+    read from the map it is already in, which takes no lock. A conversation not
+    loaded in memory —never this one, it is running— is renamed by the route's
+    own path, getter included, which is free when nothing holds it.
+    """
+    import asyncio
+    import logging
+    from uuid import UUID
+
+    registro = logging.getLogger("multiagentg.agent_server")
+
+    def renombrar(conversation_id: str, title: str) -> bool:
+        servicio = getattr(app.state, "conversation_service", None)
+        if servicio is None:
+            registro.warning(
+                "no conversation service on the app state: the title is not changed"
+            )
+            return False
+        bucle = getattr(app.state, "mag_bucle", None)
+        if bucle is None or not bucle.is_running():
+            registro.warning(
+                "no running loop of the server to rename on: the title is not changed"
+            )
+            return False
+
+        async def _correr() -> bool:
+            # `importlib` and not a `from`: the vendor is not a dependency of
+            # the lock —it is the tree under `vendor/`, which the static
+            # analyser is told to exclude— and this module must load without it.
+            import importlib
+
+            peticion = importlib.import_module("openhands.agent_server.models")
+            UpdateConversationRequest = peticion.UpdateConversationRequest
+
+            carga = UUID(conversation_id)
+            vivos = getattr(servicio, "_event_services", None) or {}
+            event_service = vivos.get(carga)
+            if event_service is None or not event_service.is_open():
+                return await servicio.update_conversation(
+                    carga, UpdateConversationRequest(title=title)
+                )
+            event_service.stored.title = title.strip()
+            fichas = getattr(servicio, "_conversation_records", None) or {}
+            ficha = fichas.get(carga)
+            if ficha is not None:
+                ficha.stored = event_service.stored
+                ficha.cached_info = None
+            await event_service.save_meta()
+            return True
+
+        try:
+            futuro = asyncio.run_coroutine_threadsafe(_correr(), bucle)
+            return bool(futuro.result(timeout=ESPERA_DEL_RENOMBRE_S))
+        except Exception as exc:
+            registro.warning(
+                "the conversation %s could not be renamed: %s", conversation_id, exc
+            )
+            return False
+
+    return renombrar
+
+
 def _servicio_de_automatizaciones(automatizaciones, token: str):
     """El servicio de automatizaciones a montar, o None si no se pidió o no puede ser."""
     if automatizaciones is None or not VENDOR_AVAILABLE:
@@ -1665,6 +1774,9 @@ def create_app(
     )
 
     instalar_parametros_de_shell()
+    from multiagentg.infrastructure.agent_server.codemode_tool import (
+        install as install_execute,
+    )
     from multiagentg.infrastructure.agent_server.herramientas import (
         instalar_tolerancia_de_herramientas,
     )
@@ -1702,6 +1814,12 @@ def create_app(
     # con `image_gen.enabled` en false —su valor por defecto— no se registra
     # nada y el agente nunca ve el nombre.
     install_imagegen()
+    # The Code Mode tool of the agent (B-24), in the vendor's registry the same
+    # way. It is NOT behind a flag: what a script may do is decided by the
+    # execution gate like every other action, and `execute *` in `permisos.toml`
+    # removes it from a profile. Its catalog, its `fetch` and its accounting are
+    # wired below, where the app state and the live session already exist.
+    install_execute()
     instalar_tolerancia_de_herramientas()
     # The caps of `tool_output` (B-42), installed after the tolerance so they
     # are the outermost hook: the cap reads the observation the caps of
@@ -1724,7 +1842,9 @@ def create_app(
             "conversation_service + event_service + persistence + sockets, con "
             "política loopback/auth/telemetría propia)"
         ),
-        lifespan=_con_automatizaciones(_vendor_api_lifespan, servicio),
+        lifespan=_con_automatizaciones(
+            _ciclo_con_bucle_del_servidor(_vendor_api_lifespan), servicio
+        ),
         root_path=_vendor_get_root_path(vendor_config),
     )
     app.state.__dict__["config"] = vendor_config
@@ -1754,6 +1874,17 @@ def create_app(
     )
 
     fijar_contabilidad(app.state.uso_v1)
+    # The three handles of Code Mode (B-24), the same way: the SAME accounting
+    # above --one executed script is one line in the only accumulator--, the
+    # live session the `session.move` of the catalog moves, and the rename of a
+    # conversation, which is the vendored conversation service read lazily from
+    # the app state, because the service is born with the vendor lifespan and
+    # not with this call. Nothing here is a second store of names.
+    from multiagentg.infrastructure.agent_server import codemode_body
+
+    codemode_body.fijar_contabilidad(app.state.uso_v1)
+    codemode_body.fijar_sesion(sesion)
+    codemode_body.fijar_renombre(_renombre_de_conversacion(app))
     _register_server_info(app, vendor_disponible=True)
     _register_vendor_server_info(app, vendor_config, static_files_path)
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
