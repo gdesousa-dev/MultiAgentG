@@ -63,6 +63,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import IO
 
 from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
@@ -1042,15 +1043,19 @@ class SesionACP:
         self.editor = EditorFalso(self.proceso, PLAZO_PROCESO_S)
 
     def cerrar(self) -> None:
-        self.editor.vigia.cancel()
+        if self.editor is not None:
+            self.editor.vigia.cancel()
         if self.proceso is not None:
-            with contextlib.suppress(Exception):
-                self.proceso.stdin.close()
+            entrada = self.proceso.stdin
+            if entrada is not None:
+                with contextlib.suppress(Exception):
+                    entrada.close()
             try:
                 self.proceso.wait(timeout=PLAZO_PROCESO_S)
             except subprocess.TimeoutExpired:  # pragma: no cover - stuck
                 self.proceso.kill()
-        self.fichero.close()
+        if self.fichero is not None:
+            self.fichero.close()
 
     def resumen(self) -> dict:
         ruta = self.datos / "resumen.json"
@@ -1095,6 +1100,7 @@ def test_el_apreton_de_manos_nombra_el_producto(tmp_path_factory):
     caso = _caso(tmp_path_factory, "preguntar")
 
     def pasos(sesion: SesionACP):
+        assert sesion.editor is not None
         return sesion.editor.inicializar()
 
     saludo, sesion = _correr(caso, "preguntar", "", pasos)
@@ -1126,7 +1132,7 @@ def _correr_directo(caso, modo: str, reglas: str):
     """
     caso_child = caso / "datos"
     caso_child.mkdir(parents=True, exist_ok=True)
-    fichero = open(caso_child / "stderr.txt", "wb")  # noqa: SIM115
+    fichero: IO[bytes] | None = open(caso_child / "stderr.txt", "wb")  # noqa: SIM115
     proceso = subprocess.Popen(
         [sys.executable, "-c", SONDA_DIRECTA, str(caso_child), modo, reglas],
         stdin=subprocess.DEVNULL,
@@ -1141,7 +1147,8 @@ def _correr_directo(caso, modo: str, reglas: str):
         proceso.kill()
         proceso.wait(timeout=60)
     finally:
-        fichero.close()
+        if fichero is not None:
+            fichero.close()
     ruta = caso_child / "resumen.json"
     if not ruta.exists():
         return {}
