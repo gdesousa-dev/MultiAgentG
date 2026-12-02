@@ -357,6 +357,18 @@ def test_el_barrido_quita_el_temporal_de_una_escritora_muerta(tmp_path):
     assert not temporal.exists(), "the sweep left a dead writer's temporary file"
 
 
+#: A writer that announces itself and then waits on stdin: the survival proof
+#: is its own answer after `abrir()`, not a poll that could win a race against an
+#: asynchronous termination. When its stdin closes it prints its last word and
+#: exits with status 0, so the process is provably still alive afterwards.
+CODIGO_ESCRITORA_VIVA = (
+    "import sys\n"
+    "print('LISTA', flush=True)\n"
+    "linea = sys.stdin.readline()\n"
+    "print('RESPONDO', flush=True)\n"
+)
+
+
 def test_el_barrido_no_toca_el_temporal_de_una_escritora_viva(tmp_path):
     """The sweep is selective: a live writer keeps its own temporary file.
 
@@ -367,12 +379,68 @@ def test_el_barrido_no_toca_el_temporal_de_una_escritora_viva(tmp_path):
     """
     datos = _datos(tmp_path)
     _carpeta_de_conversacion(datos)
-    viva = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    viva = subprocess.Popen(
+        [sys.executable, "-c", CODIGO_ESCRITORA_VIVA],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     try:
+        assert viva.stdout.readline().strip() == "LISTA", (
+            "the writer never announced itself"
+        )
         temporal = _huerfano(datos, viva.pid)
         abrir(datos / "conversations")
         assert temporal.exists(), "the sweep removed a live writer's temporary file"
-        assert viva.poll() is None, "the sweep ended the live writer"
+        viva.stdin.write("responde\n")
+        viva.stdin.flush()
+        assert viva.stdout.readline().strip() == "RESPONDO", (
+            "the writer did not answer after the sweep"
+        )
+        viva.stdin.close()
+        assert viva.wait(timeout=60) == 0, "the sweep ended the live writer"
     finally:
-        viva.kill()
-        viva.wait(timeout=60)
+        if viva.poll() is None:
+            viva.kill()
+            viva.wait(timeout=60)
+        # Wait for the child to be gone BEFORE closing any pipe of it: closing
+        # one it is still writing to raises, and an exception raised from a
+        # finalizer is an unraisable one that lands on whichever test happens
+        # to be running when the collector reaches it (P-130).
+        for tubo in (viva.stdin, viva.stdout, viva.stderr):
+            if tubo is not None:
+                tubo.close()
+
+
+def test_un_pid_reusado_no_se_barre(tmp_path):
+    """A stale filename naming a pid that is alive right now is kept: the file
+    belongs to whoever owns the pid now, not to whoever wrote the filename."""
+    datos = _datos(tmp_path)
+    _carpeta_de_conversacion(datos)
+    temporal = _huerfano(datos, os.getpid())
+    abrir(datos / "conversations")
+    assert temporal.exists(), "the sweep removed the file of a live pid (mine)"
+
+
+def test_un_permiso_denegado_no_es_una_muerte(tmp_path, monkeypatch):
+    """A pid we cannot be asked about keeps its file: a permission error is not a
+    death. On POSIX it is a PermissionError; on Windows the query fails with
+    access denied (the System process, pid 4), and the file is kept the same way.
+    """
+    datos = _datos(tmp_path)
+    _carpeta_de_conversacion(datos)
+    pid = 2**31 - 1 if sys.platform != "win32" else 4
+    temporal = _huerfano(datos, pid)
+    if sys.platform != "win32":
+
+        def denegado(*args, **kwargs):
+            raise PermissionError("EPERM")
+
+        monkeypatch.setattr(os, "kill", denegado)
+    abrir(datos / "conversations")
+    assert temporal.exists(), (
+        "the sweep deleted the file of a process we cannot ask about"
+    )
