@@ -1,4 +1,4 @@
-; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
+﻿; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
 ;
 ; Instalador único del producto (mismo AppId siempre). Lleva dentro la ventana de
 ; la aplicación (MultiAgentG.exe, ya compilada) y el motor de instalación
