@@ -289,6 +289,32 @@ class SesionViva:
             return self._sesion.payload()
 
 
+def _kernel32():
+    """The Win32 bindings, with HANDLE and BOOL declared, not a C `int`.
+
+    `ctypes` gives a foreign function a C `int` return and passes untyped Python
+    integers as C `int` arguments, and these APIs take pointer-sized HANDLEs.
+    The declarations are what keeps a handle from being truncated, and
+    `use_last_error` makes the failure readable with `ctypes.get_last_error()`.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("the Win32 bindings only exist on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32
+
+
 def _sigue_vivo(pid: int) -> bool | None:
     """Whether the writer is alive. `None`: the question has no answer, so keep
     the file.
@@ -305,17 +331,23 @@ def _sigue_vivo(pid: int) -> bool | None:
     if sys.platform == "win32":
         import ctypes
 
+        kernel32 = _kernel32()
         consulta = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
-        manija = ctypes.windll.kernel32.OpenProcess(consulta, False, pid)
+        manija = kernel32.OpenProcess(consulta, False, pid)
         if not manija:
             # 87 = the parameter is incorrect: no such process. 5 = access
             # denied: it exists but we cannot ask about it, so keep its file.
-            return False if ctypes.GetLastError() == 87 else None
+            return False if ctypes.get_last_error() == 87 else None
         activo = ctypes.c_ulong()
         try:
-            ctypes.windll.kernel32.GetExitCodeProcess(manija, ctypes.byref(activo))
+            correcto = kernel32.GetExitCodeProcess(manija, ctypes.byref(activo))
         finally:
-            ctypes.windll.kernel32.CloseHandle(manija)
+            kernel32.CloseHandle(manija)
+        if not correcto:
+            # The query failed: the output means nothing, and a zero-initialized
+            # exit code would read as "dead" and delete the file of a live
+            # writer. An unknown answer keeps the file instead.
+            return None
         return activo.value == 259  # STILL_ACTIVE: the process is still running
     try:
         os.kill(pid, 0)
