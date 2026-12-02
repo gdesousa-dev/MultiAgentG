@@ -179,7 +179,7 @@ def test_una_muerte_a_mitad_de_escritura_no_deja_medio_fichero(tmp_path):
         # says the writer has started, and a container on Linux needs longer to
         # boot Python than a bare Windows start. A writer killed before its
         # first write would prove nothing about the atomicity of the record.
-        plazo = 30 if sys.platform == "win32" else 60
+        plazo = 90
         hasta = time.monotonic() + plazo
         while time.monotonic() < hasta and not ruta.exists():
             time.sleep(0.05)
@@ -195,11 +195,18 @@ def test_una_muerte_a_mitad_de_escritura_no_deja_medio_fichero(tmp_path):
         except subprocess.TimeoutExpired:  # pragma: no cover - stuck
             proceso.kill()
             proceso.wait(timeout=30)
+        salida, errores = proceso.communicate()
         for tubo in (proceso.stdin, proceso.stdout, proceso.stderr):
             if tubo is not None:
                 tubo.close()
 
-    assert ruta.exists(), "the killed writer left no record at all"
+    # If the record never arrived, the child's own words are the diagnosis, not
+    # a bare assertion: a loaded machine can make a bare Windows start slow, and
+    # a probe that cannot import would say so here.
+    assert ruta.exists(), (
+        "the killed writer left no record at all after 90 s\n"
+        f"stdout: {salida[-2000:]}\nstderr: {errores[-2000:]}"
+    )
     # The file on disk is whole: a reader can parse it as JSON. A half-written
     # record would fail here, which is the whole point of the atomic write.
     carga = json.loads(ruta.read_text(encoding="utf-8"))
@@ -448,3 +455,40 @@ def test_un_permiso_denegado_no_es_una_muerte(tmp_path, monkeypatch):
     assert temporal.exists(), (
         "the sweep deleted the file of a process we cannot ask about"
     )
+
+
+def test_una_consulta_fallida_no_es_una_muerte(tmp_path, monkeypatch):
+    """A failed query is not a death: the file of a live pid is kept.
+
+    On Windows it is `GetExitCodeProcess` returning zero, where the output exit
+    code is meaningless and a zero-initialized one would read as dead. On POSIX
+    it is any OSError that is not a lookup error. Both are the same rule: an
+    answer we cannot get keeps the file.
+    """
+    datos = _datos(tmp_path)
+    _carpeta_de_conversacion(datos)
+    temporal = _huerfano(datos, os.getpid())
+    if sys.platform == "win32":
+        from multiagentg.infrastructure.agent_server import sesion_viva as sv
+
+        real = sv._kernel32()
+
+        class _ConsultaQueFalla:
+            def OpenProcess(self, *args):
+                return real.OpenProcess(*args)
+
+            def GetExitCodeProcess(self, *args):
+                return 0
+
+            def CloseHandle(self, *args):
+                return real.CloseHandle(*args)
+
+        monkeypatch.setattr(sv, "_kernel32", lambda: _ConsultaQueFalla())
+    else:
+
+        def error(*args, **kwargs):
+            raise OSError("la consulta fallo")
+
+        monkeypatch.setattr(os, "kill", error)
+    abrir(datos / "conversations")
+    assert temporal.exists(), "a failed query deleted a live writer's file"
