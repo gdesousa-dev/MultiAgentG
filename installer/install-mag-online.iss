@@ -1,4 +1,4 @@
-﻿; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
+; install-mag-online.iss — Setup de MultiAgentG con Inno Setup 6.
 ;
 ; Instalador único del producto (mismo AppId siempre). Lleva dentro la ventana de
 ; la aplicación (MultiAgentG.exe, ya compilada) y el motor de instalación
@@ -15,7 +15,7 @@
 ;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
 ; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
-#define AppVersion "6.2.162"
+#define AppVersion "6.2.163"
 
 ; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
 ; desarrollo sigue la rama principal.
