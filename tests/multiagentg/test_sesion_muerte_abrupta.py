@@ -389,6 +389,10 @@ def test_el_barrido_no_toca_el_temporal_de_una_escritora_viva(tmp_path):
         errors="replace",
     )
     try:
+        # The pipes are how the proof reads the writer: assert them, which also
+        # tells the type checker they are not `None`.
+        assert viva.stdin is not None, "the writer has no stdin to answer on"
+        assert viva.stdout is not None, "the writer has no stdout to announce on"
         assert viva.stdout.readline().strip() == "LISTA", (
             "the writer never announced itself"
         )
