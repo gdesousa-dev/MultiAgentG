@@ -38,6 +38,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -136,10 +137,8 @@ class SesionViva:
         opens the session: the file of a live writer carries the pid of the
         process that owns it, so only the ones whose owner is gone are removed.
         A pid nobody can be asked about -- another user's process, where the
-        question needs a permission on either platform -- counts as gone,
-        because the record is a convenience and not a precondition: the worst
-        case is a live writer whose next `os.replace` finds its file already
-        renamed, and nothing else stops working.
+        question needs a permission on either platform -- is NOT a death, so its
+        file is kept: only "no such process" lets a temporary file go.
         """
         barridos = 0
         try:
@@ -151,13 +150,17 @@ class SesionViva:
             if not pid.isdigit():
                 continue
             try:
-                os.kill(int(pid), 0)
-            except OSError, ValueError:
-                # No such process: this temporary file belongs to a run that
-                # died, and the record it was writing is no longer coming.
-                with contextlib.suppress(OSError):
-                    temporal.unlink()
-                    barridos += 1
+                vivo = _sigue_vivo(int(pid))
+            except ValueError:
+                # An exotic digit form the OS cannot read: not a session file.
+                continue
+            if vivo is not False:
+                # A live writer, or a pid nobody can be asked about: keep the
+                # file. Only "no such process" lets one go.
+                continue
+            with contextlib.suppress(OSError):
+                temporal.unlink()
+                barridos += 1
         return barridos
 
     def restaurar(self) -> int:
@@ -284,6 +287,45 @@ class SesionViva:
     def payload(self) -> dict:
         with self._cerrojo:
             return self._sesion.payload()
+
+
+def _sigue_vivo(pid: int) -> bool | None:
+    """Whether the writer is alive. `None`: the question has no answer, so keep
+    the file.
+
+    A permission error is not a death: it says only that the process cannot be
+    asked about, so its temporary file is kept. POSIX uses `os.kill(pid, 0)`,
+    which asks and does nothing else. Windows does NOT get that call: CPython's
+    `os_kill_impl` opens the process with `PROCESS_ALL_ACCESS` and calls
+    `TerminateProcess` with the signal (`Modules/posixmodule.c:9658-9663` in
+    3.14.0), so a liveness probe would terminate the very writer it inspects.
+    There a query-only handle is opened instead, and the exit code is what tells
+    a live process from one that only left a handle behind.
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        consulta = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+        manija = ctypes.windll.kernel32.OpenProcess(consulta, False, pid)
+        if not manija:
+            # 87 = the parameter is incorrect: no such process. 5 = access
+            # denied: it exists but we cannot ask about it, so keep its file.
+            return False if ctypes.GetLastError() == 87 else None
+        activo = ctypes.c_ulong()
+        try:
+            ctypes.windll.kernel32.GetExitCodeProcess(manija, ctypes.byref(activo))
+        finally:
+            ctypes.windll.kernel32.CloseHandle(manija)
+        return activo.value == 259  # STILL_ACTIVE: the process is still running
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # A permission error, or a pid the OS cannot answer about: no claim of
+        # death can be made from it, and the file is kept.
+        return None
+    return True
 
 
 def abrir(conversations_path: Path | None) -> SesionViva:
