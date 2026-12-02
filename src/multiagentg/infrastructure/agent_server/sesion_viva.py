@@ -125,6 +125,40 @@ class SesionViva:
 
     # --- Reading and writing the record -------------------------------------
 
+    def barrer_huerfanos(self) -> int:
+        """Remove the temporary files of runs that died while writing.
+
+        The record is written atomically, so a process killed in the middle of
+        a write leaves the previous record whole; what it does leave behind is
+        its own temporary file, named after its pid, which no future run will
+        ever adopt. On a machine rebooted mid-write those accumulate in the data
+        dir, one per kill, and nothing reads them. They are swept when a run
+        opens the session: the file of a live writer carries the pid of the
+        process that owns it, so only the ones whose owner is gone are removed.
+        A pid nobody can be asked about -- another user's process on Windows,
+        where the question needs a permission -- counts as gone, because the
+        record is a convenience and not a precondition: the worst case is a
+        live writer whose next `os.replace` finds its file already renamed.
+        """
+        barridos = 0
+        try:
+            candidatos = list(self.ruta.parent.glob(f"{self.ruta.name}.*.tmp"))
+        except OSError:
+            return 0
+        for temporal in candidatos:
+            pid = temporal.name[len(self.ruta.name) + 1 : -len(".tmp")]
+            if not pid.isdigit():
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except OSError, ValueError:
+                # No such process: this temporary file belongs to a run that
+                # died, and the record it was writing is no longer coming.
+                with contextlib.suppress(OSError):
+                    temporal.unlink()
+                    barridos += 1
+        return barridos
+
     def restaurar(self) -> int:
         """Read what the previous run left; return how many are pending.
 
@@ -262,6 +296,7 @@ def abrir(conversations_path: Path | None) -> SesionViva:
         else ruta.parent / "conversations"
     )
     sesion = SesionViva(ruta, conversaciones)
+    sesion.barrer_huerfanos()
     sesion.restaurar()
     return sesion
 
