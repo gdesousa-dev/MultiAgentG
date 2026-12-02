@@ -135,10 +135,11 @@ class SesionViva:
         dir, one per kill, and nothing reads them. They are swept when a run
         opens the session: the file of a live writer carries the pid of the
         process that owns it, so only the ones whose owner is gone are removed.
-        A pid nobody can be asked about -- another user's process on Windows,
-        where the question needs a permission -- counts as gone, because the
-        record is a convenience and not a precondition: the worst case is a
-        live writer whose next `os.replace` finds its file already renamed.
+        A pid nobody can be asked about -- another user's process, where the
+        question needs a permission on either platform -- counts as gone,
+        because the record is a convenience and not a precondition: the worst
+        case is a live writer whose next `os.replace` finds its file already
+        renamed, and nothing else stops working.
         """
         barridos = 0
         try:
