@@ -200,15 +200,6 @@ def test_una_muerte_a_mitad_de_escritura_no_deja_medio_fichero(tmp_path):
                 tubo.close()
 
     assert ruta.exists(), "the killed writer left no record at all"
-    # A writer killed between two records leaves its own temporary file, named
-    # after its pid, and nothing ever adopts it. Whether the kill lands inside
-    # that window is timing, so the file is not demanded: what is demanded is
-    # that the next start leaves none behind, which is the part that used to
-    # accumulate one per kill in the data dir.
-    abrir(datos / "conversations")
-    assert not [p.name for p in datos.iterdir() if ".tmp" in p.name], (
-        "the next start left a dead writer's temporary file in the data dir"
-    )
     # The file on disk is whole: a reader can parse it as JSON. A half-written
     # record would fail here, which is the whole point of the atomic write.
     carga = json.loads(ruta.read_text(encoding="utf-8"))
@@ -216,6 +207,16 @@ def test_una_muerte_a_mitad_de_escritura_no_deja_medio_fichero(tmp_path):
     assert carga["conversation_id"], (
         "the record left by the dead process names a conversation"
     )
+    # And the next start opens the session over what the dead process left:
+    # the conversation it names comes back, which is what makes the app reopen
+    # where the user was.
+    sesion = abrir(datos / "conversations")
+    assert sesion.conversacion() == UNA_CONVERSACION.replace("-", "")
+    # What is NOT asserted here is that no temporary file is left behind:
+    # whether the kill lands between the temporary file and the rename is a
+    # window of microseconds, so demanding one would make this proof a race.
+    # The sweep of a dead writer's file has its own two proofs below, one per
+    # direction, and neither depends on where the kill lands.
 
 
 def test_el_registro_de_un_proceso_muerto_se_lee_como_sesion(tmp_path):
