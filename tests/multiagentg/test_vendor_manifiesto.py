@@ -75,6 +75,13 @@ PARCHEADOS = frozenset(
         # manglados, el main.py empaquetado deja de ser el del producto y su
         # corrida se rechaza. Su prueba es test_automat_vendor.py.
         "automation/preset_router.py",
+        # El estado persistido de la conversacion se lee como UTF-8 explicito
+        # (P-103): con la codificacion por defecto de la plataforma, un estado
+        # que lleva sus propios caracteres no se puede leer en Windows
+        # (`charmap codec can't decode`) y GET de la conversacion responde 500,
+        # con lo que la corrida de una automatizacion se cae al final. Su
+        # prueba es test_vendor_estado_utf8.py.
+        "agent_server/conversation_service.py",
     }
 )
 

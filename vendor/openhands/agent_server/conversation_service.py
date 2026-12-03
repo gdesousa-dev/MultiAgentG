@@ -226,7 +226,7 @@ def _create_conversation_worktree(
                 source_workspace,
             )
         ).resolve()
-    except (GitCommandError, GitRepositoryError):
+    except GitCommandError, GitRepositoryError:
         return None
 
     relative_workspace = source_workspace.relative_to(repo_root)
@@ -743,7 +743,8 @@ class ConversationService:
                 continue
             try:
                 stored = StoredConversation.model_validate_json(
-                    meta_file.read_text(),
+                    # MAG: UTF-8 explicitly, as the state read below.
+                    meta_file.read_text(encoding="utf-8"),
                     context={"cipher": self._cipher_for(UUID(conversation_dir.name))},
                 )
                 execution_status = ConversationExecutionStatus.IDLE
@@ -755,7 +756,7 @@ class ConversationService:
                 if base_state_file.exists():
                     # Strict on purpose: a corrupt base state still drops the
                     # conversation from the catalog and logs below.
-                    payload = json.loads(base_state_file.read_text())
+                    payload = json.loads(base_state_file.read_text(encoding="utf-8"))
                     execution_status = ConversationExecutionStatus(
                         payload.get(
                             "execution_status", ConversationExecutionStatus.IDLE.value
@@ -801,7 +802,13 @@ class ConversationService:
         cipher = self._cipher_for(conversation_id)
         context = {"cipher": cipher} if cipher else None
         return ConversationState.model_validate_json(
-            base_state_file.read_text(), context=context
+            # MAG: UTF-8 explicitly. With the platform's default encoding a state
+            # that carries its own characters fails to read on Windows
+            # (`'charmap' codec can't decode byte 0x9d`) and the whole
+            # conversation answers 500 on GET. `test_vendor_estado_utf8.py`
+            # keeps this.
+            base_state_file.read_text(encoding="utf-8"),
+            context=context,
         )
 
     def _agent_from_base_state(self, conversation_id: UUID) -> AgentBase | None:
@@ -1671,7 +1678,7 @@ class ConversationService:
             settings = await asyncio.to_thread(
                 lambda: get_settings_store().load() or PersistedSettings()
             )
-        except (PermissionError, OSError):
+        except PermissionError, OSError:
             logger.warning(
                 "Cannot read settings; starting without the stored agent preferences",
                 exc_info=True,
