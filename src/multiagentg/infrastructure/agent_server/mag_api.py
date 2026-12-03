@@ -92,13 +92,53 @@ def _version_del_producto() -> str:
     return str(__version__)
 
 
+def _ruta_de_lectura(ruta: Path) -> Path:
+    """The file that is answered for `ruta`: the TOML one, or its `.jsonc` twin.
+
+    A `.jsonc` beside the named TOML file is read when the TOML one is not
+    there (F-4): a user who brought a configuration in JSONC does not have to
+    rename it, and the file that exists is the one that governs. With both
+    present the TOML one wins, and a write keeps writing the TOML name, so the
+    product never rewrites a file it did not write.
+    """
+    if ruta.suffix.lower() == ".jsonc":
+        return ruta
+    if not ruta.is_file():
+        hermana = ruta.with_suffix(".jsonc")
+        if hermana.is_file():
+            return hermana
+    return ruta
+
+
 def _leer_toml(ruta: Path, defecto: dict):
+    """The configuration file as ONE document: TOML, or JSONC (F-4).
+
+    A file whose extension is `.jsonc` —or whose content starts with `{`,
+    which TOML cannot— goes through `config_jsonc`, which strips its comments
+    and its trailing commas and builds the same document `tomlkit.parse` would
+    have built for the equivalent TOML: sections that are tables, values that
+    are the items tomlkit makes, the same key order. Downstream of this
+    function there is no second shape to know about, only a document.
+
+    A JSONC that is not valid JSONC is an error with its line and its reason,
+    in the same shape the TOML one has always been refused with —a name, a
+    reason—, and never an empty configuration: a file nobody can read must not
+    be answered as if nobody had written it.
+    """
     import tomlkit
 
+    from multiagentg.infrastructure.agent_server import config_jsonc
+
+    ruta = _ruta_de_lectura(ruta)
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
     except OSError:
         return tomlkit.item(defecto)
+    if config_jsonc.es_jsonc(ruta, texto):
+        try:
+            return config_jsonc.documento_de(texto)
+        except config_jsonc.JsoncInvalido as exc:
+            raise MagApiError(f"{ruta.name} corrupto: {exc}") from exc
     try:
         return tomlkit.parse(texto)
     except ValueError as exc:
@@ -921,7 +961,9 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     happens". With no `[[agents]]` the manifest is simply empty: nobody has
     authored an agent yet.
     """
-    crudas = _tablas_de(_leer_toml((base or _base()) / "agents.toml", {}), "agents.toml")
+    crudas = _tablas_de(
+        _leer_toml((base or _base()) / "agents.toml", {}), "agents.toml"
+    )
     crudas = [*crudas, *_capa_de_agentes(cwd, base)]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
