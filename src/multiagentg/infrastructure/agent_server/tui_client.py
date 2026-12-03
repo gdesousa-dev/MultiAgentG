@@ -9,7 +9,10 @@ already calls, with the same credentials:
   uses (`vendor/agent-canvas/src/api/agent-server-config.ts`);
 - our own (`/api/confirmaciones`, `/api/sesion`) with `Authorization: Bearer`,
   which is what they admit next to loopback (`infrastructure/api/security.py`,
-  `infrastructure/api/aprobacion.py`).
+  `infrastructure/api/aprobacion.py`);
+- the MCP servers (P-126) with the three routes of the single writer of that
+  manifest (`GET/POST/DELETE /api/mcp`) and the vendored probe of a candidate
+  (`POST /api/mcp/test`, `/api/mcp/oauth/*`), which own the authentication.
 
 Both headers carry the SAME session token, so the client sends the two on every
 request and never needs to know which family a route belongs to.
@@ -28,15 +31,17 @@ Three decisions, all taken from what the product already does:
   message: it travels in headers only, and this module has no `print`, no
   `logging` and no exception text that could carry it.
 - **The gate keeps governing.** Nothing here executes anything: the client only
-  reads conversations and events, sends messages and answers the confirmation
-  tray, and every action of the agent still passes through `gate_ejecucion` in
-  the server, which is where the decision lives (P-021, P-044).
+  reads conversations and events, sends messages, answers the confirmation
+  tray, and configures or removes MCP servers through the routes that write
+  the manifest —and every action of the agent still passes through
+  `gate_ejecucion` in the server, which is where the decision lives (P-021,
+  P-044).
 """
 
 import os
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -206,6 +211,9 @@ class ClienteTui:
 
     def _post(self, ruta: str, json: Any = None) -> Any:
         return self._enviar("POST", ruta, json=json)
+
+    def _borrar(self, ruta: str) -> Any:
+        return self._enviar("DELETE", ruta)
 
     def _enviar(
         self,
@@ -388,6 +396,74 @@ class ClienteTui:
     def denegar(self, clave: str) -> None:
         """Deny it: it leaves the tray and nothing is remembered as refused."""
         self._post(f"/api/confirmaciones/{clave}/denegar")
+
+    # --- The MCP servers (P-126) ---------------------------------------------------
+
+    def servidores_mcp(self) -> list[dict[str, Any]]:
+        """The configured MCP servers: `GET /api/mcp`, with never a secret.
+
+        The manifest is the vendor's own settings store and its ONE writer is
+        `infrastructure/mcp/configuracion.py`, reached here by the same route
+        the canvas reads. Each entry carries the name, the transport, the
+        destination and the auth STRATEGY: the value of a credential never
+        comes back out of the store, so a terminal cannot paint it.
+        """
+        datos = self._get("/api/mcp")
+        servidores = datos.get("servidores") if isinstance(datos, Mapping) else None
+        return [s for s in servidores or [] if isinstance(s, Mapping)]
+
+    def agregar_mcp(self, cuerpo: Mapping[str, Any]) -> dict[str, Any]:
+        """Configure one: `POST /api/mcp`, the same route the canvas posts.
+
+        There is no second writer: the body is the one
+        `configuracion.peticion_del_cuerpo` validates, so what the terminal
+        connects is written by the same door as the CLI's `mag mcp add` and
+        the canvas's form. The server answers with the view of what it wrote,
+        never with the secret the body may have carried.
+        """
+        datos = self._post("/api/mcp", json=dict(cuerpo))
+        servidor = datos.get("servidor") if isinstance(datos, Mapping) else None
+        return dict(servidor) if isinstance(servidor, Mapping) else {}
+
+    def quitar_mcp(self, nombre: str) -> None:
+        """Disconnect one: `DELETE /api/mcp/{nombre}`, the writer's own delete.
+
+        The name travels percent-encoded in the path, because a name is read
+        off the wire: nothing of what the server said can widen the route.
+        """
+        self._borrar(f"/api/mcp/{quote(nombre, safe='')}")
+
+    def probar_mcp(self, cuerpo: Mapping[str, Any]) -> dict[str, Any]:
+        """`POST /api/mcp/test`: the VENDORED probe of a candidate server.
+
+        It opens the connection, lists the tools and tears it down without
+        writing anything to the manifest, and it answers 200 with `ok: false`
+        when the candidate does not connect —a failed probe is an answer, not
+        an error of the server. What comes back is painted as it comes.
+        """
+        datos = self._post("/api/mcp/test", json=dict(cuerpo))
+        return dict(datos) if isinstance(datos, Mapping) else {}
+
+    def empezar_oauth_mcp(self, cuerpo: Mapping[str, Any]) -> dict[str, Any]:
+        """`POST /api/mcp/oauth/start`: the vendored OAuth probe of a candidate.
+
+        It answers the `job_id` the vendored routes follow the exchange with
+        and the authorization URL the person has to open. This client starts
+        the job and then READS its state: it does not walk the exchange
+        itself, because the vendored routes own it.
+        """
+        datos = self._post("/api/mcp/oauth/start", json=dict(cuerpo))
+        return dict(datos) if isinstance(datos, Mapping) else {}
+
+    def estado_oauth_mcp(self, tarea: str) -> dict[str, Any]:
+        """`GET /api/mcp/oauth/status/{job_id}`: the state, as the route says it.
+
+        The state is one of the vendor's (`pending`, `authorizing`,
+        `succeeded`, `failed`) and it is painted as that word, never redrawn
+        by this client.
+        """
+        datos = self._get(f"/api/mcp/oauth/status/{quote(tarea, safe='')}")
+        return dict(datos) if isinstance(datos, Mapping) else {}
 
 
 def _detalle_de(respuesta: httpx.Response) -> str:

@@ -20,7 +20,13 @@ through `infrastructure.agent_server.tui_client`:
 - a question of the agent with options (P-123) is ONE more entry of that same
   tray, with its options, and it is answered with the chosen option through
   the tray's own route —the one the canvas answers its buttons with—, never
-  with an approval without an option.
+  with an approval without an option;
+- the MCP servers (P-126) are the server's own configuration: the list is
+  `GET /api/mcp`, connecting and disconnecting one are `POST /api/mcp` and
+  `DELETE /api/mcp/{nombre}` —the single writer of that manifest
+  (`infrastructure/mcp/configuracion.py`), the same door the canvas and
+  `mag mcp` write through— and authenticating one is the vendored probe
+  (`POST /api/mcp/test`) and the vendored OAuth routes, read for their state.
 
 There is ONE list on the screen that is not a route: the terminal plugins
 (B-33). They are the terminal's own configuration, declared in
@@ -28,7 +34,9 @@ There is ONE list on the screen that is not a route: the terminal plugins
 so they are read from here and never from the server —a server that runs
 somewhere else, or one that does not answer, leaves the list exactly as it is
 declared. The list paints the order that decides them, the options each one
-carries, and what is off too, with the entry that turned it off.
+carries, and what is off too, with the entry that turned it off. The MCP
+servers are NOT that exception: they are the server's configuration, so they
+are a route like everything else.
 
 What governs is the gate, in the server (P-021): the terminal only reads,
 sends and answers. Nothing here executes a command, edits a file or answers
@@ -44,27 +52,43 @@ keys of the tray go with `priority=True` because the message box consumes
 cannot be a thing of where the cursor happens to be. The number keys 1 to 8
 answer the options of a question in view, and they do NOT go with priority: a
 number typed in the message box is part of the message, so a question is
-answered when the tray has the focus, not while writing. The screen refreshes
+answered when the tray has the focus, not while writing. The keys of the MCP
+list (`p` to probe, `o` to authenticate, `x` to disconnect, `a` to connect)
+are the same kind: a letter typed in the message box is part of the message,
+so they act on the server the MCP list has selected. The screen refreshes
 from the server every second on its own, so the agent's answer and a new tray
 entry appear without touching anything.
 """
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from shlex import split as separar
 from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
 
 from multiagentg.infrastructure.agent_server import tui_client
+from multiagentg.infrastructure.mcp import configuracion
 from multiagentg.infrastructure.plugins import terminal
 from multiagentg.infrastructure.plugins.terminal import PluginTerminal
 
 #: How often the screen is refreshed from the server, in seconds. The agent's
 #: answer and a new pending confirmation appear without touching anything.
 REFRESCO_S = 1.0
+
+#: What the message box says when it is the message box.
+PLACEHOLDER_ENTRADA = (
+    "Escribe un mensaje y pulsa Enter (ctrl+a aprobar, ctrl+d denegar, "
+    "ctrl+n nueva, ctrl+r refrescar)"
+)
+#: What it says while it is being typed into for a new MCP server (P-126).
+PLACEHOLDER_MCP = (
+    "Servidor MCP: nombre destino [estrategia] y Enter para conectarlo; escape cancela"
+)
 
 
 def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
@@ -122,6 +146,109 @@ def _opciones_de(pendiente: Mapping[str, Any] | None) -> list[str]:
     return [str(opcion) for opcion in pendiente.get("opciones") or []]
 
 
+def _linea_de_mcp(servidor: Mapping[str, Any]) -> str:
+    """One line for the MCP list: name, transport, destination and strategy.
+
+    The line is built field by field out of what the route publishes and out
+    of nothing else: a manifest that carried something more —a header, a
+    credential, a path of the workspace— could not paint it even by accident,
+    because the fields are the only thing read. What is off is on the list
+    too, the way the plugins' list paints what is off (B-33): an MCP server
+    nobody can see is one nobody can check.
+    """
+    nombre = str(servidor.get("nombre") or "").strip() or "(sin nombre)"
+    transporte = str(servidor.get("transporte") or "").strip() or "?"
+    destino = str(servidor.get("destino") or "").strip() or "(sin destino)"
+    estrategia = str(servidor.get("autorizacion") or "").strip() or "none"
+    situacion = "activo" if servidor.get("activo") else "apagado"
+    return f"{nombre} [{transporte}] {destino} · {estrategia} · {situacion}"
+
+
+def _cuerpo_de_prueba(servidor: Mapping[str, Any]) -> dict[str, Any]:
+    """The vendored probe's body for a configured server: what it is, no secret.
+
+    The probe's own shape (`name` and `server`). A destination that is a URL
+    is a remote server and it keeps the transport the manifest declares; any
+    other one is a stdio command, whose words after the first are its
+    arguments —the same form the manifest's `destino` joins. No credential
+    travels with it: this surface never has one, so a server that needs one
+    answers with its reason, and that is what is painted.
+    """
+    nombre = str(servidor.get("nombre") or "").strip()
+    destino = str(servidor.get("destino") or "").strip()
+    transporte = str(servidor.get("transporte") or "").strip()
+    especificacion: dict[str, Any]
+    if destino.startswith(("http://", "https://")):
+        tipo = transporte if transporte in configuracion.TRANSPORTES_REMOTOS else "http"
+        especificacion = {"type": tipo, "url": destino}
+    else:
+        palabras = separar(destino)
+        especificacion = {
+            "type": configuracion.TRANSPORTE_STDIO,
+            "command": palabras[0] if palabras else destino,
+            "args": palabras[1:],
+        }
+    return {"name": nombre or "mcp", "server": especificacion}
+
+
+def _razon_de_prueba(respuesta: Mapping[str, Any]) -> str:
+    """Why a probe failed, as the vendored route classifies and words it."""
+    motivo = str(respuesta.get("error") or "").strip()
+    clase = str(respuesta.get("error_kind") or "").strip()
+    if motivo and clase:
+        return f"{clase}: {motivo}"
+    return motivo or clase or "sin razón"
+
+
+def _linea_de_oauth(nombre: str, estado: Mapping[str, Any]) -> str:
+    """The state the vendored OAuth route reports, as that state and no more.
+
+    The word is the vendor's (`pending`, `authorizing`, `succeeded`,
+    `failed`): this surface reads it and paints it, and never invents a second
+    authentication flow to hurry it. What is NOT painted is the state the
+    probe accumulates to persist (`oauth_state`), because that is where the
+    tokens live.
+    """
+    trabajo = str(estado.get("job_id") or "")
+    situacion = str(estado.get("status") or "").strip() or "sin estado"
+    texto = f"OAuth de {nombre}: {situacion}"
+    if trabajo:
+        texto += f" (tarea {trabajo[:8]})"
+    if estado.get("ok"):
+        return texto
+    return f"{texto} · {_razon_de_prueba(estado)}"
+
+
+def _peticion_mcp(linea: str) -> dict[str, Any]:
+    """What the typed line asks to configure: name, destination and strategy.
+
+    There are two destinations, the two the manifest has: one that is a
+    `http(s)://` URL is a remote server, and any other one is a stdio command
+    whose words after the first are its arguments. The strategy is the last
+    word when it is one of the strategies the manifest admits and the
+    destination is a URL; it is never guessed. A secret is never typed here:
+    the line cannot carry one, and the answer says where it is configured.
+    """
+    palabras = linea.split()
+    if len(palabras) < 2:
+        raise ValueError(
+            "un servidor MCP se escribe «nombre destino [estrategia]»: el "
+            "nombre, la URL o el comando, y la estrategia si la tiene"
+        )
+    nombre, destino, *resto = palabras
+    cuerpo: dict[str, Any] = {"nombre": nombre}
+    if destino.startswith(("http://", "https://")):
+        if resto and resto[-1] in configuracion.AUTORIZACIONES:
+            cuerpo["autorizacion"] = resto[-1]
+            resto = resto[:-1]
+        cuerpo["url"] = destino
+    else:
+        cuerpo["transporte"] = configuracion.TRANSPORTE_STDIO
+        cuerpo["comando"] = destino
+        cuerpo["args"] = list(resto)
+    return cuerpo
+
+
 class TuiApp(App):
     """The terminal interface: the canvas's product, drawn in a terminal."""
 
@@ -131,6 +258,7 @@ class TuiApp(App):
     #lateral { width: 46; border-right: solid $primary; }
     #conversaciones { height: 1fr; }
     #bandeja { height: 12; }
+    #mcps { height: 9; }
     #plugins { height: 1fr; }
     #centro { width: 1fr; }
     #transcripcion { height: 1fr; padding: 0 1; }
@@ -157,6 +285,16 @@ class TuiApp(App):
         Binding("6", "opcion('6')", "Opción 6"),
         Binding("7", "opcion('7')", "Opción 7"),
         Binding("8", "opcion('8')", "Opción 8"),
+        # The MCP servers (P-126), on the one the list has selected. They go
+        # WITHOUT priority for the same reason the numbers do: `a`, `p`, `o`
+        # and `x` typed in the message box are part of the message, so the
+        # server is acted on from its own list and never while writing.
+        Binding("p", "probar_mcp", "Probar MCP"),
+        Binding("o", "oauth_mcp", "Autenticar MCP"),
+        Binding("x", "quitar_mcp", "Desconectar MCP"),
+        Binding("a", "conectar_mcp", "Conectar MCP"),
+        # Leaving the typed line of a new server (P-126) without sending it.
+        Binding("escape", "cancelar_mcp", "Cancelar", show=False),
     ]
 
     def __init__(
@@ -172,6 +310,13 @@ class TuiApp(App):
         self.abierta = ""
         self.conversaciones: Sequence[Mapping[str, Any]] = ()
         self.pendientes: Sequence[Mapping[str, Any]] = ()
+        # The MCP servers the server has configured (P-126), as the route
+        # answers them, and the OAuth job the vendored route is following.
+        self.mcps: Sequence[Mapping[str, Any]] = ()
+        self._tarea_oauth = ""
+        # Which typed line the message box is taking: "" for a message,
+        # "agregar" for the one that connects an MCP server.
+        self._linea_pedida = ""
         self._estado_de_abierta = ""
         # How many messages are already on screen: the refresh appends what is
         # new instead of redrawing the whole transcript on every second.
@@ -187,6 +332,10 @@ class TuiApp(App):
                 yield OptionList(id="conversaciones")
                 yield Static("Bandeja de confirmaciones", classes="etiqueta")
                 yield OptionList(id="bandeja")
+                # The MCP servers are the server's own configuration (P-126):
+                # this list is a route of the server, like every other line.
+                yield Static("Servidores MCP", classes="etiqueta")
+                yield OptionList(id="mcps")
                 # The terminal plugins are the terminal's own (B-33): this list
                 # is not a route of the server and is painted even when the
                 # server does not answer.
@@ -195,11 +344,7 @@ class TuiApp(App):
             with Vertical(id="centro"):
                 yield RichLog(id="transcripcion", markup=False, wrap=True)
                 yield Static("", id="estado")
-                yield Input(
-                    id="entrada",
-                    placeholder="Escribe un mensaje y pulsa Enter (ctrl+a aprobar, "
-                    "ctrl+d denegar, ctrl+n nueva, ctrl+r refrescar)",
-                )
+                yield Input(id="entrada", placeholder=PLACEHOLDER_ENTRADA)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -213,7 +358,23 @@ class TuiApp(App):
         """Read the server and leave the screen as it is now.
 
         A failure of one call (the server stopped, a route answered 404) is a
-        line in the transcript, never a dead screen.
+        line in the transcript, never a dead screen. The refresh timer can
+        fire once more while the screen is being unmounted: that paint is
+        wrapped below, because painting over a screen that is going away is
+        nothing and dying there would be a worker error with nobody left to
+        read it.
+        """
+        try:
+            await self._pintar()
+        except NoMatches:
+            return
+
+    async def _pintar(self) -> None:
+        """The paint itself: read the server and leave the screen as it is.
+
+        Every list of the screen is queried here, so a paint that runs with
+        the widgets gone raises `NoMatches`; `_refrescar` is the one that
+        knows what that means.
         """
         transcripcion = self.query_one("#transcripcion", RichLog)
         # The terminal plugins first, and before the server is asked at all:
@@ -249,6 +410,41 @@ class TuiApp(App):
         await self._ver_transcripcion(transcripcion)
         await self._ver_estado()
         self._ver_bandeja()
+        self._ver_mcps()
+
+    def _ver_mcps(self) -> None:
+        """The MCP servers the server has configured, as the surfaces show them.
+
+        Read through `GET /api/mcp` and never from a file of ours: the manifest
+        is the vendor's own settings store, and the ONE writer of it is
+        `infrastructure/mcp/configuracion.py`. A route that does not answer
+        leaves the last good list on screen with its reason —the same
+        discipline the tray follows— because an empty screen would be a lie
+        about what is configured.
+        """
+        lista = self.query_one("#mcps", OptionList)
+        seleccion = lista.highlighted
+        try:
+            servidores = self.cliente.servidores_mcp()
+        except tui_client.ErrorTui as e:
+            self.query_one("#transcripcion", RichLog).write(
+                f"(no se pudo leer la lista de servidores MCP: {e.detalle})"
+            )
+            return
+        lista.clear_options()
+        for servidor in servidores:
+            lista.add_option(_linea_de_mcp(servidor))
+        self.mcps = servidores
+        if servidores:
+            lista.highlighted = min(seleccion or 0, len(servidores) - 1)
+
+    def _servidor_elegido(self) -> Mapping[str, Any] | None:
+        """The MCP server the list has selected, or none with nothing to act on."""
+        lista = self.query_one("#mcps", OptionList)
+        indice = lista.highlighted
+        if indice is None or not 0 <= indice < len(self.mcps):
+            return None
+        return self.mcps[indice]
 
     def _ver_plugins(self) -> None:
         """The terminal plugins, in the order that decides them (B-33).
@@ -360,6 +556,175 @@ class TuiApp(App):
             bandeja.highlighted = min(seleccion or 0, len(pendientes) - 1)
 
     # --- What the person does ------------------------------------------------------
+
+    # The MCP servers (P-126). What each key does is the route that already
+    # exists: nothing here opens a connection of its own, writes a manifest of
+    # its own or walks the OAuth exchange by itself.
+
+    def action_probar_mcp(self) -> None:
+        self.run_worker(self._probar_mcp(), name="mcp", exclusive=True)
+
+    def action_oauth_mcp(self) -> None:
+        self.run_worker(self._oauth_mcp(), name="mcp", exclusive=True)
+
+    def action_quitar_mcp(self) -> None:
+        self.run_worker(self._quitar_mcp(), name="mcp", exclusive=True)
+
+    def action_conectar_mcp(self) -> None:
+        self._pedir_linea_mcp()
+
+    def action_cancelar_mcp(self) -> None:
+        self._cerrar_linea_mcp()
+
+    def _pedir_linea_mcp(self) -> None:
+        """The message box becomes the line that connects a new server.
+
+        The typed line is not a new surface of configuration: it becomes the
+        body of `POST /api/mcp`, the same one the canvas posts. A secret is
+        never typed here —the manifest keeps the strategy and the store keeps
+        the value—, and `escape` leaves without writing anything.
+        """
+        self._linea_pedida = "agregar"
+        entrada = self.query_one("#entrada", Input)
+        entrada.placeholder = PLACEHOLDER_MCP
+        entrada.focus()
+        self.query_one("#transcripcion", RichLog).write(
+            "(servidor MCP: escribe «nombre destino [estrategia]» y Enter; "
+            "escape cancela. La credencial no se escribe aquí: se configura "
+            "con el CLI o con el API, que la guardan cifrada)"
+        )
+
+    def _cerrar_linea_mcp(self) -> None:
+        """Back to being the message box, with nothing written."""
+        self._linea_pedida = ""
+        self.query_one("#entrada", Input).placeholder = PLACEHOLDER_ENTRADA
+
+    async def _agregar_mcp(self, linea: str) -> None:
+        """Connect one: the typed line, through `POST /api/mcp` and nowhere else."""
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        try:
+            cuerpo = _peticion_mcp(linea)
+        except ValueError as e:
+            transcripcion.write(f"(el servidor no se pudo conectar: {e})")
+            return
+        try:
+            servidor = self.cliente.agregar_mcp(cuerpo)
+        except tui_client.ErrorTui as e:
+            transcripcion.write(f"(el servidor no se pudo conectar: {e.detalle})")
+            return
+        nombre = str(servidor.get("nombre") or cuerpo["nombre"])
+        if servidor:
+            transcripcion.write(f"(servidor MCP conectado: {_linea_de_mcp(servidor)})")
+        else:
+            transcripcion.write(f"(servidor MCP conectado: {nombre})")
+        await self._refrescar()
+
+    async def _quitar_mcp(self) -> None:
+        """Disconnect one: `DELETE /api/mcp/{nombre}`, the writer's own delete."""
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        servidor = self._servidor_elegido()
+        if servidor is None:
+            transcripcion.write(
+                "(ningún servidor MCP elegido: marca uno en la lista de servidores)"
+            )
+            return
+        nombre = str(servidor.get("nombre") or "")
+        try:
+            self.cliente.quitar_mcp(nombre)
+        except tui_client.ErrorTui as e:
+            transcripcion.write(f"(el servidor no se pudo desconectar: {e.detalle})")
+            return
+        transcripcion.write(f"(servidor MCP desconectado: {nombre})")
+        await self._refrescar()
+
+    async def _probar_mcp(self) -> None:
+        """Authenticate one by probing it: the VENDORED `/api/mcp/test`.
+
+        The probe answers with its tools or with its reason, and that is what
+        is painted —the terminal does not judge what the route said. A probe
+        that fails leaves the list exactly as it is: a server that does not
+        answer is a reason on screen, not an empty list.
+        """
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        servidor = self._servidor_elegido()
+        if servidor is None:
+            transcripcion.write(
+                "(ningún servidor MCP elegido: marca uno en la lista de servidores)"
+            )
+            return
+        nombre = str(servidor.get("nombre") or "")
+        try:
+            respuesta = self.cliente.probar_mcp(_cuerpo_de_prueba(servidor))
+        except tui_client.ErrorTui as e:
+            transcripcion.write(
+                f"(la prueba de {nombre} no se pudo hacer: {e.detalle})"
+            )
+            return
+        if respuesta.get("ok"):
+            herramientas = [str(h) for h in respuesta.get("tools") or []]
+            listado = ", ".join(herramientas) or "ninguna"
+            transcripcion.write(
+                f"(prueba de {nombre}: conecta y publica {len(herramientas)} "
+                f"herramientas: {listado})"
+            )
+            if respuesta.get("oauth_state") is not None:
+                # The state the probe accumulates to PERSIST is where the
+                # tokens live: this surface only says that it is there.
+                transcripcion.write(
+                    f"(la prueba de {nombre} trajo estado de OAuth: lo guarda "
+                    "el manifiesto, este terminal no lo pinta ni lo persiste)"
+                )
+            return
+        transcripcion.write(
+            f"(la prueba de {nombre} falló: {_razon_de_prueba(respuesta)})"
+        )
+
+    async def _oauth_mcp(self) -> None:
+        """Authenticate one through the vendored OAuth routes, reading their state.
+
+        The job is the vendored one (`POST /api/mcp/oauth/start`), and what is
+        painted is the state the vendored status route reports, as that word.
+        There is no second flow here: the exchange belongs to those routes, and
+        this surface only starts the job and shows where it is. What is NOT
+        painted is the state with the tokens (`oauth_state`).
+        """
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        servidor = self._servidor_elegido()
+        if servidor is None:
+            transcripcion.write(
+                "(ningún servidor MCP elegido: marca uno en la lista de servidores)"
+            )
+            return
+        nombre = str(servidor.get("nombre") or "")
+        if not self._tarea_oauth:
+            try:
+                arranque = self.cliente.empezar_oauth_mcp(_cuerpo_de_prueba(servidor))
+            except tui_client.ErrorTui as e:
+                transcripcion.write(
+                    f"(la autenticación de {nombre} no pudo empezar: {e.detalle})"
+                )
+                return
+            if not arranque.get("ok"):
+                transcripcion.write(
+                    f"(la autenticación de {nombre} no pudo empezar: "
+                    f"{_razon_de_prueba(arranque)})"
+                )
+                return
+            self._tarea_oauth = str(arranque.get("job_id") or "")
+            autorizacion = str(arranque.get("authorization_url") or "")
+            transcripcion.write(
+                f"(autenticación de {nombre}: abre {autorizacion} en el "
+                "navegador para autorizarla)"
+            )
+        try:
+            estado = self.cliente.estado_oauth_mcp(self._tarea_oauth)
+        except tui_client.ErrorTui as e:
+            transcripcion.write(
+                f"(el estado de la autenticación de {nombre} no se pudo leer: "
+                f"{e.detalle})"
+            )
+            return
+        transcripcion.write(_linea_de_oauth(nombre, estado))
 
     def action_salir(self) -> None:
         self.exit()
@@ -489,8 +854,21 @@ class TuiApp(App):
         await self._refrescar()
 
     def on_input_submitted(self, evento: Input.Submitted) -> None:
-        """A message: the same POST the canvas sends, with the run on."""
+        """The typed line: the one the app asked for, or a message.
+
+        A message is the same POST the canvas sends, with the run on. When
+        the box was taken to connect an MCP server (P-126) the line is that
+        one instead —never a message— and the box goes back to being the
+        message box even if the line came empty, so a stray Enter cannot
+        leave it stuck taking MCP lines.
+        """
         texto = evento.value.strip()
+        pedida = self._linea_pedida
+        if pedida:
+            self._cerrar_linea_mcp()
+            if texto and pedida == "agregar":
+                self.run_worker(self._agregar_mcp(texto), name="mcp", exclusive=True)
+            return
         if not texto:
             return
         if not self.abierta:
