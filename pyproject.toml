@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.165"
+version = "6.2.166"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -17,6 +17,17 @@ dependencies = [
     "filelock>=3.19.0,<5.0.0",
     "fastapi[standard]>=0.141.1,<1.0.0",
     "uvicorn>=0.52.1,<1.0.0",
+    # El bucle de `uvicorn[standard]` en UNIX. Se declara aquí, y no se deja
+    # venir solo del extra, por un defecto medido el 2026-12-03 en Linux:
+    # `uvloop` 0.22.1 llama dentro de su `run_in_executor` a
+    # `asyncio.iscoroutinefunction`, deprecada en Python 3.14 y eliminada en la
+    # 3.16, así que con `filterwarnings = error` cada `/v1` reventaba en Linux
+    # (en Windows uvloop no se instala y el bucle es el de asyncio, que no
+    # llama a la deprecada). La 0.23.0 usa `inspect`; el mismo `run_in_executor`
+    # que con 0.22.1 contesta «run_in_executor FALLO -> ... is deprecated» con
+    # la 0.23.0 contesta «OK -> 42». El marcador es el del extra: donde el
+    # extra la trae.
+    "uvloop>=0.23.0,<1.0.0; platform_python_implementation != 'PyPy' and sys_platform != 'win32' and sys_platform != 'cygwin'",
     "httpx[socks]>=0.28.1,<1.0.0",
     "pydantic>=2.13.5,<3.0.0",
     "python-dotenv>=1.2.2,<2.0.0",
