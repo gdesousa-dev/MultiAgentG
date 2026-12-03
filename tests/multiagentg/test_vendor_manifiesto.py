@@ -70,6 +70,11 @@ PARCHEADOS = frozenset(
         # la terminal se creaba con otro shell o sin ella. Su prueba es
         # test_vendor_terminal.py.
         "tools/terminal/terminal/factory.py",
+        # Los presets se leen como UTF-8 explicito (P-103): con la codificacion
+        # por defecto de la plataforma los caracteres propios del guion vuelven
+        # manglados, el main.py empaquetado deja de ser el del producto y su
+        # corrida se rechaza. Su prueba es test_automat_vendor.py.
+        "automation/preset_router.py",
     }
 )
 
