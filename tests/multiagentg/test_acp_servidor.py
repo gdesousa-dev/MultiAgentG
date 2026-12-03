@@ -65,6 +65,8 @@ import threading
 from pathlib import Path
 from typing import IO
 
+import pytest
+
 from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -1146,18 +1148,40 @@ def _correr_directo(caso, modo: str, reglas: str):
         env=_entorno(caso),
         cwd=caso,
     )
+    colgada = False
     try:
         proceso.wait(timeout=PLAZO_PROCESO_S)
-    except subprocess.TimeoutExpired:  # pragma: no cover - a stuck probe
+    except subprocess.TimeoutExpired:
+        # A probe that does not finish is not a result. It happened on
+        # 2026-12-03, with the machine loaded: the resumen kept what it had
+        # written up to that point and the assertion of the test answered
+        # `assert None is False`, which reads as a defect of the product and is
+        # a stuck probe. Name it instead, with the tail of its stderr.
+        colgada = True
         proceso.kill()
         proceso.wait(timeout=60)
     finally:
         if fichero is not None:
             fichero.close()
+    if colgada:
+        _fallar_por_sonda_colgada(caso_child, PLAZO_PROCESO_S)
     ruta = caso_child / "resumen.json"
     if not ruta.exists():
         return {}
     return json.loads(ruta.read_text(encoding="utf-8"))
+
+
+def _fallar_por_sonda_colgada(caso_child: Path, plazo: float) -> None:
+    """The probe did not finish: fail naming it, never answer half a resumen."""
+    cola = ""
+    rastro = caso_child / "stderr.txt"
+    if rastro.is_file():
+        lineas = rastro.read_text(encoding="utf-8", errors="replace").splitlines()
+        cola = "\n".join(lineas[-6:])
+    pytest.fail(
+        f"la sonda no acabó en {plazo:.0f} s (máquina cargada o sonda colgada); "
+        "su resumen es parcial y no es evidencia. Cola de su stderr:\n" + cola
+    )
 
 
 def test_la_sesion_es_una_conversacion_del_producto_y_se_conduce(
