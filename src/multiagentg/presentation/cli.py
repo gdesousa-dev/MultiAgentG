@@ -1,11 +1,12 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 pair, install-agent, uninstall, bench, ladder, health, reset, capas,
 loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
-secreto, mcp, plugins-terminal, conversacion, logs, stats)."""
+secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
 import argparse
 import asyncio
 import csv
+import difflib
 import io
 import json
 import os
