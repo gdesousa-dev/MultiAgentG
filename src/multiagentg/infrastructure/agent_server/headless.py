@@ -222,10 +222,12 @@ def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
 
     An agent that is not in `agents.toml` —or a manifest that does not resolve—
     never runs (P-125): it would run with permissions nobody declared, so the
-    refusal carries its reason and happens before anything is mounted. The
-    validation is not repeated here: `mag_api.leer_agentes` already refuses a
-    malformed manifest, an unknown field and a brain or model that does not
-    resolve, each with its reason.
+    refusal carries its reason and happens before anything is mounted. Neither
+    does one its own configuration level removed (`disabled`): it is not that it
+    is missing, it is that its level took it out, and the run says which of the
+    two it was. The validation is not repeated here: `mag_api.leer_agentes`
+    already refuses a malformed manifest, an unknown field and a brain or model
+    that does not resolve, each with its reason.
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
@@ -238,6 +240,10 @@ def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
     defn = agentes.get(nombre)
     if defn is None:
         raise HeadlessNotReady(f"el agente {nombre!r} no está declarado en agents.toml")
+    if defn.disabled:
+        raise HeadlessNotReady(
+            f"el agente {nombre!r} está deshabilitado en su definición: no corre con él"
+        )
     return defn
 
 
