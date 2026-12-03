@@ -325,7 +325,17 @@ def test_una_pregunta_sin_opcion_la_rechaza_el_servidor_y_llega_como_error():
         vistos: ClassVar[dict[str, object]] = {}
 
         def do_POST(self):
-            type(self).vistos["cuerpo"] = {}
+            # The body is read before the answer, as the base handler does: the
+            # connection is HTTP/1.1 keep-alive, and answering a POST without
+            # consuming its body leaves those bytes in the socket, where the
+            # next read parses them as a request line and aborts the connection
+            # (`WinError 10053`) instead of delivering the 400 the client is
+            # waiting for. The client is allowed to pool the connection, so an
+            # unread body is a race and not a detail: under load it is the
+            # difference between the 400 this test asserts and a transport error.
+            largo = int(self.headers.get("Content-Length", 0))
+            crudo = self.rfile.read(largo) or b"{}"
+            type(self).vistos["cuerpo"] = json.loads(crudo)
             self._json(
                 400, {"detail": "una pregunta se responde con una de sus opciones"}
             )
