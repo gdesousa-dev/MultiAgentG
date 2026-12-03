@@ -21,6 +21,7 @@ from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentDefinitionError,
     definicion,
+    fusionar,
 )
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
@@ -818,12 +819,19 @@ def _definicion_valida(entrada, base) -> AgentDefinition:
     names a model, it must be one of that profile's active ones
     (`modelos_activos`). The model is never stored here: it is read from the
     registry when it runs.
+
+    A model written with a variant (`modelo#variante`) is split with the same
+    `partir_variante` the brains already resolve: the base must be an active
+    model of the profile AND the variant must be one that model declares
+    (`variants_of`). A variant the model does not declare is refused naming it,
+    because resolving it to a guess would run an agent against a model nobody
+    asked for.
     """
     try:
         defn = definicion(entrada)
     except AgentDefinitionError as exc:
         raise MagApiError(str(exc)) from exc
-    from multiagentg.domain.brain import modelos_activos
+    from multiagentg.domain.brain import modelos_activos, partir_variante, variants_of
 
     almacen = _almacen_de_cerebros(base)
     perfil = almacen.profiles.get(defn.brain)
@@ -832,38 +840,126 @@ def _definicion_valida(entrada, base) -> AgentDefinition:
             f"agente {defn.name!r}: el cerebro {defn.brain!r} no está declarado "
             "en brains.toml"
         )
-    if defn.model is not None and defn.model not in modelos_activos(perfil):
-        raise MagApiError(
-            f"agente {defn.name!r}: el modelo {defn.model!r} no es un modelo "
-            f"activo del cerebro {defn.brain!r}"
-        )
+    if defn.model is not None:
+        base_modelo, variante = partir_variante(defn.model)
+        if base_modelo not in modelos_activos(perfil):
+            raise MagApiError(
+                f"agente {defn.name!r}: el modelo {base_modelo!r} no es un modelo "
+                f"activo del cerebro {defn.brain!r}"
+            )
+        if variante is not None:
+            declaradas = tuple(v.name for v in variants_of(perfil, base_modelo))
+            if variante not in declaradas:
+                raise MagApiError(
+                    f"agente {defn.name!r}: la variante {variante!r} no la declara "
+                    f"el modelo {base_modelo!r} del cerebro {defn.brain!r} "
+                    f"(declaradas: {', '.join(declaradas) or 'ninguna'}): "
+                    "no se resuelve a un modelo que nadie pidió"
+                )
     return defn
 
 
-def leer_agentes(base=None) -> dict[str, AgentDefinition]:
-    """The declared agents of `agents.toml`, keyed by name, validated.
+def _nombre_de(entrada) -> str | None:
+    """The name of a raw table, or None when it cannot be read as one.
+
+    The merge needs the id a table is filed under BEFORE the table is
+    validated; a table without a usable name is not merged, it is handed to the
+    validation, which refuses it with its own reason.
+    """
+    if not isinstance(entrada, dict):
+        return None
+    nombre = entrada.get("name", None)
+    return nombre if isinstance(nombre, str) and nombre.strip() else None
+
+
+def _tablas_de(doc, donde: str) -> list:
+    """The `[[agents]]` tables of one layer, or the refusal with its reason."""
+    for clave in doc:
+        if clave != "agents":
+            raise MagApiError(f"clave desconocida en {donde}: {clave!r}")
+    crudas = doc.get("agents", None)
+    if crudas is None:
+        return []
+    if not isinstance(crudas, list):
+        raise MagApiError(f"agents debe ser una lista de tablas [[agents]] ({donde})")
+    return list(crudas)
+
+
+def _capa_de_agentes(cwd: str | None, base) -> list:
+    """The `[[agents]]` tables a project declares in `<cwd>/.mag/agents.toml`.
+
+    It is the SAME layer every other file of the state folder has (P-120): a
+    project's layer wins over the state's one in what it names, and an agent
+    re-declared by its id merges over the one already declared
+    (`domain.agent_def.fusionar`). Without a working directory there is no
+    project layer, which is the behaviour of always.
+    """
+    if not cwd:
+        return []
+    ruta = Path(cwd) / CARPETA_MAG / "agents.toml"
+    if not ruta.is_file():
+        return []
+    return _tablas_de(_leer_toml(ruta, {}), f"{CARPETA_MAG}/agents.toml")
+
+
+def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The declared agents, keyed by name, validated, with their layers merged.
+
+    The manifest of the state folder is read first and the project's `.mag/`
+    layer (P-120) is merged over it: an entry that re-declares an id already
+    declared is an OVERRIDE of it (`fusionar`: scalars replace, `request` maps
+    merge, rules append) and an entry with a new id is its own agent. A
+    re-declaration inside one file is merged the same way, in order.
+
+    Every agent is in the answer —`hidden` and `disabled` included—, because
+    this is the loader: the gate looks an agent up by id here, and a disabled
+    one has to be found to be refused with its reason. What an interface LISTS
+    is `listar_agentes`.
 
     A malformed file, an unknown field or an agent whose brain or model does not
     resolve is refused with its reason (`MagApiError`), not accepted "to see what
     happens". With no `[[agents]]` the manifest is simply empty: nobody has
     authored an agent yet.
     """
-    doc = _leer_toml((base or _base()) / "agents.toml", {})
-    for clave in doc:
-        if clave != "agents":
-            raise MagApiError(f"clave desconocida en agents.toml: {clave!r}")
-    crudas = doc.get("agents", None)
-    if crudas is None:
-        return {}
-    if not isinstance(crudas, list):
-        raise MagApiError("agents debe ser una lista de tablas [[agents]]")
-    agentes: dict[str, AgentDefinition] = {}
+    crudas = _tablas_de(_leer_toml((base or _base()) / "agents.toml", {}), "agents.toml")
+    crudas = [*crudas, *_capa_de_agentes(cwd, base)]
+    tablas: dict[str, dict] = {}
+    huerfanas: list = []
     for entrada in crudas:
-        defn = _definicion_valida(entrada, base)
+        nombre = _nombre_de(entrada)
+        if nombre is None:
+            # A table with no name has no id to file under: it is validated on
+            # its own, and that validation is what refuses it with its reason.
+            huerfanas.append(entrada)
+        elif nombre in tablas:
+            try:
+                tablas[nombre] = fusionar(tablas[nombre], entrada)
+            except AgentDefinitionError as exc:
+                raise MagApiError(str(exc)) from exc
+        else:
+            tablas[nombre] = entrada
+    agentes: dict[str, AgentDefinition] = {}
+    for tabla in [*huerfanas, *tablas.values()]:
+        defn = _definicion_valida(tabla, base)
         if defn.name in agentes:
             raise MagApiError(f"agente duplicado: {defn.name!r}")
         agentes[defn.name] = defn
     return agentes
+
+
+def listar_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The agents an interface lists: the visible ones, keyed by name.
+
+    `hidden` removes an agent from the listings and `disabled` removes it from
+    its configuration level, so neither is listed. That is a matter of
+    visibility, not of permission: an agent that is hidden or disabled is still
+    in `leer_agentes`, and the gate decides with it exactly as with any other.
+    """
+    return {
+        nombre: defn
+        for nombre, defn in leer_agentes(base, cwd).items()
+        if not defn.hidden and not defn.disabled
+    }
 
 
 def _agente_como_diccionario(defn: AgentDefinition) -> dict:
@@ -882,6 +978,14 @@ def _agente_como_diccionario(defn: AgentDefinition) -> dict:
             }
             for regla in defn.reglas
         ],
+        "steps": defn.steps,
+        "hidden": defn.hidden,
+        "color": defn.color,
+        "disabled": defn.disabled,
+        "request": {
+            "headers": dict(defn.request.headers),
+            "body": dict(defn.request.body),
+        },
     }
 
 
@@ -917,24 +1021,50 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
                 fila_regla["veredicto"] = regla.veredicto
                 reglas.append(fila_regla)
             fila["reglas"] = reglas
+        # The authoring detail rides with the definition, so what a read gives
+        # back is what a write took: a field that is written only when it says
+        # something keeps an absent field meaning "not declared".
+        if defn.steps is not None:
+            fila["steps"] = defn.steps
+        if defn.hidden:
+            fila["hidden"] = defn.hidden
+        if defn.color is not None:
+            fila["color"] = defn.color
+        if defn.disabled:
+            fila["disabled"] = defn.disabled
+        if not defn.request.vacio():
+            superposicion = tomlkit.table()
+            if defn.request.headers:
+                superposicion["headers"] = dict(defn.request.headers)
+            if defn.request.body:
+                superposicion["body"] = dict(defn.request.body)
+            fila["request"] = superposicion
         lista.append(fila)
     doc["agents"] = lista
     _guardar_toml((base or _base()) / "agents.toml", doc)
     return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
 
 
-def modelo_de_agente(nombre: str, destino=None, base=None) -> dict:
+def modelo_de_agente(nombre: str, destino=None, base=None, cwd=None) -> dict:
     """The LLM fields of a declared agent: its brain's model, from the registry.
 
     The model is not stored in the agent: it is the profile `defn.brain` of
     `brains.toml` translated by the SAME `llm_agente` the server uses to seed the
-    agent's LLM. `destino` is `(puerto, token)` of our own server to route the
-    call through `/v1`, or None for the direct profile (as in a headless run).
-    An undeclared agent is refused with its reason.
+    agent's LLM —with the variant its definition asks for resolved against what
+    the model declares, and with its `request` overlay, which is what its calls
+    carry and another agent's do not. `destino` is `(puerto, token)` of our own
+    server to route the call through `/v1`, or None for the direct profile (as in
+    a headless run). An undeclared agent —and a disabled one— is refused with its
+    reason.
     """
-    defn = leer_agentes(base).get(nombre)
+    defn = leer_agentes(base, cwd).get(nombre)
     if defn is None:
         raise MagApiError(f"agente {nombre!r} no está declarado en agents.toml")
+    if defn.disabled:
+        raise MagApiError(
+            f"agente {nombre!r} está deshabilitado en su definición: "
+            "no tiene modelo con el que correr"
+        )
     perfil = _almacen_de_cerebros(base).profiles[defn.brain]
     from multiagentg.infrastructure.agent_server.llm_agente import (
         llm_del_perfil,
@@ -942,9 +1072,9 @@ def modelo_de_agente(nombre: str, destino=None, base=None) -> dict:
     )
 
     if destino is None:
-        return llm_del_perfil(perfil, defn.model)
+        return llm_del_perfil(perfil, defn.model, defn.request)
     puerto, token = destino
-    return llm_enrutado(perfil, puerto, token, defn.model)
+    return llm_enrutado(perfil, puerto, token, defn.model, defn.request)
 
 
 def leer_projects() -> list[dict[str, str]]:
