@@ -327,11 +327,26 @@ def _preparar_estado(estado: Path) -> None:
     next to it. With the key already in the environment (the server) both
     steps are no-ops; on the CLI they are what makes the write land in the
     same store the server reads, encrypted.
+
+    A state directory the caller NAMES wins over an `OH_PERSISTENCE_DIR`
+    already in the environment. The variable travels: a shell that ran
+    `mag server`, a test that left it set, a CI runner with it exported —
+    and the first assignment in a process pins it, so a CLI given
+    `--state-dir B` used to answer 0, say «servidor X configurado» and
+    leave B empty while the entry landed in the other store. Only the
+    product's own default state directory honours what the environment
+    already carries, which is what keeps `mag mcp` with no `--state-dir`
+    agreeing with `mag server` about which store is the user's.
     """
+    from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.clave_secretos import asegurar_en_entorno
 
     asegurar_en_entorno(estado, os.environ)
-    os.environ.setdefault("OH_PERSISTENCE_DIR", str((estado / "agente").resolve()))
+    destino = str((estado / "agente").resolve())
+    if estado.resolve() == doctor.default_state_dir().resolve():
+        os.environ.setdefault("OH_PERSISTENCE_DIR", destino)
+    else:
+        os.environ["OH_PERSISTENCE_DIR"] = destino
 
 
 def _almacen(config=None):
