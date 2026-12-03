@@ -128,9 +128,7 @@ def _aplicar_superposicion(
 
     valores = list(superposicion.cabeceras().values())
     valores += [
-        valor
-        for valor in superposicion.cuerpo().values()
-        if isinstance(valor, str)
+        valor for valor in superposicion.cuerpo().values() if isinstance(valor, str)
     ]
     registrar_tapados(valores)
     return llm
