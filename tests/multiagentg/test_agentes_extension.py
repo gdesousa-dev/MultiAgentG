@@ -19,6 +19,8 @@ value is an error with its reason, and nothing is a flag nobody reads—:
 
 J-7 (the built-in profile set) is NOT here: it is a separate decision, and
 `domain/agents.py` is the installer catalog, not a profile set.
+
+Seventeen tests, each naming the behaviour it proves.
 """
 
 import logging
