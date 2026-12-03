@@ -162,6 +162,9 @@ def test_una_url_no_loopback_se_rechaza_con_su_motivo(monkeypatch):
     codigo, salida = _correr("probar_api_cli", "--url", "http://192.0.2.10:8082")
 
     assert codigo == 1
-    assert time.monotonic() - inicio < 2
+    # The refusal happens before any dialing, so it answers in microseconds:
+    # a real attempt would spend the command's own deadline whole. The bound is
+    # that deadline, never a bare number (P-102).
+    assert time.monotonic() - inicio < cli.PLAZO_API_S
     assert "loopback" in salida
     assert "clave-de-la-prueba" not in salida
