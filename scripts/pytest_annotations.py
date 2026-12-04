@@ -34,6 +34,9 @@ def annotations(report: Path) -> list[str]:
 
 
 def main() -> int:
+    # CI annotations are UTF-8, not the console's legacy code page. Preserve
+    # the original failure text instead of replacing it or crashing the writer.
+    sys.stdout.reconfigure(encoding="utf-8")
     report = Path(sys.argv[1])
     if not report.is_file():
         print("::error::No se generó el informe JUnit; revisar la ejecución de pytest.")
