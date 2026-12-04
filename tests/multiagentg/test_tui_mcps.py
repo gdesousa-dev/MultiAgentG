@@ -27,6 +27,7 @@ through a connection of its own.
 """
 
 import asyncio
+import inspect
 import json
 import threading
 from contextlib import asynccontextmanager
@@ -501,6 +502,41 @@ def test_un_servidor_caido_deja_la_lista_y_no_pinta_ninguna_ruta_del_estado() ->
             assert str(Path.cwd()) not in texto
 
     _correr(paso())
+
+
+# --- Worker ownership at shutdown ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("accion", "argumentos"),
+    [
+        ("action_refrescar", ()),
+        ("action_probar_mcp", ()),
+        ("action_aprobar", ()),
+        ("action_opcion", ("2",)),
+    ],
+)
+def test_el_worker_recibe_la_funcion_que_debe_esperar(
+    accion: str,
+    argumentos: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Textual owns a coroutine function; a prebuilt coroutine can be orphaned."""
+    app = TuiApp(tui_client.ClienteTui("http://127.0.0.1:9", "t" * 32))
+    trabajos = []
+
+    def capturar(trabajo: Any, **opciones: Any) -> None:
+        trabajos.append(trabajo)
+
+    monkeypatch.setattr(app, "run_worker", capturar)
+    getattr(app, accion)(*argumentos)
+
+    [trabajo] = trabajos
+    if inspect.iscoroutine(trabajo):
+        # Keep the old implementation's failed assertion from leaking a warning
+        # of its own: the assertion below is the regression receipt.
+        trabajo.close()
+    assert inspect.iscoroutinefunction(trabajo)
 
 
 # --- The keys, on the record ---------------------------------------------------

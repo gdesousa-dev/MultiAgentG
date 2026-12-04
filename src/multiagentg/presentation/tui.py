@@ -61,6 +61,7 @@ entry appear without touching anything.
 """
 
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from shlex import split as separar
 from typing import Any, ClassVar
@@ -350,7 +351,7 @@ class TuiApp(App):
     def on_mount(self) -> None:
         self.query_one("#entrada", Input).focus()
         self.set_interval(REFRESCO_S, self.action_refrescar)
-        self.run_worker(self._refrescar(), name="refresco", exclusive=True)
+        self.run_worker(self._refrescar, name="refresco", exclusive=True)
 
     # --- Reading the server ------------------------------------------------------
 
@@ -478,7 +479,7 @@ class TuiApp(App):
             return
         self.abierta = elegida
         self._mensajes_en_pantalla = 0
-        self.run_worker(self._refrescar(), name="refresco", exclusive=True)
+        self.run_worker(self._refrescar, name="refresco", exclusive=True)
 
     async def _elegir_abierta(self, conversaciones: Sequence[Mapping[str, Any]]) -> str:
         """Which conversation opens: the live one, or the most recent one.
@@ -562,13 +563,13 @@ class TuiApp(App):
     # its own or walks the OAuth exchange by itself.
 
     def action_probar_mcp(self) -> None:
-        self.run_worker(self._probar_mcp(), name="mcp", exclusive=True)
+        self.run_worker(self._probar_mcp, name="mcp", exclusive=True)
 
     def action_oauth_mcp(self) -> None:
-        self.run_worker(self._oauth_mcp(), name="mcp", exclusive=True)
+        self.run_worker(self._oauth_mcp, name="mcp", exclusive=True)
 
     def action_quitar_mcp(self) -> None:
-        self.run_worker(self._quitar_mcp(), name="mcp", exclusive=True)
+        self.run_worker(self._quitar_mcp, name="mcp", exclusive=True)
 
     def action_conectar_mcp(self) -> None:
         self._pedir_linea_mcp()
@@ -730,11 +731,11 @@ class TuiApp(App):
         self.exit()
 
     def action_refrescar(self) -> None:
-        self.run_worker(self._refrescar(), name="refresco", exclusive=True)
+        self.run_worker(self._refrescar, name="refresco", exclusive=True)
 
     def action_nueva(self) -> None:
         """A new conversation in `--repo`, over the brain the server has."""
-        self.run_worker(self._crear(), name="crear", exclusive=True)
+        self.run_worker(self._crear, name="crear", exclusive=True)
 
     async def _crear(self) -> None:
         transcripcion = self.query_one("#transcripcion", RichLog)
@@ -756,10 +757,10 @@ class TuiApp(App):
         await self._refrescar()
 
     def action_aprobar(self) -> None:
-        self.run_worker(self._resolver(True), name="resolver", exclusive=True)
+        self.run_worker(partial(self._resolver, True), name="resolver", exclusive=True)
 
     def action_denegar(self) -> None:
-        self.run_worker(self._resolver(False), name="resolver", exclusive=True)
+        self.run_worker(partial(self._resolver, False), name="resolver", exclusive=True)
 
     async def _resolver(self, aceptar: bool) -> None:
         """Approve or deny: the tray entry in view, or the open turn's ask.
@@ -817,7 +818,9 @@ class TuiApp(App):
     def action_opcion(self, indice: str) -> None:
         """Answer the question in view with its option number `indice` (P-123)."""
         self.run_worker(
-            self._responder_opcion(int(indice)), name="resolver", exclusive=True
+            partial(self._responder_opcion, int(indice)),
+            name="resolver",
+            exclusive=True,
         )
 
     async def _responder_opcion(self, numero: int) -> None:
@@ -867,7 +870,9 @@ class TuiApp(App):
         if pedida:
             self._cerrar_linea_mcp()
             if texto and pedida == "agregar":
-                self.run_worker(self._agregar_mcp(texto), name="mcp", exclusive=True)
+                self.run_worker(
+                    partial(self._agregar_mcp, texto), name="mcp", exclusive=True
+                )
             return
         if not texto:
             return
@@ -877,7 +882,7 @@ class TuiApp(App):
             )
             return
         evento.input.value = ""
-        self.run_worker(self._enviar(texto), name="enviar", exclusive=True)
+        self.run_worker(partial(self._enviar, texto), name="enviar", exclusive=True)
 
     async def _enviar(self, texto: str) -> None:
         """Send it and let the refresh paint the answer: no echo of our own.
