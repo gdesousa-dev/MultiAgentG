@@ -70,6 +70,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from multiagentg.domain.agent_def import AgentDefinition
 from multiagentg.domain.brain import BrainProfile
@@ -392,6 +393,31 @@ def _blocked_reasons(items: list[dict]) -> tuple[str, ...]:
     )
 
 
+def _run_has_settled(app, conversacion: str) -> bool:
+    """Whether the vendored run task has flushed its final events and stopped.
+
+    REST can report a terminal status while the run task is still executing a
+    stop hook or publishing events. The task is cleared only after that work,
+    so a terminal REST status alone is not a completion condition.
+    """
+    servicio = getattr(app.state, "conversation_service", None)
+    vivos = getattr(servicio, "_event_services", None) or {}
+    event_service = vivos.get(UUID(conversacion))
+    if event_service is None:
+        return False
+    tarea = getattr(event_service, "_run_task", None)
+    return tarea is None or tarea.done()
+
+
+def _event_items(cliente, conversacion: str, sesion: dict[str, str]) -> list[dict]:
+    """Read the same event route the interface uses, with the API's id form."""
+    eventos = cliente.get(
+        f"/api/conversations/{conversacion}/events/search",
+        headers=sesion,
+    )
+    return eventos.json().get("items", []) if eventos.status_code == 200 else []
+
+
 def run(
     prompt: str,
     *,
@@ -573,6 +599,7 @@ def _run_conversation(
         conversacion = str(creada.json()["id"])
         agotado = False
         estado_actual = ""
+        items: list[dict] = []
         inicio = time.monotonic()
         while True:
             actual = cliente.get(
@@ -580,7 +607,12 @@ def _run_conversation(
             ).json()
             estado_actual = str(actual.get("execution_status", ""))
             if estado_actual in FINAL_STATUSES:
-                break
+                # A terminal status is advisory until the run task has flushed
+                # its final events. Read on every poll: this is a bounded
+                # condition, not a second read or an arbitrary settling sleep.
+                items = _event_items(cliente, conversacion, sesion)
+                if _run_has_settled(app, conversacion):
+                    break
             if time.monotonic() - inicio > timeout_s:
                 agotado = True
                 # The run is over: the agent is told to stop, and its last
@@ -596,20 +628,12 @@ def _run_conversation(
                     ).json()
                     estado_actual = str(actual.get("execution_status", ""))
                     if estado_actual in FINAL_STATUSES:
-                        break
+                        items = _event_items(cliente, conversacion, sesion)
+                        if _run_has_settled(app, conversacion):
+                            break
                     time.sleep(POLL_S)
                 break
             time.sleep(POLL_S)
-        # The events are read from the vendored route the interface itself uses
-        # (`/api/conversations/{id}/events/search`): the same list, with the id
-        # in the form the API answers it. Our own route that reads them from
-        # disk names the conversation with the undashed UUID of the folder,
-        # which is not what the API answers.
-        eventos = cliente.get(
-            f"/api/conversations/{conversacion}/events/search",
-            headers=sesion,
-        )
-        items = eventos.json().get("items", []) if eventos.status_code == 200 else []
 
     mensajes = _assistant_texts(items)
     return RunResult(
