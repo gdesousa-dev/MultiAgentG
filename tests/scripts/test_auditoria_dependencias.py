@@ -99,6 +99,48 @@ def test_lee_los_avisos_de_npm_audit_uno_por_advisory_de_origen():
     ]
 
 
+def test_el_aviso_de_npm_etiqueta_el_rango_en_lugar_de_darlo_por_version():
+    avisos = {aviso.paquete: aviso for aviso in _modulo().avisos_npm(NPM_AUDIT)}
+
+    axios = avisos["axios"].texto()
+    assert axios == (
+        "npm axios rango vulnerable >=1.7.0 <1.20.0: "
+        "GHSA-vh66-26gq-q6x8 [moderate] Prototype pollution"
+    )
+    assert not axios.startswith("npm axios >=1.7.0 <1.20.0:")
+    assert "rango vulnerable <6.15.4" in avisos["qs"].texto()
+
+
+def test_el_aviso_de_npm_sin_rango_no_inventa_una_version():
+    informe = {
+        "vulnerabilities": {
+            "axios": {
+                "via": [
+                    {
+                        "name": "axios",
+                        "title": "Prototype pollution",
+                        "url": "https://github.com/advisories/GHSA-vh66-26gq-q6x8",
+                        "severity": "moderate",
+                    }
+                ]
+            }
+        }
+    }
+
+    [aviso] = _modulo().avisos_npm(informe)
+    assert aviso.texto() == (
+        "npm axios: GHSA-vh66-26gq-q6x8 [moderate] Prototype pollution"
+    )
+
+
+def test_el_aviso_de_python_conserva_su_version_instalada():
+    [aviso] = _modulo().avisos_python(PIP_AUDIT)
+    assert aviso.texto() == (
+        "python click 8.3.1: PYSEC-2026-2132, GHSA-47fr-3ffg-hgmw, "
+        "CVE-2026-7246 command injection in click.edit()"
+    )
+
+
 def test_una_excepcion_cubre_el_aviso_por_su_id_o_por_un_alias(tmp_path):
     modulo = _modulo()
     excepciones = tmp_path / "excepciones.toml"
