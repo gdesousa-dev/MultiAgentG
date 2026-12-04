@@ -288,3 +288,40 @@ def test_el_cuerpo_se_lee_con_sus_tipos():
 def test_un_cuerpo_mal_escrito_se_rechaza(cuerpo):
     with pytest.raises(mcp.McpInvalida):
         mcp.peticion_del_cuerpo(cuerpo)
+
+
+def test_el_almacen_respeta_la_clave_explicita_del_entorno(monkeypatch, tmp_path):
+    """An explicit key encrypts the store without reopening the OS key file."""
+    from pathlib import Path
+
+    from multiagentg.infrastructure import clave_secretos
+
+    monkeypatch.setenv("OH_SECRET_KEY", "test-only-encryption-key")
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: (_ for _ in ()).throw(
+            AssertionError("the OS key store must not be opened")
+        ),
+    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "vendor"))
+    from multiagentg.infrastructure.engram.config import warm_up_sdk
+
+    warm_up_sdk()
+    from openhands.agent_server import persistence
+
+    capturada = {}
+
+    class AlmacenFalso:
+        pass
+
+    def guardar(config):
+        capturada["config"] = config
+        return AlmacenFalso()
+
+    monkeypatch.setattr(persistence, "get_settings_store", guardar)
+
+    mcp._almacen()
+
+    config = capturada["config"]
+    assert config.secret_key.get_secret_value() == "test-only-encryption-key"

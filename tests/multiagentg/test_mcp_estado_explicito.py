@@ -32,6 +32,7 @@ from tests.multiagentg.plazos import PLAZO_PROCESO_S
 RAIZ = Path(__file__).resolve().parents[2]
 URL = "http://127.0.0.1:9/mcp"
 SECRETO = "tok-secreto-de-la-prueba-estado"
+CLAVE_DE_PRUEBA = "test-only-encryption-key"
 
 
 def _entorno(**cambios: str) -> dict[str, str]:
@@ -46,6 +47,9 @@ def _entorno(**cambios: str) -> dict[str, str]:
     entorno["PYTHONPATH"] = os.pathsep.join(
         [str(RAIZ / "src"), str(RAIZ / "vendor"), entorno.get("PYTHONPATH", "")]
     )
+    # These tests cover state routing, not the OS key store. Encryption stays
+    # on, using an explicit non-secret key instead of the user's DPAPI profile.
+    entorno["OH_SECRET_KEY"] = CLAVE_DE_PRUEBA
     entorno.update(cambios)
     return entorno
 

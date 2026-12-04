@@ -372,12 +372,14 @@ def _almacen(config=None):
             clave_de_secretos,
         )
 
-        try:
-            clave = clave_de_secretos(_estado_de_la_clave())
-        except ClaveSecretosError as exc:
-            raise McpInvalida(
-                f"no se pudo leer la clave que protege los secretos: {exc}"
-            ) from exc
+        clave = os.environ.get("OH_SECRET_KEY")
+        if not clave:
+            try:
+                clave = clave_de_secretos(_estado_de_la_clave())
+            except ClaveSecretosError as exc:
+                raise McpInvalida(
+                    f"no se pudo leer la clave que protege los secretos: {exc}"
+                ) from exc
         config = Config(secret_key=SecretStr(clave))
     return get_settings_store(config)
 
