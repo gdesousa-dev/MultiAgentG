@@ -27,6 +27,11 @@ ADR-0078 records the owner's standing autonomy order of 2026-12-05: routine spec
 pull-request opening and merging are delegated, while current green gates, closed review findings
 and the safety limits remain mandatory.
 
+ADR-0079 records the owner's verdicts of 2026-12-05 that make seven formerly optional, excluded or
+decision-pending parity rows required implementation and test scopes. It also supersedes ADR-0046's
+blanket non-dumpable policy, authorizing only B-23's scoped opt-in diagnostics with redaction and
+refusal while secrets are resident.
+
 The same record settles the 29 ADRs that spec 006 left `proposed`: 25 become `accepted`
 (five of them with a condition that travels with the acceptance and changes their text),
 three are rejected and replaced, and ADR-0033 stays `proposed` until the hermes/dsh/grok
