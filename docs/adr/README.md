@@ -23,6 +23,10 @@ ADR-0063 and the token transport of ADR-0055 (record:
 which ADR it replaces, and the replaced ADR is kept with `superseded` for traceability
 instead of being deleted.
 
+ADR-0078 records the owner's standing autonomy order of 2026-12-05: routine spec approval,
+pull-request opening and merging are delegated, while current green gates, closed review findings
+and the safety limits remain mandatory.
+
 The same record settles the 29 ADRs that spec 006 left `proposed`: 25 become `accepted`
 (five of them with a condition that travels with the acceptance and changes their text),
 three are rejected and replaced, and ADR-0033 stays `proposed` until the hermes/dsh/grok
