@@ -936,10 +936,13 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
     """
     if not cwd:
         return []
-    ruta = Path(cwd) / CARPETA_MAG / "agents.toml"
-    if not ruta.is_file():
+    ruta = _ruta_de_lectura(Path(cwd) / CARPETA_MAG / "agents.toml")
+    doc = _leer_toml(ruta, {})
+    if not len(doc):
         return []
-    return _tablas_de(_leer_toml(ruta, {}), f"{CARPETA_MAG}/agents.toml")
+    donde = f"{CARPETA_MAG}/{ruta.name}"
+    _rechazar_secretos(doc, donde)
+    return _tablas_de(doc, donde)
 
 
 def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:

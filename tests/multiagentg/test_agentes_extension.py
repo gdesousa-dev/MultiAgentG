@@ -418,6 +418,50 @@ def test_una_redeclaracion_que_contradice_el_cerebro_se_rechaza(estado, tmp_path
         mag_api.leer_agentes(estado, str(proyecto))
 
 
+def test_la_capa_toml_del_proyecto_rechaza_una_credencial(estado, tmp_path):
+    proyecto = _capa_de_proyecto(
+        tmp_path / "proyecto",
+        '[[agents]]\nname = "cortito"\nbrain = "falso"\nmode = "build"\n'
+        'permission = "bypass"\n[agents.request.headers]\n'
+        'X-Api-Key = "sk-abcdef1234567890"\n',
+    )
+
+    with pytest.raises(mag_api.MagApiError) as error:
+        mag_api.leer_agentes(estado, str(proyecto))
+    assert "sk-abcdef1234567890" not in str(error.value)
+    assert "no puede llevar" in str(error.value)
+
+
+def test_la_capa_jsonc_del_proyecto_rechaza_una_credencial(estado, tmp_path):
+    carpeta = tmp_path / "proyecto" / ".mag"
+    carpeta.mkdir(parents=True)
+    (carpeta / "agents.jsonc").write_text(
+        '{"agents": [{"name": "cortito", "brain": "falso", "mode": "build", '
+        '"permission": "bypass", "request": {"headers": '
+        '{"X-Api-Key": "sk-abcdef1234567890"}}}]}',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(mag_api.MagApiError) as error:
+        mag_api.leer_agentes(estado, str(carpeta.parent))
+    assert "sk-abcdef1234567890" not in str(error.value)
+    assert "no puede llevar" in str(error.value)
+
+
+def test_la_capa_jsonc_del_proyecto_se_lee_con_el_fallback(estado, tmp_path):
+    carpeta = tmp_path / "proyecto" / ".mag"
+    carpeta.mkdir(parents=True)
+    (carpeta / "agents.jsonc").write_text(
+        '{"agents": [{"name": "cortito", "brain": "falso", "mode": "build", '
+        '"permission": "bypass", "request": {"headers": '
+        '{"X-Proyecto": "uno"}}}]}',
+        encoding="utf-8",
+    )
+
+    declarado = mag_api.leer_agentes(estado, str(carpeta.parent))["cortito"]
+    assert declarado.request.cabeceras() == {"X-Proyecto": "uno"}
+
+
 def test_una_superposicion_que_no_es_tabla_se_rechaza():
     from multiagentg.domain.agent_def import fusionar
 
