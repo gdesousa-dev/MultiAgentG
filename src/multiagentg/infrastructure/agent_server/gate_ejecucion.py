@@ -1441,10 +1441,12 @@ def _directorio_de_trabajo(state) -> str | None:
 #: Cuántas conversaciones recuerdan su cuenta de pasos de modelo a la vez. La
 #: cuenta es de memoria (una conversación empieza de cero y un reinicio del
 #: servidor también), así que no puede crecer con el tiempo: se queda con las
-#: últimas, que son las que pueden seguir pidiendo acciones.
+#: últimas. Una cerrada por su tope no se desaloja; si no hay hueco, se frena la
+#: entrada nueva en vez de reabrir una que ya alcanzó el suyo.
 _CONVERSACIONES_RECORDADAS = 512
 
-#: Los pasos de modelo que cada conversación lleva, por su id.
+#: Los pasos por id. Un valor negativo es una tumba cerrada por el tope: su
+#: magnitud es la cuenta alcanzada y ni el desalojo ni un paso nuevo la reabren.
 _PASOS: dict[str, int] = {}
 
 
@@ -1460,6 +1462,14 @@ def _clave_de_conversacion(state) -> str:
     return identificador or f"obj:{id(state):x}"
 
 
+def _motivo_del_tope(maximo: int) -> str:
+    return (
+        f"llegaste al tope de {maximo} pasos de modelo de esta conversación: "
+        "las herramientas están retiradas, responde con un resumen en texto de "
+        "lo hecho y de lo que queda"
+    )
+
+
 def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
     """El motivo del tope alcanzado, o "" si esta tanda de acciones todavía corre.
 
@@ -1471,22 +1481,36 @@ def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
     en texto. Sin tope no se cuenta nada, y el comportamiento es el de siempre.
 
     El recuento no baja nunca: al alcanzar el tope la conversación se cierra a
-    las herramientas hasta el final, así que no hay un paso que lo desande.
+    las herramientas hasta el final, así que no hay un paso que lo desande. El
+    mapa es LRU y se acota en TODA entrada; solo una conversación aún abierta
+    puede desalojarse. Si todas las recordadas están cerradas, una nueva falla
+    cerrada antes de contar, sin desalojar una tumba ni superar el límite.
     """
     if not maximo:
         return ""
     clave = _clave_de_conversacion(state)
-    pasos = _PASOS.get(clave, 0) + 1
-    _PASOS[clave] = pasos
-    if pasos < maximo:
-        return ""
-    while len(_PASOS) > _CONVERSACIONES_RECORDADAS:
-        del _PASOS[next(iter(_PASOS))]
-    return (
-        f"llegaste al tope de {maximo} pasos de modelo de esta conversación: "
-        "las herramientas están retiradas, responde con un resumen en texto de "
-        "lo hecho y de lo que queda"
-    )
+    anterior = _PASOS.get(clave, 0)
+    if anterior < 0:
+        return _motivo_del_tope(maximo)
+    if clave not in _PASOS:
+        while len(_PASOS) >= _CONVERSACIONES_RECORDADAS:
+            candidata = next(
+                (nombre for nombre, cuenta in _PASOS.items() if cuenta > 0), None
+            )
+            if candidata is None:
+                return (
+                    "hay demasiadas conversaciones cerradas por su tope de pasos "
+                    "para admitir otra con seguridad: reinicia el servidor antes "
+                    "de continuar"
+                )
+            del _PASOS[candidata]
+    else:
+        # Reinsert to make this the most recently used conversation.
+        del _PASOS[clave]
+    pasos = anterior + 1
+    alcanzado = pasos >= maximo
+    _PASOS[clave] = -pasos if alcanzado else pasos
+    return _motivo_del_tope(maximo) if alcanzado else ""
 
 
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:

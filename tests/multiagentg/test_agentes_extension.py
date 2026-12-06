@@ -37,6 +37,7 @@ from multiagentg.domain.agent_def import AgentDefinitionError, definicion
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure.agent_server import (
+    gate_ejecucion,
     guardia,
     headless,
     mag_api,
@@ -225,6 +226,52 @@ def test_el_tope_de_pasos_detiene_el_bucle_y_pide_un_resumen_en_texto(estado):
     cuarto.id = "conv-tope"
     pasar_por_la_puerta(HERRAMIENTAS, cuarto, [_Accion("a4")], "E")
     assert set(cuarto.bloqueadas) == {"a4"}
+
+
+def _motivo_de_paso(conversacion: str, maximo: int) -> str:
+    estado = _Estado()
+    estado.id = conversacion
+    return gate_ejecucion._contar_paso_de_la_conversacion(estado, maximo)
+
+
+def test_el_recuerdo_de_pasos_esta_acotado_antes_de_alcanzar_un_tope(monkeypatch):
+    monkeypatch.setattr(gate_ejecucion, "_PASOS", {})
+    monkeypatch.setattr(gate_ejecucion, "_CONVERSACIONES_RECORDADAS", 2)
+
+    assert _motivo_de_paso("a", 3) == ""
+    assert _motivo_de_paso("b", 3) == ""
+    assert _motivo_de_paso("c", 3) == ""
+
+    assert len(gate_ejecucion._PASOS) == 2
+    assert set(gate_ejecucion._PASOS) == {"b", "c"}
+
+
+def test_el_desalojo_nunca_rehabilita_una_conversacion_ya_cerrada(monkeypatch):
+    monkeypatch.setattr(gate_ejecucion, "_PASOS", {})
+    monkeypatch.setattr(gate_ejecucion, "_CONVERSACIONES_RECORDADAS", 2)
+
+    assert _motivo_de_paso("cerrada", 2) == ""
+    assert "tope" in _motivo_de_paso("cerrada", 2)
+    assert _motivo_de_paso("activa", 3) == ""
+    assert _motivo_de_paso("otra", 3) == ""
+    assert "tope" in _motivo_de_paso("otra", 1)
+
+    assert "tope" in _motivo_de_paso("cerrada", 2)
+    assert len(gate_ejecucion._PASOS) == 2
+    assert "cerrada" in gate_ejecucion._PASOS
+
+
+def test_un_mapa_lleno_de_conversaciones_cerradas_falla_cerrado(monkeypatch):
+    monkeypatch.setattr(gate_ejecucion, "_PASOS", {})
+    monkeypatch.setattr(gate_ejecucion, "_CONVERSACIONES_RECORDADAS", 2)
+
+    assert "tope" in _motivo_de_paso("a", 1)
+    assert "tope" in _motivo_de_paso("b", 1)
+    assert _motivo_de_paso("nueva", 3)
+
+    assert len(gate_ejecucion._PASOS) == 2
+    assert set(gate_ejecucion._PASOS) == {"a", "b"}
+    assert "tope" in _motivo_de_paso("a", 1)
 
 
 def test_sin_tope_declarado_el_comportamiento_no_cambia(estado):
