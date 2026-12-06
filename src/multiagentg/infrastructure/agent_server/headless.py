@@ -218,7 +218,9 @@ def _stored_permission() -> str:
         return "preguntar"
 
 
-def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
+def _agente_declarado(
+    nombre: str, estado: Path, trabajo: Path | None = None
+) -> AgentDefinition:
     """The declared definition of the run's agent, or the refusal with its reason.
 
     An agent that is not in `agents.toml` —or a manifest that does not resolve—
@@ -233,7 +235,9 @@ def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
     from multiagentg.infrastructure.agent_server import mag_api
 
     try:
-        agentes = mag_api.leer_agentes(estado)
+        agentes = mag_api.leer_agentes(
+            estado, str(trabajo) if trabajo is not None else None
+        )
     except mag_api.MagApiError as exc:
         raise HeadlessNotReady(
             f"agents.toml no da un agente utilizable: {exc}"
@@ -271,7 +275,10 @@ def _herramientas_de_la_corrida(
 
 
 def _llm_de_la_corrida(
-    declarado: AgentDefinition | None, perfil: BrainProfile, estado: Path
+    declarado: AgentDefinition | None,
+    perfil: BrainProfile,
+    estado: Path,
+    trabajo: Path | None = None,
 ) -> dict:
     """The agent's LLM for this run: the declared agent's brain, or the default one.
 
@@ -287,7 +294,13 @@ def _llm_de_la_corrida(
         from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
 
         return dict(llm_del_perfil(perfil))
-    return dict(mag_api.modelo_de_agente(declarado.name, base=estado))
+    return dict(
+        mag_api.modelo_de_agente(
+            declarado.name,
+            base=estado,
+            cwd=str(trabajo) if trabajo is not None else None,
+        )
+    )
 
 
 def _permission_of_run(
@@ -469,7 +482,9 @@ def run(
         # its reason wherever the vendor is, and the refusal cannot depend on
         # it.
         definicion = agent.strip()
-        declarado = _agente_declarado(definicion, estado) if definicion else None
+        declarado = (
+            _agente_declarado(definicion, estado, trabajo) if definicion else None
+        )
 
         if not agent_server.VENDOR_AVAILABLE:
             detalle = agent_server._vendor_error or "sin detalle"
@@ -505,7 +520,7 @@ def run(
         except Exception:
             prompt_completo = texto
 
-        llm = _llm_de_la_corrida(declarado, perfil, estado)
+        llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
         herramientas = _herramientas_de_la_corrida(declarado)
 
         with _permission_for_run(permiso, definicion):
