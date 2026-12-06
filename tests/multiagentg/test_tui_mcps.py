@@ -100,6 +100,7 @@ def _servidor(
         "estado_oauth": estado_oauth
         or {"ok": True, "job_id": "t" * 32, "status": "authorizing"},
         "mcp_roto": False,
+        "oauth_roto": False,
         # What the view asked of the routes and with what body, so a test
         # asserts the DOOR that was used and not only what ended up on screen.
         # `escritos` carries the POSTs and DELETEs (the doors that write),
@@ -141,6 +142,9 @@ def _servidor(
                     return
                 self._json(200, {"servidores": estado["servidores"]})
             elif ruta.startswith("/api/mcp/oauth/status/"):
+                if estado["oauth_roto"]:
+                    self._json(500, {"detail": "el estado no se pudo leer"})
+                    return
                 self._json(200, estado["estado_oauth"])
             elif ruta == "/api/conversations/search" or (
                 ruta.startswith("/api/conversations/")
@@ -465,6 +469,112 @@ def test_el_estado_de_oauth_se_pinta_como_el_estado_que_da_la_ruta() -> None:
             assert "oauth_state" not in texto
             # The list is untouched by authenticating.
             assert len(caso.lineas_de_mcp()) == len(SERVIDORES)
+
+    _correr(paso())
+
+
+def test_un_trabajo_de_oauth_no_se_reutiliza_para_otro_servidor() -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+            await caso.pulsar("o")
+            caso.estado["oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "authorization_url": "http://127.0.0.1:9/otra",
+            }
+            caso.estado["estado_oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "status": "authorizing",
+            }
+
+            await caso.elegir(1)
+            await caso.pulsar("o")
+
+            assert caso.estado["escritos"].count("/api/mcp/oauth/start") == 2
+            assert "/api/mcp/oauth/status/" + "u" * 32 in caso.estado["leidas"]
+            assert "OAuth de traductor: authorizing" in caso.texto()
+
+    _correr(paso())
+
+
+@pytest.mark.parametrize("terminal", ["succeeded", "failed"])
+def test_un_trabajo_de_oauth_terminal_se_olvida(terminal: str) -> None:
+    async def paso() -> None:
+        async with _interfaz(
+            estado_oauth={
+                "ok": terminal == "succeeded",
+                "job_id": "t" * 32,
+                "status": terminal,
+            }
+        ) as caso:
+            await caso.elegir(0)
+            await caso.pulsar("o")
+            caso.estado["oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "authorization_url": "http://127.0.0.1:9/otra",
+            }
+            caso.estado["estado_oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "status": "authorizing",
+            }
+
+            await caso.pulsar("o")
+
+            assert caso.estado["escritos"].count("/api/mcp/oauth/start") == 2
+            assert "/api/mcp/oauth/status/" + "u" * 32 in caso.estado["leidas"]
+
+    _correr(paso())
+
+
+def test_un_error_al_leer_oauth_permite_empezar_un_trabajo_nuevo() -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+            await caso.pulsar("o")
+            caso.estado["oauth_roto"] = True
+            await caso.pulsar("o")
+            caso.estado["oauth_roto"] = False
+            caso.estado["oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "authorization_url": "http://127.0.0.1:9/otra",
+            }
+            caso.estado["estado_oauth"] = {
+                "ok": True,
+                "job_id": "u" * 32,
+                "status": "authorizing",
+            }
+
+            await caso.pulsar("o")
+
+            assert caso.estado["escritos"].count("/api/mcp/oauth/start") == 2
+            assert "/api/mcp/oauth/status/" + "u" * 32 in caso.estado["leidas"]
+
+    _correr(paso())
+
+
+def test_cancelar_la_lectura_de_oauth_olvida_el_trabajo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+            caso.app._tarea_oauth = "t" * 32
+            caso.app._oauth_servidor = "documentos"
+
+            def cancelar(tarea: str) -> dict[str, Any]:
+                raise asyncio.CancelledError
+
+            monkeypatch.setattr(caso.app.cliente, "estado_oauth_mcp", cancelar)
+            with pytest.raises(asyncio.CancelledError):
+                await caso.app._oauth_mcp()
+
+            assert caso.app._tarea_oauth == ""
+            assert caso.app._oauth_servidor == ""
 
     _correr(paso())
 

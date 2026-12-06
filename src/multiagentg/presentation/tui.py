@@ -315,6 +315,7 @@ class TuiApp(App):
         # answers them, and the OAuth job the vendored route is following.
         self.mcps: Sequence[Mapping[str, Any]] = ()
         self._tarea_oauth = ""
+        self._oauth_servidor = ""
         # Which typed line the message box is taking: "" for a message,
         # "agregar" for the one that connects an MCP server.
         self._linea_pedida = ""
@@ -680,6 +681,11 @@ class TuiApp(App):
             f"(la prueba de {nombre} falló: {_razon_de_prueba(respuesta)})"
         )
 
+    def _olvidar_oauth(self) -> None:
+        """Forget the job AND its server together, so neither can label the other."""
+        self._tarea_oauth = ""
+        self._oauth_servidor = ""
+
     async def _oauth_mcp(self) -> None:
         """Authenticate one through the vendored OAuth routes, reading their state.
 
@@ -687,45 +693,70 @@ class TuiApp(App):
         painted is the state the vendored status route reports, as that word.
         There is no second flow here: the exchange belongs to those routes, and
         this surface only starts the job and shows where it is. What is NOT
-        painted is the state with the tokens (`oauth_state`).
+        painted is the state with the tokens (`oauth_state`). A job belongs to
+        the server that started it: another server, a terminal status or any
+        error/cancellation forgets it before another job can begin.
         """
         transcripcion = self.query_one("#transcripcion", RichLog)
         servidor = self._servidor_elegido()
         if servidor is None:
+            self._olvidar_oauth()
             transcripcion.write(
                 "(ningún servidor MCP elegido: marca uno en la lista de servidores)"
             )
             return
         nombre = str(servidor.get("nombre") or "")
-        if not self._tarea_oauth:
-            try:
-                arranque = self.cliente.empezar_oauth_mcp(_cuerpo_de_prueba(servidor))
-            except tui_client.ErrorTui as e:
-                transcripcion.write(
-                    f"(la autenticación de {nombre} no pudo empezar: {e.detalle})"
-                )
-                return
-            if not arranque.get("ok"):
-                transcripcion.write(
-                    f"(la autenticación de {nombre} no pudo empezar: "
-                    f"{_razon_de_prueba(arranque)})"
-                )
-                return
-            self._tarea_oauth = str(arranque.get("job_id") or "")
-            autorizacion = str(arranque.get("authorization_url") or "")
-            transcripcion.write(
-                f"(autenticación de {nombre}: abre {autorizacion} en el "
-                "navegador para autorizarla)"
-            )
         try:
-            estado = self.cliente.estado_oauth_mcp(self._tarea_oauth)
-        except tui_client.ErrorTui as e:
-            transcripcion.write(
-                f"(el estado de la autenticación de {nombre} no se pudo leer: "
-                f"{e.detalle})"
-            )
-            return
-        transcripcion.write(_linea_de_oauth(nombre, estado))
+            if self._tarea_oauth and self._oauth_servidor != nombre:
+                self._olvidar_oauth()
+            if not self._tarea_oauth:
+                try:
+                    arranque = self.cliente.empezar_oauth_mcp(
+                        _cuerpo_de_prueba(servidor)
+                    )
+                except tui_client.ErrorTui as e:
+                    self._olvidar_oauth()
+                    transcripcion.write(
+                        f"(la autenticación de {nombre} no pudo empezar: {e.detalle})"
+                    )
+                    return
+                if not arranque.get("ok"):
+                    self._olvidar_oauth()
+                    transcripcion.write(
+                        f"(la autenticación de {nombre} no pudo empezar: "
+                        f"{_razon_de_prueba(arranque)})"
+                    )
+                    return
+                self._tarea_oauth = str(arranque.get("job_id") or "")
+                if not self._tarea_oauth:
+                    transcripcion.write(
+                        f"(la autenticación de {nombre} no pudo empezar: "
+                        "la ruta no devolvió una tarea)"
+                    )
+                    return
+                self._oauth_servidor = nombre
+                autorizacion = str(arranque.get("authorization_url") or "")
+                transcripcion.write(
+                    f"(autenticación de {nombre}: abre {autorizacion} en el "
+                    "navegador para autorizarla)"
+                )
+            try:
+                estado = self.cliente.estado_oauth_mcp(self._tarea_oauth)
+            except tui_client.ErrorTui as e:
+                self._olvidar_oauth()
+                transcripcion.write(
+                    f"(el estado de la autenticación de {nombre} no se pudo leer: "
+                    f"{e.detalle})"
+                )
+                return
+            transcripcion.write(_linea_de_oauth(nombre, estado))
+            if str(estado.get("status") or "") in ("succeeded", "failed"):
+                self._olvidar_oauth()
+        except BaseException:
+            # Cancellation and unexpected worker failures must not leave a job
+            # bound to the next invocation. The original exception still flies.
+            self._olvidar_oauth()
+            raise
 
     def action_salir(self) -> None:
         self.exit()
