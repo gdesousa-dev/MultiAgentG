@@ -341,9 +341,20 @@ def _preparar_estado(estado: Path) -> None:
     from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.clave_secretos import asegurar_en_entorno
 
-    asegurar_en_entorno(estado, os.environ)
     destino = str((estado / "agente").resolve())
-    if estado.resolve() == doctor.default_state_dir().resolve():
+    por_defecto = estado.resolve() == doctor.default_state_dir().resolve()
+    persistencia = os.environ.get("OH_PERSISTENCE_DIR")
+    if (
+        not por_defecto
+        and persistencia
+        and Path(persistencia).resolve().parent != estado.resolve()
+    ):
+        # The inherited pair belongs to another state's server. Keeping its key
+        # after moving the store would make this state unreadable by its own
+        # server; an explicit key for THIS same state remains authoritative.
+        os.environ.pop("OH_SECRET_KEY", None)
+    asegurar_en_entorno(estado, os.environ)
+    if por_defecto:
         os.environ.setdefault("OH_PERSISTENCE_DIR", destino)
     else:
         os.environ["OH_PERSISTENCE_DIR"] = destino
