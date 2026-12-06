@@ -372,6 +372,70 @@ def test_una_cabecera_con_un_caracter_de_control_se_rechaza():
         definicion({**CORTITO, "request": {"headers": {"X-Acme": "valor\notro"}}})
 
 
+class _Nodo:
+    def __init__(self, **campos):
+        self.__dict__.update(campos)
+
+    def model_copy(self, update):
+        return _Nodo(**{**self.__dict__, **update})
+
+
+class _ServicioDeConversacion:
+    def __init__(self):
+        self.recibida = None
+
+    @staticmethod
+    async def start_conversation(self, request):
+        self.recibida = request
+        return _Nodo(id="conv-1")
+
+    start_acp_conversation = start_conversation
+
+
+def test_el_servidor_aplica_la_superposicion_al_llm_de_la_conversacion(
+    estado, monkeypatch
+):
+    import asyncio
+
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+    _definir(
+        estado,
+        {
+            **CORTITO,
+            "request": {
+                "headers": {"X-Acme": "ruta-uno"},
+                "body": {"temperature": 0.2},
+            },
+        },
+    )
+    mag_api.guardar_prefs({"agent": {"definition": "cortito"}})
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.agent_server.acp_permitidos.autorizar_conversacion_acp",
+        lambda request: None,
+    )
+    monkeypatch.setattr(gate_ejecucion, "marcar_conversacion_viva", lambda *args: None)
+    monkeypatch.setattr(
+        gate_ejecucion,
+        "politica_para_conversacion_nueva",
+        lambda politica, *args, **kwargs: politica,
+    )
+    servicio = _ServicioDeConversacion()
+    gate_ejecucion._envolver_conversaciones(servicio)
+    peticion = _Nodo(
+        agent=_Nodo(llm=_Nodo(model="openai/existente"), tools=[], mcp_config=None),
+        workspace=_Nodo(working_dir=str(estado)),
+        confirmation_policy=object(),
+    )
+
+    asyncio.run(servicio.start_conversation(servicio, peticion))
+
+    llm = servicio.recibida.agent.llm
+    assert llm.model == "openai/existente"
+    assert llm.extra_headers == {"X-Acme": "ruta-uno"}
+    assert llm.litellm_extra_body == {"temperature": 0.2}
+
+
 # --- J-8 · overriding a declared id ------------------------------------------
 
 

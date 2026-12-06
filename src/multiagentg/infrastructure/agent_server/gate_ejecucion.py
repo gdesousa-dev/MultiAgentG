@@ -1607,6 +1607,39 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
+def _aplicar_superposicion_al_llm(request, carpeta):
+    """Apply the selected agent's request overlay to the conversation's real LLM.
+
+    The gate already reads the selected definition from the project/state layer.
+    Reusing the LLM helper also registers every overlay value for log redaction.
+    An unreadable declaration is left to the gate's existing refusal path.
+    """
+    if not carpeta:
+        return request
+    try:
+        definicion = str(
+            mag_api.leer_prefs(str(carpeta))["agent"].get("definition", "") or ""
+        )
+        if not definicion:
+            return request
+        defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
+    except mag_api.MagApiError, KeyError:
+        return request
+    if defn.request.vacio():
+        return request
+    agente = getattr(request, "agent", None)
+    llm = getattr(agente, "llm", None)
+    if llm is None:
+        return request
+    from multiagentg.infrastructure.agent_server.llm_agente import (
+        _aplicar_superposicion,
+    )
+
+    campos = _aplicar_superposicion({}, defn.request)
+    agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
+    return request.model_copy(update={"agent": agente})
+
+
 # --- La sesión viva (P-118) --------------------------------------------------
 
 # La sesión de este servidor, si el montaje la puso. Los envoltorios de abajo
@@ -1690,6 +1723,7 @@ def _envolver_conversaciones(servicio) -> None:
                     request = request.model_copy(
                         update={"confirmation_policy": politica}
                     )
+                request = _aplicar_superposicion_al_llm(request, carpeta)
                 info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")
