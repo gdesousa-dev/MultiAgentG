@@ -12,6 +12,7 @@ real settings store and the real gate, is proven in
 """
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -288,6 +289,22 @@ def test_el_cuerpo_se_lee_con_sus_tipos():
 def test_un_cuerpo_mal_escrito_se_rechaza(cuerpo):
     with pytest.raises(mcp.McpInvalida):
         mcp.peticion_del_cuerpo(cuerpo)
+
+
+def test_la_vista_stdio_publica_el_comando_y_args_sin_recomponerlos():
+    servidor = SimpleNamespace(
+        url=None,
+        command=r"C:\tools\srv.exe",
+        args=["--say", "two words"],
+        auth=None,
+        enabled=True,
+        description="",
+    )
+
+    vista = mcp._vista("local", servidor).como_diccionario()
+
+    assert vista["comando"] == r"C:\tools\srv.exe"
+    assert vista["args"] == ["--say", "two words"]
 
 
 def test_un_estado_distinto_no_hereda_la_clave_del_estado_anterior(

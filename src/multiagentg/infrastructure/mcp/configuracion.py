@@ -100,6 +100,8 @@ class Vista:
 
     nombre: str
     destino: str = ""
+    comando: str = ""
+    args: tuple[str, ...] = ()
     transporte: str = ""
     autorizacion: str = ""
     cabecera: str = ""
@@ -112,6 +114,8 @@ class Vista:
         return {
             "nombre": self.nombre,
             "destino": self.destino,
+            "comando": self.comando,
+            "args": list(self.args),
             "transporte": self.transporte,
             "autorizacion": self.autorizacion,
             "cabecera": self.cabecera,
@@ -619,6 +623,8 @@ def _vista(nombre: str, servidor) -> Vista:
     return Vista(
         nombre=nombre,
         destino=destino,
+        comando=comando,
+        args=tuple(args),
         transporte="remoto" if url else TRANSPORTE_STDIO,
         autorizacion=estrategia,
         cabecera=cabecera,

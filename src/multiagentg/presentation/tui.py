@@ -60,6 +60,7 @@ from the server every second on its own, so the agent's answer and a new tray
 entry appear without touching anything.
 """
 
+import os
 from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -165,15 +166,49 @@ def _linea_de_mcp(servidor: Mapping[str, Any]) -> str:
     return f"{nombre} [{transporte}] {destino} · {estrategia} · {situacion}"
 
 
+def _dividir_destino(destino: str, *, windows: bool) -> list[str]:
+    """Split a LEGACY destination without applying POSIX rules to Windows.
+
+    Current API views carry `comando` and `args`, so no parsing happens for
+    them. This fallback keeps old destination-only views usable: POSIX uses
+    the existing shell lexer; Windows keeps backslashes and removes matching
+    outer double quotes. Unclosed quotes are a reported input error, never a
+    worker-ending exception with an implementation-specific message.
+    """
+    try:
+        if not windows:
+            return separar(destino)
+        abierta = False
+        barras = 0
+        for caracter in destino:
+            if caracter == "\\":
+                barras += 1
+                continue
+            if caracter == '"' and barras % 2 == 0:
+                abierta = not abierta
+            barras = 0
+        if abierta:
+            raise ValueError("comillas sin cerrar")
+        return [
+            palabra[1:-1]
+            if len(palabra) >= 2 and palabra.startswith('"') and palabra.endswith('"')
+            else palabra
+            for palabra in separar(destino, posix=False)
+        ]
+    except ValueError:
+        raise ValueError("el comando stdio tiene comillas sin cerrar") from None
+
+
 def _cuerpo_de_prueba(servidor: Mapping[str, Any]) -> dict[str, Any]:
     """The vendored probe's body for a configured server: what it is, no secret.
 
     The probe's own shape (`name` and `server`). A destination that is a URL
-    is a remote server and it keeps the transport the manifest declares; any
-    other one is a stdio command, whose words after the first are its
-    arguments —the same form the manifest's `destino` joins. No credential
-    travels with it: this surface never has one, so a server that needs one
-    answers with its reason, and that is what is painted.
+    is a remote server and it keeps the transport the manifest declares. A
+    stdio view carries the manifest's structured `comando` and `args`, which
+    travel byte for byte instead of being reconstructed from its display
+    string. Only a legacy destination-only view uses the platform fallback.
+    No credential travels with it: this surface never has one, so a server
+    that needs one answers with its reason, and that is what is painted.
     """
     nombre = str(servidor.get("nombre") or "").strip()
     destino = str(servidor.get("destino") or "").strip()
@@ -183,11 +218,18 @@ def _cuerpo_de_prueba(servidor: Mapping[str, Any]) -> dict[str, Any]:
         tipo = transporte if transporte in configuracion.TRANSPORTES_REMOTOS else "http"
         especificacion = {"type": tipo, "url": destino}
     else:
-        palabras = separar(destino)
+        comando = str(servidor.get("comando") or "")
+        crudos = servidor.get("args")
+        if comando and isinstance(crudos, list | tuple):
+            args = [str(argumento) for argumento in crudos]
+        else:
+            palabras = _dividir_destino(destino, windows=os.name == "nt")
+            comando = palabras[0] if palabras else destino
+            args = palabras[1:]
         especificacion = {
             "type": configuracion.TRANSPORTE_STDIO,
-            "command": palabras[0] if palabras else destino,
-            "args": palabras[1:],
+            "command": comando,
+            "args": args,
         }
     return {"name": nombre or "mcp", "server": especificacion}
 
@@ -662,6 +704,9 @@ class TuiApp(App):
                 f"(la prueba de {nombre} no se pudo hacer: {e.detalle})"
             )
             return
+        except ValueError as e:
+            transcripcion.write(f"(la prueba de {nombre} no se pudo hacer: {e})")
+            return
         if respuesta.get("ok"):
             herramientas = [str(h) for h in respuesta.get("tools") or []]
             listado = ", ".join(herramientas) or "ninguna"
@@ -718,6 +763,12 @@ class TuiApp(App):
                     self._olvidar_oauth()
                     transcripcion.write(
                         f"(la autenticación de {nombre} no pudo empezar: {e.detalle})"
+                    )
+                    return
+                except ValueError as e:
+                    self._olvidar_oauth()
+                    transcripcion.write(
+                        f"(la autenticación de {nombre} no pudo empezar: {e})"
                     )
                     return
                 if not arranque.get("ok"):

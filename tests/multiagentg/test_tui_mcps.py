@@ -39,6 +39,7 @@ import pytest
 from textual.widgets import Input, OptionList, RichLog
 
 from multiagentg.infrastructure.agent_server import tui_client
+from multiagentg.presentation import tui
 from multiagentg.presentation.tui import TuiApp
 
 #: A manifest as the route publishes it. `secreto` is NOT a field of the
@@ -66,6 +67,8 @@ SERVIDORES: tuple[dict[str, Any], ...] = (
     {
         "nombre": "local",
         "destino": "python -m servidor.mcp --puerto 9001",
+        "comando": "python",
+        "args": ["-m", "servidor.mcp", "--puerto", "9001"],
         "transporte": "stdio",
         "autorizacion": "none",
         "activo": True,
@@ -398,6 +401,72 @@ def test_una_linea_incompleta_no_escribe_nada() -> None:
             # A message box that was taken and given back: it is the message
             # box again, so a stray letter cannot leave it stuck here.
             assert caso.marcador().startswith("Escribe un mensaje")
+
+    _correr(paso())
+
+
+@pytest.mark.parametrize("comando", [r"C:\tools\srv.exe", "/opt/mcp server/srv"])
+def test_el_cuerpo_stdio_conserva_el_comando_y_los_args_estructurados(
+    comando: str,
+) -> None:
+    args = ["--say", "two words", 'una "comilla"']
+    servidor = {
+        "nombre": "local",
+        "destino": " ".join([comando, *args]),
+        "comando": comando,
+        "args": args,
+        "transporte": "stdio",
+    }
+
+    cuerpo = tui._cuerpo_de_prueba(servidor)
+
+    assert cuerpo["server"] == {
+        "type": "stdio",
+        "command": comando,
+        "args": args,
+    }
+
+
+@pytest.mark.parametrize(
+    ("windows", "destino", "comando"),
+    [
+        (True, r'C:\tools\srv.exe --say "two words"', r"C:\tools\srv.exe"),
+        (False, '/opt/mcp/srv --say "two words"', "/opt/mcp/srv"),
+    ],
+)
+def test_el_fallback_stdio_respeta_la_plataforma(
+    windows: bool, destino: str, comando: str
+) -> None:
+    assert tui._dividir_destino(destino, windows=windows) == [
+        comando,
+        "--say",
+        "two words",
+    ]
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_el_fallback_stdio_rechaza_comillas_sin_cerrar(windows: bool) -> None:
+    with pytest.raises(ValueError, match="comillas"):
+        tui._dividir_destino('python --bad "quote', windows=windows)
+
+
+@pytest.mark.parametrize("metodo", ["_probar_mcp", "_oauth_mcp"])
+def test_un_stdio_mal_escrito_se_informa_sin_tumbar_la_accion(metodo: str) -> None:
+    async def paso() -> None:
+        servidor = {
+            "nombre": "roto",
+            "destino": 'python --bad "quote',
+            "transporte": "stdio",
+            "autorizacion": "none",
+            "activo": True,
+        }
+        async with _interfaz((servidor,)) as caso:
+            await caso.elegir(0)
+
+            await getattr(caso.app, metodo)()
+
+            assert "comillas" in caso.texto()
+            assert caso.app.is_running
 
     _correr(paso())
 
