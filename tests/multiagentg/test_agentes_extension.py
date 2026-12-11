@@ -326,6 +326,30 @@ def test_el_color_declarado_se_guarda_y_un_color_invalido_se_rechaza(estado):
         definicion({**CORTITO, "color": "rojo"})
 
 
+def test_el_listado_del_doctor_oculta_agentes_y_muestra_su_color(estado):
+    from multiagentg.presentation import cli
+
+    _definir(
+        estado,
+        [
+            {**CORTITO, "hidden": True},
+            {**REVISOR, "color": "#ff6b6b"},
+            {
+                **CORTITO,
+                "name": "apagado",
+                "disabled": True,
+            },
+        ],
+    )
+    documento = mag_api._leer_toml(estado / "agents.toml", {})
+
+    resumen = cli._resumen_de_fuente("agents.toml", documento, estado)
+
+    assert resumen == "1 agents: revisor (color #ff6b6b)"
+    assert "cortito" not in resumen
+    assert "apagado" not in resumen
+
+
 def test_un_agente_deshabilitado_se_rehaza_con_su_motivo(estado):
     _definir(estado, {**CORTITO, "disabled": True})
     mag_api.guardar_prefs({"agent": {"definition": "cortito"}})

@@ -1127,8 +1127,19 @@ def _resumen_de_fuente(nombre: str, doc, estado: Path) -> str:
     if nombre == "hooks.toml":
         return f"{len(doc)} hooks"
     if nombre == "agents.toml":
-        agentes = doc.get("agents", None) or []
-        return f"{len(agentes)} agents"
+        from multiagentg.infrastructure.agent_server import mag_api
+
+        try:
+            agentes = mag_api.listar_agentes(estado)
+        except mag_api.MagApiError as exc:
+            return f"not usable: {exc}"
+        visibles = [
+            f"{nombre} (color {defn.color})" if defn.color else nombre
+            for nombre, defn in agentes.items()
+        ]
+        return f"{len(visibles)} agents" + (
+            ": " + ", ".join(visibles) if visibles else ""
+        )
     return f"{len(doc)} keys"
 
 
