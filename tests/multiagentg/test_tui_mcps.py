@@ -388,6 +388,27 @@ def test_un_servidor_se_conecta_por_la_ruta_de_escritura() -> None:
     _correr(paso())
 
 
+def test_un_enter_tras_enviar_un_mcp_no_lo_filtra_al_modelo() -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+            await caso.pulsar("a")
+            await caso.pulsar(
+                *"calendario https://cal.ejemplo.test/mcp oauth2", "enter"
+            )
+            caso.app.abierta = "conv-1"
+
+            await caso.pulsar("enter")
+
+            assert not any(
+                ruta == "/api/conversations/conv-1/events"
+                for ruta in caso.estado["escritos"]
+            )
+            assert caso.app.query_one("#entrada", Input).value == ""
+
+    _correr(paso())
+
+
 def test_una_linea_incompleta_no_escribe_nada() -> None:
     async def paso() -> None:
         async with _interfaz() as caso:

@@ -950,6 +950,7 @@ class TuiApp(App):
         texto = evento.value.strip()
         pedida = self._linea_pedida
         if pedida:
+            evento.input.value = ""
             self._cerrar_linea_mcp()
             if texto and pedida == "agregar":
                 self.run_worker(
