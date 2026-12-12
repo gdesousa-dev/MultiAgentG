@@ -70,6 +70,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from multiagentg.domain.agent_def import AgentDefinition
 from multiagentg.domain.brain import BrainProfile
@@ -217,20 +218,26 @@ def _stored_permission() -> str:
         return "preguntar"
 
 
-def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
+def _agente_declarado(
+    nombre: str, estado: Path, trabajo: Path | None = None
+) -> AgentDefinition:
     """The declared definition of the run's agent, or the refusal with its reason.
 
     An agent that is not in `agents.toml` —or a manifest that does not resolve—
     never runs (P-125): it would run with permissions nobody declared, so the
-    refusal carries its reason and happens before anything is mounted. The
-    validation is not repeated here: `mag_api.leer_agentes` already refuses a
-    malformed manifest, an unknown field and a brain or model that does not
-    resolve, each with its reason.
+    refusal carries its reason and happens before anything is mounted. Neither
+    does one its own configuration level removed (`disabled`): it is not that it
+    is missing, it is that its level took it out, and the run says which of the
+    two it was. The validation is not repeated here: `mag_api.leer_agentes`
+    already refuses a malformed manifest, an unknown field and a brain or model
+    that does not resolve, each with its reason.
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
     try:
-        agentes = mag_api.leer_agentes(estado)
+        agentes = mag_api.leer_agentes(
+            estado, str(trabajo) if trabajo is not None else None
+        )
     except mag_api.MagApiError as exc:
         raise HeadlessNotReady(
             f"agents.toml no da un agente utilizable: {exc}"
@@ -238,6 +245,10 @@ def _agente_declarado(nombre: str, estado: Path) -> AgentDefinition:
     defn = agentes.get(nombre)
     if defn is None:
         raise HeadlessNotReady(f"el agente {nombre!r} no está declarado en agents.toml")
+    if defn.disabled:
+        raise HeadlessNotReady(
+            f"el agente {nombre!r} está deshabilitado en su definición: no corre con él"
+        )
     return defn
 
 
@@ -264,7 +275,10 @@ def _herramientas_de_la_corrida(
 
 
 def _llm_de_la_corrida(
-    declarado: AgentDefinition | None, perfil: BrainProfile, estado: Path
+    declarado: AgentDefinition | None,
+    perfil: BrainProfile,
+    estado: Path,
+    trabajo: Path | None = None,
 ) -> dict:
     """The agent's LLM for this run: the declared agent's brain, or the default one.
 
@@ -280,7 +294,13 @@ def _llm_de_la_corrida(
         from multiagentg.infrastructure.agent_server.llm_agente import llm_del_perfil
 
         return dict(llm_del_perfil(perfil))
-    return dict(mag_api.modelo_de_agente(declarado.name, base=estado))
+    return dict(
+        mag_api.modelo_de_agente(
+            declarado.name,
+            base=estado,
+            cwd=str(trabajo) if trabajo is not None else None,
+        )
+    )
 
 
 def _permission_of_run(
@@ -386,6 +406,31 @@ def _blocked_reasons(items: list[dict]) -> tuple[str, ...]:
     )
 
 
+def _run_has_settled(app, conversacion: str) -> bool:
+    """Whether the vendored run task has flushed its final events and stopped.
+
+    REST can report a terminal status while the run task is still executing a
+    stop hook or publishing events. The task is cleared only after that work,
+    so a terminal REST status alone is not a completion condition.
+    """
+    servicio = getattr(app.state, "conversation_service", None)
+    vivos = getattr(servicio, "_event_services", None) or {}
+    event_service = vivos.get(UUID(conversacion))
+    if event_service is None:
+        return False
+    tarea = getattr(event_service, "_run_task", None)
+    return tarea is None or tarea.done()
+
+
+def _event_items(cliente, conversacion: str, sesion: dict[str, str]) -> list[dict]:
+    """Read the same event route the interface uses, with the API's id form."""
+    eventos = cliente.get(
+        f"/api/conversations/{conversacion}/events/search",
+        headers=sesion,
+    )
+    return eventos.json().get("items", []) if eventos.status_code == 200 else []
+
+
 def run(
     prompt: str,
     *,
@@ -437,7 +482,9 @@ def run(
         # its reason wherever the vendor is, and the refusal cannot depend on
         # it.
         definicion = agent.strip()
-        declarado = _agente_declarado(definicion, estado) if definicion else None
+        declarado = (
+            _agente_declarado(definicion, estado, trabajo) if definicion else None
+        )
 
         if not agent_server.VENDOR_AVAILABLE:
             detalle = agent_server._vendor_error or "sin detalle"
@@ -473,7 +520,7 @@ def run(
         except Exception:
             prompt_completo = texto
 
-        llm = _llm_de_la_corrida(declarado, perfil, estado)
+        llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
         herramientas = _herramientas_de_la_corrida(declarado)
 
         with _permission_for_run(permiso, definicion):
@@ -567,6 +614,7 @@ def _run_conversation(
         conversacion = str(creada.json()["id"])
         agotado = False
         estado_actual = ""
+        items: list[dict] = []
         inicio = time.monotonic()
         while True:
             actual = cliente.get(
@@ -574,7 +622,12 @@ def _run_conversation(
             ).json()
             estado_actual = str(actual.get("execution_status", ""))
             if estado_actual in FINAL_STATUSES:
-                break
+                # A terminal status is advisory until the run task has flushed
+                # its final events. Read on every poll: this is a bounded
+                # condition, not a second read or an arbitrary settling sleep.
+                items = _event_items(cliente, conversacion, sesion)
+                if _run_has_settled(app, conversacion):
+                    break
             if time.monotonic() - inicio > timeout_s:
                 agotado = True
                 # The run is over: the agent is told to stop, and its last
@@ -590,20 +643,12 @@ def _run_conversation(
                     ).json()
                     estado_actual = str(actual.get("execution_status", ""))
                     if estado_actual in FINAL_STATUSES:
-                        break
+                        items = _event_items(cliente, conversacion, sesion)
+                        if _run_has_settled(app, conversacion):
+                            break
                     time.sleep(POLL_S)
                 break
             time.sleep(POLL_S)
-        # The events are read from the vendored route the interface itself uses
-        # (`/api/conversations/{id}/events/search`): the same list, with the id
-        # in the form the API answers it. Our own route that reads them from
-        # disk names the conversation with the undashed UUID of the folder,
-        # which is not what the API answers.
-        eventos = cliente.get(
-            f"/api/conversations/{conversacion}/events/search",
-            headers=sesion,
-        )
-        items = eventos.json().get("items", []) if eventos.status_code == 200 else []
 
     mensajes = _assistant_texts(items)
     return RunResult(

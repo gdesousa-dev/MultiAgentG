@@ -38,6 +38,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -124,6 +125,43 @@ class SesionViva:
         self._sesion = Sesion()
 
     # --- Reading and writing the record -------------------------------------
+
+    def barrer_huerfanos(self) -> int:
+        """Remove the temporary files of runs that died while writing.
+
+        The record is written atomically, so a process killed in the middle of
+        a write leaves the previous record whole; what it does leave behind is
+        its own temporary file, named after its pid, which no future run will
+        ever adopt. On a machine rebooted mid-write those accumulate in the data
+        dir, one per kill, and nothing reads them. They are swept when a run
+        opens the session: the file of a live writer carries the pid of the
+        process that owns it, so only the ones whose owner is gone are removed.
+        A pid nobody can be asked about -- another user's process, where the
+        question needs a permission on either platform -- is NOT a death, so its
+        file is kept: only "no such process" lets a temporary file go.
+        """
+        barridos = 0
+        try:
+            candidatos = list(self.ruta.parent.glob(f"{self.ruta.name}.*.tmp"))
+        except OSError:
+            return 0
+        for temporal in candidatos:
+            pid = temporal.name[len(self.ruta.name) + 1 : -len(".tmp")]
+            if not pid.isdigit():
+                continue
+            try:
+                vivo = _sigue_vivo(int(pid))
+            except ValueError:
+                # An exotic digit form the OS cannot read: not a session file.
+                continue
+            if vivo is not False:
+                # A live writer, or a pid nobody can be asked about: keep the
+                # file. Only "no such process" lets one go.
+                continue
+            with contextlib.suppress(OSError):
+                temporal.unlink()
+                barridos += 1
+        return barridos
 
     def restaurar(self) -> int:
         """Read what the previous run left; return how many are pending.
@@ -251,6 +289,77 @@ class SesionViva:
             return self._sesion.payload()
 
 
+def _kernel32():
+    """The Win32 bindings, with HANDLE and BOOL declared, not a C `int`.
+
+    `ctypes` gives a foreign function a C `int` return and passes untyped Python
+    integers as C `int` arguments, and these APIs take pointer-sized HANDLEs.
+    The declarations are what keeps a handle from being truncated, and
+    `use_last_error` makes the failure readable with `ctypes.get_last_error()`.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("the Win32 bindings only exist on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32
+
+
+def _sigue_vivo(pid: int) -> bool | None:
+    """Whether the writer is alive. `None`: the question has no answer, so keep
+    the file.
+
+    A permission error is not a death: it says only that the process cannot be
+    asked about, so its temporary file is kept. POSIX uses `os.kill(pid, 0)`,
+    which asks and does nothing else. Windows does NOT get that call: CPython's
+    `os_kill_impl` opens the process with `PROCESS_ALL_ACCESS` and calls
+    `TerminateProcess` with the signal (`Modules/posixmodule.c:9658-9663` in
+    3.14.0), so a liveness probe would terminate the very writer it inspects.
+    There a query-only handle is opened instead, and the exit code is what tells
+    a live process from one that only left a handle behind.
+    """
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = _kernel32()
+        consulta = 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+        manija = kernel32.OpenProcess(consulta, False, pid)
+        if not manija:
+            # 87 = the parameter is incorrect: no such process. 5 = access
+            # denied: it exists but we cannot ask about it, so keep its file.
+            return False if ctypes.get_last_error() == 87 else None
+        activo = ctypes.c_ulong()
+        try:
+            correcto = kernel32.GetExitCodeProcess(manija, ctypes.byref(activo))
+        finally:
+            kernel32.CloseHandle(manija)
+        if not correcto:
+            # The query failed: the output means nothing, and a zero-initialized
+            # exit code would read as "dead" and delete the file of a live
+            # writer. An unknown answer keeps the file instead.
+            return None
+        return activo.value == 259  # STILL_ACTIVE: the process is still running
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # A permission error, or a pid the OS cannot answer about: no claim of
+        # death can be made from it, and the file is kept.
+        return None
+    return True
+
+
 def abrir(conversations_path: Path | None) -> SesionViva:
     """The session of this server, with the previous run already restored."""
     ruta = ruta_del_fichero(
@@ -262,6 +371,7 @@ def abrir(conversations_path: Path | None) -> SesionViva:
         else ruta.parent / "conversations"
     )
     sesion = SesionViva(ruta, conversaciones)
+    sesion.barrer_huerfanos()
     sesion.restaurar()
     return sesion
 

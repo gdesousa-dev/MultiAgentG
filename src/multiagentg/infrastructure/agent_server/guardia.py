@@ -21,7 +21,9 @@ esa URL en su log. En vez de parchear el vendor, `create_app` monta estas piezas
   esta pieza solo la aplica.
 - `RedactaClaveDeSesion`: tapa la clave en el log de uvicorn, que también anota
   las peticiones rechazadas, y tapa también el valor de una clave con permiso
-  (B-35), que lleva su marca pública y por tanto se reconoce sin guardarla.
+  (B-35), que lleva su marca pública y por tanto se reconoce sin guardarla, y los
+  valores literales de la superposición `request` de un agente declarado, que
+  viajan con las llamadas de ESE agente (`registrar_tapados`).
 """
 
 import logging
@@ -41,6 +43,13 @@ CIERRE_SIN_AUTENTICAR = 4001
 CIERRE_CLIENTE_AJENO = 4003
 TAPADO = "<redactado>"
 
+#: How many literal values of a per-agent `request` overlay are remembered for
+#: redaction, and the shortest one that is remembered. A short value ("gzip",
+#: "acme", a temperature) appears in innocent lines too often, and masking it
+#: would blank the log out instead of protecting it; a credential does not.
+TAPADOS_MAXIMO = 64
+TAPADO_MINIMO = 8
+
 _CLAVE_EN_EL_TEXTO = re.compile(
     "(" + re.escape(NOMBRE_DE_LA_CLAVE) + r"=)[^&\s\"']*", re.IGNORECASE
 )
@@ -50,6 +59,31 @@ _CLAVE_EN_EL_TEXTO = re.compile(
 #: un log sin que nadie guarde el valor para reconocerlo. Un carácter de más o
 #: de menos no delata nada: el valor real son 43 de `token_urlsafe`.
 _CLAVE_DE_PERMISO_EN_EL_TEXTO = re.compile(re.escape(PREFIJO) + r"[A-Za-z0-9_\-]+")
+
+#: The literal text values an agent's `request` overlay carries, in the order
+#: they were registered. A credential rides on a header or a body field of ONE
+#: agent's calls, and nothing in the log may repeat it: a pydantic error of the
+#: seeded LLM, a traceback or any line that dumps the request would otherwise
+#: write it out, which is the one thing the overlay must never do.
+_TAPADOS: list[str] = []
+
+
+def registrar_tapados(valores: Iterable[str]) -> None:
+    """Remember overlay values so no log line repeats them.
+
+    Bounded and oldest-first: the list is what a filter walks on every record,
+    so it cannot grow with every agent that ever ran. Values shorter than
+    `TAPADO_MINIMO` are not remembered, and a value already remembered is not
+    repeated.
+    """
+    for valor in valores:
+        if not isinstance(valor, str) or len(valor) < TAPADO_MINIMO:
+            continue
+        if valor in _TAPADOS:
+            continue
+        _TAPADOS.append(valor)
+        while len(_TAPADOS) > TAPADOS_MAXIMO:
+            _TAPADOS.pop(0)
 
 
 class ClavesDeSesion(list[str]):
@@ -168,7 +202,17 @@ class HostOriginGuard:
 
 def _tapar(texto: str) -> str:
     tapado = _CLAVE_EN_EL_TEXTO.sub(r"\1" + TAPADO, texto)
-    return _CLAVE_DE_PERMISO_EN_EL_TEXTO.sub(TAPADO, tapado)
+    tapado = _CLAVE_DE_PERMISO_EN_EL_TEXTO.sub(TAPADO, tapado)
+    # And the literal values a declared agent's `request` overlay carries: a
+    # credential rides on ONE agent's headers or body fields, and a log line
+    # that repeats the seeded LLM —a pydantic error, a traceback— would
+    # otherwise write it out. They are replaced as they are, with no pattern
+    # to guess: the value was registered where the overlay was applied
+    # (`llm_agente._aplicar_superposicion` → `registrar_tapados`).
+    for valor in _TAPADOS:
+        if valor in tapado:
+            tapado = tapado.replace(valor, TAPADO)
+    return tapado
 
 
 class RedactaClaveDeSesion(logging.Filter):
@@ -176,9 +220,12 @@ class RedactaClaveDeSesion(logging.Filter):
 
     Tapa `session_api_key=...`, que es la que el servidor vendido admite por la
     URL de un WebSocket y uvicorn anota, y el valor de una clave con permiso
-    (B-35), que lleva su marca pública y se reconoce por ella. Tapa dentro del
-    mensaje y de cada argumento, sin juntarlos: el formateador del access log de
-    uvicorn desempaqueta `record.args` como una tupla de cinco.
+    (B-35), que lleva su marca pública y se reconoce por ella. Tapa también los
+    valores literales de la superposición `request` de un agente declarado
+    (`registrar_tapados`), que es lo que una credencial de un solo agente lleva
+    en su cabecera o en su campo de cuerpo. Tapa dentro del mensaje y de cada
+    argumento, sin juntarlos: el formateador del access log de uvicorn
+    desempaqueta `record.args` como una tupla de cinco.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:

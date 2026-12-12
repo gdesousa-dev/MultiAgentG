@@ -114,13 +114,17 @@ def _load_prompt_preset_files() -> dict[str, str]:
     """Load and cache prompt preset files from disk.
 
     Preset files are cached at module level to avoid I/O on every request.
+    MAG: read as UTF-8 explicitly. With the platform's default encoding the
+    preset's own characters come back mangled (the em dash becomes "a,EUR,"),
+    the packaged main.py is no longer the product's script and its run is
+    refused. `test_automat_vendor.py` keeps this.
     """
     global _PROMPT_PRESET_CACHE
     if _PROMPT_PRESET_CACHE is None:
         _PROMPT_PRESET_CACHE = {
-            "main.py": (PROMPT_PRESET_DIR / "sdk_main.py").read_text(),
-            "setup.sh": (PROMPT_PRESET_DIR / "setup.sh").read_text(),
-            "finish_tool_hook.py": SHARED_FINISH_TOOL_HOOK.read_text(),
+            "main.py": (PROMPT_PRESET_DIR / "sdk_main.py").read_text(encoding="utf-8"),
+            "setup.sh": (PROMPT_PRESET_DIR / "setup.sh").read_text(encoding="utf-8"),
+            "finish_tool_hook.py": SHARED_FINISH_TOOL_HOOK.read_text(encoding="utf-8"),
         }
     return _PROMPT_PRESET_CACHE
 
@@ -129,13 +133,14 @@ def _load_plugin_preset_files() -> dict[str, str]:
     """Load and cache plugin preset files from disk.
 
     Preset files are cached at module level to avoid I/O on every request.
+    MAG: same UTF-8 read as the prompt preset (see `_load_prompt_preset_files`).
     """
     global _PLUGIN_PRESET_CACHE
     if _PLUGIN_PRESET_CACHE is None:
         _PLUGIN_PRESET_CACHE = {
-            "main.py": (PLUGIN_PRESET_DIR / "sdk_main.py").read_text(),
-            "setup.sh": (PLUGIN_PRESET_DIR / "setup.sh").read_text(),
-            "finish_tool_hook.py": SHARED_FINISH_TOOL_HOOK.read_text(),
+            "main.py": (PLUGIN_PRESET_DIR / "sdk_main.py").read_text(encoding="utf-8"),
+            "setup.sh": (PLUGIN_PRESET_DIR / "setup.sh").read_text(encoding="utf-8"),
+            "finish_tool_hook.py": SHARED_FINISH_TOOL_HOOK.read_text(encoding="utf-8"),
         }
     return _PLUGIN_PRESET_CACHE
 

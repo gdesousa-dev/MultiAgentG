@@ -119,3 +119,63 @@ def test_el_servidor_pide_a_litellm_los_catalogos_que_trae_y_no_los_de_github():
         timeout=300,
     )
     assert "LITELLM True True" in resultado.stdout, resultado.stdout + resultado.stderr
+
+
+# --- the preset's own characters --------------------------------------------
+
+
+SONDA_PRESET = """
+import hashlib
+import io
+import sys
+import tarfile
+
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+from multiagentg.infrastructure.agent_server import agent_server  # noqa: F401
+from openhands.automation import preset_router as pr
+from multiagentg.infrastructure.automatizaciones.guiones import huellas_admitidas
+
+paquete = pr._generate_tarball("hola")
+with tarfile.open(fileobj=io.BytesIO(paquete), mode="r:gz") as tar:
+    main = tar.extractfile("main.py").read()
+
+admitidas = huellas_admitidas()["main.py"]
+huella = hashlib.sha256(main).hexdigest()
+print("HUELLA", huella[:12])
+print("ADMITIDA", huella in admitidas)
+print("TAMANO", len(main))
+"""
+
+
+def test_el_preset_se_empaqueta_con_sus_caracteres_y_el_producto_lo_admite():
+    """El `main.py` del paquete es el guion del producto, con sus caracteres.
+
+    Sin la lectura explícita en UTF-8, el preset vuelve con la codificación de
+    la plataforma y sus caracteres propios llegan manglados: el paquete deja de
+    ser el guion que el producto admite y toda automat creada desde el canvas
+    falla al ejecutarse con «no es el guion del producto». En Linux la
+    codificación por defecto ya es UTF-8, así que el defecto solo se ve en
+    Windows.
+    """
+    import os
+
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "vendor"), str(RAIZ / "src")])
+    resultado = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            SONDA_PRESET,
+            str(RAIZ / "vendor"),
+            str(RAIZ / "src"),
+        ],
+        env=entorno,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    assert "ADMITIDA True" in resultado.stdout, (
+        resultado.stdout + resultado.stderr[-2000:]
+    )

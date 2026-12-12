@@ -6,7 +6,9 @@ incluso cuando la prueba falla. Solo usa la biblioteca estándar.
 
 import sys
 import xml.etree.ElementTree as ET
+from io import TextIOWrapper
 from pathlib import Path
+from typing import cast
 
 
 def escape(value: str, *, property_value: bool = False) -> str:
@@ -34,6 +36,9 @@ def annotations(report: Path) -> list[str]:
 
 
 def main() -> int:
+    # CI annotations are UTF-8, not the console's legacy code page. Preserve
+    # the original failure text instead of replacing it or crashing the writer.
+    cast(TextIOWrapper, sys.stdout).reconfigure(encoding="utf-8")
     report = Path(sys.argv[1])
     if not report.is_file():
         print("::error::No se generó el informe JUnit; revisar la ejecución de pytest.")

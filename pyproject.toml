@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.160"
+version = "6.2.193"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -14,7 +14,7 @@ dependencies = [
     # silent upgrade and `uv lock --check` stays clean. The `voice` and
     # `voice_local` extras and the `dev` group follow the same rule.
     "anyio>=4.15.1,<5.0.0",
-    "filelock>=3.19.0,<5.0.0",
+    "filelock>=4.3.0,<5.0.0",
     "fastapi[standard]>=0.141.1,<1.0.0",
     "uvicorn>=0.52.1,<1.0.0",
     "httpx[socks]>=0.28.1,<1.0.0",
@@ -64,7 +64,10 @@ dependencies = [
     "deprecation>=2.1.0,<3.0.0",
     "joserfc>=1.6.8,<2.0.0",
     "libtmux>=0.53.0,<1.0.0",
-    "litellm>=1.93.0,<2.0.0",
+    # 1.101.0 added ReadOnly to ChatCompletionReasoningItem.summary. Pydantic
+    # warns while the SDK builds LLMResponse, and warnings are errors here.
+    # Keep the last compatible release until upstream fixes that schema.
+    "litellm==1.100.5",
     "Pillow>=12.3.0,<14.0.0",
     "python-frontmatter>=1.1.0,<2.0.0",
     # The ceiling is 5.0.0 and not 4.0.0: the lock resolves 4.2.0, so
@@ -155,6 +158,22 @@ packages = ["src/multiagentg"]
 
 [tool.uv]
 required-version = ">=0.12.13"
+# `uvloop` is not declared in `dependencies` on purpose: nobody imports it in
+# this repo —it arrives through `uvicorn[standard]`, which is the only place it
+# is used— and `tests/scripts/test_dependencias_usadas.py` refuses a declared
+# dependency that no production code imports. It is CONSTRAINED here instead,
+# which is the same version decision without the false declaration.
+#
+# Why the constraint exists at all: measured on 2026-12-03 on a real Linux
+# kernel, uvloop 0.22.1 calls `asyncio.iscoroutinefunction` inside its
+# `run_in_executor` —deprecated in Python 3.14, removed in 3.16— and the suite
+# runs with `filterwarnings = error`, so every `/v1` request failed on Linux
+# with a DeprecationWarning. On Windows uvloop cannot even be installed (it does
+# not support the platform), so the loop is asyncio's own and the deprecated call
+# never happens: that is why the seven gates, all on the Windows runner, never
+# saw it. 0.23.0 uses `inspect`; the same call measured in isolation answers
+# "FALLO -> ... is deprecated" with 0.22.1 and "OK -> 42" with 0.23.0.
+constraint-dependencies = ["uvloop>=0.23.0"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu130" }

@@ -501,15 +501,23 @@ class ClienteMcp(_BaseDeCliente):
         unido.update(self._meta_de_sesion())
         return unido
 
-    def call_tool_mcp(self, *args: Any, **kwargs: Any) -> Any:
-        """One tool call, with this session's metadata in the request."""
-        kwargs["meta"] = self._meta_unida(kwargs.get("meta"))
-        return super().call_tool_mcp(*args, **kwargs)
+    async def call_tool_mcp(self, *args: Any, **kwargs: Any) -> Any:
+        """One tool call, with this session's metadata in the request.
 
-    def read_resource_mcp(self, *args: Any, **kwargs: Any) -> Any:
+        It stays `async`, and it is not a detail: the route `/api/mcp/test`
+        reaches it through `call_async_from_sync`, which refuses a sync function
+        even when that function returns the parent's coroutine (it answered
+        `run_async expects a coroutine or async function`, and the whole test of
+        a candidate MCP server failed with it). A sync override would work for
+        the callers that `await` and break the ones that hop into the loop.
+        """
+        kwargs["meta"] = self._meta_unida(kwargs.get("meta"))
+        return await super().call_tool_mcp(*args, **kwargs)
+
+    async def read_resource_mcp(self, *args: Any, **kwargs: Any) -> Any:
         """One resource read, with this session's metadata in the request."""
         kwargs["meta"] = self._meta_unida(kwargs.get("meta"))
-        return super().read_resource_mcp(*args, **kwargs)
+        return await super().read_resource_mcp(*args, **kwargs)
 
 
 _CLIENTE_PROPIO: type | None = None

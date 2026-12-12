@@ -1,11 +1,12 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
 pair, install-agent, uninstall, bench, ladder, health, reset, capas,
 loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
-secreto, mcp, plugins-terminal, conversacion, logs, stats)."""
+secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
 import argparse
 import asyncio
 import csv
+import difflib
 import io
 import json
 import os
@@ -16,6 +17,7 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 from multiagentg import __version__
 from multiagentg.domain.agents import KNOWN_AGENTS, mostrar_comando
@@ -960,6 +962,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="Salida legible por máquina: una línea JSON con el resumen.",
     )
 
+    api_parser = subparsers.add_parser(
+        "api",
+        help="Llamar por operation id a la API del servidor que ya está en marcha.",
+        description=(
+            "Lee /openapi.json del servidor local y llama a una de las operaciones "
+            "que publica, sin una lista de rutas propia. Sin OPERATION-ID (o con "
+            "--list) enseña los ids, su método y su ruta. --param rellena los "
+            "parámetros de ruta y de query por nombre; --data manda un cuerpo JSON "
+            "y --header añade una cabecera. La respuesta 2xx se imprime tal cual."
+        ),
+    )
+    api_parser.add_argument(
+        "operacion",
+        nargs="?",
+        default="",
+        metavar="OPERATION-ID",
+        help="El operationId publicado por el servidor (sin él, se listan).",
+    )
+    api_parser.add_argument(
+        "--list",
+        dest="listar",
+        action="store_true",
+        help="Lista los operation ids del esquema que publica el servidor.",
+    )
+    api_parser.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback (ADR 0002).",
+    )
+    api_parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="K=V",
+        help="Parámetro de ruta o de query (repetible).",
+    )
+    api_parser.add_argument(
+        "--data",
+        default=None,
+        metavar="JSON",
+        help="Cuerpo de la petición, como JSON.",
+    )
+    api_parser.add_argument(
+        "--header",
+        action="append",
+        default=[],
+        metavar="NOMBRE: VALOR",
+        help="Cabecera adicional de la petición (repetible).",
+    )
+
     return parser
 
 
@@ -1075,8 +1127,19 @@ def _resumen_de_fuente(nombre: str, doc, estado: Path) -> str:
     if nombre == "hooks.toml":
         return f"{len(doc)} hooks"
     if nombre == "agents.toml":
-        agentes = doc.get("agents", None) or []
-        return f"{len(agentes)} agents"
+        from multiagentg.infrastructure.agent_server import mag_api
+
+        try:
+            agentes = mag_api.listar_agentes(estado)
+        except mag_api.MagApiError as exc:
+            return f"not usable: {exc}"
+        visibles = [
+            f"{nombre} (color {defn.color})" if defn.color else nombre
+            for nombre, defn in agentes.items()
+        ]
+        return f"{len(visibles)} agents" + (
+            ": " + ", ".join(visibles) if visibles else ""
+        )
     return f"{len(doc)} keys"
 
 
@@ -3667,6 +3730,233 @@ def _run_stats(
     return 0
 
 
+class ErrorApi(RuntimeError):
+    """An API command error whose message is safe to show without a traceback."""
+
+
+@dataclass(frozen=True)
+class _OperacionApi:
+    """The wire contract of one operation id from the server's own schema."""
+
+    metodo: str
+    ruta: str
+    parametros: tuple[Mapping[str, object], ...]
+
+
+#: Every HTTP method OpenAPI allows below a path item. The other path-item fields
+#: (`summary`, `parameters`, `$ref`, ...) are not operations.
+_METODOS_API = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+#: A real deadline for both discovery and invocation: a CLI call never waits forever.
+PLAZO_API_S = 5.0
+
+
+def _operaciones_del_esquema(esquema: object) -> dict[str, _OperacionApi]:
+    """Index the operation ids published by one OpenAPI document.
+
+    There is deliberately no fallback catalog: if the running server adds,
+    removes or renames an operation, this command sees exactly that change.
+    """
+    if not isinstance(esquema, Mapping):
+        raise ErrorApi("GET /openapi.json no devolvió un objeto JSON")
+    rutas = esquema.get("paths")
+    if not isinstance(rutas, Mapping):
+        raise ErrorApi("GET /openapi.json no publica un objeto `paths`")
+    operaciones: dict[str, _OperacionApi] = {}
+    for ruta, elemento in rutas.items():
+        if not isinstance(ruta, str) or not isinstance(elemento, Mapping):
+            continue
+        comunes = elemento.get("parameters", [])
+        for metodo in _METODOS_API:
+            definicion = elemento.get(metodo)
+            if not isinstance(definicion, Mapping):
+                continue
+            identificador = definicion.get("operationId")
+            if not isinstance(identificador, str) or not identificador:
+                continue
+            propios = definicion.get("parameters", [])
+            parametros = [
+                *(comunes if isinstance(comunes, list) else []),
+                *(propios if isinstance(propios, list) else []),
+            ]
+            operaciones[identificador] = _OperacionApi(
+                metodo=metodo.upper(),
+                ruta=ruta,
+                parametros=tuple(
+                    parametro
+                    for parametro in parametros
+                    if isinstance(parametro, Mapping)
+                ),
+            )
+    return {clave: operaciones[clave] for clave in sorted(operaciones)}
+
+
+def _pares_de_api(
+    valores: Sequence[str], separador: str, opcion: str
+) -> dict[str, str]:
+    """Parse repeatable CLI values without discarding separators in the value."""
+    pares: dict[str, str] = {}
+    for valor in valores:
+        clave, encontrado, contenido = valor.partition(separador)
+        clave = clave.strip()
+        if not encontrado or not clave:
+            raise ErrorApi(
+                f"{opcion} ha de llevar la forma {opcion} {separador.join(['k', 'v'])}"
+            )
+        pares[clave] = contenido.strip()
+    return pares
+
+
+def _cuerpo_de_api(texto: str | None) -> tuple[bool, object]:
+    """Decode --data, preserving the difference between no body and JSON null."""
+    if texto is None:
+        return False, None
+    try:
+        return True, json.loads(texto)
+    except ValueError as e:
+        raise ErrorApi(f"--data no es JSON válido: {e}") from e
+
+
+def _detalle_de_api(respuesta) -> str:
+    """Return the server's own detail, whether it is text, an object or a list."""
+    try:
+        cuerpo = respuesta.json()
+    except ValueError:
+        return respuesta.text.strip()[:500] or f"HTTP {respuesta.status_code}"
+    detalle = cuerpo.get("detail", cuerpo) if isinstance(cuerpo, Mapping) else cuerpo
+    if isinstance(detalle, str):
+        return detalle[:500]
+    return json.dumps(detalle, ensure_ascii=False)[:500]
+
+
+def _asegurar_respuesta_api(respuesta, metodo: str, ruta: str) -> None:
+    """Accept every 2xx status and turn every other status into a concise error."""
+    if 200 <= respuesta.status_code < 300:
+        return
+    raise ErrorApi(
+        f"{metodo} {ruta} respondió {respuesta.status_code}: "
+        f"{_detalle_de_api(respuesta)}"
+    )
+
+
+def _run_api(args: argparse.Namespace, stream) -> int:
+    """Discover and call one operation of the already running local server.
+
+    Discovery and invocation share the session key in both headers accepted by
+    the server. Only loopback is admitted (ADR 0002), proxies are ignored and a
+    finite timeout covers both requests. A successful response body is written
+    verbatim; errors carry the server's detail rather than a traceback.
+    """
+    import httpx
+
+    from multiagentg.infrastructure.agent_server import tui_client
+
+    try:
+        base = tui_client.asegurar_loopback(args.url)
+        token = tui_client.token_de_entorno(os.environ)
+        parametros = _pares_de_api(args.param, "=", "--param")
+        cabeceras = _pares_de_api(args.header, ":", "--header")
+        con_cuerpo, cuerpo = _cuerpo_de_api(args.data)
+    except (ValueError, tui_client.SinToken, ErrorApi) as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+
+    try:
+        with httpx.Client(
+            base_url=base,
+            timeout=PLAZO_API_S,
+            trust_env=False,
+            headers={
+                "authorization": f"Bearer {token}",
+                tui_client.HEADER_CLAVE: token,
+            },
+        ) as cliente:
+            try:
+                respuesta = cliente.get("/openapi.json")
+            except httpx.HTTPError as e:
+                raise ErrorApi(
+                    f"el servidor {base} no respondió ({type(e).__name__}); "
+                    f"comprueba que `mag server` está en marcha y vuelve a "
+                    f"intentarlo (plazo {PLAZO_API_S:g} s)"
+                ) from e
+            _asegurar_respuesta_api(respuesta, "GET", "/openapi.json")
+            try:
+                esquema = respuesta.json()
+            except ValueError as e:
+                raise ErrorApi("GET /openapi.json no devolvió JSON válido") from e
+            operaciones = _operaciones_del_esquema(esquema)
+            if args.listar or not args.operacion:
+                for identificador, operacion in operaciones.items():
+                    stream.write(
+                        f"{identificador}\t{operacion.metodo} {operacion.ruta}\n"
+                    )
+                return 0
+
+            operacion = operaciones.get(args.operacion)
+            if operacion is None:
+                stream.write(f"Error: operation id desconocido «{args.operacion}».")
+                cercanos = difflib.get_close_matches(
+                    args.operacion, list(operaciones), n=5, cutoff=0.0
+                )
+                if cercanos:
+                    stream.write(" Los más parecidos:\n")
+                    for cercano in cercanos:
+                        stream.write(f"  {cercano}\n")
+                else:
+                    stream.write(" El servidor no publica operation ids.\n")
+                return 1
+
+            de_ruta = {
+                str(parametro.get("name"))
+                for parametro in operacion.parametros
+                if parametro.get("in") == "path" and parametro.get("name")
+            }
+            faltantes = sorted(de_ruta - parametros.keys())
+            if faltantes:
+                raise ErrorApi(
+                    "faltan parámetros de ruta: "
+                    + ", ".join(f"--param {nombre}=..." for nombre in faltantes)
+                )
+            ruta = operacion.ruta
+            for nombre in de_ruta:
+                ruta = ruta.replace(
+                    "{" + nombre + "}", quote(parametros[nombre], safe="")
+                )
+            query = {
+                nombre: valor
+                for nombre, valor in parametros.items()
+                if nombre not in de_ruta
+            }
+            try:
+                if con_cuerpo:
+                    respuesta = cliente.request(
+                        operacion.metodo,
+                        ruta,
+                        params=query,
+                        headers=cabeceras,
+                        json=cuerpo,
+                    )
+                else:
+                    respuesta = cliente.request(
+                        operacion.metodo,
+                        ruta,
+                        params=query,
+                        headers=cabeceras,
+                    )
+            except httpx.HTTPError as e:
+                raise ErrorApi(
+                    f"{operacion.metodo} {ruta} no obtuvo respuesta "
+                    f"({type(e).__name__}); comprueba que `mag server` está en "
+                    f"marcha y vuelve a intentarlo (plazo {PLAZO_API_S:g} s)"
+                ) from e
+            _asegurar_respuesta_api(respuesta, operacion.metodo, operacion.ruta)
+            stream.write(respuesta.text)
+            return 0
+    except ErrorApi as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args, extra = parser.parse_known_args(argv)
@@ -3741,6 +4031,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_logs(args, sys.stdout)
     if args.command == "stats":
         return _run_stats(args, sys.stdout)
+    if args.command == "api":
+        return _run_api(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0

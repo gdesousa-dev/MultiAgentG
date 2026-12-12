@@ -1,5 +1,6 @@
 """Los fallos de CI deben poder leerse sin descargar sus logs de Azure."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,31 @@ def test_escapes_workflow_commands(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert result.stdout.splitlines() == [
         "::error title=test[x%2Cy%3A50%25]::50%25%0A::notice::not a command"
+    ]
+
+
+def test_restricted_stdout_encoding_preserves_annotations(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text(
+        '<testsuite><testcase classname="tests.test_demo" name="test_bad">'
+        "<failure>DPAPI falló: \ufffd\n50% and ::notice::text</failure>"
+        "</testcase></testsuite>",
+        encoding="utf-8",
+    )
+    entorno = dict(os.environ)
+    entorno["PYTHONIOENCODING"] = "cp1252"
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), str(report)],
+        env=entorno,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert result.stdout.decode("utf-8").splitlines() == [
+        "::error title=tests.test_demo%3A%3Atest_bad::"
+        "DPAPI falló: \ufffd%0A50%25 and ::notice::text"
     ]
 
 
