@@ -4261,20 +4261,38 @@ def _run_api(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+def _rechazar_token_en_argv(flag: str) -> int:
+    # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
+    # sacó además del disco y del entorno. Se contesta por dónde va el
+    # secreto en lugar de un "unrecognized arguments" pelado.
+    sys.stdout.write(
+        f"Error: {flag!r} no se admite: el token de sesión viaja solo por "
+        "el canal privado, una tubería en la entrada estándar con un marco "
+        "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
+        "entrega la ventana del producto.\n"
+    )
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args, extra = parser.parse_known_args(argv)
-    if extra and getattr(args, "command", "") == "server":
-        # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
-        # sacó además del disco y del entorno. Se contesta por dónde va el
-        # secreto en lugar de un "unrecognized arguments" pelado.
-        sys.stdout.write(
-            f"Error: {extra[0]!r} no se admite: el token de sesión viaja solo por "
-            "el canal privado, una tubería en la entrada estándar con un marco "
-            "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
-            "entrega la ventana del producto.\n"
+    crudos = list(sys.argv[1:] if argv is None else argv)
+    if crudos[:1] == ["server"]:
+        retirado = next(
+            (
+                argumento
+                for argumento in crudos[1:]
+                if argumento == "--auth-token" or argumento.startswith("--auth-token=")
+            ),
+            None,
         )
-        return 2
+        if retirado is not None:
+            # The server subparsers would otherwise consume the flag's value as
+            # a knob and exit before the private-channel guardian can answer.
+            return _rechazar_token_en_argv(retirado)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(crudos)
+    if extra and getattr(args, "command", "") == "server":
+        return _rechazar_token_en_argv(extra[0])
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
 
