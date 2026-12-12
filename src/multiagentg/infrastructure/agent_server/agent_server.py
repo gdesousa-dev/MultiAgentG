@@ -1092,7 +1092,17 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
                 }
             ],
         }
-        sse = "data: " + json.dumps(chunk) + "\n\n" + "data: [DONE]\n\n"
+        # OpenAI streaming carries usage after the finish chunk, in its own
+        # choices-empty chunk. LiteLLM drops usage attached to the finish chunk
+        # while rebuilding the response and otherwise estimates the tokens.
+        chunk.pop("usage", None)
+        eventos = [chunk]
+        if "usage" in completion:
+            eventos.append(
+                {**completion, "object": "chat.completion.chunk", "choices": []}
+            )
+        sse = "".join("data: " + json.dumps(evento) + "\n\n" for evento in eventos)
+        sse += "data: [DONE]\n\n"
         return Response(content=sse, media_type="text/event-stream", headers=routed_via)
 
 

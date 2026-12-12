@@ -177,6 +177,16 @@ class ContextoDePuerta:
     #: más alta —por encima del `pre_tool` en `deny`, del modo `plan`, de las
     #: reglas y de las rutas protegidas— y se devuelve antes de mirar nada más.
     agente_no_declarado: str | None = None
+    #: The name of the agent whose definition says `disabled`: it is removed at
+    #: that configuration level, so it runs with nothing either —same treatment
+    #: as `agente_no_declarado`, with its own reason, because "disabled" and
+    #: "not declared" are two different things to say to whoever looks.
+    agente_deshabilitado: str | None = None
+    #: The maximum number of model steps the declared agent's definition names,
+    #: or None when it names none. It is not decided here: what it does lives
+    #: with the conversation, whose steps are counted where the gate is applied
+    #: (`gate_ejecucion.pasar_por_la_puerta`).
+    steps_maximo: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,15 +570,25 @@ def _riesgo_de_git(guion: Analisis) -> str | None:
     return None
 
 
-def _negativa_agente_no_declarado(
+def _negativa_de_agente(
     contexto: ContextoDePuerta, riesgo: SecurityRisk
 ) -> Decision | None:
     """La negativa de todo, o None, si el contexto no es de un agente ausente.
 
     Un agente que se quiere usar pero no está declarado en `agents.toml` no corre
     con nada: ni con los permisos por defecto, que serían más de lo que su
-    definición habría declarado. Es la razón más alta de la puerta (P-125).
+    definición habría declarado. Es la razón más alta de la puerta (P-125). Uno
+    que SÍ está declarado pero con `disabled` tampoco: su propio nivel de
+    configuración lo retiró, y el motivo lo dice con su palabra para que
+    «deshabilitado» no se lea como «no existe».
     """
+    if contexto.agente_deshabilitado is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"el agente {contexto.agente_deshabilitado!r} está deshabilitado en "
+            "su definición: no se ejecuta nada con él",
+        )
     if contexto.agente_no_declarado is None:
         return None
     return Decision(
@@ -591,7 +611,7 @@ def decidir_comando(
     sonda = es_sonda_de_ui(comando)
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
 
-    negativa = _negativa_agente_no_declarado(contexto, riesgo)
+    negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
         return negativa
     if contexto.pre_tool == "deny":
@@ -723,7 +743,7 @@ def decidir_herramienta(
             denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
-    negativa = _negativa_agente_no_declarado(contexto, riesgo)
+    negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
         return negativa
     if contexto.pre_tool == "deny":
@@ -793,7 +813,7 @@ def decidir_entrada(contexto: ContextoDePuerta) -> Decision:
     No es un comando: no lanza nada nuevo, el proceso ya pasó por la puerta al
     arrancar. Solo el hook `pre_tool` la alcanza, como a cualquier herramienta.
     """
-    negativa = _negativa_agente_no_declarado(contexto, SecurityRisk.LOW)
+    negativa = _negativa_de_agente(contexto, SecurityRisk.LOW)
     if negativa is not None:
         return negativa
     if contexto.pre_tool == "deny":

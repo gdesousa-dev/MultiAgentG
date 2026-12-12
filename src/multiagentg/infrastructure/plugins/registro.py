@@ -16,6 +16,11 @@ This is the turn's side of the plugin system. The terminal's own side is
 the only thing the two families share here is the sweep of undeclared
 folders, which asks the terminal manifest what it declares so a folder is not
 reported as undeclared twice.
+
+What a read keeps between calls is `recarga` (K-7), and it is given to it and
+not taken from it: `cargar_declarados` receives a `Registro` or nothing at all,
+so the manifest is read on every call and the cache only decides which plugin
+was read from disk again.
 """
 
 from collections.abc import Mapping
@@ -40,6 +45,7 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     es_fuente_local,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
+from multiagentg.infrastructure.plugins.recarga import Registro
 from multiagentg.infrastructure.plugins.terminal import ids_declarados
 
 
@@ -69,10 +75,16 @@ class Resultado:
     plugins folder, one that does not load and one that does not fit the cap.
     The name is the declared one when there is one, and the folder's when the
     plugin never got that far.
+
+    `avisos` carries `(name, reason)` for what is NOT a refusal: a plugin whose
+    declaration changed on disk and cannot be read keeps running with the last
+    good one (K-7), and this is where that is said. It is apart from
+    `rechazados` because it is not one: nothing of that plugin stopped running.
     """
 
     cargados: tuple[Cargado, ...] = ()
     rechazados: tuple[tuple[str, str], ...] = ()
+    avisos: tuple[tuple[str, str], ...] = ()
     encendido: bool = True
 
 
@@ -193,7 +205,9 @@ def _sin_declarar(
 
 
 def cargar_declarados(
-    ruta: Path | None = None, entorno: Mapping[str, str] | None = None
+    ruta: Path | None = None,
+    entorno: Mapping[str, str] | None = None,
+    registro: Registro | None = None,
 ) -> Resultado:
     """Load and verify everything `plugins.toml` declares.
 
@@ -202,6 +216,15 @@ def cargar_declarados(
     (`MAG_PLUGINS=0`) nothing is even read. A folder of the plugins folder that
     no declaration names is refused with that fact at the end: the name is read,
     the manifest of an undeclared plugin is never opened.
+
+    `registro` is the reload cache of K-7 (`recarga.Registro`), and it is a
+    parameter so that this function stays one reader: with none, every call
+    reads the disk from scratch, which is what a process that lives for one
+    command wants; with one, the plugin whose declaration did not change is not
+    read again, the one that changed is, and the one whose declaration broke
+    keeps running with the last good one. The manifest is read on every call
+    whichever it is: what stops being declared stops running here, cache or no
+    cache.
     """
     if not activado(entorno):
         return Resultado(encendido=False)
@@ -209,6 +232,7 @@ def cargar_declarados(
     carpeta = carpeta_de_plugins(entorno)
     cargados: list[Cargado] = []
     rechazados: list[tuple[str, str]] = []
+    avisos: list[tuple[str, str]] = []
     usadas: list[Path] = []
     try:
         declaraciones = leer_manifiesto(ruta)
@@ -230,11 +254,26 @@ def cargar_declarados(
             rechazados.append((declaracion.name, str(exc)))
             continue
         usadas.append(origen)
-        try:
-            plugin = cargar(origen)
-        except PluginNoCargable as exc:
-            rechazados.append((declaracion.name, str(exc)))
-            continue
+        if registro is None:
+            try:
+                plugin = cargar(origen)
+            except PluginNoCargable as exc:
+                rechazados.append((declaracion.name, str(exc)))
+                continue
+        else:
+            vigente = registro.cargar(origen, cargar)
+            if vigente.cargado is None:
+                rechazados.append((declaracion.name, vigente.motivo))
+                continue
+            plugin = vigente.cargado
+            if vigente.motivo:
+                avisos.append(
+                    (
+                        declaracion.name,
+                        f"la declaración cambió en disco y no se pudo leer "
+                        f"({vigente.motivo}): sigue cargada la última válida",
+                    )
+                )
         cargados.append(
             Cargado(
                 declaracion=declaracion,
@@ -247,5 +286,8 @@ def cargar_declarados(
         _sin_declarar(carpeta, usadas, tambien_de=del_terminal)
     )
     return Resultado(
-        cargados=tuple(cargados), rechazados=tuple(rechazos_finales), encendido=True
+        cargados=tuple(cargados),
+        rechazados=tuple(rechazos_finales),
+        avisos=tuple(avisos),
+        encendido=True,
     )

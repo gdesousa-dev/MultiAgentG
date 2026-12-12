@@ -18,12 +18,21 @@ mechanism nor a second source of model:
   declares;
 - the model is NOT stored here. An agent names a brain profile of `brains.toml`
   (`BrainProfile`, the registry's single source of truth) and, optionally, one
-  of that profile's active models. Nothing infers a model id from a name.
+  of that profile's active models —with the `#variant` syntax
+  `domain.brain.partir_variante` already splits—. Nothing infers a model id from
+  a name.
+
+The authoring detail an agent can declare beside that (`steps`, `hidden`,
+`color`, `disabled` and the `request` overlay) is validation only: what each one
+does lives where it is consumed —the cap in the execution gate, the flags in the
+manifest listing, the overlay in the LLM the agent is seeded with— so a flag
+nobody reads is not shipped as one.
 
 A malformed declaration, or one with an unknown field, is an error carrying its
 reason: it is not accepted "to see what happens" (`AgentDefinitionError`).
 """
 
+import re
 from dataclasses import dataclass
 
 from multiagentg.domain.brain import PROFILE_NAME
@@ -31,7 +40,40 @@ from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import VEREDICTOS, Regla
 
 #: Claves que una declaración de agente acepta. Cualquier otra es desconocida.
-CAMPOS = frozenset({"name", "brain", "model", "mode", "permission", "tools", "reglas"})
+CAMPOS = frozenset(
+    {
+        "name",
+        "brain",
+        "model",
+        "mode",
+        "permission",
+        "tools",
+        "reglas",
+        "steps",
+        "hidden",
+        "color",
+        "disabled",
+        "request",
+    }
+)
+
+#: The keys a `request` overlay accepts. Nothing else is an overlay: a field
+#: that is not a header or a body field has no place to travel to.
+CAMPOS_DE_REQUEST = frozenset({"headers", "body"})
+
+#: A header name is a token, and nothing else: with a space, a colon or a
+#: control character inside it is not a header the product can send.
+NOMBRE_DE_CABECERA = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+
+#: The colour the interface paints the agent with: a six-digit hex value, the
+#: form the reference product documents for it. A name or a three-digit form is
+#: not one, and inventing a palette here would be inventing a vocabulary.
+COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+#: The values a body field of the overlay can carry: the plain ones. A table or
+#: a list is not refused because it is exotic but because nothing in this
+#: product reads it back, and a value nobody reads is a value nobody can prove.
+VALORES_DE_CUERPO = (str, int, float, bool)
 
 
 class AgentDefinitionError(ValueError):
@@ -39,14 +81,49 @@ class AgentDefinitionError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class RequestOverlay:
+    """The headers and body fields an agent's calls carry, and no other's.
+
+    It is the overlay the reference product calls `request`: a map of headers
+    and a map of body fields that travel with the calls of THIS agent, so a
+    credential or a routing field of one agent never rides on another's. It is
+    stored here as pairs, which is the only shape a TOML manifest can declare
+    and the one a frozen value can hold; `cabeceras()` and `cuerpo()` are what
+    a consumer hands to the call.
+    """
+
+    headers: tuple[tuple[str, str], ...] = ()
+    body: tuple[tuple[str, str | int | float | bool], ...] = ()
+
+    def cabeceras(self) -> dict[str, str]:
+        """The headers as a map, in declaration order."""
+        return dict(self.headers)
+
+    def cuerpo(self) -> dict[str, str | int | float | bool]:
+        """The body fields as a map, in declaration order."""
+        return dict(self.body)
+
+    def vacio(self) -> bool:
+        """True when it declares nothing: nothing then travels at all."""
+        return not self.headers and not self.body
+
+
+@dataclass(frozen=True, slots=True)
 class AgentDefinition:
     """Un agente declarado. Su nombre lo identifica en el manifiesto.
 
     `brain` es el nombre de un perfil de `brains.toml` y `model`, si está
-    presente, uno de los modelos activos de ese perfil: juntos resuelven el
-    modelo con el que el agente corre, sin guardar aquí ningún identificador de
-    modelo. `mode`, `permission`, `tools` y `reglas` son lo que el agente puede
-    hacer, y la puerta decide exactamente con eso.
+    presente, uno de los modelos activos de ese perfil —que puede llevar una
+    variante (`modelo#variante`)—: juntos resuelven el modelo con el que el
+    agente corre, sin guardar aquí ningún identificador de modelo. `mode`,
+    `permission`, `tools` y `reglas` son lo que el agente puede hacer, y la
+    puerta decide exactamente con eso.
+
+    Lo demás es detalle de autor: `steps` es el tope de pasos de modelo de una
+    corrida (la puerta retira las herramientas al alcanzarlo), `hidden` lo
+    esconde de los listados sin quitarlo, `color` es el color con el que la
+    interfaz lo pinta, `disabled` lo retira de su nivel de configuración y
+    `request` es lo que sus llamadas llevan y las de los demás no.
     """
 
     name: str
@@ -56,6 +133,11 @@ class AgentDefinition:
     permission: PermissionMode
     tools: tuple[str, ...] = ()
     reglas: tuple[Regla, ...] = ()
+    steps: int | None = None
+    hidden: bool = False
+    color: str | None = None
+    disabled: bool = False
+    request: RequestOverlay = RequestOverlay()
 
 
 def _texto_no_vacio(datos: dict, clave: str) -> str:
@@ -104,6 +186,122 @@ def _tools(crudas: object) -> tuple[str, ...]:
     return tuple(vistas)
 
 
+def _steps(crudas: object) -> int | None:
+    """The maximum number of model steps of one run, or None without a cap.
+
+    A cap is a positive whole number of steps: a zero would refuse the first
+    one, and a fraction or a text would be a cap nobody can count. It is stored
+    as declared; what it does is the execution gate's, and with no value the
+    behaviour is the one of always.
+    """
+    if crudas is None:
+        return None
+    if isinstance(crudas, bool) or not isinstance(crudas, int):
+        raise AgentDefinitionError("steps debe ser un entero positivo o no estar")
+    if crudas < 1:
+        raise AgentDefinitionError(f"steps debe ser al menos 1 (se declaró {crudas})")
+    return crudas
+
+
+def _bandera(crudas: object, clave: str) -> bool:
+    """A flag as declared, which is a boolean and nothing else."""
+    if crudas is None:
+        return False
+    if not isinstance(crudas, bool):
+        raise AgentDefinitionError(f"{clave} debe ser true o false")
+    return crudas
+
+
+def _color(crudas: object) -> str | None:
+    """The colour the interface paints the agent with, or None.
+
+    A six-digit hex value, the form the reference product documents for it. A
+    name is not one, and no palette is invented here: a value that is not a hex
+    colour is what the manifest declared, and this says so instead of guessing
+    at a colour.
+    """
+    if crudas is None:
+        return None
+    if not isinstance(crudas, str) or COLOR.fullmatch(crudas) is None:
+        raise AgentDefinitionError(
+            f"color {crudas!r} no válido: se espera un hexadecimal de seis "
+            "dígitos, por ejemplo '#ff6b6b'"
+        )
+    return crudas
+
+
+def _cabeceras(crudas: object) -> tuple[tuple[str, str], ...]:
+    """The header map of the overlay, as pairs.
+
+    The name is a token and the value is text with no control character in it:
+    a value with a newline inside would not be a header but an injection into
+    the request, and the overlay exists so that what an agent's calls carry is
+    exactly what its declaration says.
+    """
+    if crudas is None:
+        return ()
+    if not isinstance(crudas, dict):
+        raise AgentDefinitionError("request.headers debe ser una tabla de cabeceras")
+    pares: list[tuple[str, str]] = []
+    for nombre, valor in crudas.items():
+        if not isinstance(nombre, str) or NOMBRE_DE_CABECERA.fullmatch(nombre) is None:
+            raise AgentDefinitionError(
+                f"nombre de cabecera no válido en request.headers: {nombre!r}"
+            )
+        if not isinstance(valor, str) or not valor:
+            raise AgentDefinitionError(
+                f"el valor de la cabecera {nombre!r} debe ser texto no vacío"
+            )
+        if any(caracter < " " and caracter != "\t" for caracter in valor):
+            raise AgentDefinitionError(
+                f"el valor de la cabecera {nombre!r} lleva un carácter de "
+                "control: no es una cabecera que se pueda mandar"
+            )
+        pares.append((nombre, valor))
+    return tuple(pares)
+
+
+def _cuerpo(crudas: object) -> tuple[tuple[str, str | int | float | bool], ...]:
+    """The body map of the overlay, as pairs.
+
+    The values are the plain ones —text, whole numbers, decimals and booleans—
+    because those are what a call carries as a field and what a manifest can
+    declare without a second shape to read back.
+    """
+    if crudas is None:
+        return ()
+    if not isinstance(crudas, dict):
+        raise AgentDefinitionError("request.body debe ser una tabla de campos")
+    pares: list[tuple[str, str | int | float | bool]] = []
+    for nombre, valor in crudas.items():
+        if not isinstance(nombre, str) or not nombre.strip():
+            raise AgentDefinitionError(
+                f"nombre de campo no válido en request.body: {nombre!r}"
+            )
+        if not isinstance(valor, VALORES_DE_CUERPO):
+            raise AgentDefinitionError(
+                f"el valor del campo {nombre!r} debe ser texto, número o booleano"
+            )
+        pares.append((nombre, valor))
+    return tuple(pares)
+
+
+def _request(crudas: object) -> RequestOverlay:
+    """The overlay of an agent: its headers and body fields, or nothing."""
+    if crudas is None:
+        return RequestOverlay()
+    if not isinstance(crudas, dict):
+        raise AgentDefinitionError("request debe ser una tabla con headers y body")
+    desconocidas = sorted(set(crudas) - CAMPOS_DE_REQUEST)
+    if desconocidas:
+        raise AgentDefinitionError(
+            "campo desconocido en request: " + ", ".join(repr(c) for c in desconocidas)
+        )
+    return RequestOverlay(
+        _cabeceras(crudas.get("headers")), _cuerpo(crudas.get("body"))
+    )
+
+
 def definicion(datos: object) -> AgentDefinition:
     """Validate a raw agent table and return its `AgentDefinition`.
 
@@ -112,8 +310,9 @@ def definicion(datos: object) -> AgentDefinition:
     `PermissionMode` and each rule against `Regla`/`VEREDICTOS`. An unknown
     field, a malformed table or a missing required field is an
     `AgentDefinitionError` with its reason. The brain and the model are validated
-    for shape only here; whether the brain exists and the model is one of its
-    active ones is a registry question the loader answers.
+    for shape only here; whether the brain exists, the model is one of its
+    active ones and the variant the model declares it is a registry question
+    the loader answers.
     """
     if not isinstance(datos, dict):
         raise AgentDefinitionError("cada [[agents]] debe ser una tabla TOML")
@@ -154,4 +353,89 @@ def definicion(datos: object) -> AgentDefinition:
         permission=permiso,
         tools=_tools(datos.get("tools", None)),
         reglas=_reglas(datos.get("reglas", [])),
+        steps=_steps(datos.get("steps", None)),
+        hidden=_bandera(datos.get("hidden", None), "hidden"),
+        color=_color(datos.get("color", None)),
+        disabled=_bandera(datos.get("disabled", None), "disabled"),
+        request=_request(datos.get("request", None)),
     )
+
+
+def fusionar(base: object, override: object) -> dict:
+    """An override table merged over a base one, and the table to validate.
+
+    This is the merge of the reference product: definitions merge in
+    configuration order, LATER SCALARS replace the earlier ones, the `request`
+    maps merge by key and the permission rules APPEND —the base's first, the
+    override's after, because the last matching rule is the one that wins and an
+    override refines what came before it instead of erasing it. A field the
+    override does not name stays as the base declared it.
+
+    The brain is the one field an override cannot contradict: it is which
+    provider answers an agent's calls and which credential resolves for them,
+    a decision of the layer that declares the agent and not of the layer that
+    refines it —the same reasoning that keeps a credential out of a project
+    file (`mag_api._rechazar_secretos`). Contradicting it is an
+    `AgentDefinitionError` naming both values, never a silent replacement.
+
+    Both tables are the raw ones of the manifest: the merged result is what
+    `definicion` then validates, so an override inherits a base's required
+    fields and a merged table is checked exactly once, as any other.
+    """
+    if not isinstance(base, dict):
+        raise AgentDefinitionError("la declaración base debe ser una tabla TOML")
+    if not isinstance(override, dict):
+        raise AgentDefinitionError("la sobrescritura debe ser una tabla TOML")
+    desconocidas = sorted(set(override) - CAMPOS)
+    if desconocidas:
+        raise AgentDefinitionError(
+            "campo desconocido en la sobrescritura: "
+            + ", ".join(repr(c) for c in desconocidas)
+        )
+    cerebro_base = base.get("brain", None)
+    if "brain" in override and override["brain"] != cerebro_base:
+        raise AgentDefinitionError(
+            f"el cerebro {override['brain']!r} contradice el declarado "
+            f"{cerebro_base!r}: el cerebro de una declaración ya hecha no se "
+            "cambia al sobrescribirla"
+        )
+    fusion: dict = dict(base)
+    for clave, valor in override.items():
+        if clave == "reglas":
+            # The rules append: the base's first, the override's after, because
+            # the last one that matches is the one that decides.
+            fusion["reglas"] = [*base.get("reglas", []), *valor]
+        elif clave == "request":
+            fusion["request"] = _fusionar_request(base.get("request", None), valor)
+        else:
+            fusion[clave] = valor
+    return fusion
+
+
+def _fusionar_request(base: object, override: object) -> dict:
+    """The two `request` overlays merged by key, as one raw table.
+
+    Headers merge by name and body fields by key: a header the override names
+    replaces the base's value and one it does not name stays, which is what
+    makes an overlay able to add one field to an agent that already carries
+    several.
+    """
+    if base is None:
+        # Without a base there is nothing to merge: the overlay IS the
+        # override's one, and one that is not a table has no key to merge.
+        if isinstance(override, dict):
+            return dict(override)
+        raise AgentDefinitionError("request debe ser una tabla con headers y body")
+    if not isinstance(override, dict) or not isinstance(base, dict):
+        raise AgentDefinitionError("request debe ser una tabla con headers y body")
+    fusion = dict(base)
+    for clave, valor in override.items():
+        if clave in ("headers", "body"):
+            if not isinstance(valor, dict):
+                raise AgentDefinitionError(f"request.{clave} debe ser una tabla")
+            mapa = dict(base.get(clave, None) or {})
+            mapa.update(valor)
+            fusion[clave] = mapa
+        else:
+            raise AgentDefinitionError(f"campo desconocido en request: {clave!r}")
+    return fusion

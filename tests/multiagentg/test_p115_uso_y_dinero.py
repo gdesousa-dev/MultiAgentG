@@ -239,8 +239,8 @@ def test_un_precio_a_medias_es_un_error_de_configuracion(tmp_path, monkeypatch):
     assert "price" in respuesta.text
 
 
-def test_el_uso_viaja_tambien_en_el_sse(tmp_path, monkeypatch):
-    """The single SSE chunk carries the usage, like the JSON answer."""
+def test_el_uso_viaja_en_un_chunk_final_sin_choices(tmp_path, monkeypatch):
+    """Usage survives clients that rebuild streams from a final usage-only chunk."""
     with ServidorFalso(
         responder=lambda prompt: Respuesta(texto="hola", uso=dict(USO_COMPLETO))
     ) as servidor:
@@ -254,9 +254,15 @@ def test_el_uso_viaja_tambien_en_el_sse(tmp_path, monkeypatch):
         for linea in respuesta.text.splitlines()
         if linea.startswith("data: ")
     ]
+    assert len(lineas) == 3
     assert lineas[-1] == "[DONE]"
-    trozo = json.loads(lineas[0])
+    contenido = json.loads(lineas[0])
+    assert contenido["object"] == "chat.completion.chunk"
+    assert contenido["choices"][0]["finish_reason"] == "stop"
+    assert "usage" not in contenido
+    trozo = json.loads(lineas[1])
     assert trozo["object"] == "chat.completion.chunk"
+    assert trozo["choices"] == []
     assert trozo["usage"]["prompt_tokens"] == 1200
     assert trozo["usage"]["cache_read_tokens"] == 800
 

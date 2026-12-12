@@ -15,7 +15,10 @@ and the elicitation answered in the tray— are covered in
 MCP server marked as fake. This file is the reading of the declarations.
 """
 
+import subprocess
+import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +35,8 @@ from multiagentg.domain.mcp_profundidad import (
     transporte_de,
 )
 from multiagentg.infrastructure.agent_server import mcp_profundidad
+
+RAIZ = Path(__file__).resolve().parents[2]
 
 # --------------------------------------------------------------------------
 # The deadline of a server is its own
@@ -255,6 +260,44 @@ def test_un_formulario_vacio_no_pregunta_nada():
     assert mcp_profundidad.campos_de_formulario({}) == []
     assert mcp_profundidad.campos_de_formulario({"type": "object"}) == []
     assert mcp_profundidad.campos_de_formulario(None) == []
+
+
+SONDA_ASINCRONA = """
+import inspect
+import sys
+from multiagentg.infrastructure.agent_server import mcp_profundidad
+
+clase = mcp_profundidad._subclase_de_cliente()
+print("call_tool_mcp", inspect.iscoroutinefunction(clase.call_tool_mcp))
+print("read_resource_mcp", inspect.iscoroutinefunction(clase.read_resource_mcp))
+"""
+
+
+def test_la_llamada_a_una_herramienta_del_producto_es_asincrona():
+    """The client of this product answers `call_tool_mcp`, and the route
+    `/api/mcp/test` reaches it through `call_async_from_sync`, which refuses a
+    sync function even when that function returns the parent's coroutine
+    (measured as `run_async expects a coroutine or async function`). So the
+    override stays `async`, and this test is the invariant.
+
+    It runs in its own process because the vendored tree is not on the path of
+    the suite (the pattern of `test_vendor_estado.py`)."""
+    import os
+
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
+    salida = subprocess.run(
+        [sys.executable, "-c", SONDA_ASINCRONA],
+        env=entorno,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert salida.returncode == 0, salida.stderr[-400:]
+    assert "call_tool_mcp True" in salida.stdout, salida.stdout[-300:]
+    assert "read_resource_mcp True" in salida.stdout, salida.stdout[-300:]
 
 
 # --------------------------------------------------------------------------
