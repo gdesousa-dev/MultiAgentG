@@ -133,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     # reinicia el servidor que esté corriendo, que es la única forma de que un
     # cambio llegue a un proceso vivo (`infrastructure/agent_server/relevo.py`).
     server_sub = server_parser.add_subparsers(dest="server_cmd")
+    server_sub.default = argparse.SUPPRESS
     set_parser = server_sub.add_parser(
         "set", help="Guarda un knob del servidor en el estado (y reinicia)."
     )
