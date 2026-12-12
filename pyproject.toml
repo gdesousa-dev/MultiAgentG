@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.189"
+version = "6.2.190"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -64,7 +64,10 @@ dependencies = [
     "deprecation>=2.1.0,<3.0.0",
     "joserfc>=1.6.8,<2.0.0",
     "libtmux>=0.53.0,<1.0.0",
-    "litellm>=1.93.0,<2.0.0",
+    # 1.101.0 added ReadOnly to ChatCompletionReasoningItem.summary. Pydantic
+    # warns while the SDK builds LLMResponse, and warnings are errors here.
+    # Keep the last compatible release until upstream fixes that schema.
+    "litellm==1.100.5",
     "Pillow>=12.3.0,<14.0.0",
     "python-frontmatter>=1.1.0,<2.0.0",
     # The ceiling is 5.0.0 and not 4.0.0: the lock resolves 4.2.0, so
