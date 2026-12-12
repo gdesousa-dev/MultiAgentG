@@ -55,6 +55,12 @@ from multiagentg.infrastructure.plugins.puerta import (
     sentido_declarado,
     verificar_plugin,
 )
+from multiagentg.infrastructure.plugins.recarga import (
+    Registro,
+    Vigente,
+    huella_de,
+    registro_del_proceso,
+)
 from multiagentg.infrastructure.plugins.registro import (
     Cargado,
     Resultado,
@@ -74,9 +80,11 @@ __all__ = [
     "PluginDeclarado",
     "PluginNoCargable",
     "PluginNoDeclarado",
+    "Registro",
     "Resultado",
     "Topes",
     "Veredicto",
+    "Vigente",
     "activado",
     "cargar",
     "cargar_declarados",
@@ -84,6 +92,8 @@ __all__ = [
     "declarado",
     "ejecutar_hook",
     "es_fuente_local",
+    "huella_de",
+    "registro_del_proceso",
     "ruta_del_manifiesto",
     "sentido_declarado",
     "verificar_plugin",

@@ -34,7 +34,12 @@ from multiagentg.application.command_gate import (
 from multiagentg.domain.agent_def import AgentDefinitionError, definicion
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
-from multiagentg.infrastructure.agent_server import gate_ejecucion, mag_api
+from multiagentg.infrastructure.agent_server import (
+    agent_server,
+    gate_ejecucion,
+    headless,
+    mag_api,
+)
 from multiagentg.infrastructure.agent_server.headless import (
     TOOLS,
     HeadlessNotReady,
@@ -364,6 +369,51 @@ def test_la_corrida_elige_el_llm_del_agente_declarado(estado):
 
     sin_agente = _llm_de_la_corrida(None, almacen.profiles["varios"], estado)
     assert sin_agente["model"] == "openai/modelo-falso"
+
+
+def test_la_corrida_usa_el_modelo_y_request_de_la_capa_del_proyecto(
+    estado, tmp_path, monkeypatch
+):
+    mag_api.guardar_agentes([{**CORTITO, "brain": "varios"}], estado)
+    proyecto = tmp_path / "repo"
+    (proyecto / ".mag").mkdir(parents=True)
+    (proyecto / ".mag" / "agents.toml").write_text(
+        '[[agents]]\nname = "cortito"\nbrain = "varios"\nmodel = "modelo-dos"\n'
+        '[agents.request.headers]\nX-Proyecto = "uno"\n'
+        "[agents.request.body]\ntemperature = 0.4\n",
+        encoding="utf-8",
+    )
+    recibida = {}
+
+    def conversacion_falsa(**campos):
+        recibida.update(campos)
+        return "resultado"
+
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", True)
+    monkeypatch.setattr(headless, "_run_conversation", conversacion_falsa)
+
+    assert run("lista", repo=str(proyecto), state_dir=estado, agent="cortito") == (
+        "resultado"
+    )
+    assert recibida["llm"]["model"] == "openai/modelo-dos"
+    assert recibida["llm"]["extra_headers"] == {"X-Proyecto": "uno"}
+    assert recibida["llm"]["litellm_extra_body"] == {"temperature": 0.4}
+
+
+def test_la_corrida_rechaza_un_agente_deshabilitado_por_el_proyecto(
+    estado, tmp_path, monkeypatch
+):
+    mag_api.guardar_agentes([CORTITO], estado)
+    proyecto = tmp_path / "repo"
+    (proyecto / ".mag").mkdir(parents=True)
+    (proyecto / ".mag" / "agents.toml").write_text(
+        '[[agents]]\nname = "cortito"\ndisabled = true\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", False)
+    monkeypatch.setattr(agent_server, "_vendor_error", "sonda")
+
+    with pytest.raises(HeadlessNotReady, match="deshabilitado"):
+        run("lista", repo=str(proyecto), state_dir=estado, agent="cortito")
 
 
 def test_las_herramientas_de_la_corrida_se_ajustan_a_la_declaracion(estado):

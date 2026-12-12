@@ -23,6 +23,15 @@ ADR-0063 and the token transport of ADR-0055 (record:
 which ADR it replaces, and the replaced ADR is kept with `superseded` for traceability
 instead of being deleted.
 
+ADR-0078 records the owner's standing autonomy order of 2026-12-05: routine spec approval,
+pull-request opening and merging are delegated, while current green gates, closed review findings
+and the safety limits remain mandatory.
+
+ADR-0079 records the owner's verdicts of 2026-12-05 that make seven formerly optional, excluded or
+decision-pending parity rows required implementation and test scopes. It also supersedes ADR-0046's
+blanket non-dumpable policy, authorizing only B-23's scoped opt-in diagnostics with redaction and
+refusal while secrets are resident.
+
 The same record settles the 29 ADRs that spec 006 left `proposed`: 25 become `accepted`
 (five of them with a condition that travels with the acceptance and changes their text),
 three are rejected and replaced, and ADR-0033 stays `proposed` until the hermes/dsh/grok
@@ -126,3 +135,8 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0075](0075-bypass-drops-the-confirmations-not-the-barriers.md) | bypass drops the confirmations, not the barriers (replaces 0041) | accepted | 2026-11-07 |
 | [0076](0076-local-automations-are-official-functionality.md) | Local automations are official functionality (replaces 0063) | accepted | 2026-11-07 |
 | [0077](0077-the-session-token-travels-through-a-private-ephemeral-channel.md) | The session token travels through a private ephemeral channel (replaces 0055's transport) | accepted | 2026-11-07 |
+| [0079](0079-build-the-optional-parity-scope.md) | Build the optional parity scope | in force | 2026-12-05 |
+| [0080](0080-aggregate-diagnostics-with-mandatory-token-exemption.md) | Aggregate diagnostics with mandatory-token exemption | in force | 2026-12-06 |
+| [0081](0081-managed-node-runtime-for-local-javascript-plugins.md) | Product-managed Node runtime for local JavaScript plugins | accepted | 2026-12-12 |
+| [0082](0082-pair-qr-with-independent-decoding.md) | Pairing QR with independent decoding evidence | accepted | 2026-12-12 |
+| [0083](0083-stateless-local-harness-protocols-and-raycast-extension.md) | Stateless local harness protocols and a local Raycast extension | accepted | 2026-12-12 |

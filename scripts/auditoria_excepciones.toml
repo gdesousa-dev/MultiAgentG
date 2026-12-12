@@ -26,18 +26,6 @@ motivo = "Sin version arreglada: 4.3.1 es la ultima publicada y el aviso abarca 
 expira = "2027-01-27"
 
 [[excepcion]]
-id = "GHSA-3cmx-xjww-583x"
-paquete = "i18next-http-backend"
-motivo = "Sin version que arregle sin romper el canvas: el aviso pide <4.0.4, y subir a 4.0.4 (la unica que lo cierra, junto con GHSA-9jhj-wvmw-cfx5) rompe la puerta canvas: la suite de vitest entera falla al importar, con JSONError en cada `?react` de los SVG (15 ficheros). Medido el 2026-10-29: con el lock en 4.0.2 pasan 73 ficheros y 866 tests, y con 4.0.4 fallan esos 15. Queda anotado en PROBLEMS.md para revisarlo cuando el canvas dependa de otra version del plugin de SVG."
-expira = "2027-01-27"
-
-[[excepcion]]
-id = "GHSA-9jhj-wvmw-cfx5"
-paquete = "i18next-http-backend"
-motivo = "La misma version, el mismo motivo y la misma medicion que GHSA-3cmx-xjww-583x, en la misma excepcion: 4.0.4 rompe la puerta canvas. Los dos avisos son de severidad baja y el canvas solo traduce su propia interfaz (los locales van en public/locales, no por HTTP)."
-expira = "2027-01-27"
-
-[[excepcion]]
 id = "GHSA-wrw7-89jp-8q8g"
 paquete = "glib"
 motivo = "Transitive of the whole gtk-rs stack that tauri 2.12.0 pulls in (gtk, gdk, gio, webkit2gtk, soup3, pango); the desktop app's own code (desktop-tauri/src/main.rs, motor.rs, trabajo.rs and instancia.rs) imports neither `glib` nor `gio`, and the advisory is an unsoundness in the `Iterator` and `DoubleEndedIterator` impls of `glib::VariantStrIter`, which nothing here iterates. The fixed version, glib 0.20.0, cannot be pinned: measured on 2026-11-06, `cargo update -p glib --precise 0.20.0` fails because `gtk 0.18.2` (required by `tauri 2.12.0`, which pins `gtk = \"^0.18\"`) demands `glib = \"^0.18\"`, the latest gtk-rs release is 0.19.0 and `cargo update -p gtk --precise 0.19.0` fails the same way, while `cargo update -p tauri --precise 2.12.5 --dry-run` (the newest 2.x) moves neither gtk nor glib: only the tauri 3.x migration of the desktop app can close it, so the bump is deferred to that unit."

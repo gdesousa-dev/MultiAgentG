@@ -83,8 +83,59 @@ def _ventana(perfil: BrainProfile) -> dict[str, int | None]:
     return {"max_input_tokens": perfil.contexto_tokens}
 
 
+def _modelo_resuelto(perfil: BrainProfile, modelo: str) -> str:
+    """The id the provider receives for `modelo`, with its variant resolved.
+
+    An agent can name its model with a variant (`modelo#variante`, the same
+    syntax the transport already resolves). It is resolved HERE, where the
+    profile becomes the agent's LLM, so that the direct profile —the one that
+    talks to the brain without `/v1` by the middle— runs against the variant
+    too and not against the base id written after the marker. A variant the
+    model does not declare is a `VarianteDesconocida`, never a fallback to the
+    base id: that would run an agent against a model nobody asked for.
+    """
+    from multiagentg.domain.brain import (
+        partir_variante,
+        resolver_variante,
+        variants_of,
+    )
+
+    base, _nombre = partir_variante(modelo)
+    return resolver_variante(modelo, variants_of(perfil, base))
+
+
+def _aplicar_superposicion(
+    llm: dict[str, str | int | None], superposicion
+) -> dict[str, str | int | None]:
+    """The agent's `request` overlay, as fields of the LLM the vendor calls.
+
+    The vendored LLM already knows the two shapes: `extra_headers` and
+    `litellm_extra_body` (`openhands.sdk.llm.llm.LLM`, applied to every call by
+    its own options builder), so the overlay does not need a second transport
+    and does not touch the vendor. Without an overlay nothing is written, and
+    that is the whole point: what one agent's calls carry, another's do not.
+
+    A credential in an overlay must not reach a log, so its text values are
+    registered for redaction where the log redaction lives (`guardia`): a
+    pydantic error, a traceback or any line that repeats the seeded LLM would
+    otherwise carry it out.
+    """
+    if superposicion is None or superposicion.vacio():
+        return llm
+    llm["extra_headers"] = superposicion.cabeceras()
+    llm["litellm_extra_body"] = superposicion.cuerpo()
+    from multiagentg.infrastructure.agent_server.guardia import registrar_tapados
+
+    valores = list(superposicion.cabeceras().values())
+    valores += [
+        valor for valor in superposicion.cuerpo().values() if isinstance(valor, str)
+    ]
+    registrar_tapados(valores)
+    return llm
+
+
 def llm_del_perfil(
-    perfil: BrainProfile, modelo: str | None = None
+    perfil: BrainProfile, modelo: str | None = None, superposicion=None
 ) -> dict[str, str | int | None]:
     """Los campos de `agent_settings.llm` que corresponden a un cerebro.
 
@@ -94,12 +145,16 @@ def llm_del_perfil(
     condensador del vendor usa para resumir antes de que la conversación pase
     de la ventana (P-119).
 
+    `superposicion` es el `request` del agente declarado: sus cabeceras y sus
+    campos de cuerpo viajan con las llamadas de ESE agente (`extra_headers` y
+    `litellm_extra_body`, que el vendor aplica a cada una).
+
     Es el perfil *directo*: el agente habla con el cerebro, sin `/v1` por medio.
     Es lo que se siembra cuando el servidor no tiene puerto propio conocido (una
     app creada a mano, sin `mag server`), y lo que había antes de la decisión
     del owner de enrutar al agente (P-053).
     """
-    nombre = modelo or perfil.model
+    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
     llm: dict[str, str | int | None] = {
         "model": nombre if "/" in nombre else f"openai/{nombre}",
         "api_key": resolve_api_key(perfil) or NO_KEY_SENTINEL,
@@ -109,7 +164,7 @@ def llm_del_perfil(
     }
     if perfil.base_url:
         llm["base_url"] = perfil.base_url
-    return llm
+    return _aplicar_superposicion(llm, superposicion)
 
 
 def llm_enrutado(
@@ -117,6 +172,7 @@ def llm_enrutado(
     puerto: int,
     token: str,
     modelo: str | None = None,
+    superposicion=None,
 ) -> dict[str, str | int | None]:
     """Los campos de `agent_settings.llm` que apuntan al cerebro por `/v1`.
 
@@ -139,9 +195,12 @@ def llm_enrutado(
     - `num_retries` a cero: los reintentos son del router. Los cinco que trae el
       cliente del vendor multiplicaban cada fallo por capas sin que el router ni
       el ledger de salud lo supieran, que es lo que P-053 anotó.
+    - la superposición `request` del agente declarado, si la trae: viaja con
+      sus llamadas y con las de ningún otro.
     """
-    nombre = modelo if modelo and modelo != perfil.model else None
-    return {
+    resuelto = _modelo_resuelto(perfil, modelo) if modelo else None
+    nombre = resuelto if resuelto and resuelto != perfil.model else None
+    llm: dict[str, str | int | None] = {
         "model": f"openai/{perfil.name}" + (f"/{nombre}" if nombre else ""),
         "api_key": token,
         "base_url": f"http://{LOOPBACK}:{puerto}/v1",
@@ -150,6 +209,7 @@ def llm_enrutado(
         "num_retries": 0,
         **_ventana(perfil),
     }
+    return _aplicar_superposicion(llm, superposicion)
 
 
 def _llm(perfil: BrainProfile, destino, modelo: str | None = None):

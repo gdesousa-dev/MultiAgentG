@@ -152,6 +152,22 @@ def _hooks(cargado: Any) -> tuple[HookCargado, ...]:
     return tuple(hooks)
 
 
+def _imprimible(texto: str) -> str:
+    """A reason as it can be read, or the kind of credential it carries.
+
+    The same rule the CLI print, the MCP memory write and the budget obey
+    (`domain.secretos.hallazgos`): the answer names the kinds and never repeats
+    the value, so a validation error that quotes a hook's command does not turn
+    a message into a copy of the file.
+    """
+    from multiagentg.domain.secretos import hallazgos
+
+    vistos = hallazgos(texto)
+    if vistos:
+        return "<hidden value: " + " or ".join(vistos) + ">"
+    return texto
+
+
 def cargar(ruta: Path) -> PluginCargado:
     """Read the plugin in `ruta` with the vendored SDK.
 
@@ -161,7 +177,7 @@ def cargar(ruta: Path) -> PluginCargado:
     it runs. There is no path where an unreadable plugin is adopted.
     """
     if not ruta.is_dir():
-        raise PluginNoCargable(f"la carpeta del plugin no existe: {ruta}")
+        raise PluginNoCargable(f"la carpeta del plugin {ruta.name!r} no existe")
     vendor = raiz_vendida()
     if vendor is None:
         raise PluginNoCargable(
@@ -173,9 +189,14 @@ def cargar(ruta: Path) -> PluginCargado:
     except Exception as e:
         # Whatever the SDK raises —a manifest that is not JSON, a `hooks.json`
         # that does not validate, a format nobody recognizes— its reason travels
-        # in the refusal. Nothing of it ran.
+        # in the refusal, because that reason is what a developer needs to fix
+        # the file. What never travels is the folder it is in (the plugin is
+        # named, not located) and what its text may carry: the rule is the
+        # product's (`domain.secretos.hallazgos`), so the answer names the KIND
+        # of credential it found instead of repeating the value.
         raise PluginNoCargable(
-            f"el plugin de {ruta} no se pudo cargar: {type(e).__name__}: {e}"
+            f"el plugin {ruta.name!r} no se pudo cargar: {type(e).__name__}: "
+            f"{_imprimible(str(e))}"
         ) from e
     manifiesto: Mapping[str, Any] = getattr(plugin, "manifest", None) or {}
     return PluginCargado(

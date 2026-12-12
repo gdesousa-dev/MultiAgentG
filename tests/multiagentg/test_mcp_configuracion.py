@@ -12,6 +12,7 @@ real settings store and the real gate, is proven in
 """
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -288,3 +289,141 @@ def test_el_cuerpo_se_lee_con_sus_tipos():
 def test_un_cuerpo_mal_escrito_se_rechaza(cuerpo):
     with pytest.raises(mcp.McpInvalida):
         mcp.peticion_del_cuerpo(cuerpo)
+
+
+def test_la_vista_stdio_publica_el_comando_y_args_sin_recomponerlos():
+    servidor = SimpleNamespace(
+        url=None,
+        command=r"C:\tools\srv.exe",
+        args=["--say", "two words"],
+        auth=None,
+        enabled=True,
+        description="",
+    )
+
+    vista = mcp._vista("local", servidor).como_diccionario()
+
+    assert vista["comando"] == r"C:\tools\srv.exe"
+    assert vista["args"] == ["--say", "two words"]
+
+
+def test_un_estado_distinto_no_hereda_la_clave_del_estado_anterior(
+    monkeypatch, tmp_path
+):
+    from multiagentg.infrastructure import clave_secretos
+
+    anterior = tmp_path / "a"
+    propio = tmp_path / "b"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "defecto"))
+    monkeypatch.setenv("OH_SECRET_KEY", "test-key-a")
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(anterior / "agente"))
+    leidos = []
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: leidos.append(estado) or "test-key-b",
+    )
+
+    mcp._preparar_estado(propio)
+
+    assert leidos == [propio]
+    assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-b"
+    assert mcp.os.environ["OH_PERSISTENCE_DIR"] == str((propio / "agente").resolve())
+
+
+def test_la_clave_explicita_se_conserva_para_el_mismo_estado(monkeypatch, tmp_path):
+    from multiagentg.infrastructure import clave_secretos
+
+    propio = tmp_path / "a"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "defecto"))
+    monkeypatch.setenv("OH_SECRET_KEY", "test-key-explicita")
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(propio / "agente"))
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: (_ for _ in ()).throw(
+            AssertionError("the same state's explicit key must be preserved")
+        ),
+    )
+
+    mcp._preparar_estado(propio)
+
+    assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-explicita"
+
+
+def test_un_estado_distinto_sin_clave_heredada_lee_la_suya(monkeypatch, tmp_path):
+    from multiagentg.infrastructure import clave_secretos
+
+    anterior = tmp_path / "a"
+    propio = tmp_path / "b"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "defecto"))
+    monkeypatch.delenv("OH_SECRET_KEY", raising=False)
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(anterior / "agente"))
+    monkeypatch.setattr(
+        clave_secretos, "clave_de_secretos", lambda estado: "test-key-b"
+    )
+
+    mcp._preparar_estado(propio)
+
+    assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-b"
+
+
+def test_sin_estado_nombrado_se_conservan_la_clave_y_persistencia_heredadas(
+    monkeypatch, tmp_path
+):
+    from multiagentg.infrastructure import clave_secretos
+
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado" / "agente"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(defecto))
+    monkeypatch.setenv("OH_SECRET_KEY", "test-key-heredada")
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(heredado))
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: (_ for _ in ()).throw(
+            AssertionError("the inherited environment must remain authoritative")
+        ),
+    )
+
+    mcp._preparar_estado(defecto)
+
+    assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-heredada"
+    assert mcp.os.environ["OH_PERSISTENCE_DIR"] == str(heredado)
+
+
+def test_el_almacen_respeta_la_clave_explicita_del_entorno(monkeypatch, tmp_path):
+    """An explicit key encrypts the store without reopening the OS key file."""
+    from pathlib import Path
+
+    from multiagentg.infrastructure import clave_secretos
+
+    monkeypatch.setenv("OH_SECRET_KEY", "test-only-encryption-key")
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: (_ for _ in ()).throw(
+            AssertionError("the OS key store must not be opened")
+        ),
+    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "vendor"))
+    from multiagentg.infrastructure.engram.config import warm_up_sdk
+
+    warm_up_sdk()
+    from openhands.agent_server import persistence
+
+    capturada = {}
+
+    class AlmacenFalso:
+        pass
+
+    def guardar(config):
+        capturada["config"] = config
+        return AlmacenFalso()
+
+    monkeypatch.setattr(persistence, "get_settings_store", guardar)
+
+    mcp._almacen()
+
+    config = capturada["config"]
+    assert config.secret_key.get_secret_value() == "test-only-encryption-key"

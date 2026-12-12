@@ -5,6 +5,13 @@ it: the admitted plugins with their admitted hooks —each with the point of the
 turn, the declared mode and the effect it would have under
 `application.hooks.sentido_de_hook`— and the refusals with their reasons.
 
+The read is the long-lived one, so it is the one that keeps a registry
+(`recarga`, K-7): a plugin whose declaration changed on disk is followed on the
+next read of this route, without a restart, and what the route answers is what
+the manifest and the gate say NOW. Nothing else changes: the same manifest
+reader, the same gate, the same loader, and a notice —never a refusal— when a
+plugin that broke on disk keeps running with the last declaration that worked.
+
 What no route does here is run a hook or load anything: the one that runs a
 plugin's hook is `puerta.ejecutar_hook`, in process, behind the gate. A route
 that ran one would be a second, ungated way to reach whatever the hook's command
@@ -23,6 +30,7 @@ that cable on the app the product mounts, so a deleted call is not silent.
 
 from collections.abc import Callable
 
+from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
 
 
@@ -42,8 +50,13 @@ def estado_de_plugins() -> dict:
     read, so nothing was loaded. With the vendored tree not materialized the
     reason of every refusal says it, which is the answer the product gives when
     its loader is missing.
+
+    The read carries the registry of this process, so the answer follows the
+    disk: a plugin that changed is the one that answers, not the one the server
+    booted with. `avisos` says the same about a plugin that could not be read
+    again and is still running with its last good declaration.
     """
-    resultado = cargar_declarados()
+    resultado = cargar_declarados(registro=registro_del_proceso())
     if not resultado.encendido:
         return {"on": False}
     plugins = [
@@ -61,6 +74,9 @@ def estado_de_plugins() -> dict:
         "rechazados": [
             {"name": nombre, "motivo": motivo}
             for nombre, motivo in resultado.rechazados
+        ],
+        "avisos": [
+            {"name": nombre, "motivo": motivo} for nombre, motivo in resultado.avisos
         ],
     }
 

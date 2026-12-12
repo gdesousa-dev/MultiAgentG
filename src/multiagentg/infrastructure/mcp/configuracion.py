@@ -100,6 +100,8 @@ class Vista:
 
     nombre: str
     destino: str = ""
+    comando: str = ""
+    args: tuple[str, ...] = ()
     transporte: str = ""
     autorizacion: str = ""
     cabecera: str = ""
@@ -112,6 +114,8 @@ class Vista:
         return {
             "nombre": self.nombre,
             "destino": self.destino,
+            "comando": self.comando,
+            "args": list(self.args),
             "transporte": self.transporte,
             "autorizacion": self.autorizacion,
             "cabecera": self.cabecera,
@@ -327,11 +331,37 @@ def _preparar_estado(estado: Path) -> None:
     next to it. With the key already in the environment (the server) both
     steps are no-ops; on the CLI they are what makes the write land in the
     same store the server reads, encrypted.
+
+    A state directory the caller NAMES wins over an `OH_PERSISTENCE_DIR`
+    already in the environment. The variable travels: a shell that ran
+    `mag server`, a test that left it set, a CI runner with it exported —
+    and the first assignment in a process pins it, so a CLI given
+    `--state-dir B` used to answer 0, say «servidor X configurado» and
+    leave B empty while the entry landed in the other store. Only the
+    product's own default state directory honours what the environment
+    already carries, which is what keeps `mag mcp` with no `--state-dir`
+    agreeing with `mag server` about which store is the user's.
     """
+    from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.clave_secretos import asegurar_en_entorno
 
+    destino = str((estado / "agente").resolve())
+    por_defecto = estado.resolve() == doctor.default_state_dir().resolve()
+    persistencia = os.environ.get("OH_PERSISTENCE_DIR")
+    if (
+        not por_defecto
+        and persistencia
+        and Path(persistencia).resolve().parent != estado.resolve()
+    ):
+        # The inherited pair belongs to another state's server. Keeping its key
+        # after moving the store would make this state unreadable by its own
+        # server; an explicit key for THIS same state remains authoritative.
+        os.environ.pop("OH_SECRET_KEY", None)
     asegurar_en_entorno(estado, os.environ)
-    os.environ.setdefault("OH_PERSISTENCE_DIR", str((estado / "agente").resolve()))
+    if por_defecto:
+        os.environ.setdefault("OH_PERSISTENCE_DIR", destino)
+    else:
+        os.environ["OH_PERSISTENCE_DIR"] = destino
 
 
 def _almacen(config=None):
@@ -357,12 +387,14 @@ def _almacen(config=None):
             clave_de_secretos,
         )
 
-        try:
-            clave = clave_de_secretos(_estado_de_la_clave())
-        except ClaveSecretosError as exc:
-            raise McpInvalida(
-                f"no se pudo leer la clave que protege los secretos: {exc}"
-            ) from exc
+        clave = os.environ.get("OH_SECRET_KEY")
+        if not clave:
+            try:
+                clave = clave_de_secretos(_estado_de_la_clave())
+            except ClaveSecretosError as exc:
+                raise McpInvalida(
+                    f"no se pudo leer la clave que protege los secretos: {exc}"
+                ) from exc
         config = Config(secret_key=SecretStr(clave))
     return get_settings_store(config)
 
@@ -591,6 +623,8 @@ def _vista(nombre: str, servidor) -> Vista:
     return Vista(
         nombre=nombre,
         destino=destino,
+        comando=comando,
+        args=tuple(args),
         transporte="remoto" if url else TRANSPORTE_STDIO,
         autorizacion=estrategia,
         cabecera=cabecera,

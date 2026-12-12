@@ -197,6 +197,16 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
     mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
     siguen siendo del producto: solo pueden hacer más estricta la decisión.
+
+    La capa del proyecto alcanza también al agente (P-120): lo que el proyecto
+    declara en su `.mag/agents.toml` fusiona sobre lo del directorio de estado
+    (los escalares se sustituyen, los mapas de `request` se fusionan y las
+    reglas se añaden), y es la fusión la que gobierna. Un agente declarado con
+    `disabled` no corre con nada tampoco, con su propio motivo
+    (`agente_deshabilitado`: «deshabilitado» no se lee como «no existe»), y su
+    `steps` —el tope de pasos de modelo de una corrida— viaja en
+    `steps_maximo`, que es quien corta el bucle donde la puerta se aplica
+    (`pasar_por_la_puerta`).
     """
     try:
         agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
@@ -214,7 +224,7 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     protegidas, variables = _rutas_y_variables()
     if definicion:
         try:
-            defn = mag_api.leer_agentes()[definicion]
+            defn = mag_api.leer_agentes(None, cwd)[definicion]
         except mag_api.MagApiError, KeyError:
             return ContextoDePuerta(
                 agente=agente,
@@ -232,6 +242,8 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
             pre_tool=pre_tool,
             rutas_protegidas=protegidas,
             variables=variables,
+            agente_deshabilitado=defn.name if defn.disabled else None,
+            steps_maximo=defn.steps,
         )
     return ContextoDePuerta(
         agente=agente,
@@ -1426,6 +1438,81 @@ def _directorio_de_trabajo(state) -> str | None:
     return str(ruta) if ruta else None
 
 
+#: Cuántas conversaciones recuerdan su cuenta de pasos de modelo a la vez. La
+#: cuenta es de memoria (una conversación empieza de cero y un reinicio del
+#: servidor también), así que no puede crecer con el tiempo: se queda con las
+#: últimas. Una cerrada por su tope no se desaloja; si no hay hueco, se frena la
+#: entrada nueva en vez de reabrir una que ya alcanzó el suyo.
+_CONVERSACIONES_RECORDADAS = 512
+
+#: Los pasos por id. Un valor negativo es una tumba cerrada por el tope: su
+#: magnitud es la cuenta alcanzada y ni el desalojo ni un paso nuevo la reabren.
+_PASOS: dict[str, int] = {}
+
+
+def _clave_de_conversacion(state) -> str:
+    """El identificador de esta conversación, para su cuenta de pasos.
+
+    El estado de la conversación lleva su propio id (`ConversationState.id`), y
+    es ESE el que ata la cuenta: el mismo estado se lee en cada paso. Sin id no
+    hay nada que atar, y la identidad del objeto es lo único que queda —un
+    estado sin id no es una conversación que el producto guarde—.
+    """
+    identificador = str(getattr(state, "id", "") or "")
+    return identificador or f"obj:{id(state):x}"
+
+
+def _motivo_del_tope(maximo: int) -> str:
+    return (
+        f"llegaste al tope de {maximo} pasos de modelo de esta conversación: "
+        "las herramientas están retiradas, responde con un resumen en texto de "
+        "lo hecho y de lo que queda"
+    )
+
+
+def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
+    """El motivo del tope alcanzado, o "" si esta tanda de acciones todavía corre.
+
+    Cada tanda de acciones que el modelo pide es un paso de modelo de la
+    conversación (`Agent.step`, una llamada al modelo por tanda), y es lo que se
+    cuenta aquí: al llegar al tope que la definición del agente declara
+    (`steps`, J-4) las herramientas se retiran —la tanda se bloquea entera— y
+    el motivo le pide al agente lo que tiene que hacer en su lugar: un resumen
+    en texto. Sin tope no se cuenta nada, y el comportamiento es el de siempre.
+
+    El recuento no baja nunca: al alcanzar el tope la conversación se cierra a
+    las herramientas hasta el final, así que no hay un paso que lo desande. El
+    mapa es LRU y se acota en TODA entrada; solo una conversación aún abierta
+    puede desalojarse. Si todas las recordadas están cerradas, una nueva falla
+    cerrada antes de contar, sin desalojar una tumba ni superar el límite.
+    """
+    if not maximo:
+        return ""
+    clave = _clave_de_conversacion(state)
+    anterior = _PASOS.get(clave, 0)
+    if anterior < 0:
+        return _motivo_del_tope(maximo)
+    if clave not in _PASOS:
+        while len(_PASOS) >= _CONVERSACIONES_RECORDADAS:
+            candidata = next(
+                (nombre for nombre, cuenta in _PASOS.items() if cuenta > 0), None
+            )
+            if candidata is None:
+                return (
+                    "hay demasiadas conversaciones cerradas por su tope de pasos "
+                    "para admitir otra con seguridad: reinicia el servidor antes "
+                    "de continuar"
+                )
+            del _PASOS[candidata]
+    else:
+        # Reinsert to make this the most recently used conversation.
+        del _PASOS[clave]
+    pasos = anterior + 1
+    alcanzado = pasos >= maximo
+    _PASOS[clave] = -pasos if alcanzado else pasos
+    return _motivo_del_tope(maximo) if alcanzado else ""
+
+
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     """Aplica la puerta a las acciones que el agente acaba de pedir.
 
@@ -1435,6 +1522,14 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     necesita confirmación, deja el estado en `espera` (el que pinta los botones
     de la interfaz) y devuelve True. Un agente sin efectos (ver `_SIN_EFECTOS`)
     nunca pide: solo puede ser denegado.
+
+    Con un agente declarado que declara `steps` (J-4): cada tanda de acciones
+    es un paso de modelo de la conversación, y al alcanzar el tope las
+    herramientas se retiran —la tanda se bloquea entera, con su motivo— para
+    que el agente responda con un resumen en texto en vez de seguir dando
+    vueltas. Sin tope declarado el comportamiento es el de siempre, y un paso
+    que llega sin herramientas para bloquear no cambia nada (la conversación ya
+    se cerró con un texto).
     """
     if not acciones:
         return False
@@ -1444,6 +1539,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
     contexto = leer_contexto(cwd)
+    paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
+    if paso:
+        for accion in acciones:
+            state.block_action(accion.id, paso)
+        return False
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
@@ -1531,6 +1631,41 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
+def _aplicar_superposicion_al_llm(request, carpeta):
+    """Apply the selected agent's request overlay to the conversation's real LLM.
+
+    The gate already reads the selected definition from the project/state layer.
+    Reusing the LLM helper also registers every overlay value for log redaction.
+    An unreadable declaration is left to the gate's existing refusal path.
+    """
+    if not carpeta:
+        return request
+    try:
+        definicion = str(
+            mag_api.leer_prefs(str(carpeta))["agent"].get("definition", "") or ""
+        )
+        if not definicion:
+            return request
+        defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
+    except mag_api.MagApiError, KeyError:
+        return request
+    if defn.request.vacio():
+        return request
+    agente = getattr(request, "agent", None)
+    if agente is None:
+        return request
+    llm = getattr(agente, "llm", None)
+    if llm is None:
+        return request
+    from multiagentg.infrastructure.agent_server.llm_agente import (
+        _aplicar_superposicion,
+    )
+
+    campos = _aplicar_superposicion({}, defn.request)
+    agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
+    return request.model_copy(update={"agent": agente})
+
+
 # --- La sesión viva (P-118) --------------------------------------------------
 
 # La sesión de este servidor, si el montaje la puso. Los envoltorios de abajo
@@ -1614,6 +1749,7 @@ def _envolver_conversaciones(servicio) -> None:
                     request = request.model_copy(
                         update={"confirmation_policy": politica}
                     )
+                request = _aplicar_superposicion_al_llm(request, carpeta)
                 info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")

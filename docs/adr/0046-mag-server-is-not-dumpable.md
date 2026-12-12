@@ -1,6 +1,6 @@
 # ADR-0046 · mag server is not dumpable
 
-- **Status:** accepted
+- **Status:** superseded by ADR-0079
 - **Date:** 2026-11-07 · **Decides:** owner
 
 ## Context

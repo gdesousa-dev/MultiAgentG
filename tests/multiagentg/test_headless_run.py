@@ -26,6 +26,8 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 
@@ -333,3 +335,142 @@ def test_el_prompt_viene_de_argv_o_de_stdin():
             prompt_of([])
     finally:
         sys.stdin = previo
+
+
+class _RespuestaFinalizacion:
+    def __init__(self, status_code, cuerpo) -> None:
+        self.status_code = status_code
+        self._cuerpo = cuerpo
+
+    def json(self):
+        return self._cuerpo
+
+
+class _ClienteFinalizacion:
+    """A run whose final events and status change until its task settles."""
+
+    def __init__(self, conversacion, estados, listo) -> None:
+        self.conversacion = conversacion
+        self._estados = iter(estados)
+        self._estado = estados[-1]
+        self._listo = listo
+        self.lecturas_eventos = 0
+        self.interrupciones = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args) -> None:
+        pass
+
+    def post(self, ruta, **kwargs):
+        if ruta == "/api/conversations":
+            return _RespuestaFinalizacion(201, {"id": self.conversacion})
+        if ruta.endswith("/interrupt"):
+            self.interrupciones += 1
+            return _RespuestaFinalizacion(200, {})
+        raise AssertionError(ruta)
+
+    def get(self, ruta, **kwargs):
+        if ruta.endswith("/events/search"):
+            self.lecturas_eventos += 1
+            items = []
+            if self.lecturas_eventos > 1:
+                items = [
+                    {
+                        "kind": "UserRejectObservation",
+                        "rejection_reason": "corrida sin nadie delante: modo automatico",
+                    }
+                ]
+            return _RespuestaFinalizacion(200, {"items": items})
+        self._estado = next(self._estados, self._estado)
+        return _RespuestaFinalizacion(200, {"execution_status": self._estado})
+
+    def listo(self) -> bool:
+        return self._listo(self)
+
+
+def _montar_finalizacion(monkeypatch, cliente) -> None:
+    from multiagentg.infrastructure.agent_server import agent_server
+
+    tarea = SimpleNamespace(done=cliente.listo)
+    event_service = SimpleNamespace(_run_task=tarea)
+    servicio = SimpleNamespace(
+        _event_services={UUID(cliente.conversacion): event_service}
+    )
+    app = SimpleNamespace(
+        state=SimpleNamespace(conversation_service=servicio),
+    )
+    monkeypatch.setattr(agent_server, "create_app", lambda **kwargs: app)
+    monkeypatch.setattr(
+        "fastapi.testclient.TestClient", lambda *args, **kwargs: cliente
+    )
+
+
+def test_la_corrida_espera_el_rechazo_que_llega_con_el_cierre(monkeypatch, tmp_path):
+    """REST finished is advisory until the vendored run task has settled."""
+    from multiagentg.infrastructure.agent_server import headless
+
+    conversacion = "00000000-0000-0000-0000-000000000000"
+    cliente = _ClienteFinalizacion(
+        conversacion,
+        ["finished", "running", "finished"],
+        lambda actual: actual.lecturas_eventos >= 2,
+    )
+    _montar_finalizacion(monkeypatch, cliente)
+    monkeypatch.setattr(headless, "POLL_S", 0)
+
+    resultado = headless._run_conversation(
+        llm={},
+        prompt="lista",
+        trabajo=tmp_path,
+        estado=tmp_path,
+        timeout_s=1,
+        permiso="preguntar",
+        guardado="automatico",
+        agente="declarado",
+    )
+
+    assert cliente.lecturas_eventos > 1
+    assert cliente.interrupciones == 0
+    assert "sin nadie delante" in " ".join(resultado.blocked)
+    assert resultado.status == "finished"
+    assert resultado.conversation_id == conversacion
+    assert resultado.permission == "preguntar"
+    assert resultado.stored_permission == "automatico"
+    assert resultado.agent == "declarado"
+    assert resultado.timed_out is False
+    assert resultado.text == ""
+    assert resultado.messages == ()
+
+
+def test_el_timeout_interrumpe_mientras_el_cierre_no_se_estabiliza(
+    monkeypatch, tmp_path
+):
+    """Finalization keeps the old bounded interrupt path when the task never settles."""
+    from multiagentg.infrastructure.agent_server import headless
+
+    conversacion = "00000000-0000-0000-0000-000000000001"
+    cliente = _ClienteFinalizacion(
+        conversacion,
+        ["finished"],
+        lambda actual: False,
+    )
+    _montar_finalizacion(monkeypatch, cliente)
+    monkeypatch.setattr(headless, "POLL_S", 0)
+
+    resultado = headless._run_conversation(
+        llm={},
+        prompt="lista",
+        trabajo=tmp_path,
+        estado=tmp_path,
+        timeout_s=0,
+        permiso="preguntar",
+        guardado="preguntar",
+    )
+
+    assert resultado.timed_out is True
+    assert resultado.exit_code() == 5
+    assert cliente.interrupciones == 1
+    assert cliente.lecturas_eventos == 21
+    assert "sin nadie delante" in " ".join(resultado.blocked)

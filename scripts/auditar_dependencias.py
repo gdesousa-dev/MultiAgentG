@@ -39,12 +39,15 @@ class Aviso:
     version: str
     ids: tuple[str, ...]
     resumen: str
+    rango: str = ""
 
     def texto(self) -> str:
-        return (
-            f"{self.ecosistema} {self.paquete} {self.version}: "
-            f"{', '.join(self.ids)} {self.resumen}"
-        ).strip()
+        partes = [self.ecosistema, self.paquete]
+        if self.version:
+            partes.append(self.version)
+        if self.rango:
+            partes.append(f"rango vulnerable {self.rango}")
+        return f"{' '.join(partes)}: {', '.join(self.ids)} {self.resumen}".strip()
 
 
 def avisos_python(informe: dict) -> list[Aviso]:
@@ -90,9 +93,10 @@ def avisos_npm(informe: dict) -> list[Aviso]:
                 Aviso(
                     "npm",
                     via.get("name", paquete.get("name", "")),
-                    via.get("range", ""),
+                    "",
                     (ghsa,),
                     f"[{via.get('severity', '?')}] {via.get('title', '')}",
+                    rango=via.get("range", ""),
                 )
             )
     return avisos

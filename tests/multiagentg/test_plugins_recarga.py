@@ -1,0 +1,453 @@
+"""The plugin that follows its declaration on disk, without a restart (K-7).
+
+A developer iterating on a local plugin used to have to restart the server for
+the product to see it: whatever was read was what ran until the next boot. This
+file is that side of the reload —`recarga`—, and it is checked through the same
+door every other read of the plugin system goes through: `plugins.toml` of the
+state directory, `cargador.cargar` and the gate of `puerta`, with a `Registro`
+added to decide whether the disk has to be read again.
+
+Everything false here is the loader: the vendored tree is not materialized in
+the suite's environment, so the loader is the one the family already uses when
+it is not (`test_plugins.py`'s `_sin_vendido`), with the real loader's contract
+—a manifest, a `hooks.json`, the same refusals, the name and never the folder—
+kept. What is being measured is the reload, and not the SDK.
+"""
+
+import json
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+from multiagentg.infrastructure.plugins.cargador import (
+    EVENTOS,
+    HookCargado,
+    PluginCargado,
+    PluginNoCargable,
+    _imprimible,
+)
+from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
+from multiagentg.infrastructure.plugins.registro import cargar_declarados
+from multiagentg.infrastructure.plugins.superficie import estado_de_plugins
+
+CABECERAS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+
+#: The vendored SDK writes the events of `hooks.json` in its own spelling
+#: (`PreToolUse`) and exposes them under the names of `cargador.EVENTOS`
+#: (`pre_tool_use`), which is what the gate reads (`puerta.EVENTO_A_PUNTO`).
+#: Comparing without the underscores is that same normalization.
+_EVENTO_DEL_SDK = {evento.replace("_", "").lower(): evento for evento in EVENTOS}
+
+
+def _estado(tmp_path: Path, monkeypatch) -> Path:
+    """A state directory of the product, with its plugins folder empty."""
+    carpeta_estado = tmp_path / "estado"
+    (carpeta_estado / "plugins").mkdir(parents=True)
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(carpeta_estado))
+    return carpeta_estado
+
+
+def _declarar(estado: Path, nombre: str = "falso") -> None:
+    """The manifest entry that admits the plugin's `pre_tool` hook."""
+    (estado / "plugins.toml").write_text(
+        f'[[plugins]]\nname = "{nombre}"\nsource = "{nombre}"\n\n'
+        f'[plugins.hooks]\npre_tool = "allow"\n',
+        encoding="utf-8",
+    )
+
+
+def _plugin_en_disco(
+    estado: Path,
+    nombre: str = "falso",
+    version: str = "1.0.0",
+    comando: str = "echo hola",
+) -> Path:
+    """The fake plugin on disk: a manifest and one command hook of the turn."""
+    ruta = estado / "plugins" / nombre
+    (ruta / ".claude-plugin").mkdir(parents=True)
+    (ruta / "hooks").mkdir(parents=True)
+    _reescribir(ruta, version=version, comando=comando)
+    return ruta
+
+
+def _reescribir(ruta: Path, version: str, comando: str) -> None:
+    """The declaration rewritten, as a developer iterating on it would leave it."""
+    (ruta / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": ruta.name, "version": version}), encoding="utf-8"
+    )
+    (ruta / "hooks" / "hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "*",
+                            "hooks": [{"type": "command", "command": comando}],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _cargar(ruta: Path) -> PluginCargado:
+    """A loader that answers what the folder holds NOW.
+
+    The real loader's contract with the vendored SDK taken out: a folder that is
+    not there, a manifest that does not parse or a `hooks.json` that is not JSON
+    is a `PluginNoCargable` naming the plugin and never its folder, and a value
+    that looks like a credential in the reason is named by its kind
+    (`cargador._imprimible`, the product's rule). The events of `hooks.json`
+    come out under the names of `cargador.EVENTOS`, which is what the gate
+    reads: the normalization is `_EVENTO_DEL_SDK`'s, not an invention of this
+    file.
+    """
+    if not ruta.is_dir():
+        raise PluginNoCargable(f"la carpeta del plugin {ruta.name!r} no existe")
+    try:
+        manifiesto = json.loads(
+            (ruta / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+        )
+        crudos = json.loads((ruta / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise PluginNoCargable(
+            f"el plugin {ruta.name!r} no se pudo cargar: {type(e).__name__}: "
+            f"{_imprimible(str(e))}"
+        ) from e
+    hooks: list[HookCargado] = []
+    for evento, grupos in (crudos.get("hooks") or {}).items():
+        for grupo in grupos:
+            for hook in grupo.get("hooks") or ():
+                crudo = str(evento)
+                hooks.append(
+                    HookCargado(
+                        evento=_EVENTO_DEL_SDK.get(
+                            crudo.replace("_", "").lower(), crudo.lower()
+                        ),
+                        tipo=str(hook.get("type", "")),
+                        comando=str(hook.get("command", "")),
+                        nombre="hook-de-prueba",
+                        definicion=None,
+                    )
+                )
+    return PluginCargado(
+        name=str(manifiesto.get("name") or ruta.name),
+        version=str(manifiesto.get("version") or ""),
+        path=str(ruta),
+        hooks=tuple(hooks),
+    )
+
+
+def _con_cargador_falso(monkeypatch) -> None:
+    """The loader this family already fakes when the vendored tree is not there."""
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+
+
+def _contar_lecturas(monkeypatch) -> Callable[[], int]:
+    """The fake loader with the reads it was asked for counted."""
+    lecturas = {"n": 0}
+
+    def _contada(ruta: Path) -> PluginCargado:
+        lecturas["n"] += 1
+        return _cargar(ruta)
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _contada)
+    return lambda: lecturas["n"]
+
+
+def _registro_de_la_prueba(monkeypatch, registro: Registro) -> None:
+    """The registry of the process, the one the read of the route carries."""
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.superficie.registro_del_proceso",
+        lambda: registro,
+    )
+
+
+# --- The declaration on disk is the one in force (criterion 1) ---------------
+
+
+def test_a_plugin_whose_declaration_changes_is_read_again_without_a_restart(
+    tmp_path: Path, monkeypatch
+):
+    """The new declaration is the one in force on the next read of the registry.
+
+    A developer iterating on a local plugin —one more option, a command
+    corrected, a version bumped— changes the files of the plugin folder and
+    reads again: what is loaded is what the disk says NOW, and the manifest and
+    the gate that decide it are the same ones as always.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+
+    primero = cargar_declarados(registro=registro)
+    assert primero.cargados[0].cargado.version == "1.0.0"
+    assert primero.cargados[0].cargado.hooks[0].comando == "echo hola"
+    assert primero.avisos == () and primero.rechazados == ()
+
+    # The plugin's declaration changes on disk: nothing is restarted for it.
+    _reescribir(ruta, version="1.0.0-rc1", comando="echo nuevo")
+
+    segundo = cargar_declarados(registro=registro)
+    assert segundo.cargados[0].cargado.version == "1.0.0-rc1"
+    assert segundo.cargados[0].cargado.hooks[0].comando == "echo nuevo"
+    assert segundo.avisos == () and segundo.rechazados == ()
+    # The gate still decides about the new declaration, with the same point and
+    # the same mode the manifest declares for it.
+    (decision,) = segundo.cargados[0].decisiones
+    assert decision.punto == "pre_tool"
+    assert decision.veredicto.value == "admitido"
+
+
+def test_the_same_declaration_is_not_read_from_disk_again(tmp_path: Path, monkeypatch):
+    """The fingerprint decides: untouched, a plugin is not read twice.
+
+    The reload is a cache of what was loaded keyed by what the disk said, and a
+    plugin whose declaration did not move is answered from it —the read count is
+    the evidence, and not a claim in a docstring.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    lecturas = _contar_lecturas(monkeypatch)
+    registro = Registro()
+
+    assert cargar_declarados(registro=registro).cargados[0].cargado.version == "1.0.0"
+    assert lecturas() == 1
+
+    vigente = registro.cargar(ruta, _cargar)
+    assert vigente.recargado is False
+    assert lecturas() == 1
+
+    assert cargar_declarados(registro=registro).cargados[0].cargado.version == "1.0.0"
+    assert lecturas() == 1
+
+
+def test_a_plugin_that_disappears_from_disk_is_dropped(tmp_path: Path, monkeypatch):
+    """Running what the disk no longer has is not a cache, it is a ghost.
+
+    The plugin is dropped from the read with the reason the loader gives, and
+    what travels is its name: the folder it was in is not part of the answer.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+    assert cargar_declarados(registro=registro).cargados
+
+    shutil.rmtree(ruta)
+
+    resultado = cargar_declarados(registro=registro)
+    assert resultado.cargados == ()
+    rechazo = dict(resultado.rechazados)["falso"]
+    assert "no existe" in rechazo
+    assert str(ruta) not in rechazo
+    assert str(estado) not in rechazo
+
+
+def test_a_declaration_that_stops_being_valid_keeps_the_last_good_one_and_says_why(
+    tmp_path: Path, monkeypatch
+):
+    """A `hooks.json` mid-write does not take the server down, and is not silent.
+
+    The declaration is there and cannot be read: what was loaded stays loaded,
+    the read says so as a notice —never a refusal, because nothing of that plugin
+    stopped running— and when the file is whole again the new declaration is the
+    one in force.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+
+    bueno = cargar_declarados(registro=registro).cargados[0].cargado
+    assert bueno.version == "1.0.0"
+
+    # A `hooks.json` being written: the folder is there, the declaration is not.
+    (ruta / "hooks" / "hooks.json").write_text(
+        '{"hooks": {"PreToolUse": [', encoding="utf-8"
+    )
+
+    resultado = cargar_declarados(registro=registro)
+    assert resultado.rechazados == ()  # a notice, not a refusal
+    (cargado,) = resultado.cargados
+    assert cargado.cargado is bueno  # the last good one keeps running
+    nombre, motivo = resultado.avisos[0]
+    assert nombre == "falso"
+    assert "no se pudo leer" in motivo
+    assert "sigue cargada la última válida" in motivo
+    assert str(ruta) not in motivo
+    assert str(estado) not in motivo
+
+    # The file is whole again: the new declaration is the one in force.
+    _reescribir(ruta, version="1.1.0", comando="echo nuevo")
+    arreglado = cargar_declarados(registro=registro)
+    assert arreglado.avisos == () and arreglado.rechazados == ()
+    assert arreglado.cargados[0].cargado.version == "1.1.0"
+
+
+def test_what_stops_being_declared_stops_running_cache_or_no_cache(
+    tmp_path: Path, monkeypatch
+):
+    """The manifest is read on every call: the cache only decides about the disk.
+
+    The declaration leaves `plugins.toml` while the plugin's folder —and its
+    fingerprint— stay exactly where they were. What stops being declared stops
+    running, and the folder is refused as undeclared, which is the answer the
+    product already gave without any cache.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+    assert cargar_declarados(registro=registro).cargados
+
+    (estado / "plugins.toml").write_text("", encoding="utf-8")
+
+    resultado = cargar_declarados(registro=registro)
+    assert resultado.cargados == ()
+    assert "no está declarado" in dict(resultado.rechazados)["falso"]
+    assert huella_de(ruta)  # the fingerprint is not what decided this
+
+
+# --- The same door the product reads by (no second path) ---------------------
+
+
+def test_the_read_the_route_serves_answers_what_the_disk_says_now(
+    tmp_path: Path, monkeypatch
+):
+    """`estado_de_plugins` is the body of `GET /api/plugins`, registry included.
+
+    The read the server answers with is the long-lived one, so it is the one
+    that follows the disk: the change is answered, the notice about a plugin
+    that could not be read again travels in it, and the folder that disappeared
+    is refused in it.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+    _registro_de_la_prueba(monkeypatch, registro)
+
+    primero = estado_de_plugins()
+    assert primero["plugins"][0]["version"] == "1.0.0"
+    assert primero["avisos"] == []
+
+    _reescribir(ruta, version="2.0.0", comando="echo otro")
+    segundo = estado_de_plugins()
+    assert segundo["plugins"][0]["version"] == "2.0.0"
+    assert segundo["avisos"] == []
+
+    (ruta / "hooks" / "hooks.json").write_text(
+        '{"hooks": {"PreToolUse": [', encoding="utf-8"
+    )
+    roto = estado_de_plugins()
+    assert [p["version"] for p in roto["plugins"]] == ["2.0.0"]
+    assert roto["avisos"][0]["name"] == "falso"
+    assert "sigue cargada la última válida" in roto["avisos"][0]["motivo"]
+    assert roto["rechazados"] == []
+
+    shutil.rmtree(ruta)
+    ido = estado_de_plugins()
+    assert ido["plugins"] == []
+    assert ido["rechazados"][0]["name"] == "falso"
+    assert "no existe" in ido["rechazados"][0]["motivo"]
+
+
+def test_the_route_follows_the_declaration_without_a_restart(
+    tmp_path: Path, monkeypatch
+):
+    """`GET /api/plugins` is the same read: no second door for the reload."""
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+    _registro_de_la_prueba(monkeypatch, registro)
+    cliente = TestClient(create_app(auth_token="t"), client=("127.0.0.1", 50000))
+
+    primero = cliente.get("/api/plugins", headers=CABECERAS).json()
+    assert primero["plugins"][0]["version"] == "1.0.0"
+    assert primero["avisos"] == []
+
+    _reescribir(ruta, version="2.0.0", comando="echo otro")
+    segundo = cliente.get("/api/plugins", headers=CABECERAS).json()
+    assert segundo["plugins"][0]["version"] == "2.0.0"
+    # The gate decides about the new declaration, with the same point and mode
+    # the manifest declares: one admitted hook, and its effect.
+    (decision,) = segundo["plugins"][0]["hooks"]
+    assert decision["punto"] == "pre_tool"
+    assert decision["veredicto"] == "admitido"
+    assert decision["efecto"] == "permitir"
+
+
+# --- The fingerprint itself --------------------------------------------------
+
+
+def test_the_fingerprint_follows_the_declaration_and_the_folder_that_leaves(
+    tmp_path: Path,
+):
+    """Path, mtime and size of the declaration: nothing else is read."""
+    ruta = _plugin_en_disco(tmp_path)
+    primera = huella_de(ruta)
+    assert primera  # a folder with a declaration has a fingerprint
+
+    # The same folder, untouched: the same fingerprint.
+    assert huella_de(ruta) == primera
+
+    (ruta / "hooks" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    assert huella_de(ruta) != primera
+
+    shutil.rmtree(ruta)
+    assert huella_de(ruta) == ()  # no folder, no declaration: it is dropped
+
+
+# --- What no message says (criterion 4) --------------------------------------
+
+
+def test_no_message_of_the_reload_names_a_path_or_a_credential(
+    tmp_path: Path, monkeypatch
+):
+    """A reason names the plugin and the kind of what it found, never the value.
+
+    The broken declaration carries a value that looks like a credential: neither
+    the notice about the plugin that keeps running nor the refusal of the one
+    that disappeared repeats it, or the folder it was in, or the state
+    directory the product reads from.
+    """
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    registro = Registro()
+    assert cargar_declarados(registro=registro).cargados
+
+    secreto = "ghp_" + "a1b2c3d4e5f6g7h8i9j0"
+    (ruta / "hooks" / "hooks.json").write_text(
+        '{"hooks": {"PreToolUse": [{"matcher": "*", "hooks": '
+        f'[{{"type": "command", "command": "echo {secreto}"}}]}},',
+        encoding="utf-8",
+    )
+
+    _, motivo = cargar_declarados(registro=registro).avisos[0]
+    assert secreto not in motivo
+    assert str(ruta) not in motivo
+    assert str(estado) not in motivo
+    assert "MULTIAGENTG_HOME" not in motivo
+
+    shutil.rmtree(ruta)
+    _, razon = cargar_declarados(registro=registro).rechazados[0]
+    assert secreto not in razon
+    assert str(ruta) not in razon
+    assert str(estado) not in razon
