@@ -501,7 +501,9 @@ def test_el_servidor_aplica_la_superposicion_al_llm_de_la_conversacion(
 
     asyncio.run(servicio.start_conversation(servicio, peticion))
 
-    llm = servicio.recibida.agent.llm
+    recibida = servicio.recibida
+    assert recibida is not None
+    llm = recibida.agent.llm
     assert llm.model == "openai/existente"
     assert llm.extra_headers == {"X-Acme": "ruta-uno"}
     assert llm.litellm_extra_body == {"temperature": 0.2}

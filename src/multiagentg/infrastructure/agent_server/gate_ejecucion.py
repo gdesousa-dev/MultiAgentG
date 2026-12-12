@@ -1652,6 +1652,8 @@ def _aplicar_superposicion_al_llm(request, carpeta):
     if defn.request.vacio():
         return request
     agente = getattr(request, "agent", None)
+    if agente is None:
+        return request
     llm = getattr(agente, "llm", None)
     if llm is None:
         return request
