@@ -1,0 +1,84 @@
+# Tasks r1 · Spec 019 · Zero-skip compliance
+
+- **Status:** open
+- **Spec:** `spec.md`, revision r1; design in `design.md`
+- **Developer:** one; fixture semantics, prerequisite guards and CI provisioning are one verification behavior
+- **Branch:** `feat/019-zero-skip-compliance`, explicit base `origin/main` at `dd0f0f75`, worktree `.claude/worktrees/zero-skip-compliance`
+- **Audit after this revision:** final
+
+## Tasks
+
+| ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
+|---|---|---|---|---|---|---|---|
+| T1 | Remove all current scenario/package/tmux skips without losing assertions; provision pytest's Canvas package; document prerequisites and bump version | `tests/multiagentg/test_headless_run.py`, `test_vendor_conversacion.py`, `test_vendor_sesion_restaurada.py`, `test_vendor_canvas_skills.py`; `.github/workflows/tests.yml`; `tests/scripts/test_workflow_canvas.py`; `docs/guides/environment-and-tests.md`, `CLAUDE.md`, `HANDOFF.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | CI workflows and the scripts they call, Dependencies, Cross-cutting configuration | R1–R6 | test-driven-development, work-unit-commits | pending | — |
+| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
+
+Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
+
+Order: T1 is the only implementation unit and includes tests, documentation and release surfaces. Forecast: about 450 written lines, slightly above the indicative 400 because the three tmux consumers and workflow regression require separate guards; no assertion is removed to fit.
+
+## Exploration
+
+- `test_headless_run.py:163-238` has one parameterized fixture and six skip-only combinations; preserve 14 test-body assertions plus the shared probe assertion.
+- `test_vendor_conversacion.py:334-337` and `test_vendor_sesion_restaurada.py:352-369` contain the other two tmux guards.
+- `test_vendor_canvas_skills.py:279-298` needs @openhands/extensions provisioned, not a weaker hash assertion.
+- `tests/scripts/test_workflow_canvas.py` owns tests.yml; `test_ci_scripts.py` and loop-post-pr tests are not its surface.
+- Review r1's 2 blocks, 6 important and 1 minor are all applied.
+
+## How it is verified
+
+Level 1, every delivery (each command goes in `## Commands` with its receipt):
+
+```
+touched tests: uv run --locked python -m pytest tests/multiagentg/test_headless_run.py tests/multiagentg/test_vendor_conversacion.py tests/multiagentg/test_vendor_sesion_restaurada.py tests/multiagentg/test_vendor_canvas_skills.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+importers: uv run --locked python -m pytest tests/scripts/test_workflow_canvas.py tests/multiagentg/test_headless_run.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+lint: uv run --locked ruff format --check && uv run --locked ruff check
+type check: uv run --locked ty check --python-platform linux && uv run --locked mag capas --check
+census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/scripts/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+```
+
+Extended level 1, when a task touches a risk zone (its `Zone` cell in the task table):
+
+| Zone | Paths that put a task in it | Commands |
+|---|---|---|
+| Migration | none in this repo | none |
+| Auth or security | none beyond existing prerequisite boundaries | Missing-tool fail-before-subprocess probe and source/package preservation checks |
+| API contract | none in this repo | none |
+| Dependencies | `pyproject.toml`, `uv.lock`, locked Canvas package | `uv lock --check`, dependency audit, `npm ci` in vendor/agent-canvas and hash-test execution |
+| CI workflows and scripts | `.github/workflows/tests.yml`, version fixture | `tests/scripts/test_workflow_canvas.py`, release/version tests, suppressions and AST duplicate-name scan |
+| Cross-cutting configuration | tmux/Node prerequisites and product version | `command -v tmux`, `tmux -V`, three-file Linux pytest command, version checks and Cargo metadata |
+
+Full suite (the CI runs it at the start of each round):
+
+```
+uv run --locked python -m pytest tests/multiagentg tests/scripts -o addopts="" -q --noconftest -p no:cacheprovider
+```
+
+The developer does not run the full suite or weaken assertions to make it pass. CI supplies the JUnit skipped total; real-Linux prerequisite evidence is recorded separately.
+
+## Requirement → tests
+
+| Requirement | Tests |
+|---|---|
+| R1 | Three explicit headless node IDs: three passed, zero skipped; original assertion diff |
+| R2 | AST no-skip guard, missing-tmux fail-before-subprocess probe and real-Linux three-file run |
+| R3 | Pytest-only Node/npm conditions, pins, directory and order; Canvas hash assertions execute |
+| R4 | `git diff --unified=0` assertion inventory and collection totals |
+| R5 | Next-free version, lock/release tests and installer BOM |
+| R6 | Final CI/JUnit totals, exact SHA/capas and HANDOFF evidence |
+
+## Open problems folded in
+
+None related: ADR-0026 and the completion condition own this work; P-124 remains the separate parity tracker.
+
+## Spec problems
+
+None yet.
+
+## Deviations accepted in the audit
+
+None yet.
+
+## Log
+
+- 2026-12-06 · Review-r1's 2 blocks, 6 important and 1 minor are applied; spec approved autonomously under ADR-0078.
