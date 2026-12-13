@@ -86,10 +86,28 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   tests/failures/errors/skipped totals. The run reports **0 artifacts** and the later checkout removed
   `test-results/pytest.xml` from the self-hosted workspace (`Test-Path=False`), so those totals are not
   claimed.
+- H-1 · The green round CI is not valid for the audited HEAD — **open**, high; audit-1.md.
+  Root `HANDOFF.md` is outside the docs-only reuse allowlist, so run all seven gates on the final SHA.
+- H-2 · R6 generated JUnit aggregate totals are absent — **open**, high; audit-1.md. This
+  confirms SP-3: preserve/read the XML from a qualifying final-head run and record all four totals.
+- H-3 · D2 mutation inventory omits locked `npm ci` and the no-skip/no-xfail AST guard — **open**, high;
+  audit-1.md. Supply failing mutation receipts for both rules.
+- H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **open**, low;
+  audit-1.md. Record kernel/Python, both tmux commands, exact three-file command, exit
+  status and summary for the relevant SHA.
 
 ## Deviations accepted in the audit
 
 None yet.
+
+## Review ledger
+
+Round 1 of 5
+
+H-1 | high | open | — | Run seven gates on the exact final SHA; root HANDOFF is not reusable.
+H-2 | high | open | — | Preserve and record final-head JUnit tests/failures/errors/skipped totals.
+H-3 | high | open | — | Prove locked npm-ci and skip/skipif/xfail AST guards by failing mutations.
+H-4 | low | open | — | Record exact Linux prerequisites, environment, command, exit and summary in HANDOFF.
 
 ## Log
 
@@ -98,3 +116,5 @@ None yet.
 - 2026-12-13 · Dev1 delivery 2: **partial** — all clean-HEAD Windows level-1/extended receipts and D2/D4/D6 completed on `87906e94`; real Linux reported **3 failed, 34 passed** in the conversation-policy cases recorded as SP-2. No push, PR or full local suite.
 - 2026-12-13 · Dev1 delivery 3: **completed** — SP-2 root-caused to CRLF stdin path corruption, not product policy. Direct WSL argv gave focused 3 passed and real-Linux **37 passed, zero skipped** on clean HEAD `975c0733`; Windows receipts were **47 + 22 + 32 passed**, with Ruff, ty, capas and all required extended/D1–D9 proofs green. No repository edit or new commit was needed.
 - 2026-12-13 · Round 1 · CI run 49150649038 (MultiAgentG) on a9e51172: green
+- 2026-12-13 · Round 1 · audit 1 covers r1 in MultiAgentG.
+- 2026-12-13 · Round 1 · audit 1 (moonshotai/kimi-k3.1-pro, r1): 4 findings; audit-1.md
