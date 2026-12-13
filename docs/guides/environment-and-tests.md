@@ -37,6 +37,12 @@ uv run --locked python scripts/auditar_dependencias.py   # `dependencias` gate (
   Windows.
 - **`ruff`.** To accuse a file of being badly formatted, use the
   version that `uv.lock` pins; with another one the result is not comparable.
+- **JUnit aggregate.** After the pytest matrix run, the workflow always reads
+  `test-results/pytest.xml` with `scripts/pytest_annotations.py`. The log prints
+  the exact aggregate `tests`, `failures`, `errors` and `skipped` attributes on
+  both successful and failed runs, followed by any existing failure annotations.
+  The reader returns success for test failures so it does not replace pytest's
+  original result; a missing, malformed or aggregate-less XML is an error.
 - **Lock.** `pyproject.toml` and `uv.lock` are two files: changing dependencies
   without regenerating the lock makes `uv run --locked` fail. Regenerating it needs a real Python
   3.14. `uv lock --check` checks it without touching the environment.

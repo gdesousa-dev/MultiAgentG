@@ -154,7 +154,7 @@ jobs:
         run: ${{ matrix.run }}
 
       - name: Publish pytest failures
-        if: failure() && matrix.id == 'pytest'
+        if: always() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
 
       - name: "CI slot: release it"
