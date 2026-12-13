@@ -3,7 +3,7 @@
 - **Status:** open
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; fixture semantics, prerequisite guards and CI provisioning are one verification behavior
-- **Branch:** `feat/019-zero-skip-compliance`, explicit base `origin/main` at `dd0f0f75`, worktree `.claude/worktrees/zero-skip-compliance`
+- **Branch:** `feat/019-zero-skip-compliance`, explicit base `origin/main` at `213e484235abb538c33835e6c0a2931a3972b9ea`, worktree `.claude/worktrees/zero-skip-compliance`
 - **Audit after this revision:** final
 
 ## Tasks
