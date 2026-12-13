@@ -106,6 +106,14 @@ def esperar_otro_arranque(anterior, plazo):
     return {}
 
 
+def esperar_muerte(proceso, plazo):
+    """Wait for graceful process teardown after the listener has closed."""
+    inicio = time.monotonic()
+    while proceso.poll() is None and time.monotonic() - inicio < plazo:
+        time.sleep(0.25)
+    return proceso.poll() is not None
+
+
 def knob(*argumentos):
     """`mag server ...` como la escribe la persona, con su salida capturada."""
     salida, errores = io.StringIO(), io.StringIO()
@@ -176,7 +184,10 @@ try:
         "server", "set", "env", VARIABLE, OTRO, "--state-dir", str(estado)
     )
     medido["segunda"] = esperar_otro_arranque(primera.get("arranque"), 300)
-    medido["anterior_muerto"] = proceso.poll() is not None
+    # Uvicorn closes the listener before finishing its graceful lifespan
+    # shutdown: a new run id can answer while the old process is still exiting.
+    # Wait for the actual death, with a bound; do not accept a survivor.
+    medido["anterior_muerto"] = esperar_muerte(proceso, 60)
     registro_2 = json.loads((estado / "motor.json").read_text(encoding="utf-8"))
     medido["pid_nuevo"] = registro_2["pid"]
     medido["arranque_nuevo"] = registro_2["arranque"]
