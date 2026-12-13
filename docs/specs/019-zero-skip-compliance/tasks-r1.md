@@ -81,6 +81,11 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   and proved that the transport appended `\r` to the Linux basetemp, splitting protected absolute paths
   into two shell operands. Direct WSL argv produced focused **3 passed** and final **37 passed, zero
   skipped** on `975c0733`; original assertions and product policy remained unchanged.
+- SP-3 · Final CI JUnit aggregate evidence — **open**. Round-1 run `49150649038` is green on `a9e51172`
+  with console **8173 passed in 931.11s** and no skipped count. R6 also requires the generated XML's
+  tests/failures/errors/skipped totals. The run reports **0 artifacts** and the later checkout removed
+  `test-results/pytest.xml` from the self-hosted workspace (`Test-Path=False`), so those totals are not
+  claimed.
 
 ## Deviations accepted in the audit
 
@@ -92,3 +97,4 @@ None yet.
 - 2026-12-13 · Dev1 delivery 1: **partial** — T1 committed as `e90287de`; 47 Windows tests and 37 real-Linux tests passed with zero skips. Clean post-commit level-1/extended receipts, remaining D2/D4/D6 checks and final HANDOFF evidence remain for delivery 2. The tasks census path was corrected to `tests/multiagentg/test_version_unica.py` after the developer's 32-test receipt.
 - 2026-12-13 · Dev1 delivery 2: **partial** — all clean-HEAD Windows level-1/extended receipts and D2/D4/D6 completed on `87906e94`; real Linux reported **3 failed, 34 passed** in the conversation-policy cases recorded as SP-2. No push, PR or full local suite.
 - 2026-12-13 · Dev1 delivery 3: **completed** — SP-2 root-caused to CRLF stdin path corruption, not product policy. Direct WSL argv gave focused 3 passed and real-Linux **37 passed, zero skipped** on clean HEAD `975c0733`; Windows receipts were **47 + 22 + 32 passed**, with Ruff, ty, capas and all required extended/D1–D9 proofs green. No repository edit or new commit was needed.
+- 2026-12-13 · Round 1 · CI run 49150649038 (MultiAgentG) on a9e51172: green
