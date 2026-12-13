@@ -34,7 +34,7 @@ touched tests: uv run --locked python -m pytest tests/multiagentg/test_plugins_l
 importers: uv run --locked python -m pytest tests/multiagentg/test_plugins.py tests/multiagentg/test_plugins_recarga.py tests/multiagentg/test_tui_plugins_terminal.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 lint: uv run --locked ruff format --check && uv run --locked ruff check
 type check: uv run --locked ty check --python-platform linux && uv run --locked mag capas --check
-census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/scripts/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/multiagentg/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 ```
 
 Extended level 1, when a task touches a risk zone (its `Zone` cell in the task table):
