@@ -4,6 +4,7 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -144,6 +145,14 @@ def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():
     }
 
 
+def _descartes(arbol: ast.AST) -> list[tuple[int, str]]:
+    return [
+        (nodo.lineno, nodo.attr)
+        for nodo in ast.walk(arbol)
+        if isinstance(nodo, ast.Attribute) and nodo.attr in {"skip", "skipif", "xfail"}
+    ]
+
+
 def test_las_pruebas_afectadas_no_descartan_ni_esperan_fallos():
     for nombre in (
         "test_headless_run.py",
@@ -153,10 +162,35 @@ def test_las_pruebas_afectadas_no_descartan_ni_esperan_fallos():
     ):
         ruta = RAIZ / "tests" / "multiagentg" / nombre
         arbol = ast.parse(ruta.read_text(encoding="utf-8"), filename=str(ruta))
-        descartes = [
-            (nodo.lineno, nodo.attr)
-            for nodo in ast.walk(arbol)
-            if isinstance(nodo, ast.Attribute)
-            and nodo.attr in {"skip", "skipif", "xfail"}
-        ]
-        assert descartes == [], f"{nombre}: {descartes}"
+        assert _descartes(arbol) == [], f"{nombre}: {_descartes(arbol)}"
+
+
+def test_publica_los_totales_de_pytest_tanto_si_pasa_como_si_falla():
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    pasos = flujo["jobs"]["quality"]["steps"]
+    publicaciones = [
+        paso for paso in pasos if paso.get("name") == "Publish pytest failures"
+    ]
+
+    assert len(publicaciones) == 1
+    assert publicaciones[0]["if"] == "always() && matrix.id == 'pytest'"
+    assert publicaciones[0]["run"] == (
+        "uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml"
+    )
+    nombres = [paso.get("name") for paso in pasos]
+    assert nombres.index("Run") < nombres.index("Publish pytest failures")
+
+
+@pytest.mark.parametrize("atributo", ["skip", "skipif", "xfail"])
+def test_el_guardia_ast_detecta_cada_forma_de_descarte(atributo):
+    arbol = ast.fix_missing_locations(
+        ast.Expression(
+            body=ast.Attribute(
+                value=ast.Name(id="pytest", ctx=ast.Load()),
+                attr=atributo,
+                ctx=ast.Load(),
+            )
+        )
+    )
+
+    assert _descartes(arbol) == [(1, atributo)]
