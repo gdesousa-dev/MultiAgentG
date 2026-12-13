@@ -188,6 +188,15 @@ with TestClient(
     assert r.status_code == 201, r.text
     salida["cid"] = r.json()["id"]
     salida["estado"] = esperar(c, salida["cid"], ("finished", "waiting_for_confirmation"))
+    # Persist the auto-title before this process shuts down; the restarted
+    # process can only read what this one saved.
+    aguja = "EJECUTA: echo hola > vivo.txt"
+    info = c.get(f"/api/conversations/{salida['cid']}", headers=SESION).json()
+    for _ in range(360):
+        if aguja in (info.get("title") or ""):
+            break
+        time.sleep(0.25)
+        info = c.get(f"/api/conversations/{salida['cid']}", headers=SESION).json()
     r = c.post(
         "/api/bash/execute_bash_command",
         headers=SESION,
@@ -351,8 +360,9 @@ def _correr(sonda: str, datos: Path):
 
 @pytest.fixture(scope="module")
 def primera(tmp_path_factory):
-    if sys.platform != "win32" and _sin_tmux():
-        pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
+    assert sys.platform == "win32" or not _sin_tmux(), (
+        "tmux is required outside Windows; Debian/Ubuntu: sudo apt-get install tmux"
+    )
     # Una vez por ejecución (P-102): con xdist, cada worker que recibe un test
     # de este módulo montaría la suya, y el directorio de esta primera corrida
     # vive en `tmp_path_factory`, que es propio de cada worker.
@@ -367,6 +377,28 @@ def _sin_tmux() -> bool:
     import shutil
 
     return shutil.which("tmux") is None
+
+
+def test_sin_tmux_la_preparacion_falla_antes_de_la_sonda(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        "tests.multiagentg.test_vendor_sesion_restaurada._sin_tmux", lambda: True
+    )
+
+    def sonda_prohibida(*args, **kwargs):
+        raise AssertionError("la sonda empezó sin el prerrequisito")
+
+    monkeypatch.setattr(subprocess, "run", sonda_prohibida)
+    try:
+        primera._get_wrapped_function()(tmp_path_factory)
+    except BaseException as error:
+        fallo = error
+    else:
+        raise AssertionError("la fixture aceptó un entorno sin tmux")
+
+    assert isinstance(fallo, AssertionError)
+    assert "tmux" in str(fallo)
+    assert "Debian/Ubuntu: sudo apt-get install tmux" in str(fallo)
 
 
 @pytest.fixture(scope="module")

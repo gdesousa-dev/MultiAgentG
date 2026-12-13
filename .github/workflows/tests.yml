@@ -139,6 +139,17 @@ jobs:
       - name: Install Python
         run: uv python install "${{ steps.python.outputs.version }}"
 
+      - name: Install Node
+        if: matrix.id == 'pytest'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.14.1"
+
+      - name: Install Canvas dependencies
+        if: matrix.id == 'pytest'
+        working-directory: vendor/agent-canvas
+        run: npm ci
+
       - name: Run
         run: ${{ matrix.run }}
 

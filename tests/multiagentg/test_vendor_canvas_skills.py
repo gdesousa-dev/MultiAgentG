@@ -277,17 +277,10 @@ def test_las_skills_que_nombraban_el_navegador_quedan_marcadas():
 
 
 def test_los_hash_de_origen_coinciden_con_el_paquete():
-    """El hash de origen es el del SKILL.md que el paquete publica.
-
-    Con las dependencias del canvas instaladas (donde se construye) esto detecta
-    un paquete actualizado cuyo manifiesto nadie regeneró; sin ellas, la deriva
-    la detecta la prueba de vitest, que corre donde node está.
-    """
-    if not PAQUETE.is_dir():
-        pytest.skip(
-            "sin `npm ci` en vendor/agent-canvas no hay SKILL.md que comparar; "
-            "la deriva la cubre src/api/public-skills-manifest.test.ts"
-        )
+    """Each source hash must match the SKILL.md published by the required package."""
+    assert PAQUETE.is_dir(), (
+        "@openhands/extensions is required: run npm ci in vendor/agent-canvas"
+    )
     manifiesto = _manifiesto()
     for skill in manifiesto["skills"]:
         ruta = PAQUETE / "skills" / skill["name"] / "SKILL.md"
@@ -296,6 +289,23 @@ def test_los_hash_de_origen_coinciden_con_el_paquete():
         assert skill["source_sha256"] == digest, (
             f"{skill['name']}: el paquete cambió y el manifiesto no se regeneró"
         )
+
+
+def test_el_paquete_ausente_es_un_fallo_accionable(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "tests.multiagentg.test_vendor_canvas_skills.PAQUETE",
+        tmp_path / "paquete-ausente",
+    )
+    try:
+        test_los_hash_de_origen_coinciden_con_el_paquete()
+    except BaseException as error:
+        fallo = error
+    else:
+        raise AssertionError("la comparación aceptó un paquete ausente")
+
+    assert isinstance(fallo, AssertionError)
+    assert "npm ci" in str(fallo)
+    assert "vendor/agent-canvas" in str(fallo)
 
 
 def _payload_de_skills(manifiesto: dict) -> tuple[list[dict], str]:
