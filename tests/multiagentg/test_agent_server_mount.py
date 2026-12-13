@@ -377,8 +377,14 @@ def _run_server_capture_app(
     seen: dict[str, FastAPI] = {}
     opened: list = []
 
-    def fake_run(app, **kwargs):
-        seen["app"] = app
+    class FakeServer:
+        """Capture the configured app without opening a real listening socket."""
+
+        def __init__(self, config):
+            self.config = config
+
+        def run(self):
+            seen["app"] = self.config.app
 
     real_start = sqlite_module.SqliteStore.start
 
@@ -399,7 +405,7 @@ def _run_server_capture_app(
     # `test_canal_token.py`.
     monkeypatch.setattr(canal_token, "read", lambda *a, **k: canal or (None, None))
     monkeypatch.setattr(proceso_privado, "no_volcable", registrar)
-    monkeypatch.setattr(uvicorn, "run", fake_run)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", tracking_start)
     try:
         argv = [*argv, "--port", "18101", "--data-dir", str(tmp_path)]
