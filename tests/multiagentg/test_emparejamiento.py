@@ -209,13 +209,18 @@ def _arrancar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]):
     async def _arrancar_vacio(self) -> None:
         return None
 
-    def _run_registrado(app, **kwargs) -> None:
-        vistos["app"] = app
-        vistos["servicio"] = kwargs
+    class _ServidorRegistrado:
+        """Capture the configured app instead of opening a real listener."""
+
+        def __init__(self, config):
+            self.config = config
+
+        def run(self):
+            vistos["app"] = self.config.app
 
     monkeypatch.setattr(canal_token, "read", lambda *a, **k: (TOKEN, None))
     monkeypatch.setattr(proceso_privado, "no_volcable", lambda: True)
-    monkeypatch.setattr(uvicorn, "run", _run_registrado)
+    monkeypatch.setattr(uvicorn, "Server", _ServidorRegistrado)
     monkeypatch.setattr(sqlite_module.SqliteStore, "start", _arrancar_vacio)
     monkeypatch.chdir(tmp_path)
     # `mag server` fixes OH_SECRET_KEY and OH_PERSISTENCE_DIR in the process
