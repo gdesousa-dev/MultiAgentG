@@ -35,7 +35,7 @@ touched tests: uv run --locked python -m pytest tests/multiagentg/test_websearch
 importers: uv run --locked python -m pytest tests/multiagentg/test_agent_server_mount.py tests/multiagentg/test_gate_webfetch.py tests/multiagentg/test_web_search.py tests/multiagentg/test_websearch_prefs_layers.py tests/multiagentg/test_web_investigar.py tests/multiagentg/test_limite_frecuencia.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 lint: uv run --locked ruff format --check && uv run --locked ruff check
 type check: uv run --locked ty check --python-platform linux && uv run --locked mag capas --check
-census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/scripts/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/multiagentg/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 ```
 
 Extended level 1, when a task touches a risk zone (its `Zone` cell in the task table):
@@ -46,7 +46,7 @@ Extended level 1, when a task touches a risk zone (its `Zone` cell in the task t
 | Auth or security | `websearch_body.py`, `websearch_tool.py`, `gate_ejecucion.py`, provider-policy tests | Run touched tests plus `test_gate_webfetch.py`, `test_web_search.py`, `test_websearch_prefs_layers.py`; prove deny/off/over-rate sends no request and sentinel keys never escape |
 | API contract | `agent_server.py`, `gate_ejecucion.py`, tool schema and observations | Vendor subprocess schema/resolution probes; unchanged `/api/investigar` tests; `git diff --exit-code origin/main...HEAD -- src/multiagentg/infrastructure/agent_server/mag_api.py` |
 | Dependencies | `pyproject.toml`, `uv.lock` | `uv lock --check` and `uv run --locked python scripts/auditar_dependencias.py` |
-| CI workflows and the scripts they call | version/release fixture only | `tests/scripts/test_release_manifest.py`, `tests/scripts/test_version_unica.py`, suppressions grep and AST duplicate-name scan |
+| CI workflows and the scripts they call | version/release fixture only | `tests/scripts/test_release_manifest.py`, `tests/multiagentg/test_version_unica.py`, suppressions grep and AST duplicate-name scan |
 | Cross-cutting configuration | product version sources | Version-consistency tests and `cargo metadata --locked --no-deps --format-version 1` |
 
 Full suite (the CI runs it at the start of each round):
