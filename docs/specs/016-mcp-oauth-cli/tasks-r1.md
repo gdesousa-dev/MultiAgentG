@@ -35,7 +35,7 @@ touched tests: uv run --locked python -m pytest tests/multiagentg/test_mcp_estad
 importers: uv run --locked python -m pytest tests/multiagentg/test_b11_mcp_profundidad.py tests/multiagentg/test_b11_mcp_servidor_falso.py tests/multiagentg/test_cli.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 lint: uv run --locked ruff format --check && uv run --locked ruff check
 type check: uv run --locked ty check --python-platform linux && uv run --locked mag capas --check
-census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/scripts/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/multiagentg/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 ```
 
 Extended level 1, when a task touches a risk zone (its `Zone` cell in the task table):
@@ -46,7 +46,7 @@ Extended level 1, when a task touches a risk zone (its `Zone` cell in the task t
 | Auth or security | `cli.py`, `tui_client.py`, `configuracion.py`, OAuth/callback/state tests | Run touched tests plus `test_b35_claves_en_vivo.py`, `test_vendor_auth.py`, `test_export_import.py`; assert every callback/token/client-secret sentinel is absent from output, argv and plaintext settings |
 | API contract | OAuth start/status/callback wrappers and `MCPTestRequest` | Fake-server exact route/body/header tests plus existing `test_tui_mcps.py` and vendor MCP surface tests; no vendor diff |
 | Dependencies | `pyproject.toml`, `uv.lock` | `uv lock --check` and `uv run --locked python scripts/auditar_dependencias.py` |
-| CI workflows and the scripts they call | version/release fixture only | `tests/scripts/test_release_manifest.py`, `tests/scripts/test_version_unica.py`, suppressions grep and AST duplicate-name scan |
+| CI workflows and the scripts they call | version/release fixture only | `tests/scripts/test_release_manifest.py`, `tests/multiagentg/test_version_unica.py`, suppressions grep and AST duplicate-name scan |
 | Cross-cutting configuration | explicit state directory, `OH_PERSISTENCE_DIR`, `OH_SECRET_KEY`, product version | Polluted-environment subprocess matrix including explicit default; `MULTIAGENTG_HOME` isolation; version and Cargo metadata checks |
 
 Full suite (the CI runs it at the start of each round):
