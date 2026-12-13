@@ -10,7 +10,7 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Remove all current scenario/package/tmux skips without losing assertions; provision pytest's Canvas package; document prerequisites and bump version | `tests/multiagentg/test_headless_run.py`, `test_vendor_conversacion.py`, `test_vendor_sesion_restaurada.py`, `test_vendor_canvas_skills.py`; `.github/workflows/tests.yml`; `tests/scripts/test_workflow_canvas.py`; `docs/guides/environment-and-tests.md`, `CLAUDE.md`, `HANDOFF.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | CI workflows and the scripts they call, Dependencies, Cross-cutting configuration | R1–R6 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Remove all current scenario/package/tmux skips without losing assertions; provision pytest's Canvas package; document prerequisites and bump version | `tests/multiagentg/test_headless_run.py`, `test_vendor_conversacion.py`, `test_vendor_sesion_restaurada.py`, `test_vendor_canvas_skills.py`; `.github/workflows/tests.yml`; `tests/scripts/test_workflow_canvas.py`; `docs/guides/environment-and-tests.md`, `CLAUDE.md`, `HANDOFF.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | CI workflows and the scripts they call, Dependencies, Cross-cutting configuration | R1–R6 | test-driven-development, work-unit-commits | in progress | e90287de |
 | T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -34,7 +34,7 @@ touched tests: uv run --locked python -m pytest tests/multiagentg/test_headless_
 importers: uv run --locked python -m pytest tests/scripts/test_workflow_canvas.py tests/multiagentg/test_headless_run.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 lint: uv run --locked ruff format --check && uv run --locked ruff check
 type check: uv run --locked ty check --python-platform linux && uv run --locked mag capas --check
-census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/scripts/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
+census tests: uv run --locked python -m pytest tests/scripts/test_gate_origenes.py tests/multiagentg/test_version_unica.py tests/scripts/test_release_manifest.py -o addopts="" -q --noconftest -p no:cacheprovider -n0
 ```
 
 Extended level 1, when a task touches a risk zone (its `Zone` cell in the task table):
@@ -73,7 +73,9 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
 
 ## Spec problems
 
-None yet.
+- SP-1 · Restored-session auto-title persistence race — **fixed in `e90287de`**. Linux was RED with
+  `1 failed, 36 passed` and `title: null`; after the first-process persistence wait, the focused test
+  passed and the complete three-file rerun reported **37 passed, zero skipped**.
 
 ## Deviations accepted in the audit
 
@@ -82,3 +84,4 @@ None yet.
 ## Log
 
 - 2026-12-06 · Review-r1's 2 blocks, 6 important and 1 minor are applied; spec approved autonomously under ADR-0078.
+- 2026-12-13 · Dev1 delivery 1: **partial** — T1 committed as `e90287de`; 47 Windows tests and 37 real-Linux tests passed with zero skips. Clean post-commit level-1/extended receipts, remaining D2/D4/D6 checks and final HANDOFF evidence remain for delivery 2. The tasks census path was corrected to `tests/multiagentg/test_version_unica.py` after the developer's 32-test receipt.
