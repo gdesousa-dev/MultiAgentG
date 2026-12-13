@@ -488,6 +488,14 @@ def _autorizar_clave(request, presented: str | None):
 _METODOS_CON_CUERPO = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+async def _drenar_cuerpo(receive) -> None:
+    """Consume raw frames without parsing them, so an early refusal is not a TCP reset."""
+    while True:
+        mensaje = await receive()
+        if not mensaje.get("more_body", False):
+            return
+
+
 class _AuthAntesDelCuerpo:
     """Middleware ASGI: Bearer + loopback en las rutas propias con cuerpo.
 
@@ -585,6 +593,10 @@ class _AuthAntesDelCuerpo:
                     except SecurityError as e:
                         rechazo = (e.status_code, e.detail)
             if rechazo is not None:
+                # Do not close with unread request bytes: Windows can turn that
+                # into WinError 10053/10054 instead of the intended 401/403.
+                # The outer LimiteCuerpo still enforces its 32 MiB cap here.
+                await _drenar_cuerpo(receive)
                 respuesta = JSONResponse({"detail": rechazo[1]}, status_code=rechazo[0])
                 await respuesta(scope, receive, send)
                 return
