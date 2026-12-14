@@ -49,6 +49,8 @@ TOKEN = "t" * 32
 SESION = {"X-Session-API-Key": TOKEN}
 BEARER = {"Authorization": "Bearer " + TOKEN}
 salida = {}
+# This integration probe also pays for CI process scheduling; the product default stays 10s.
+PLAZO_COMANDO_SKILL_S = 60.0
 
 app = a.create_app(
     auth_token=TOKEN,
@@ -121,12 +123,18 @@ with TestClient(
     )
     salida["preguntar_texto"] = texto[:120]
     salida["preguntar_fichero"] = marca.exists()
+    assert not marca.exists(), texto
+    assert "requiere_confirmacion" in texto, texto
 
     modo("bypass")
-    render_content_with_commands(
-        f"antes !`echo hola > {marca.as_posix()}` despues", trabajo
+    texto = render_content_with_commands(
+        f"antes !`echo hola > {marca.as_posix()}` despues",
+        trabajo,
+        timeout=PLAZO_COMANDO_SKILL_S,
     )
+    salida["bypass_texto"] = texto[:120]
     salida["bypass_fichero"] = marca.exists()
+    assert marca.exists(), texto
 
     # 4. Ni con bypass: una regla deny lo frena.
     marca.unlink()
