@@ -102,6 +102,14 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
 - H-7 · Mutation proof omits ambiguous and unsupported JUnit aggregate validation — **fixed locally in
   `01a2c357`**, high; audit-2.md. Both current-behavior tests passed before any code change;
   accepting multiple aggregates or an unsupported root then produced independent failing mutation receipts.
+- H-8 · PR1 Canvas skill probes time out and lose their output file — **open**, high. Round-3 run
+  `49369399791` reports four setup errors in `test_vendor_canvas_skills.py`: `echo hola` timed out after 10s
+  and `uno.txt` was absent. Diagnose process/timeout behavior without weakening or skipping the scenarios.
+- H-9 · PR1 CodeMode tests leave subprocesses running — **open**, high. The same run reports four
+  `PytestUnraisableExceptionWarning` failures in `test_codemode_body.py`, with live Popen objects at teardown.
+  Diagnose cleanup/process ownership and preserve every behavior assertion.
+- H-10 · PR1 ACP gate probe omits `mcp_admitido` — **open**, high. `test_el_servidor_mcp_del_editor_pasa_por_la_puerta`
+  returns `None` instead of `False`; diagnose the missing result and preserve the denial contract.
 
 ## Deviations accepted in the audit
 
@@ -118,6 +126,9 @@ H-4 | low | fixed | 69e8cdef | HANDOFF records direct-argv Linux acceptance with
 H-5 | high | fixed | ca46d467 | Probe observes the live running event and command result; assertions unchanged, mutations red.
 H-6 | low | open | — | Record qualifying final-head run, verbatim summary, JUnit totals and same-SHA capas in HANDOFF.
 H-7 | high | fixed | 01a2c357 | Ambiguous-aggregate/unsupported-root tests pass; both acceptance mutations fail and revert.
+H-8 | high | open | — | Diagnose four Canvas skill probe timeouts/missing output files without weakening scenarios.
+H-9 | high | open | — | Diagnose four CodeMode live-Popen teardown failures while preserving behavior assertions.
+H-10 | high | open | — | Restore the ACP probe's explicit mcp_admitido=False denial evidence.
 
 ## Log
 
@@ -134,3 +145,4 @@ H-7 | high | fixed | 01a2c357 | Ambiguous-aggregate/unsupported-root tests pass;
 - 2026-12-14 · Round 2 · audit 2 covers r1 in MultiAgentG.
 - 2026-12-14 · Round 2 · audit 2 (moonshotai/kimi-k3.1-pro, r1): 3 findings; audit-2.md. Official completeness check passed 6/6 rows. H-1–H-4 closed; H-5 red restored-session CI, H-6 final HANDOFF receipt and H-7 two missing JUnit mutation branches remain for one round-2 fixes delivery before round 3.
 - 2026-12-14 · Dev1 delivery 6: **completed** — Round 2 fixes: H-5 `ca46d467` and H-7 `01a2c357`, both test-only. Final HEAD receipts: 20 touched + 53 affected + 32 census passed, real JUnit tests=20 failures=0 errors=0 skipped=0, direct-argv Linux 37 passed/zero skipped, Ruff/ty/capas/lock/audit/Cargo/AST green. H-5/H-7 mutations failed and reverted; orchestrator spot check 2 passed in 0.30s. H-6 awaits qualifying round-3 CI. Full report: `%TEMP%\opencode\spec019-dev1-delivery6-report.md`.
+- 2026-12-14 · Round 3 · CI run 49369399791 (MultiAgentG PR #138, chain child 1) on 4febec16: **red**. Six gates passed; pytest reported **5 failed, 8164 passed, 4 errors in 1927.16s**. H-8 covers four Canvas probe timeouts/missing files, H-9 four live-Popen CodeMode failures and H-10 the missing ACP `mcp_admitido=False`. No automatic-review workflow exists in this repo (only CI and loop-post-pr); PR reviews/comments are empty, so no review result is pending or claimed.
