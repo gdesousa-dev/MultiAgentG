@@ -11,7 +11,7 @@
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
 | T1 | Remove all current scenario/package/tmux skips without losing assertions; provision pytest's Canvas package; document prerequisites and bump version | `tests/multiagentg/test_headless_run.py`, `test_vendor_conversacion.py`, `test_vendor_sesion_restaurada.py`, `test_vendor_canvas_skills.py`; `.github/workflows/tests.yml`; `tests/scripts/test_workflow_canvas.py`; `docs/guides/environment-and-tests.md`, `CLAUDE.md`, `HANDOFF.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | CI workflows and the scripts they call, Dependencies, Cross-cutting configuration | R1–R6 | test-driven-development, work-unit-commits | done | e90287de |
-| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
+| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | done | 692ee787 |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
 
@@ -93,13 +93,15 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   2**, high; audit-2.md. Delivery 4 and independent auditor mutations prove both classes.
 - H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **closed by audit 2**, low;
   audit-2.md. HANDOFF records the exact environment, command, exit 0 and 37 passed summary.
-- H-5 · Round-2 CI is red on restored-session continuation — **open**, high; audit-2.md.
-  `test_la_conversacion_se_puede_continuar_donde_se_quedo` expected `running` and observed
-  `AGOTADO:waiting_for_confirmation`; diagnose/fix without weakening the assertion and obtain green CI.
+- H-5 · Round-2 CI is red on restored-session continuation — **fixed locally in `ca46d467`**, high;
+  audit-2.md. The real probe showed the running event before the API/base-state snapshot.
+  It now waits for that event and the command observation; the running assertion remains unchanged.
+  Delayed/normal probes passed, both synchronization mutations failed as required and final Linux passed.
 - H-6 · HANDOFF has no round-2 CI/JUnit acceptance record — **open**, low; audit-2.md. After
   the corrected final-head qualifying run, record its ID/SHA, console summary, XML totals and same-SHA capas.
-- H-7 · Mutation proof omits ambiguous and unsupported JUnit aggregate validation — **open**, high;
-  audit-2.md. Add multiple-aggregate and unsupported-root tests plus failing mutation receipts.
+- H-7 · Mutation proof omits ambiguous and unsupported JUnit aggregate validation — **fixed locally in
+  `01a2c357`**, high; audit-2.md. Both current-behavior tests passed before any code change;
+  accepting multiple aggregates or an unsupported root then produced independent failing mutation receipts.
 
 ## Deviations accepted in the audit
 
@@ -107,15 +109,15 @@ None.
 
 ## Review ledger
 
-Round 2 of 5
+Round 3 of 5
 
-H-1 | high | fixed | audit-2 | Exact-SHA/docs-only reuse is valid; red outcome is tracked by H-5.
+H-1 | high | fixed | audit-2 | Exact-SHA/docs-only reuse is valid; red outcome was tracked by H-5.
 H-2 | high | fixed | cc248bff | Generated XML totals publish on every pytest result; final record is H-6.
 H-3 | high | fixed | cc248bff | Delivery and auditor mutations prove npm-ci and skip/skipif/xfail guards.
-H-4 | low | fixed | 69e8cdef | HANDOFF records direct-argv Linux 37 passed, zero skipped, exit 0 in 91.65s.
-H-5 | high | open | — | Fix restored-session running-state failure without weakening the assertion; rerun seven gates.
+H-4 | low | fixed | 69e8cdef | HANDOFF records direct-argv Linux acceptance with exact environment and exit.
+H-5 | high | fixed | ca46d467 | Probe observes the live running event and command result; assertions unchanged, mutations red.
 H-6 | low | open | — | Record qualifying final-head run, verbatim summary, JUnit totals and same-SHA capas in HANDOFF.
-H-7 | high | open | — | Add ambiguous-aggregate/unsupported-root tests and failing mutation receipts.
+H-7 | high | fixed | 01a2c357 | Ambiguous-aggregate/unsupported-root tests pass; both acceptance mutations fail and revert.
 
 ## Log
 
@@ -131,3 +133,4 @@ H-7 | high | open | — | Add ambiguous-aggregate/unsupported-root tests and fai
 - 2026-12-14 · Round 2 · CI run 49194842709 (MultiAgentG) on 69e8cdef: **red**. Six gates passed; pytest reported **1 failed, 8180 passed in 885.14s**. `test_la_conversacion_se_puede_continuar_donde_se_quedo` expected `running` and observed `AGOTADO:waiting_for_confirmation`. The publish step preserved `JUnit aggregate: tests=8181 failures=1 errors=0 skipped=0` and the failure annotation.
 - 2026-12-14 · Round 2 · audit 2 covers r1 in MultiAgentG.
 - 2026-12-14 · Round 2 · audit 2 (moonshotai/kimi-k3.1-pro, r1): 3 findings; audit-2.md. Official completeness check passed 6/6 rows. H-1–H-4 closed; H-5 red restored-session CI, H-6 final HANDOFF receipt and H-7 two missing JUnit mutation branches remain for one round-2 fixes delivery before round 3.
+- 2026-12-14 · Dev1 delivery 6: **completed** — Round 2 fixes: H-5 `ca46d467` and H-7 `01a2c357`, both test-only. Final HEAD receipts: 20 touched + 53 affected + 32 census passed, real JUnit tests=20 failures=0 errors=0 skipped=0, direct-argv Linux 37 passed/zero skipped, Ruff/ty/capas/lock/audit/Cargo/AST green. H-5/H-7 mutations failed and reverted; orchestrator spot check 2 passed in 0.30s. H-6 awaits qualifying round-3 CI. Full report: `%TEMP%\opencode\spec019-dev1-delivery6-report.md`.
