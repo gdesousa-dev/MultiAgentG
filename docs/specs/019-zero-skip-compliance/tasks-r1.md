@@ -122,3 +122,5 @@ H-4 | low | fixed | cc248bff | HANDOFF records direct-argv Linux 37 passed, zero
 - 2026-12-13 · Round 1 · audit 1 (moonshotai/kimi-k3.1-pro, r1): 4 findings; audit-1.md
 - 2026-12-14 · Dev1 delivery 4: **partial** — Round 1 fixes committed as `cc248bff` with release 6.2.199. H-2/H-3 local work, all mutations, Windows/static/generated-file/drift proofs completed: 24 + 47 + 26 + 32 + 7 passed and real JUnit tests=24 failures=0 errors=0 skipped=0. Only final Linux acceptance remained.
 - 2026-12-14 · Dev1 delivery 5: **completed** — direct-argv Linux on clean `cc248bff` returned **37 passed, zero skipped, exit 0 in 91.65s**; no new commit or diff. H-4 is recorded in HANDOFF. H-1/H-2 await exact round-2 CI.
+- 2026-12-14 · Round 2 · CI run 49194842709 (MultiAgentG) on 69e8cdef: **red**. Six gates passed; pytest reported **1 failed, 8180 passed in 885.14s**. `test_la_conversacion_se_puede_continuar_donde_se_quedo` expected `running` and observed `AGOTADO:waiting_for_confirmation`. The publish step preserved `JUnit aggregate: tests=8181 failures=1 errors=0 skipped=0` and the failure annotation.
+- 2026-12-14 · Round 2 · audit 2 covers r1 in MultiAgentG.
