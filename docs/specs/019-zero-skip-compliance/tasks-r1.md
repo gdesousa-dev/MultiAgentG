@@ -81,35 +81,41 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   and proved that the transport appended `\r` to the Linux basetemp, splitting protected absolute paths
   into two shell operands. Direct WSL argv produced focused **3 passed** and final **37 passed, zero
   skipped** on `975c0733`; original assertions and product policy remained unchanged.
-- SP-3 · Final CI JUnit aggregate evidence — **open**. Round-1 run `49150649038` is green on `a9e51172`
-  with console **8173 passed in 931.11s** and no skipped count. R6 also requires the generated XML's
-  tests/failures/errors/skipped totals. The run reports **0 artifacts** and the later checkout removed
-  `test-results/pytest.xml` from the self-hosted workspace (`Test-Path=False`), so those totals are not
-  claimed.
-- H-1 · The green round CI is not valid for the audited HEAD — **open**, high; audit-1.md.
-  Root `HANDOFF.md` is outside the docs-only reuse allowlist, so run all seven gates on the final SHA.
-- H-2 · R6 generated JUnit aggregate totals are absent — **open**, high; audit-1.md. This
-  confirms SP-3: preserve/read the XML from a qualifying final-head run and record all four totals.
-- H-3 · D2 mutation inventory omits locked `npm ci` and the no-skip/no-xfail AST guard — **fixed in
-  `cc248bff`**, high; audit-1.md. Delivery 4 supplies failing receipts for locked npm-ci,
-  skip/skipif/xfail, `always()`, aggregate output/attributes/errors, annotation/pytest-result preservation
-  and release synchronization; every mutation was reverted.
-- H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **fixed in delivery 5**, low;
-  audit-1.md. Direct-argv Linux on clean `cc248bff` returned **37 passed, zero skipped,
-  exit 0 in 91.65s**, with kernel/Python/tmux and the exact command recorded in HANDOFF.
+- SP-3 · Final CI JUnit aggregate evidence — **aggregate generation fixed in `cc248bff`; final acceptance
+  carried by H-6**. Round-2 run `49194842709` printed `tests=8181 failures=1 errors=0 skipped=0` from its
+  generated XML even though pytest failed. A qualifying green final-head record remains required.
+- H-1 · The green round CI is not valid for the audited HEAD — **closed by audit 2; red outcome carried by
+  H-5**, high; audit-2.md. Run `49194842709` applies to `2660e861` through the docs-only
+  reuse rule, but applicability does not make its red pytest result acceptable.
+- H-2 · R6 generated JUnit aggregate totals are absent — **closed by audit 2; durable final record carried
+  by H-6**, high; audit-2.md. The publish step now preserves all four XML totals.
+- H-3 · D2 mutation inventory omits locked `npm ci` and the no-skip/no-xfail AST guard — **closed by audit
+  2**, high; audit-2.md. Delivery 4 and independent auditor mutations prove both classes.
+- H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **closed by audit 2**, low;
+  audit-2.md. HANDOFF records the exact environment, command, exit 0 and 37 passed summary.
+- H-5 · Round-2 CI is red on restored-session continuation — **open**, high; audit-2.md.
+  `test_la_conversacion_se_puede_continuar_donde_se_quedo` expected `running` and observed
+  `AGOTADO:waiting_for_confirmation`; diagnose/fix without weakening the assertion and obtain green CI.
+- H-6 · HANDOFF has no round-2 CI/JUnit acceptance record — **open**, low; audit-2.md. After
+  the corrected final-head qualifying run, record its ID/SHA, console summary, XML totals and same-SHA capas.
+- H-7 · Mutation proof omits ambiguous and unsupported JUnit aggregate validation — **open**, high;
+  audit-2.md. Add multiple-aggregate and unsupported-root tests plus failing mutation receipts.
 
 ## Deviations accepted in the audit
 
-None yet.
+None.
 
 ## Review ledger
 
-Round 1 of 5
+Round 2 of 5
 
-H-1 | high | open | — | Run seven gates on the exact final SHA; root HANDOFF is not reusable.
-H-2 | high | open | — | Preserve and record final-head JUnit tests/failures/errors/skipped totals.
-H-3 | high | fixed | cc248bff | Failing receipts prove npm-ci, AST, always(), aggregate and preservation guards.
-H-4 | low | fixed | cc248bff | HANDOFF records direct-argv Linux 37 passed, zero skipped, exit 0 in 91.65s.
+H-1 | high | fixed | audit-2 | Exact-SHA/docs-only reuse is valid; red outcome is tracked by H-5.
+H-2 | high | fixed | cc248bff | Generated XML totals publish on every pytest result; final record is H-6.
+H-3 | high | fixed | cc248bff | Delivery and auditor mutations prove npm-ci and skip/skipif/xfail guards.
+H-4 | low | fixed | 69e8cdef | HANDOFF records direct-argv Linux 37 passed, zero skipped, exit 0 in 91.65s.
+H-5 | high | open | — | Fix restored-session running-state failure without weakening the assertion; rerun seven gates.
+H-6 | low | open | — | Record qualifying final-head run, verbatim summary, JUnit totals and same-SHA capas in HANDOFF.
+H-7 | high | open | — | Add ambiguous-aggregate/unsupported-root tests and failing mutation receipts.
 
 ## Log
 
@@ -124,3 +130,4 @@ H-4 | low | fixed | cc248bff | HANDOFF records direct-argv Linux 37 passed, zero
 - 2026-12-14 · Dev1 delivery 5: **completed** — direct-argv Linux on clean `cc248bff` returned **37 passed, zero skipped, exit 0 in 91.65s**; no new commit or diff. H-4 is recorded in HANDOFF. H-1/H-2 await exact round-2 CI.
 - 2026-12-14 · Round 2 · CI run 49194842709 (MultiAgentG) on 69e8cdef: **red**. Six gates passed; pytest reported **1 failed, 8180 passed in 885.14s**. `test_la_conversacion_se_puede_continuar_donde_se_quedo` expected `running` and observed `AGOTADO:waiting_for_confirmation`. The publish step preserved `JUnit aggregate: tests=8181 failures=1 errors=0 skipped=0` and the failure annotation.
 - 2026-12-14 · Round 2 · audit 2 covers r1 in MultiAgentG.
+- 2026-12-14 · Round 2 · audit 2 (moonshotai/kimi-k3.1-pro, r1): 3 findings; audit-2.md. Official completeness check passed 6/6 rows. H-1–H-4 closed; H-5 red restored-session CI, H-6 final HANDOFF receipt and H-7 two missing JUnit mutation branches remain for one round-2 fixes delivery before round 3.
