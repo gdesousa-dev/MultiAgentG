@@ -147,6 +147,39 @@ def test_aggregate_attributes_are_required(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+def test_multiple_complete_aggregates_are_ambiguous(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text(
+        '<testsuites tests="12" failures="0" errors="0" skipped="0">'
+        '<testsuite tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase name="ok" /></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    result = _run(report)
+    assert result.returncode == 1
+    assert result.stdout == (
+        "::error::No se pudo leer el informe JUnit; revisar el XML generado.\n"
+    )
+    assert "JUnit aggregate:" not in result.stdout
+    assert result.stderr == ""
+
+
+def test_unsupported_root_is_rejected_with_aggregate_attributes(tmp_path: Path) -> None:
+    report = tmp_path / "pytest.xml"
+    report.write_text(
+        '<document tests="12" failures="0" errors="0" skipped="0">'
+        '<testcase name="ok" /></document>',
+        encoding="utf-8",
+    )
+    result = _run(report)
+    assert result.returncode == 1
+    assert result.stdout == (
+        "::error::No se pudo leer el informe JUnit; revisar el XML generado.\n"
+    )
+    assert "JUnit aggregate:" not in result.stdout
+    assert result.stderr == ""
+
+
 def test_missing_report_is_not_silently_successful(tmp_path: Path) -> None:
     result = _run(tmp_path / "missing.xml")
     assert result.returncode == 1
