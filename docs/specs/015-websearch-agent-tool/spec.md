@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-04 | The agent-registered websearch tool, its policy/gate/rate/accounting wiring and focused tests | `tasks-r1.md` | not opened |
+| r1 | 2026-12-04 | The agent-registered websearch tool, its policy/gate/rate/accounting wiring and focused tests | `tasks-r1.md` | open |
 
 ## Why
 
