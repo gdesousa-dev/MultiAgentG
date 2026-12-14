@@ -90,11 +90,13 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   Root `HANDOFF.md` is outside the docs-only reuse allowlist, so run all seven gates on the final SHA.
 - H-2 · R6 generated JUnit aggregate totals are absent — **open**, high; audit-1.md. This
   confirms SP-3: preserve/read the XML from a qualifying final-head run and record all four totals.
-- H-3 · D2 mutation inventory omits locked `npm ci` and the no-skip/no-xfail AST guard — **open**, high;
-  audit-1.md. Supply failing mutation receipts for both rules.
-- H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **open**, low;
-  audit-1.md. Record kernel/Python, both tmux commands, exact three-file command, exit
-  status and summary for the relevant SHA.
+- H-3 · D2 mutation inventory omits locked `npm ci` and the no-skip/no-xfail AST guard — **fixed in
+  `cc248bff`**, high; audit-1.md. Delivery 4 supplies failing receipts for locked npm-ci,
+  skip/skipif/xfail, `always()`, aggregate output/attributes/errors, annotation/pytest-result preservation
+  and release synchronization; every mutation was reverted.
+- H-4 · Real-Linux acceptance evidence is incomplete in HANDOFF — **fixed in delivery 5**, low;
+  audit-1.md. Direct-argv Linux on clean `cc248bff` returned **37 passed, zero skipped,
+  exit 0 in 91.65s**, with kernel/Python/tmux and the exact command recorded in HANDOFF.
 
 ## Deviations accepted in the audit
 
@@ -106,8 +108,8 @@ Round 1 of 5
 
 H-1 | high | open | — | Run seven gates on the exact final SHA; root HANDOFF is not reusable.
 H-2 | high | open | — | Preserve and record final-head JUnit tests/failures/errors/skipped totals.
-H-3 | high | open | — | Prove locked npm-ci and skip/skipif/xfail AST guards by failing mutations.
-H-4 | low | open | — | Record exact Linux prerequisites, environment, command, exit and summary in HANDOFF.
+H-3 | high | fixed | cc248bff | Failing receipts prove npm-ci, AST, always(), aggregate and preservation guards.
+H-4 | low | fixed | cc248bff | HANDOFF records direct-argv Linux 37 passed, zero skipped, exit 0 in 91.65s.
 
 ## Log
 
@@ -118,3 +120,5 @@ H-4 | low | open | — | Record exact Linux prerequisites, environment, command,
 - 2026-12-13 · Round 1 · CI run 49150649038 (MultiAgentG) on a9e51172: green
 - 2026-12-13 · Round 1 · audit 1 covers r1 in MultiAgentG.
 - 2026-12-13 · Round 1 · audit 1 (moonshotai/kimi-k3.1-pro, r1): 4 findings; audit-1.md
+- 2026-12-14 · Dev1 delivery 4: **partial** — Round 1 fixes committed as `cc248bff` with release 6.2.199. H-2/H-3 local work, all mutations, Windows/static/generated-file/drift proofs completed: 24 + 47 + 26 + 32 + 7 passed and real JUnit tests=24 failures=0 errors=0 skipped=0. Only final Linux acceptance remained.
+- 2026-12-14 · Dev1 delivery 5: **completed** — direct-argv Linux on clean `cc248bff` returned **37 passed, zero skipped, exit 0 in 91.65s**; no new commit or diff. H-4 is recorded in HANDOFF. H-1/H-2 await exact round-2 CI.
