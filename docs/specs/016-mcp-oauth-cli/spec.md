@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-04 | MCP OAuth auth/logout CLI, persisted credential-state reporting and bounded secret-free flows | `tasks-r1.md` | not opened |
+| r1 | 2026-12-04 | MCP OAuth auth/logout CLI, persisted credential-state reporting and bounded secret-free flows | `tasks-r1.md` | open |
 
 ## Why
 
