@@ -333,8 +333,9 @@ print("RESULTADO " + json.dumps(salida))
 
 @pytest.fixture(scope="module")
 def resultado(tmp_path_factory):
-    if sys.platform != "win32" and shutil.which("tmux") is None:
-        pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
+    assert sys.platform == "win32" or shutil.which("tmux") is not None, (
+        "tmux is required outside Windows; Debian/Ubuntu: sudo apt-get install tmux"
+    )
     tmp = tmp_path_factory.mktemp("conversacion")
     home = tmp / "home"
     home.mkdir()
@@ -357,6 +358,26 @@ def resultado(tmp_path_factory):
     lineas = [x for x in proceso.stdout.splitlines() if x.startswith("RESULTADO ")]
     assert lineas, proceso.stdout[-2000:] + proceso.stderr[-3000:]
     return json.loads(lineas[-1][len("RESULTADO ") :])
+
+
+def test_sin_tmux_la_preparacion_falla_antes_de_la_sonda(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda herramienta: None)
+
+    def sonda_prohibida(*args, **kwargs):
+        raise AssertionError("la sonda empezó sin el prerrequisito")
+
+    monkeypatch.setattr(subprocess, "run", sonda_prohibida)
+    try:
+        resultado._get_wrapped_function()(tmp_path_factory)
+    except BaseException as error:
+        fallo = error
+    else:
+        raise AssertionError("la fixture aceptó un entorno sin tmux")
+
+    assert isinstance(fallo, AssertionError)
+    assert "tmux" in str(fallo)
+    assert "Debian/Ubuntu: sudo apt-get install tmux" in str(fallo)
 
 
 def test_con_preguntar_la_conversacion_hereda_la_politica_y_espera(resultado):

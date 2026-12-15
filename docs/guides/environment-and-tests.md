@@ -57,10 +57,14 @@ The only skips left are guards for a tool that is not on
 - Without `sh` (Git for Windows), the tests of `scripts/ci.sh`.
 - Without `pwsh` (PowerShell 7), the tests of the `.ps1` files and the one of the
   PowerShell cache. On Linux it is installed from Microsoft's apt repository.
-- Without `git`, the one of the post-PR round's diff; without `tmux` outside Windows, the
-  agent conversation tests with the vendored server.
+- Without `git`, the one of the post-PR round's diff.
 - Without permission to create symlinks on Windows nothing is skipped: the test uses a
   junction.
+
+Outside Windows, tmux is a required test prerequisite. On Debian/Ubuntu, install it with
+`sudo apt-get update` followed by `sudo apt-get install -y tmux`; on other distributions, install
+the equivalent tmux package. Verify it with `command -v tmux` and `tmux -V` before running pytest.
+A missing or unusable tmux is an actionable test failure, never a skipped test.
 
 ## Things that confuse
 
@@ -193,9 +197,10 @@ figure.
     `tests/multiagentg/otra_instancia.py`, because msvcrt sees no contention
     between descriptors of the same process) and a test that needs the vendor
     runs in a separate process with `vendor/` on the path (the suite does not
-    put it there; pattern: `test_vendor_estado.py`). The "if the tool is
-    missing, skip" guards remain, so the environment must bring `git`, `sh`,
-    `pwsh` and `tmux`.
+    put it there; pattern: `test_vendor_estado.py`). The existing guards for
+    `git`, `sh` and `pwsh` remain. Outside Windows, tmux is required: install
+    and verify it before the suite; a missing tmux fails with its installation
+    reason and never skips a test.
 19. **Real litellm under `filterwarnings = error`**: the first response it
     builds in a process emits a pydantic `UserWarning` that litellm turns into
     `APIConnectionError`. Tests that use real litellm import
