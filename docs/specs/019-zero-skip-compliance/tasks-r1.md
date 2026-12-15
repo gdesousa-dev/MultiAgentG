@@ -97,19 +97,22 @@ None related: ADR-0026 and the completion condition own this work; P-124 remains
   audit-2.md. The real probe showed the running event before the API/base-state snapshot.
   It now waits for that event and the command observation; the running assertion remains unchanged.
   Delayed/normal probes passed, both synchronization mutations failed as required and final Linux passed.
-- H-6 · HANDOFF has no round-2 CI/JUnit acceptance record — **open**, low; audit-2.md. After
-  the corrected final-head qualifying run, record its ID/SHA, console summary, XML totals and same-SHA capas.
+- H-6 · HANDOFF has no final CI/JUnit acceptance record — **open**, low; audit-2.md and
+  ADR-0084. Before final CI, HANDOFF links the
+  stable tracker PR. Its exact-head checks publish final SHA/run/console/JUnit evidence and the PR records
+  same-SHA capas; no post-green HANDOFF commit is needed.
 - H-7 · Mutation proof omits ambiguous and unsupported JUnit aggregate validation — **fixed locally in
   `01a2c357`**, high; audit-2.md. Both current-behavior tests passed before any code change;
   accepting multiple aggregates or an unsupported root then produced independent failing mutation receipts.
-- H-8 · PR1 Canvas skill probes time out and lose their output file — **open**, high. Round-3 run
-  `49369399791` reports four setup errors in `test_vendor_canvas_skills.py`: `echo hola` timed out after 10s
-  and `uno.txt` was absent. Diagnose process/timeout behavior without weakening or skipping the scenarios.
-- H-9 · PR1 CodeMode tests leave subprocesses running — **open**, high. The same run reports four
-  `PytestUnraisableExceptionWarning` failures in `test_codemode_body.py`, with live Popen objects at teardown.
-  Diagnose cleanup/process ownership and preserve every behavior assertion.
-- H-10 · PR1 ACP gate probe omits `mcp_admitido` — **open**, high. `test_el_servidor_mcp_del_editor_pasa_por_la_puerta`
-  returns `None` instead of `False`; diagnose the missing result and preserve the denial contract.
+- H-8 · PR1 Canvas skill probes time out and lose their output file — **fixed locally in `e9427073`**, high.
+  The integration probe now has a 60-second scheduling budget while the vendor's production 10-second default
+  stays unchanged. Direct denial/file-effect guards expose timeout and missing output at their origin.
+- H-9 · PR1 CodeMode tests leave subprocesses running — **fixed locally in `de7cc2de`**, high. Cleanup kills
+  and waits again after the first bounded wait expires. Real-Node regression proves the owned child is reaped,
+  pipes close and an unrelated test-owned process survives. All eight release surfaces are 6.2.200.
+- H-10 · PR1 ACP gate probe omits `mcp_admitido` — **fixed locally in `a2f26cd6`**, high. MCP scenarios no
+  longer execute unrelated turns, partial/non-final child results raise with stderr, and only a real protocol
+  `RequestError` becomes denial; no fabricated `False` remains.
 
 ## Deviations accepted in the audit
 
@@ -117,18 +120,18 @@ None.
 
 ## Review ledger
 
-Round 3 of 5
+Round 4 of 5
 
 H-1 | high | fixed | audit-2 | Exact-SHA/docs-only reuse is valid; red outcome was tracked by H-5.
 H-2 | high | fixed | cc248bff | Generated XML totals publish on every pytest result; final record is H-6.
 H-3 | high | fixed | cc248bff | Delivery and auditor mutations prove npm-ci and skip/skipif/xfail guards.
 H-4 | low | fixed | 69e8cdef | HANDOFF records direct-argv Linux acceptance with exact environment and exit.
 H-5 | high | fixed | ca46d467 | Probe observes the live running event and command result; assertions unchanged, mutations red.
-H-6 | low | open | — | Record qualifying final-head run, verbatim summary, JUnit totals and same-SHA capas in HANDOFF.
+H-6 | low | open | final tracker | ADR-0084 PR-linked exact-head CI/JUnit/capas receipt; no post-green HANDOFF commit.
 H-7 | high | fixed | 01a2c357 | Ambiguous-aggregate/unsupported-root tests pass; both acceptance mutations fail and revert.
-H-8 | high | open | — | Diagnose four Canvas skill probe timeouts/missing output files without weakening scenarios.
-H-9 | high | open | — | Diagnose four CodeMode live-Popen teardown failures while preserving behavior assertions.
-H-10 | high | open | — | Restore the ACP probe's explicit mcp_admitido=False denial evidence.
+H-8 | high | fixed | e9427073 | Canvas timeout/denial/file-effect guards and probe-only scheduling budget; mutations red/reverted.
+H-9 | high | fixed | de7cc2de | Owned runtime killed/reaped after first wait timeout; unrelated process survives; release 6.2.200.
+H-10 | high | fixed | a2f26cd6 | MCP probes isolated, partial results rejected and only real protocol denial produces False.
 
 ## Log
 
@@ -146,3 +149,6 @@ H-10 | high | open | — | Restore the ACP probe's explicit mcp_admitido=False d
 - 2026-12-14 · Round 2 · audit 2 (moonshotai/kimi-k3.1-pro, r1): 3 findings; audit-2.md. Official completeness check passed 6/6 rows. H-1–H-4 closed; H-5 red restored-session CI, H-6 final HANDOFF receipt and H-7 two missing JUnit mutation branches remain for one round-2 fixes delivery before round 3.
 - 2026-12-14 · Dev1 delivery 6: **completed** — Round 2 fixes: H-5 `ca46d467` and H-7 `01a2c357`, both test-only. Final HEAD receipts: 20 touched + 53 affected + 32 census passed, real JUnit tests=20 failures=0 errors=0 skipped=0, direct-argv Linux 37 passed/zero skipped, Ruff/ty/capas/lock/audit/Cargo/AST green. H-5/H-7 mutations failed and reverted; orchestrator spot check 2 passed in 0.30s. H-6 awaits qualifying round-3 CI. Full report: `%TEMP%\opencode\spec019-dev1-delivery6-report.md`.
 - 2026-12-14 · Round 3 · CI run 49369399791 (MultiAgentG PR #138, chain child 1) on 4febec16: **red**. Six gates passed; pytest reported **5 failed, 8164 passed, 4 errors in 1927.16s**. H-8 covers four Canvas probe timeouts/missing files, H-9 four live-Popen CodeMode failures and H-10 the missing ACP `mcp_admitido=False`. No automatic-review workflow exists in this repo (only CI and loop-post-pr); PR reviews/comments are empty, so no review result is pending or claimed.
+- 2026-12-15 · Dev1 delivery 7: **completed** — H-8 `e9427073`, H-9 `de7cc2de`, H-10 `a2f26cd6`. Final clean HEAD `a2f26cd6462a295d0912f1762a20f2f72a06030e`: 47 touched + 63 affected + 9 importer + 32 census + 47 Linux passed, JUnit tests=47 failures=0 errors=0 skipped=0, Ruff/ty/capas/lock/Cargo/audit/suppressions/AST/assertion checks green. Release 6.2.200 synchronized; every finding mutation failed and reverted. Orchestrator spot check 3 passed in 18.24s, JUnit 3/0/0/0.
+- 2026-12-15 · ADR-0084 source application `16a2093e`: owner selected the PR-linked final R6 receipt. HANDOFF will link the tracker before final CI; no self-referential SHA/run/totals or post-green documentation commit.
+- 2026-12-15 · PR0 #139 merged into tracker as `29a2478c` after exact-head run 49489382782 passed all seven jobs on `276558e7`, with empty reviews/comments and same-SHA capas. PR1a #140 opened on `a2cc72a0` with 176 lines; CI run 49494804596 pending. PR1b #138 remains unpublished at `4febec16`; next push is round 4 after PR0/PR1a integration and exact-size verification.
