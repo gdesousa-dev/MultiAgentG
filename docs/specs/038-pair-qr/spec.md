@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-12 | Terminal QR, independent decode fixture and pairing documentation | `tasks-r1.md` | not opened |
+| r1 | 2026-12-12 | Terminal QR, independent decode fixture and pairing documentation | `tasks-r1.md` | open |
 
 ## Why
 
