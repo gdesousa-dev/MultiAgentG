@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-06 | TUI `/undo` and `/redo` exposure over the existing routes, with focused tests | `tasks-r1.md` | not opened |
+| r1 | 2026-12-06 | TUI `/undo` and `/redo` exposure over the existing routes, with focused tests | `tasks-r1.md` | open |
 
 ## Why
 
