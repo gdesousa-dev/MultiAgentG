@@ -594,8 +594,14 @@ def _cerrar(proceso: Any) -> None:
     with contextlib.suppress(OSError, ValueError):
         if proceso.stdin is not None:
             proceso.stdin.close()
-    with contextlib.suppress(Exception):
+    try:
         proceso.wait(timeout=CIERRE_S)
+    except subprocess.TimeoutExpired:
+        # This is our child: once killed, wait until the OS reaps it.
+        proceso.kill()
+        proceso.wait()
+    except Exception:
+        pass
     # The pipes are closed by hand: an unclosed one is a ResourceWarning on the
     # next collection, and the suite refuses those.
     for flujo in (proceso.stdout, proceso.stderr, proceso.stdin):
