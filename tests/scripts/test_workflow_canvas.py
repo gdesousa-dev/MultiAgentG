@@ -1,5 +1,6 @@
 """El canvas vendido es una puerta más de la CI (P-046): job `canvas` en `tests.yml`."""
 
+import ast
 import re
 from pathlib import Path
 
@@ -114,3 +115,48 @@ def test_las_docs_de_entorno_y_runner_cuentan_la_puerta_del_canvas():
     runner = _doc("docs/guides/runner.md")
     assert "`canvas`" in runner
     assert "24.14.1" in runner
+
+
+def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    pasos = flujo["jobs"]["quality"]["steps"]
+    nombres = [paso.get("name") for paso in pasos]
+    inicio = nombres.index("Install Python")
+
+    assert nombres[inicio : inicio + 4] == [
+        "Install Python",
+        "Install Node",
+        "Install Canvas dependencies",
+        "Run",
+    ]
+    node, dependencias = pasos[inicio + 1 : inicio + 3]
+    assert node == {
+        "name": "Install Node",
+        "if": "matrix.id == 'pytest'",
+        "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "with": {"node-version": NODE},
+    }
+    assert dependencias == {
+        "name": "Install Canvas dependencies",
+        "if": "matrix.id == 'pytest'",
+        "working-directory": "vendor/agent-canvas",
+        "run": "npm ci",
+    }
+
+
+def test_las_pruebas_afectadas_no_descartan_ni_esperan_fallos():
+    for nombre in (
+        "test_headless_run.py",
+        "test_vendor_conversacion.py",
+        "test_vendor_sesion_restaurada.py",
+        "test_vendor_canvas_skills.py",
+    ):
+        ruta = RAIZ / "tests" / "multiagentg" / nombre
+        arbol = ast.parse(ruta.read_text(encoding="utf-8"), filename=str(ruta))
+        descartes = [
+            (nodo.lineno, nodo.attr)
+            for nodo in ast.walk(arbol)
+            if isinstance(nodo, ast.Attribute)
+            and nodo.attr in {"skip", "skipif", "xfail"}
+        ]
+        assert descartes == [], f"{nombre}: {descartes}"
