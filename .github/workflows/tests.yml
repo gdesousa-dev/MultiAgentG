@@ -81,12 +81,14 @@ jobs:
     # The ceiling is per JOB, and a matrix include entry cannot override it: the
     # previous attempt put 60 on the pytest include and the job still stopped at
     # 30m39s (the matrix's value won). Three CI runs came back cancelled with
-    # every other gate green for exactly this. The whole suite passes 30 minutes
-    # now that probes raise real uvicorn servers (B-15's live suite). The other
-    # matrix entries finish in minutes; the machine's single slot
-    # (scripts/ci-slot.ps1) is what actually cancels before this when something
-    # else claims the queue.
-    timeout-minutes: 60
+    # every other gate green for exactly this. The suite is ~8.2k tests and no
+    # longer fits in 60 minutes on this machine (runs 49030082095 and
+    # 50440511317 reached 89% and 70% when the ceiling cancelled them, the
+    # latter while sharing the host with a local suite). The ceiling is 120 so
+    # the job finishes instead of being cancelled; the other matrix entries
+    # finish in minutes; the machine's single slot (scripts/ci-slot.ps1) is
+    # what actually serializes jobs when something else claims the queue.
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -105,8 +107,8 @@ jobs:
             # check-run, que es lo único legible por API.
             run: uv run --locked ty check --python-platform linux --output-format github
           - id: pytest
-            # The ceiling that governs this job is the job-level one, raised to 60
-            # below: a matrix include entry cannot override a job-level
+            # The ceiling that governs this job is the job-level one, raised to
+            # 120 below: a matrix include entry cannot override a job-level
             # timeout-minutes, and the first attempt to put it here left the job
             # stopping at 30m39s with everything else green.
             run: uv run --locked pytest -v --tb=short --junitxml=test-results/pytest.xml
