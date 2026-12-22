@@ -28,6 +28,7 @@ to a fixed cap instead of trusting a length.
 
 import http.client
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,6 +54,9 @@ SUMMARY_MAX = 500
 
 #: The longest `Retry-After` copied into an error: a header, not a payload.
 RETRY_AFTER_MAX = 64
+
+#: How long the abandoned thread is given to die once its sockets are shut down.
+_THREAD_GRACE_S = 5.0
 
 
 class ProviderSearchError(ValueError):
@@ -120,34 +124,67 @@ def _retry_after(valor: str | None) -> str:
     return f"\nRetry-After: {valor}"
 
 
-def _fetch(
-    provider: SearchProvider, pedido: urllib.request.Request, plazo: sonda._Plazo
-) -> tuple[int, bytes]:
-    """Send one prepared request; answer its status and bounded body, or the fixed error.
+def _failure(provider: SearchProvider, exc: Exception) -> ProviderSearchError:
+    """The fixed form of a failure, or the failure itself when it is not one of ours.
 
-    Every failure becomes one of the fixed forms of `ProviderSearchError`, with
-    no body, exception text, URL, header or credential in it, and a redirect or
-    an HTTP error status keeps only a standard `Retry-After`.
+    No body, exception text, URL, header or credential is repeated: an HTTP
+    error keeps only its status and a standard `Retry-After`.
     """
-    try:
-        with _open(pedido, plazo) as respuesta:
-            estado = int(respuesta.status)
-            cuerpo = sonda._leer_acotado(respuesta, MAX_BYTES, plazo)
-    except urllib.error.HTTPError as exc:
+    if isinstance(exc, urllib.error.HTTPError):
         reintento = _retry_after(
             exc.headers.get("Retry-After") if exc.headers else None
         )
         codigo = int(exc.code)
         exc.close()
-        raise _error(provider.label, f"HTTP {codigo}{reintento}") from None
-    except TimeoutError:
-        raise _error(provider.label, "request timed out") from None
-    except urllib.error.URLError as exc:
+        return _error(provider.label, f"HTTP {codigo}{reintento}")
+    if isinstance(exc, TimeoutError):
+        return _error(provider.label, "request timed out")
+    if isinstance(exc, urllib.error.URLError):
         if isinstance(exc.reason, TimeoutError):
-            raise _error(provider.label, "request timed out") from None
-        raise _error(provider.label, "network failure") from None
-    except OSError, http.client.HTTPException, ValueError:
-        raise _error(provider.label, "network failure") from None
+            return _error(provider.label, "request timed out")
+        return _error(provider.label, "network failure")
+    if isinstance(exc, (OSError, http.client.HTTPException, ValueError)):
+        return _error(provider.label, "network failure")
+    raise exc
+
+
+def _fetch(
+    provider: SearchProvider, pedido: urllib.request.Request, plazo: sonda._Plazo
+) -> tuple[int, bytes]:
+    """Send one prepared request inside a hard wall, or answer the fixed error.
+
+    The request runs in a thread the deadline can abandon: a socket timeout is
+    per operation, so a server that drips or stalls would keep one read alive
+    past the budget, and the DNS of the name has no timeout of its own. When the
+    deadline passes, the sockets the opener registered are shut down
+    (`plazo.cortar`, the same wall `web/fetch.py` uses) and the answer is the
+    timeout form, never a truncated body.
+    """
+    salida: list[tuple[int, bytes] | Exception] = []
+
+    def trabajo() -> None:
+        try:
+            with _open(pedido, plazo) as respuesta:
+                estado = int(respuesta.status)
+                cuerpo = sonda._leer_acotado(respuesta, MAX_BYTES, plazo)
+        except Exception as exc:
+            salida.append(exc)
+            return
+        salida.append((estado, cuerpo))
+
+    hilo = threading.Thread(target=trabajo, name="websearch", daemon=True)
+    hilo.start()
+    hilo.join(max(plazo.restante(), 0))
+    if hilo.is_alive():
+        plazo.cortar()
+        hilo.join(_THREAD_GRACE_S)
+        raise _error(provider.label, "request timed out")
+    if not salida:
+        raise _error(provider.label, "network failure")
+    resultado = salida[0]
+    if isinstance(resultado, Exception):
+        raise _failure(provider, resultado) from None
+    estado, cuerpo = resultado
     if len(cuerpo) > MAX_BYTES:
         raise _error(provider.label, "response exceeds 2 MiB")
     return estado, cuerpo
@@ -161,7 +198,7 @@ def _decoded(cuerpo: bytes, provider: SearchProvider) -> dict[str, Any]:
     """The answer as an object, decoded strictly: one JSON object or the fixed error."""
     try:
         datos = json.loads(cuerpo.decode("utf-8"))
-    except UnicodeDecodeError, json.JSONDecodeError:
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
         raise _error(provider.label, "invalid response") from None
     if not isinstance(datos, dict):
         raise _error(provider.label, "invalid response")

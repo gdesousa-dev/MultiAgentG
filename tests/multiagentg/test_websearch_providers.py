@@ -25,6 +25,8 @@ opener is the seam the tests replace.
 import io
 import json
 import logging
+import threading
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -270,11 +272,11 @@ def test_tinyfish_gets_its_exact_query_without_a_content_type(transporte):
         "api.search.tinyfish.ai",
         "",
     )
-    assert urllib.parse.parse_qs(partes.query) == {
-        "query": ["una consulta"],
-        "location": ["US"],
-        "language": ["en"],
-    }
+    assert urllib.parse.parse_qsl(partes.query, keep_blank_values=True) == [
+        ("query", "una consulta"),
+        ("location", "US"),
+        ("language", "en"),
+    ]
     assert pedido.data is None
     assert cabeceras(pedido) == {"x-api-key": "clave-tf"}
 
@@ -979,3 +981,89 @@ def test_the_key_is_never_logged(transporte, caplog):
     with pytest.raises(providers_http.ProviderSearchError):
         cliente("exa")(EXA, "q", secreto)
     assert secreto not in caplog.text
+
+
+# --- The audit: the deadline is a hard wall, and the exact limits ------------
+
+
+class PlazoConAviso:
+    """A deadline over the real clock whose cut unblocks the fake read."""
+
+    def __init__(self, segundos: float):
+        self.limite = time.monotonic() + segundos
+        self.cortado = threading.Event()
+
+    def restante(self) -> float:
+        return self.limite - time.monotonic()
+
+    def comprobar(self) -> None:
+        if self.restante() <= 0:
+            raise TimeoutError("tiempo agotado")
+
+    def registrar(self, sock) -> None:
+        pass
+
+    def cortar(self) -> None:
+        self.cortado.set()
+
+
+class LecturaAtascada(Respuesta):
+    """A body read that does not return until the deadline cuts it (or 3 s)."""
+
+    def __init__(self, aviso: threading.Event, donde: str):
+        super().__init__(b"")
+        self.aviso = aviso
+        self.donde = donde
+
+    def read1(self, n: int) -> bytes:
+        self.aviso.wait(3.0)
+        raise ConnectionError("socket cerrado")
+
+
+@pytest.mark.parametrize("donde", ["cuerpo", "apertura"])
+def test_the_deadline_is_a_hard_wall(transporte, monkeypatch, donde):
+    """A read or a connection that stalls returns at the deadline, not at its own timeout."""
+    plazo = PlazoConAviso(0.2)
+    monkeypatch.setattr(providers_http, "_deadline", lambda: plazo)
+
+    def abrir(pedido, plazo_recibido):
+        if donde == "apertura":
+            plazo.cortado.wait(3.0)
+            raise ConnectionError("sin conexión")
+        return LecturaAtascada(plazo.cortado, donde)
+
+    monkeypatch.setattr(providers_http, "_open", abrir)
+    inicio = time.monotonic()
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente("exa")(EXA, "q", "k")
+    transcurrido = time.monotonic() - inicio
+    assert str(error.value) == "Exa: request timed out"
+    assert transcurrido < 1.5, transcurrido
+
+
+def test_the_transport_limits_are_exact():
+    assert providers_http.MAX_BYTES == 2 * 1024 * 1024
+    assert providers_http.RETRY_AFTER_MAX == 64
+
+
+def test_a_deeply_nested_answer_is_an_invalid_response(transporte):
+    transporte("exa", Respuesta(b'{"x": ' + b"[" * 100000 + b"]" * 100000 + b"}"))
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente("exa")(EXA, "q", "k")
+    assert str(error.value) == "Exa: invalid response"
+
+
+def test_retry_after_is_copied_on_a_503_too(transporte):
+    transporte(
+        "exa",
+        urllib.error.HTTPError(
+            EXA.endpoint,
+            503,
+            "Unavailable",
+            cabeceras_de({"Retry-After": "120"}),
+            io.BytesIO(b""),
+        ),
+    )
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente("exa")(EXA, "q", "k")
+    assert str(error.value) == "Exa: HTTP 503\nRetry-After: 120"
