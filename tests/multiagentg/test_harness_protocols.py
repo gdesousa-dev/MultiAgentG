@@ -17,7 +17,10 @@ from multiagentg.infrastructure.agent_server.harness_protocols import (
     UpstreamProtocolError,
     anthropic_response,
     anthropic_sse,
+    responses_response,
+    responses_sse,
     translate_anthropic,
+    translate_responses,
 )
 
 _USO = Usage(prompt_tokens=11, completion_tokens=7, total_tokens=18)
@@ -441,3 +444,326 @@ def test_the_sse_tool_input_goes_as_input_json_delta():
 def test_the_capped_output_sse_ends_with_max_tokens():
     eventos = _eventos(anthropic_sse(_resultado(finish_reason="length")))
     assert eventos[-2][1]["delta"]["stop_reason"] == "max_tokens"
+
+
+# --- the Responses subset (R3) --------------------------------------------------
+
+
+def _codex(**cambios):
+    cuerpo = {
+        "model": "local",
+        "instructions": "eres codex",
+        "input": [
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "hola"}],
+            }
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "name": "f",
+                "description": "una",
+                "parameters": {"type": "object", "properties": {}},
+            }
+        ],
+        "tool_choice": "auto",
+        "parallel_tool_calls": True,
+        "reasoning": {"effort": "high"},
+        "max_output_tokens": 100,
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "store": False,
+        "stream": True,
+    }
+    cuerpo.update(cambios)
+    return cuerpo
+
+
+def _conversacion_codex():
+    return [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "hola"}],
+        },
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "pensé"}],
+        },
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "miro la hora"}],
+        },
+        {
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "f",
+            "arguments": '{"a": 1}',
+        },
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+    ]
+
+
+def test_the_codex_subset_passes_the_locked_bridge():
+    intercambio = translate_responses(_codex(input=_conversacion_codex()))
+    mensajes = intercambio.request.messages
+    assert mensajes[0] == {"role": "system", "content": "eres codex"}
+    assert any(m.get("role") == "user" for m in mensajes)
+    # El razonamiento legible se reproduce como contexto del asistente.
+    assert "pensé" in json.dumps(mensajes, ensure_ascii=False)
+    assert any(m.get("tool_calls") for m in mensajes)
+    assert any(
+        m.get("role") == "tool" and m.get("tool_call_id") == "c1" for m in mensajes
+    )
+    assert intercambio.request.tools is not None
+    (herramienta,) = intercambio.request.tools
+    assert herramienta["type"] == "function"
+    funcion = herramienta["function"]
+    assert isinstance(funcion, dict)
+    assert funcion["name"] == "f"
+    opciones = intercambio.request.options
+    assert opciones.max_tokens == 100
+    assert opciones.temperature == 0.2
+    assert opciones.top_p == 0.9
+    assert opciones.reasoning_effort == "high"
+    assert opciones.parallel_tool_calls is True
+    assert opciones.tool_choice == "auto"
+    assert intercambio.request.stream is True
+
+
+def test_a_plain_string_input_is_a_user_turn():
+    intercambio = translate_responses(_codex(input="hola"))
+    ultimo = intercambio.request.messages[-1]
+    assert ultimo["role"] == "user"
+    assert "hola" in json.dumps(ultimo, ensure_ascii=False)
+
+
+def test_an_input_image_becomes_an_image_url():
+    intercambio = translate_responses(
+        _codex(
+            input=[
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_image",
+                            "image_url": "data:image/png;base64,iVBORw0KGgo=",
+                        }
+                    ],
+                }
+            ]
+        )
+    )
+    volcado = json.dumps(intercambio.request.messages, ensure_ascii=False)
+    assert "image_url" in volcado
+    assert "data:image/png;base64,iVBORw0KGgo=" in volcado
+
+
+def test_the_codex_client_and_cache_hints_are_accepted_and_not_forwarded():
+    intercambio = translate_responses(
+        _codex(
+            client_metadata={"x": "y"},
+            prompt_cache_key="clave-de-cache",
+            prompt_cache_options={"mode": "implicit"},
+            include=[],
+            stream_options={"include_obfuscation": False},
+            service_tier=None,
+            text=None,
+        )
+    )
+    eco = json.dumps(intercambio.responses_api_request, ensure_ascii=False)
+    mensajes = json.dumps(intercambio.request.messages, ensure_ascii=False)
+    for pista in ("client_metadata", "prompt_cache_key", "prompt_cache_options"):
+        assert pista not in eco
+        assert pista not in mensajes
+    assert "clave-de-cache" not in eco + mensajes
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"desconocido": 1},
+        {"include": ["reasoning.encrypted_content"]},
+        {"stream_options": {"include_obfuscation": True}},
+        {"service_tier": "auto"},
+        {"text": {"format": {"type": "json_object"}}},
+        {"store": True},
+        {"previous_response_id": "resp_1"},
+        {"tool_choice": "required"},
+        {"tools": [{"type": "web_search"}]},
+        {"reasoning": {"effort": "high", "summary": "auto"}},
+    ],
+)
+def test_responses_fields_outside_the_policy_are_refused(cambios):
+    with pytest.raises(ValidationError):
+        translate_responses(_codex(**cambios))
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "compaction", "encrypted_content": "opaco"},
+        {"type": "compaction_summary", "encrypted_content": "opaco"},
+        {"type": "context_compaction", "encrypted_content": "opaco"},
+        {"type": "reasoning", "encrypted_content": "opaco"},
+        {"type": "reasoning", "summary": [], "content": []},
+        {"type": "mcp_call", "id": "x", "name": "n", "arguments": "{}"},
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_file", "file_id": "f"}],
+        },
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "x"}],
+        },
+    ],
+)
+def test_responses_history_items_outside_the_subset_are_refused(item):
+    with pytest.raises(ValidationError):
+        translate_responses(_codex(input=[item]))
+
+
+def test_litellm_decodable_reasoning_is_replayed():
+    from litellm.responses.litellm_completion_transformation.reasoning_items import (
+        encode_thinking_blocks,
+    )
+
+    blob = encode_thinking_blocks(
+        [{"type": "thinking", "thinking": "x", "signature": "firma"}]
+    )
+    assert blob is not None
+    intercambio = translate_responses(
+        _codex(input=[{"type": "reasoning", "encrypted_content": blob}])
+    )
+    assert intercambio.request.messages
+
+
+def _intercambio():
+    return translate_responses(_codex())
+
+
+def test_the_responses_answer_is_the_response_shape():
+    cuerpo = responses_response(
+        _intercambio(),
+        _resultado(
+            tool_calls=(ToolCall("call-1", "f", '{"a": 1}'),),
+            finish_reason="tool_calls",
+        ),
+    )
+    assert cuerpo["object"] == "response"
+    assert cuerpo["status"] == "completed"
+    salida = cuerpo["output"]
+    assert isinstance(salida, list)
+    assert [item["type"] for item in salida] == ["message", "function_call"]
+    llamada = salida[1]
+    assert isinstance(llamada, dict)
+    assert llamada["arguments"] == '{"a": 1}'
+    assert llamada["call_id"] == "call-1"
+    uso = cuerpo["usage"]
+    assert isinstance(uso, dict)
+    assert uso["input_tokens"] == 11
+    assert uso["output_tokens"] == 7
+    assert uso["total_tokens"] == 18
+
+
+def test_the_responses_answer_parses_with_the_openai_sdk():
+    from openai.types.responses import Response as OpenAIResponse
+
+    cuerpo = responses_response(_intercambio(), _resultado())
+    validada = OpenAIResponse.model_validate(cuerpo)
+    assert validada.status == "completed"
+    assert validada.output[0].type == "message"
+
+
+def test_a_capped_output_is_incomplete_max_output_tokens():
+    cuerpo = responses_response(_intercambio(), _resultado(finish_reason="length"))
+    assert cuerpo["status"] == "incomplete"
+    assert cuerpo["incomplete_details"] == {"reason": "max_output_tokens"}
+
+
+@pytest.mark.parametrize("finish", [None, "content_filter"])
+def test_an_unmappable_finish_reason_is_an_upstream_protocol_error(finish):
+    with pytest.raises(UpstreamProtocolError):
+        responses_response(_intercambio(), _resultado(finish_reason=finish))
+
+
+@pytest.mark.parametrize(
+    "uso",
+    [
+        None,
+        Usage(prompt_tokens=11),
+        Usage(prompt_tokens=11, completion_tokens=7),
+        Usage(prompt_tokens=11, completion_tokens=7, total_tokens=None),
+    ],
+)
+def test_responses_usage_is_null_unless_all_three_are_reported(uso):
+    cuerpo = responses_response(_intercambio(), _resultado(usage=uso))
+    assert cuerpo["usage"] is None
+
+
+def test_responses_does_not_fabricate_reasoning_output():
+    cuerpo = responses_response(_intercambio(), _resultado())
+    salida = cuerpo["output"]
+    assert isinstance(salida, list)
+    assert [item["type"] for item in salida] == ["message"]
+
+
+def _eventos_responses(sse: str) -> list[tuple[str, dict]]:
+    eventos = []
+    for bloque in sse.strip().split("\n\n"):
+        lineas = dict(
+            linea.split(": ", 1) for linea in bloque.splitlines() if ": " in linea
+        )
+        eventos.append((lineas["event"], json.loads(lineas["data"])))
+    return eventos
+
+
+def test_the_responses_sse_sequence_is_complete_and_numbered():
+    eventos = _eventos_responses(responses_sse(_intercambio(), _resultado()))
+    tipos = [nombre for nombre, _ in eventos]
+    assert tipos[:2] == ["response.created", "response.in_progress"]
+    assert tipos[-1] == "response.completed"
+    assert "response.output_item.added" in tipos
+    assert "response.output_text.delta" in tipos
+    assert "response.output_item.done" in tipos
+    numeros = [datos["sequence_number"] for _, datos in eventos]
+    assert numeros == list(range(len(numeros)))
+    assert eventos[-1][1]["response"]["status"] == "completed"
+
+
+def test_the_responses_sse_of_a_tool_call_has_argument_deltas():
+    eventos = _eventos_responses(
+        responses_sse(
+            _intercambio(),
+            _resultado(
+                text="",
+                tool_calls=(ToolCall("call-1", "f", '{"a": 1}'),),
+                finish_reason="tool_calls",
+            ),
+        )
+    )
+    tipos = [nombre for nombre, _ in eventos]
+    assert "response.function_call_arguments.delta" in tipos
+    delta = next(
+        datos
+        for nombre, datos in eventos
+        if nombre == "response.function_call_arguments.delta"
+    )
+    assert delta["delta"] == '{"a": 1}'
+
+
+def test_the_capped_responses_sse_ends_incomplete():
+    eventos = _eventos_responses(
+        responses_sse(_intercambio(), _resultado(finish_reason="length"))
+    )
+    assert eventos[-1][0] == "response.incomplete"
+    assert eventos[-1][1]["response"]["status"] == "incomplete"
+    assert eventos[-1][1]["response"]["incomplete_details"] == {
+        "reason": "max_output_tokens"
+    }

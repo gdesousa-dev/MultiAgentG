@@ -738,10 +738,14 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         tool_calls_v1,
     )
     from multiagentg.infrastructure.agent_server.harness_protocols import (
+        UnsupportedRequest,
         UpstreamProtocolError,
         anthropic_response,
         anthropic_sse,
+        responses_response,
+        responses_sse,
         translate_anthropic,
+        translate_responses,
     )
 
     gateway = BrainGateway(app, token, db_path, workspace_path)
@@ -968,6 +972,39 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         except UpstreamProtocolError as e:
             # After the one accounting entry: the call happened; what cannot
             # be done is expressing its answer without inventing fields.
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        return JSONResponse(contestado, headers=respuesta.routed_via)
+
+    @app.post("/brain/v1/responses")
+    async def brain_v1_responses(request: Request):
+        _require_bearer(request)
+        # The session is validated before the body (R3, same as R2).
+        gateway.session(request)
+        try:
+            intercambio = translate_responses(await _json_body(request))
+        except ValidationError as e:
+            raise HTTPException(status_code=400, detail=_validation_detail(e)) from e
+        except UnsupportedRequest as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        respuesta = await gateway.ejecutar(
+            request,
+            BrainRequest(
+                messages=intercambio.request.messages,
+                model=intercambio.request.model,
+                tools=intercambio.request.tools,
+                options=intercambio.request.options,
+            ),
+        )
+        try:
+            if intercambio.request.stream:
+                sse = responses_sse(intercambio, respuesta.result)
+                return Response(
+                    content=sse,
+                    media_type="text/event-stream",
+                    headers=respuesta.routed_via,
+                )
+            contestado = responses_response(intercambio, respuesta.result)
+        except UpstreamProtocolError as e:
             raise HTTPException(status_code=502, detail=str(e)) from e
         return JSONResponse(contestado, headers=respuesta.routed_via)
 

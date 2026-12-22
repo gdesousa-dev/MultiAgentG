@@ -19,9 +19,9 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from multiagentg.application.brain_routing.router import RouterResult
 from multiagentg.application.brain_routing.transport import RequestOptions
@@ -549,6 +549,548 @@ def anthropic_sse(result: RouterResult) -> str:
         )
     )
     eventos.append(("message_stop", {"type": "message_stop"}))
+    return "".join(
+        f"event: {nombre}\ndata: {json.dumps(datos, ensure_ascii=False)}\n\n"
+        for nombre, datos in eventos
+    )
+
+
+# --- the Responses subset (R3) -------------------------------------------------
+
+
+class UnsupportedRequest(ValueError):
+    """A request the r1 subset cannot express, refused instead of reshaped."""
+
+
+class ResponsesReasoning(BaseModel):
+    """The reasoning object of r1: an effort, nothing else.
+
+    A summary request is not silently dropped: the field does not exist here,
+    so the closed model refuses it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    effort: str | None = None
+
+
+class ResponsesFunctionTool(BaseModel):
+    """A client function tool. Server-side tools are not in the subset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["function"]
+    name: str = Field(min_length=1)
+    description: str | None = None
+    parameters: dict[str, object]
+    strict: bool | None = None
+
+
+class ResponsesStreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    include_obfuscation: bool | None = None
+
+
+#: Item types that carry an opaque provider payload and are refused in r1:
+#: replaying them would either drop the context or pretend to have it.
+_OPAQUE_ITEM_TYPES = ("compaction", "compaction_summary", "context_compaction")
+
+#: The request fields the locked bridge receives. Everything else the route
+#: accepts is a hint or a refusal, and none of it reaches the bridge: the
+#: client/cache hints are not forwarded (R3).
+_BRIDGE_FIELDS = (
+    "instructions",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "reasoning",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+)
+
+
+class ResponsesBody(BaseModel):
+    """The closed field policy of the Responses subset Codex emits (R3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1)
+    input: str | list[dict[str, object]]
+    instructions: str | None = None
+    tools: list[ResponsesFunctionTool] | None = None
+    tool_choice: Literal["auto"] | None = None
+    parallel_tool_calls: bool | None = None
+    reasoning: ResponsesReasoning | None = None
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    store: bool | None = None
+    stream: bool | None = None
+    # Accepted Codex hints: validated by their type, never forwarded nor
+    # logged (they can name a client or a cache key, not content).
+    client_metadata: dict[str, str] | None = None
+    prompt_cache_key: str | None = None
+    prompt_cache_options: dict[str, object] | None = None
+    include: list[str] | None = None
+    stream_options: ResponsesStreamOptions | None = None
+    service_tier: str | None = None
+    text: dict[str, object] | None = None
+    # Refused explicitly: r1 is stateless.
+    previous_response_id: str | None = None
+
+    @field_validator("input")
+    @classmethod
+    def _history_stays_in_the_subset(cls, value):
+        if isinstance(value, str):
+            return value
+        for item in value:
+            _refuse_item(item)
+        return value
+
+    @model_validator(mode="after")
+    def _policy(self):
+        if self.store:
+            raise ValueError(
+                "store=true no está en el subconjunto de r1: el gateway no guarda "
+                "respuestas"
+            )
+        if self.previous_response_id is not None:
+            raise ValueError(
+                "previous_response_id no está en el subconjunto de r1: no hay "
+                "respuestas guardadas que recuperar"
+            )
+        if self.include:
+            raise ValueError("include no está en el subconjunto de r1")
+        if self.stream_options is not None and self.stream_options.include_obfuscation:
+            raise ValueError(
+                "stream_options.include_obfuscation=true no está en el subconjunto "
+                "de r1"
+            )
+        if self.service_tier is not None:
+            raise ValueError("service_tier no está en el subconjunto de r1")
+        if self.text is not None:
+            raise ValueError("text no está en el subconjunto de r1")
+        return self
+
+
+def _refuse_item(item: object) -> None:
+    """One input item: only the replayable subset passes (R3).
+
+    The message never repeats content: the item type is enough to fix a
+    request, and a refusal is not a place to echo a payload.
+    """
+    if not isinstance(item, dict):
+        raise ValueError("cada elemento de input debe ser un objeto")
+    tipo = item.get("type")
+    if tipo in _OPAQUE_ITEM_TYPES:
+        raise ValueError(
+            f"el elemento {tipo!r} de input es opaco y no se reproduce en r1"
+        )
+    if tipo == "message":
+        _refuse_message(item)
+    elif tipo == "function_call":
+        _require_text(item, "call_id", "name", "arguments")
+    elif tipo == "function_call_output":
+        _require_text(item, "call_id", "output")
+    elif tipo == "reasoning":
+        _refuse_reasoning(item)
+    else:
+        raise ValueError(
+            f"el elemento {tipo!r} de input no está en el subconjunto de r1"
+        )
+
+
+def _refuse_message(item: dict[str, object]) -> None:
+    rol = item.get("role")
+    if rol == "user":
+        permitidos = ("input_text", "input_image")
+    elif rol == "assistant":
+        permitidos = ("output_text",)
+    else:
+        raise ValueError(
+            f"el rol {rol!r} de un mensaje de input no está en el subconjunto de r1"
+        )
+    contenido = item.get("content")
+    if isinstance(contenido, str):
+        return
+    if not isinstance(contenido, list):
+        raise ValueError("el content de un mensaje de input debe ser texto o lista")
+    for parte in contenido:
+        tipo = parte.get("type") if isinstance(parte, dict) else None
+        if tipo not in permitidos:
+            raise ValueError(f"el bloque {tipo!r} no va en un mensaje {rol!r} de r1")
+        if tipo in ("input_text", "output_text"):
+            if not isinstance(parte.get("text"), str):
+                raise ValueError(f"el bloque {tipo!r} no trae su texto")
+        elif not isinstance(parte.get("image_url"), str):
+            raise ValueError("el bloque 'input_image' solo admite image_url")
+
+
+def _require_text(item: dict[str, object], *campos: str) -> None:
+    for campo in campos:
+        if not isinstance(item.get(campo), str):
+            raise ValueError(f"el elemento {item.get('type')!r} no trae {campo!r}")
+
+
+def _refuse_reasoning(item: dict[str, object]) -> None:
+    """Reasoning is replayed only when it says something readable.
+
+    Readable `content`/`summary`, or LiteLLM's own decodable signed thinking
+    blocks: anything else (an opaque `encrypted_content` included) is refused,
+    because silently dropping it would change the conversation.
+    """
+    if _readable(item.get("summary")) or _readable(item.get("content")):
+        return
+    from litellm.responses.litellm_completion_transformation.reasoning_items import (
+        decode_thinking_blocks,
+    )
+
+    if decode_thinking_blocks(item.get("encrypted_content")) is not None:
+        return
+    raise ValueError(
+        "un elemento 'reasoning' sin contenido legible ni firma decodificable no "
+        "se reproduce en r1"
+    )
+
+
+def _readable(bloques: object) -> bool:
+    return isinstance(bloques, list) and any(
+        isinstance(bloque, dict)
+        and isinstance(bloque.get("text"), str)
+        and bloque["text"]
+        for bloque in bloques
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ResponsesExchange:
+    """One Responses request: what the pipeline runs and what the answer echoes.
+
+    The bridge's answer transform needs the request it answers (instructions,
+    tools, input), so the validated pieces travel with the translated call
+    instead of being validated twice or read from the raw body again.
+    """
+
+    request: TranslatedRequest
+    request_input: str | list[dict[str, object]]
+    responses_api_request: dict[str, object]
+
+
+def translate_responses(body: dict[str, object]) -> ResponsesExchange:
+    """Validates the Responses subset and runs the locked bridge on it (R3).
+
+    The bridge is LiteLLM's own
+    `LiteLLMCompletionResponsesConfig.transform_responses_api_request_to_chat_completion_request`,
+    called with only the fields the subset allows: the hints (client metadata,
+    prompt cache key/options) are accepted by validation and never forwarded.
+    """
+    from litellm.responses.litellm_completion_transformation.transformation import (
+        LiteLLMCompletionResponsesConfig,
+    )
+    from litellm.types.llms.openai import (
+        ResponseInputParam,
+        ResponsesAPIOptionalRequestParams,
+    )
+
+    peticion = ResponsesBody.model_validate(body)
+    parametros: dict[str, object] = {
+        clave: valor
+        for clave, valor in peticion.model_dump(exclude_none=True).items()
+        if clave in _BRIDGE_FIELDS
+    }
+    # The bridge has its own runtime adapters for the input items; ours already
+    # validated them, so the cast only carries that validation to the checker.
+    llamada = LiteLLMCompletionResponsesConfig.transform_responses_api_request_to_chat_completion_request(
+        model=peticion.model,
+        input=cast(ResponseInputParam, peticion.input),
+        responses_api_request=cast(ResponsesAPIOptionalRequestParams, parametros),
+        stream=bool(peticion.stream),
+    )
+    mensajes = llamada.get("messages")
+    if not isinstance(mensajes, list) or not mensajes:
+        raise UnsupportedRequest(
+            "la petición no produjo ningún mensaje para el cerebro"
+        )
+    herramientas = llamada.get("tools")
+    return ResponsesExchange(
+        request=TranslatedRequest(
+            messages=mensajes,
+            model=peticion.model,
+            tools=herramientas
+            if isinstance(herramientas, list) and herramientas
+            else None,
+            options=RequestOptions(
+                max_tokens=_entero(llamada.get("max_tokens")),
+                temperature=_flotante(llamada.get("temperature")),
+                top_p=_flotante(llamada.get("top_p")),
+                reasoning_effort=_texto(llamada.get("reasoning_effort")),
+                tool_choice=llamada.get("tool_choice"),
+                parallel_tool_calls=_booleano(llamada.get("parallel_tool_calls")),
+            ),
+            stream=bool(peticion.stream),
+        ),
+        request_input=peticion.input,
+        responses_api_request=parametros,
+    )
+
+
+def _entero(valor: object) -> int | None:
+    return valor if isinstance(valor, int) and not isinstance(valor, bool) else None
+
+
+def _flotante(valor: object) -> float | None:
+    if isinstance(valor, bool) or not isinstance(valor, int | float):
+        return None
+    return float(valor)
+
+
+def _texto(valor: object) -> str | None:
+    return valor if isinstance(valor, str) else None
+
+
+def _booleano(valor: object) -> bool | None:
+    return valor if isinstance(valor, bool) else None
+
+
+#: Provider finish reason -> Responses status, with its incomplete details.
+#: A reason outside the map is refused, never guessed: `completed` after a
+#: truncation would lie to the harness control flow.
+_RESPONSES_STATUS = {
+    "stop": ("completed", None),
+    "tool_calls": ("completed", None),
+    "length": ("incomplete", {"reason": "max_output_tokens"}),
+}
+
+
+def _responses_status(finish_reason: str | None) -> tuple[str, dict | None]:
+    if finish_reason not in _RESPONSES_STATUS:
+        raise UpstreamProtocolError(
+            "el proveedor no dio un motivo de cierre que Responses pueda "
+            "expresar (finish_reason ausente o desconocido)"
+        )
+    return _RESPONSES_STATUS[finish_reason]
+
+
+def _responses_usage(uso) -> dict[str, object] | None:
+    """The provider's usage, only when all three counts are there.
+
+    Responses publishes input, output and total tokens or nothing: a total is
+    never computed from the other two, and a missing field makes the whole
+    object null instead of a partial (or zero-filled) one.
+    """
+    if (
+        uso is None
+        or uso.prompt_tokens is None
+        or uso.completion_tokens is None
+        or uso.total_tokens is None
+    ):
+        return None
+    return {
+        "input_tokens": uso.prompt_tokens,
+        # The SDK's usage type has no absent form for these containers; the
+        # numbers inside them are the reported ones, or zero when the provider
+        # reported nothing (which is not a computed total).
+        "input_tokens_details": {
+            "cached_tokens": uso.cache_read_tokens or 0,
+            "cache_write_tokens": uso.cache_write_tokens or 0,
+        },
+        "output_tokens": uso.completion_tokens,
+        "output_tokens_details": {"reasoning_tokens": uso.reasoning_tokens or 0},
+        "total_tokens": uso.total_tokens,
+    }
+
+
+def _chat_response(result: RouterResult):
+    """The answered call as the OpenAI chat shape the bridge consumes.
+
+    Usage is deliberately left out: the final Responses usage is built from
+    the RouterResult itself, so the bridge's synthetic zeros never survive.
+    """
+    from litellm.types.utils import ModelResponse
+
+    mensaje: dict[str, object] = {"role": "assistant", "content": result.text or None}
+    if result.tool_calls:
+        mensaje["tool_calls"] = [
+            {
+                "id": llamada.id,
+                "type": "function",
+                "function": {
+                    "name": llamada.name,
+                    "arguments": llamada.arguments,
+                },
+            }
+            for llamada in result.tool_calls
+        ]
+    return ModelResponse(
+        choices=[
+            {
+                "index": 0,
+                "message": mensaje,
+                "finish_reason": result.finish_reason or "stop",
+            }
+        ],
+        model=result.responded_model,
+    )
+
+
+def responses_response(
+    exchange: ResponsesExchange, result: RouterResult
+) -> dict[str, object]:
+    """One answered call as a Responses object (R3).
+
+    The locked bridge builds the items from the chat answer; this function then
+    writes what the bridge cannot know honestly: the status from the provider
+    reason (completed or incomplete/max_output_tokens), the explicit usage (or
+    null), and the actual model. The final object is validated with the
+    installed OpenAI SDK `Response` type before it is returned.
+    """
+    from litellm.responses.litellm_completion_transformation.transformation import (
+        LiteLLMCompletionResponsesConfig,
+    )
+    from litellm.types.llms.openai import (
+        ResponseInputParam,
+        ResponsesAPIOptionalRequestParams,
+    )
+    from openai.types.responses import Response as OpenAIResponse
+
+    estado, detalles = _responses_status(result.finish_reason)
+    final = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+        request_input=cast(ResponseInputParam, exchange.request_input),
+        responses_api_request=cast(
+            ResponsesAPIOptionalRequestParams, exchange.responses_api_request
+        ),
+        chat_completion_response=_chat_response(result),
+    )
+    cuerpo = final.model_dump() if hasattr(final, "model_dump") else dict(final)
+    cuerpo["status"] = estado
+    cuerpo["incomplete_details"] = detalles
+    cuerpo["usage"] = _responses_usage(result.usage)
+    cuerpo["model"] = result.responded_model
+    OpenAIResponse.model_validate(cuerpo)
+    return cuerpo
+
+
+def responses_sse(exchange: ResponsesExchange, result: RouterResult) -> str:
+    """The buffered Responses event sequence of one answered call (R3).
+
+    Not incremental upstream streaming: the brain call already finished and
+    this serializes a valid finite sequence from its final response --
+    response.created/in_progress, item and content additions with their text or
+    function-argument deltas and done events, and the terminal
+    response.completed or response.incomplete. Sequence numbers start at zero
+    and increase by one.
+    """
+    final = responses_response(exchange, result)
+    eventos: list[tuple[str, dict[str, object]]] = []
+    numero = 0
+
+    def add(nombre: str, datos: dict[str, object]) -> None:
+        nonlocal numero
+        datos["sequence_number"] = numero
+        eventos.append((nombre, datos))
+        numero += 1
+
+    en_progreso = {**final, "status": "in_progress", "output": [], "usage": None}
+    add("response.created", {"type": "response.created", "response": en_progreso})
+    add(
+        "response.in_progress",
+        {"type": "response.in_progress", "response": en_progreso},
+    )
+    salida = final["output"]
+    assert isinstance(salida, list)
+    for indice, item in enumerate(salida):
+        assert isinstance(item, dict)
+        ident = item.get("id") or item.get("call_id")
+        if item.get("type") == "message":
+            add(
+                "response.output_item.added",
+                {
+                    "type": "response.output_item.added",
+                    "output_index": indice,
+                    "item": {**item, "content": [], "status": "in_progress"},
+                },
+            )
+            contenido = item.get("content") or []
+            for indice_parte, parte in enumerate(contenido):
+                comun = {
+                    "item_id": ident,
+                    "output_index": indice,
+                    "content_index": indice_parte,
+                }
+                add(
+                    "response.content_part.added",
+                    {
+                        "type": "response.content_part.added",
+                        **comun,
+                        "part": {**parte, "text": ""},
+                    },
+                )
+                add(
+                    "response.output_text.delta",
+                    {
+                        "type": "response.output_text.delta",
+                        **comun,
+                        "delta": parte["text"],
+                        "logprobs": [],
+                    },
+                )
+                add(
+                    "response.output_text.done",
+                    {
+                        "type": "response.output_text.done",
+                        **comun,
+                        "text": parte["text"],
+                        "logprobs": [],
+                    },
+                )
+                add(
+                    "response.content_part.done",
+                    {"type": "response.content_part.done", **comun, "part": parte},
+                )
+        else:
+            add(
+                "response.output_item.added",
+                {
+                    "type": "response.output_item.added",
+                    "output_index": indice,
+                    "item": {**item, "arguments": "", "status": "in_progress"},
+                },
+            )
+            add(
+                "response.function_call_arguments.delta",
+                {
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": ident,
+                    "output_index": indice,
+                    "delta": item["arguments"],
+                },
+            )
+            add(
+                "response.function_call_arguments.done",
+                {
+                    "type": "response.function_call_arguments.done",
+                    "item_id": ident,
+                    "output_index": indice,
+                    "arguments": item["arguments"],
+                },
+            )
+        add(
+            "response.output_item.done",
+            {
+                "type": "response.output_item.done",
+                "output_index": indice,
+                "item": item,
+            },
+        )
+    terminal = (
+        "response.completed"
+        if final["status"] == "completed"
+        else "response.incomplete"
+    )
+    add(terminal, {"type": terminal, "response": final})
     return "".join(
         f"event: {nombre}\ndata: {json.dumps(datos, ensure_ascii=False)}\n\n"
         for nombre, datos in eventos

@@ -178,7 +178,11 @@ def test_every_brain_route_authenticates_before_the_body(tmp_path, monkeypatch):
     # Cuerpo ilegible a propósito: la credencial se decide antes de mirarlo,
     # así que la respuesta es 401 y no el 422 del esquema. Las rutas de
     # protocolo se suman a esta lista cuando existen (T2, T3).
-    for ruta in ("/brain/v1/chat/completions", "/brain/v1/messages"):
+    for ruta in (
+        "/brain/v1/chat/completions",
+        "/brain/v1/messages",
+        "/brain/v1/responses",
+    ):
         respuesta = cliente.post(ruta, headers=sin_clave, content=b"{")
         assert respuesta.status_code == 401, ruta
 
@@ -235,11 +239,17 @@ def test_a_restricted_brain_key_works_only_on_brain_routes(tmp_path, monkeypatch
             ).status_code
             == 200
         )
+        assert (
+            cliente.post(
+                "/brain/v1/responses", headers=con_clave, json=_CODEX
+            ).status_code
+            == 200
+        )
         # Fuera de su restricción, con la misma clave: 403 de ámbito.
         fuera = cliente.post("/v1/chat/completions", headers=con_clave, json=_TURNO)
         assert fuera.status_code == 403
         # Y el cerebro solo oyó las llamadas que su ámbito permitía.
-        assert len(servidor.chats()) == 2
+        assert len(servidor.chats()) == 3
 
 
 def test_a_revoked_brain_key_is_refused_on_the_next_request(tmp_path, monkeypatch):
@@ -572,6 +582,101 @@ def _uso_de_prueba():
     from multiagentg.application.brain_routing.transport import Usage
 
     return Usage(prompt_tokens=2, completion_tokens=1, total_tokens=3)
+
+
+# --- R3: the Responses route --------------------------------------------------
+
+_CODEX = {
+    "model": "local",
+    "input": [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "hi"}],
+        }
+    ],
+    "store": False,
+    "stream": False,
+}
+
+
+def _con_servidor_codex(tmp_path, monkeypatch, peticion=_CODEX, cabeceras=None):
+    with ServidorFalso() as servidor:
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+        respuesta = cliente.post(
+            "/brain/v1/responses",
+            headers={**HEADERS, **(cabeceras or {})},
+            json=peticion,
+        )
+        return respuesta, servidor.chats()
+
+
+def test_brain_responses_answers_the_responses_shape(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor_codex(tmp_path, monkeypatch)
+    assert respuesta.status_code == 200, respuesta.text
+    cuerpo = respuesta.json()
+    assert cuerpo["object"] == "response"
+    assert cuerpo["status"] == "completed"
+    assert cuerpo["output"][0]["type"] == "message"
+    assert cuerpo["output"][0]["content"][0]["text"] == "hola"
+    assert cuerpo["usage"]["input_tokens"] == 1
+    assert cuerpo["usage"]["output_tokens"] == 1
+    assert cuerpo["usage"]["total_tokens"] == 2
+    assert respuesta.headers["x-routed-via"] == "local/m"
+    assert len(chats) == 1
+
+
+def test_brain_responses_streams_the_buffered_event_sequence(tmp_path, monkeypatch):
+    respuesta, _chats = _con_servidor_codex(
+        tmp_path, monkeypatch, {**_CODEX, "stream": True}
+    )
+    assert respuesta.status_code == 200
+    assert "text/event-stream" in respuesta.headers["content-type"]
+    nombres = [
+        linea.removeprefix("event: ")
+        for linea in respuesta.text.splitlines()
+        if linea.startswith("event: ")
+    ]
+    assert nombres[0] == "response.created"
+    assert nombres[-1] == "response.completed"
+
+
+def test_brain_responses_refuses_store_true_before_the_brain(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor_codex(
+        tmp_path, monkeypatch, {**_CODEX, "store": True}
+    )
+    assert respuesta.status_code == 400
+    assert chats == []
+
+
+def test_brain_responses_refuses_opaque_reasoning_before_the_brain(
+    tmp_path, monkeypatch
+):
+    respuesta, chats = _con_servidor_codex(
+        tmp_path,
+        monkeypatch,
+        {
+            **_CODEX,
+            "input": [
+                {
+                    "type": "reasoning",
+                    "encrypted_content": "opaco",
+                    "summary": [],
+                }
+            ],
+        },
+    )
+    assert respuesta.status_code == 400
+    assert chats == []
+
+
+def test_brain_responses_refuses_unknown_fields_before_the_brain(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor_codex(
+        tmp_path, monkeypatch, {**_CODEX, "campo-que-no-existe": 1}
+    )
+    assert respuesta.status_code == 400
+    assert chats == []
 
 
 # --- R1: the vendor's /v1/responses keeps its conversation behavior ----------
