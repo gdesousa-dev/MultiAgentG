@@ -11,6 +11,7 @@ file measures: nothing here runs a vendored hook or touches the network.
 
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -937,3 +938,112 @@ def test_no_command_changes_the_switch(tmp_path: Path, monkeypatch):
     lifecycle.actualizar(nombre="uno")
     lifecycle.quitar("uno")
     assert os.environ["MAG_PLUGINS"] == "0"
+
+
+# --- The observations of the r1 audit, each held by its own test -------------
+
+
+def test_add_and_remove_keep_the_inline_form_of_the_list(tmp_path: Path, monkeypatch):
+    """A list written inline stays inline when an entry is added and removed."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    _plugin(estado, "dos")
+    (estado / "plugins.toml").write_text(
+        'plugins = [{ name = "uno", source = "uno" }]\n', encoding="utf-8"
+    )
+    monkeypatch.chdir(estado / "plugins")
+    lifecycle.anadir("dos", "dos")
+    texto = (estado / "plugins.toml").read_text(encoding="utf-8")
+    assert texto.startswith("plugins = [")
+    assert {d.name for d in leer_manifiesto(estado / "plugins.toml")} == {
+        "uno",
+        "dos",
+    }
+    lifecycle.quitar("uno")
+    assert [d.name for d in leer_manifiesto(estado / "plugins.toml")] == ["dos"]
+
+
+def test_a_successful_write_keeps_the_bom_and_the_mode(tmp_path: Path, monkeypatch):
+    """A hand-written manifest keeps its BOM and its permissions after a write."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    manifiesto = estado / "plugins.toml"
+    manifiesto.write_bytes(
+        b"\xef\xbb\xbf" + b'[[plugins]]\nname = "base"\nsource = "base"\n'
+    )
+    os.chmod(manifiesto, 0o640)
+    modo = stat.S_IMODE(manifiesto.stat().st_mode)
+    monkeypatch.chdir(estado / "plugins")
+    lifecycle.anadir("uno", "uno")
+    assert manifiesto.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert stat.S_IMODE(manifiesto.stat().st_mode) == modo
+    assert {d.name for d in leer_manifiesto(manifiesto)} == {"base", "uno"}
+
+
+def test_a_fdopen_failure_closes_the_raw_descriptor(tmp_path: Path, monkeypatch):
+    """The descriptor mkstemp returned is closed when fdopen cannot take it."""
+    estado, manifiesto = _preparar_uno(tmp_path, monkeypatch)
+    _declarar(estado, "uno")
+    antes = manifiesto.read_bytes()
+    real_mkstemp = lifecycle.tempfile.mkstemp
+    creados: list[tuple[int, str]] = []
+
+    def _mk(*args, **kwargs):
+        descriptor, ruta = real_mkstemp(*args, **kwargs)
+        creados.append((descriptor, ruta))
+        return descriptor, ruta
+
+    monkeypatch.setattr(lifecycle.tempfile, "mkstemp", _mk)
+    cerrados: list[int] = []
+    real_close = os.close
+
+    def _close(descriptor: int) -> None:
+        cerrados.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(lifecycle.os, "close", _close)
+
+    def _falla(*_args, **_kwargs):
+        raise OSError(9, "descriptor no válido")
+
+    monkeypatch.setattr(lifecycle.os, "fdopen", _falla)
+    with pytest.raises(lifecycle.PluginLifecycleError, match="escribir"):
+        lifecycle.anadir("dos", "dos")
+    descriptor, temporal = creados[0]
+    assert descriptor in cerrados
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+    assert manifiesto.read_bytes() == antes
+    assert not Path(temporal).exists()
+
+
+def test_check_refuses_an_outside_or_remote_source_before_any_load(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    (estado / "plugins.toml").write_text(
+        '[[plugins]]\nname = "uno"\nsource = "github:owner/repo"\n\n'
+        '[[plugins]]\nname = "dos"\nsource = "../fuera"\n',
+        encoding="utf-8",
+    )
+    leidas = _lecturas(monkeypatch)
+    salida = lifecycle.comprobar()
+    assert salida.codigo == 1
+    assert leidas == []
+    texto = "\n".join(salida.lineas)
+    assert texto.count("baseline=unknown\terror:") == 2
+    assert "no es local" in texto
+    assert "sale de la carpeta" in texto
+
+
+def test_check_and_update_refuse_an_invalid_configuration(tmp_path: Path, monkeypatch):
+    _dos_declarados(tmp_path, monkeypatch)
+    leidas = _lecturas(monkeypatch)
+    monkeypatch.setenv("MAG_PLUGINS_PLUGINS_ACTIVOS", "0")
+    comprobado = lifecycle.comprobar()
+    actualizado = lifecycle.actualizar()
+    assert comprobado.codigo == 1
+    assert actualizado.codigo == 1
+    assert "fuera de rango" in comprobado.lineas[0]
+    assert "fuera de rango" in actualizado.lineas[0]
+    assert leidas == []

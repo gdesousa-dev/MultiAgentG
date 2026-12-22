@@ -3303,7 +3303,7 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
         except lifecycle.PluginLifecycleError as exc:
             stream.write(f"Error: {exc}\n")
             return 1
-        stream.write(f"plugin {args.nombre} añadido: {fuente}\n")
+        stream.write(f"plugin {args.nombre.strip()} añadido: {fuente}\n")
         return 0
     if args.plugin_cmd == "remove":
         try:
@@ -3311,7 +3311,7 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
         except lifecycle.PluginLifecycleError as exc:
             stream.write(f"Error: {exc}\n")
             return 1
-        stream.write(f"plugin {args.nombre} quitado\n")
+        stream.write(f"plugin {args.nombre.strip()} quitado\n")
         return 0
     if args.plugin_cmd == "list":
         salida = lifecycle.listar(con_builtin=args.builtin)

@@ -32,6 +32,7 @@ package's own modules (`manifiesto`, `registro`, `recarga`, `config`), never
 """
 
 import os
+import stat
 import tempfile
 from collections.abc import Mapping
 from contextlib import suppress
@@ -63,6 +64,11 @@ class PluginLifecycleError(ValueError):
     """A lifecycle command that could not do its work; the reason travels."""
 
 
+#: The UTF-8 byte-order mark some hand-written manifests start with. It is kept
+#: on a successful write: the manifest is the owner's file, not ours to restyle.
+BOM = b"\xef\xbb\xbf"
+
+
 @dataclass(frozen=True, slots=True)
 class Salida:
     """What a command prints and with which exit code.
@@ -89,6 +95,7 @@ class Manifiesto:
     documento: Any
     declaraciones: tuple[PluginDeclarado, ...]
     existe: bool
+    bom: bool = False
 
 
 def leer_manifiesto(ruta: Path) -> Manifiesto:
@@ -104,6 +111,7 @@ def leer_manifiesto(ruta: Path) -> Manifiesto:
         return Manifiesto(ruta, tomlkit.document(), (), False)
     except OSError as exc:
         raise PluginLifecycleError(f"no se pudo leer {ruta.name}: {exc}") from exc
+    bom = datos.startswith(BOM)
     try:
         texto = datos.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -116,7 +124,7 @@ def leer_manifiesto(ruta: Path) -> Manifiesto:
         declaraciones = registro_declarado.validar_documento(documento, ruta.name)
     except PluginNoDeclarado as exc:
         raise PluginLifecycleError(str(exc)) from exc
-    return Manifiesto(ruta, documento, declaraciones, True)
+    return Manifiesto(ruta, documento, declaraciones, True, bom)
 
 
 def _carpeta(entorno: Mapping[str, str] | None) -> Path:
@@ -222,7 +230,7 @@ def anadir(
                 f"la carpeta {fuente!r} ya la declara el plugin {declaracion.name!r}"
             )
     _anadir_al_documento(manifiesto.documento, nombre, fuente)
-    _escribir(manifiesto.documento, ruta)
+    _escribir(manifiesto.documento, ruta, manifiesto.bom)
     return fuente
 
 
@@ -269,20 +277,25 @@ def quitar(
         if str(fila.get("name", "")).strip() == nombre:
             del lista[indice]
             break
-    _escribir(manifiesto.documento, ruta)
+    _escribir(manifiesto.documento, ruta, manifiesto.bom)
 
 
-def _escribir(documento: Any, ruta: Path) -> None:
+def _escribir(documento: Any, ruta: Path, bom: bool = False) -> None:
     """Serialize and replace `ruta` atomically, or leave it byte-identical.
 
     The temporary file lives in the target's own directory, so `os.replace` is
     a rename and not a cross-device copy. Every failure path removes only that
-    temporary file: the original was never opened for writing.
+    temporary file: the original was never opened for writing. A successful
+    write keeps what the owner put there: the BOM, if the manifest had one, and
+    the file mode (mkstemp creates the temporary 0600, which must not become the
+    manifest's permissions).
     """
     try:
         texto = tomlkit.dumps(documento)
     except Exception as exc:
         raise PluginLifecycleError(f"no se pudo serializar {ruta.name}: {exc}") from exc
+    if bom:
+        texto = "\ufeff" + texto
     temporal: str | None = None
     try:
         descriptor, temporal = tempfile.mkstemp(
@@ -294,16 +307,27 @@ def _escribir(documento: Any, ruta: Path) -> None:
         ) from exc
     try:
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as salida:
-                salida.write(texto)
-                salida.flush()
-                os.fsync(salida.fileno())
-            os.replace(temporal, ruta)
-            temporal = None
-        except OSError as exc:
-            raise PluginLifecycleError(
-                f"no se pudo escribir {ruta.name}: {exc}"
-            ) from exc
+            salida = os.fdopen(descriptor, "w", encoding="utf-8", newline="\n")
+        except BaseException:
+            # fdopen did not take ownership of the raw descriptor: close it
+            # here, or a failed write leaks one handle per attempt.
+            with suppress(OSError):
+                os.close(descriptor)
+            raise
+        with salida:
+            salida.write(texto)
+            salida.flush()
+            os.fsync(salida.fileno())
+        try:
+            modo = stat.S_IMODE(ruta.stat().st_mode)
+        except OSError:
+            modo = None
+        if modo is not None:
+            os.chmod(temporal, modo)
+        os.replace(temporal, ruta)
+        temporal = None
+    except OSError as exc:
+        raise PluginLifecycleError(f"no se pudo escribir {ruta.name}: {exc}") from exc
     finally:
         if temporal is not None:
             # The original is untouched either way; a temporary file the

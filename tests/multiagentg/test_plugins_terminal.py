@@ -585,6 +585,19 @@ def test_the_plugin_cli_with_the_switch_off_marks_disabled_and_keeps_writing(
     assert "quitado" in capsys.readouterr().out
 
 
+def test_the_plugin_cli_prints_the_validated_name(tmp_path, monkeypatch, capsys):
+    """`add ' uno '` says `uno`: the message shows what was validated, not the raw text."""
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "uno")
+    monkeypatch.chdir(estado / "plugins")
+    assert cli.main(["plugin", "add", " uno ", "uno"]) == 0
+    assert "plugin uno añadido: uno" in capsys.readouterr().out
+    assert cli.main(["plugin", "remove", " uno "]) == 0
+    assert "plugin uno quitado" in capsys.readouterr().out
+
+
 # --- The guides, and the two terminal descriptions (R10) ----------------------
 
 
