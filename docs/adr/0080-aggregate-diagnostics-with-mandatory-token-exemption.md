@@ -22,9 +22,15 @@ B-23 uses **aggregate diagnostics with a mandatory-token exemption**:
   reading the process heap or starting a CPU profile.
 - Heap output is limited to allowlisted numeric allocation/GC aggregates and redacted source labels. CPU
   output is limited to allowlisted numeric timing/call aggregates and redacted function labels. No raw
-  heap, object graph, arguments, locals, prompt, message, credential or arbitrary source path is emitted.
+  heap, object graph, arguments, locals, prompt, message, credential or arbitrary source path is emitted
+  outside the scoped raw heap snapshot of the amendment below.
 - Diagnostics remains scoped and opt-in, authenticated with the existing loopback/session mechanism.
-  There is no JavaScript/Python raw heap snapshot and no unrestricted memory dump.
+  There is no unrestricted memory dump.
+
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): a raw
+heap snapshot is captured only from an authenticated loopback request, into a protected path, with the
+same resident-secret refusal, a documented redaction review and short retention; an unrestricted dump
+remains prohibited.
 
 ## Consequences
 

@@ -11,6 +11,8 @@ Taken by the agents so they could wire the feature, while the owner had not deci
 
 Agent catalog: `hermes`, `dsh` and `grok` are out because they have no verifiable package.
 
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): the three agents are listed as unavailable with the reason until a verifiable package exists, and enter as soon as one does.
+
 ## Consequences
 
 It stays `proposed`: the owner keeps it open until the hermes/dsh/grok investigation exists (`docs/specs/006-workflow-adoption/OWNER-DECISIONS-2026-11-07.md`, Part 4). Until that report is written, hermes, dsh and grok are not installed, not run, not shown as available, not deleted and not rebuilt, and P-062 stays open. It is covered by tests and changes in one line.
