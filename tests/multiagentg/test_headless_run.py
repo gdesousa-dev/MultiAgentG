@@ -160,11 +160,10 @@ print("RESULTADO " + json.dumps({"rc": codigo, "tool_text": tool_text[:400]}))
 """
 
 
-@pytest.fixture(scope="module", params=CASOS)
-def salida(tmp_path_factory, request):
-    if sys.platform != "win32" and shutil.which("tmux") is None:
-        pytest.skip("la herramienta terminal del agente necesita tmux fuera de Windows")
-    caso = request.param
+def _ejecutar_escenario(caso, tmp_path_factory):
+    assert sys.platform == "win32" or shutil.which("tmux") is not None, (
+        "tmux is required outside Windows; Debian/Ubuntu: sudo apt-get install tmux"
+    )
     tmp = tmp_path_factory.mktemp(f"headless-{caso}")
     home = tmp / "home"
     home.mkdir()
@@ -191,6 +190,21 @@ def salida(tmp_path_factory, request):
     return caso, proceso, datos
 
 
+@pytest.fixture(scope="module")
+def salida_finish(tmp_path_factory):
+    return _ejecutar_escenario("finish", tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def salida_blocked(tmp_path_factory):
+    return _ejecutar_escenario("blocked", tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def salida_sin_prompt(tmp_path_factory):
+    return _ejecutar_escenario("sin_prompt", tmp_path_factory)
+
+
 def _json_de(proceso) -> dict:
     for linea in proceso.stdout.splitlines():
         if linea.startswith("{"):
@@ -198,10 +212,33 @@ def _json_de(proceso) -> dict:
     return {}
 
 
-def test_la_corrida_acaba_finished_y_contesta(salida):
-    caso, proceso, datos = salida
-    if caso != "finish":
-        pytest.skip("otra corrida del módulo")
+@pytest.mark.parametrize("nombre_fixture", CASOS)
+def test_cada_fixture_de_escenario_exige_tmux_antes_de_la_sonda(
+    nombre_fixture, monkeypatch, tmp_path_factory
+):
+    fixture = globals().get(f"salida_{nombre_fixture}")
+    assert fixture is not None, f"falta la fixture independiente {nombre_fixture}"
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda herramienta: None)
+
+    def sonda_prohibida(*args, **kwargs):
+        raise AssertionError("la sonda empezó sin el prerrequisito")
+
+    monkeypatch.setattr(subprocess, "run", sonda_prohibida)
+    try:
+        fixture._get_wrapped_function()(tmp_path_factory)
+    except BaseException as error:
+        fallo = error
+    else:
+        raise AssertionError("la fixture aceptó un entorno sin tmux")
+
+    assert isinstance(fallo, AssertionError)
+    assert "tmux" in str(fallo)
+    assert "Debian/Ubuntu: sudo apt-get install tmux" in str(fallo)
+
+
+def test_la_corrida_acaba_finished_y_contesta(salida_finish):
+    _, proceso, datos = salida_finish
     resultado = _json_de(proceso)
     assert datos["rc"] == 0
     assert resultado["ok"] is True
@@ -216,10 +253,8 @@ def test_la_corrida_acaba_finished_y_contesta(salida):
     assert "Action rejected" not in datos["tool_text"]
 
 
-def test_la_puerta_deniega_sin_nadie_delante(salida):
-    caso, proceso, datos = salida
-    if caso != "blocked":
-        pytest.skip("otra corrida del módulo")
+def test_la_puerta_deniega_sin_nadie_delante(salida_blocked):
+    _, proceso, datos = salida_blocked
     resultado = _json_de(proceso)
     assert resultado["permission"] == "preguntar"
     motivos = " ".join(resultado["blocked"])
@@ -230,10 +265,8 @@ def test_la_puerta_deniega_sin_nadie_delante(salida):
     assert "LastWriteTime" not in datos["tool_text"]
 
 
-def test_sin_prompt_no_se_queda_esperando(salida):
-    caso, proceso, datos = salida
-    if caso != "sin_prompt":
-        pytest.skip("otra corrida del módulo")
+def test_sin_prompt_no_se_queda_esperando(salida_sin_prompt):
+    _, proceso, datos = salida_sin_prompt
     assert datos["rc"] == 1
     assert "prompt" in proceso.stdout
 

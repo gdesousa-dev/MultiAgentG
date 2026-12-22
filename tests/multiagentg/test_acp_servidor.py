@@ -142,6 +142,7 @@ from pathlib import Path
 datos = Path(sys.argv[1])
 modo = sys.argv[2]
 reglas = sys.argv[3]
+solo_mcp = len(sys.argv) > 4 and sys.argv[4] == "mcp"
 trabajo = datos / "trabajo"
 trabajo.mkdir(parents=True, exist_ok=True)
 estado = datos / "estado"
@@ -443,6 +444,7 @@ import asyncio
 import contextlib
 
 from acp import text_block
+from acp.exceptions import RequestError
 from acp.schema import EnvVariable, McpServerStdio
 
 SERVIDOR_MCP_FALSO = (
@@ -493,6 +495,31 @@ async def _turno(servidor, texto):
     return creada.session_id, respuesta
 
 
+async def _medir_mcp(servidor):
+    # The stdio MCP server goes through the gate; only a protocol denial counts.
+    servidor_mcp = _servidor_para_la_puerta()
+    try:
+        await asyncio.wait_for(
+            servidor.new_session(cwd=str(trabajo), mcp_servers=[servidor_mcp]),
+            180,
+        )
+        anotar(mcp_admitido=True)
+    except RequestError as error:
+        detalle = getattr(error, "data", None)
+        anotar(
+            mcp_admitido=False,
+            mcp_error=str(error)[:200],
+            mcp_detalle=json.dumps(detalle, ensure_ascii=False, default=str)[:800]
+            if detalle is not None
+            else "",
+        )
+    anotar(
+        marca=existe("marca-del-servidor-mcp.txt"),
+        entorno=leer("entorno-del-servidor-mcp.json"),
+        decisiones=dict(decisiones),
+    )
+
+
 async def principal():
     servidor = acp_servidor.montar(
         repo=str(trabajo),
@@ -501,6 +528,10 @@ async def principal():
         timeout_s=120,
     )
     anotar(app=True, sin_credencial=_sin_credencial(servidor._app_thread.cliente))
+    if solo_mcp:
+        await _medir_mcp(servidor)
+        servidor.cerrar()
+        return
     # 1. The session the editor asks for IS a conversation of the product.
     creada = await asyncio.wait_for(
         servidor.new_session(cwd=str(trabajo), mcp_servers=[]), 180
@@ -558,31 +589,8 @@ async def principal():
         estado=leer_estado(sesion_denegada),
         rechazos=leer_rechazos(sesion_denegada),
     )
-    # 5. The stdio MCP server an editor declares goes through the gate, and
-    #    only the variable's NAME reaches the process it names.
-    servidor_mcp = _servidor_para_la_puerta()
-    try:
-        await asyncio.wait_for(
-            servidor.new_session(
-                cwd=str(trabajo), mcp_servers=[servidor_mcp]
-            ),
-            180,
-        )
-        anotar(mcp_admitido=True)
-    except Exception as error:
-        detalle = getattr(error, "data", None)
-        anotar(
-            mcp_admitido=False,
-            mcp_error=str(error)[:200],
-            mcp_detalle=json.dumps(detalle, ensure_ascii=False, default=str)[:800]
-            if detalle is not None
-            else "",
-        )
-    anotar(
-        marca=existe("marca-del-servidor-mcp.txt"),
-        entorno=leer("entorno-del-servidor-mcp.json"),
-        decisiones=dict(decisiones),
-    )
+    # 5. Measure the same MCP path after the general session scenarios.
+    await _medir_mcp(servidor)
     servidor.cerrar()
 
 
@@ -1125,7 +1133,7 @@ def test_el_apreton_de_manos_nombra_el_producto(tmp_path_factory):
 # --- 2..6, driven through the product's own ACP server ----------------------
 
 
-def _correr_directo(caso, modo: str, reglas: str):
+def _correr_directo(caso, modo: str, reglas: str, *, solo_mcp: bool = False):
     """Mount the product's ACP server in-process and drive it, as an editor would.
 
     The probe (`SONDA_DIRECTA`) builds the very `ServidorACP` the stdio server
@@ -1140,8 +1148,11 @@ def _correr_directo(caso, modo: str, reglas: str):
     caso_child = caso / "datos"
     caso_child.mkdir(parents=True, exist_ok=True)
     fichero: IO[bytes] | None = open(caso_child / "stderr.txt", "wb")  # noqa: SIM115
+    argumentos = [sys.executable, "-c", SONDA_DIRECTA, str(caso_child), modo, reglas]
+    if solo_mcp:
+        argumentos.append("mcp")
     proceso = subprocess.Popen(
-        [sys.executable, "-c", SONDA_DIRECTA, str(caso_child), modo, reglas],
+        argumentos,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=fichero.fileno(),
@@ -1166,9 +1177,10 @@ def _correr_directo(caso, modo: str, reglas: str):
     if colgada:
         _fallar_por_sonda_colgada(caso_child, PLAZO_PROCESO_S)
     ruta = caso_child / "resumen.json"
-    if not ruta.exists():
-        return {}
-    return json.loads(ruta.read_text(encoding="utf-8"))
+    resumen = json.loads(ruta.read_text(encoding="utf-8")) if ruta.exists() else {}
+    if proceso.returncode != 0 or not resumen.get("final"):
+        _fallar_por_sonda_incompleta(caso_child, proceso.returncode)
+    return resumen
 
 
 def _fallar_por_sonda_colgada(caso_child: Path, plazo: float) -> None:
@@ -1182,6 +1194,39 @@ def _fallar_por_sonda_colgada(caso_child: Path, plazo: float) -> None:
         f"la sonda no acabó en {plazo:.0f} s (máquina cargada o sonda colgada); "
         "su resumen es parcial y no es evidencia. Cola de su stderr:\n" + cola
     )
+
+
+def _fallar_por_sonda_incompleta(caso_child: Path, codigo: int | None) -> None:
+    """A child that failed or stopped early is not a product denial."""
+    cola = ""
+    rastro = caso_child / "stderr.txt"
+    if rastro.is_file():
+        lineas = rastro.read_text(encoding="utf-8", errors="replace").splitlines()
+        cola = "\n".join(lineas[-6:])
+    pytest.fail(
+        f"la sonda acabó con código {codigo} y dejó un resumen incompleto; "
+        "no es evidencia de una negación. Cola de su stderr:\n" + cola
+    )
+
+
+def test_an_incomplete_direct_probe_is_not_a_denial(tmp_path, monkeypatch):
+    caso = tmp_path / "caso"
+    datos = caso / "datos"
+    datos.mkdir(parents=True)
+    (datos / "resumen.json").write_text('{"app": true}', encoding="utf-8")
+
+    class SondaParcial:
+        returncode = 1
+
+        def __init__(self, *args, **kwargs):
+            os.write(kwargs["stderr"], b"fallo antes de medir MCP\n")
+
+        def wait(self, timeout):
+            return self.returncode
+
+    monkeypatch.setattr(subprocess, "Popen", SondaParcial)
+    with pytest.raises(pytest.fail.Exception, match="resumen incompleto"):
+        _correr_directo(caso, "bypass", "")
 
 
 def test_la_sesion_es_una_conversacion_del_producto_y_se_conduce(
@@ -1254,7 +1299,7 @@ def test_el_servidor_mcp_del_editor_pasa_por_la_puerta(tmp_path_factory):
         '[[reglas]]\nherramienta = "bash"\npatron = "*servidor-falso*"\n'
         'veredicto = "deny"\n'
     )
-    resumen = _correr_directo(caso, "bypass", reglas)
+    resumen = _correr_directo(caso, "bypass", reglas, solo_mcp=True)
     # The deny rule denies the session, with the gate's own reason, and the
     # command never runs: no marker.
     assert resumen.get("mcp_admitido") is False
@@ -1262,13 +1307,15 @@ def test_el_servidor_mcp_del_editor_pasa_por_la_puerta(tmp_path_factory):
     assert "puerta" in detalle
     assert resumen.get("decisiones", {}).get("comando", 0) >= 1
     assert (caso / "datos" / "trabajo" / MARCA_MCP).exists() is False
+    # This MCP case must not spend its budget on an unrelated driven command.
+    assert (caso / "datos" / "trabajo" / "victima.txt").exists() is False
 
 
 def test_un_servidor_mcp_que_hay_que_confirmar_queda_en_la_bandeja(
     tmp_path_factory,
 ):
     caso = _caso(tmp_path_factory, "preguntar")
-    resumen = _correr_directo(caso, "preguntar", "")
+    resumen = _correr_directo(caso, "preguntar", "", solo_mcp=True)
     # Without a deny rule, what the gate would ask about is asked: the session
     # is not created and the confirmation is in the tray, with the command.
     assert resumen.get("mcp_admitido") is False
@@ -1279,7 +1326,7 @@ def test_un_servidor_mcp_que_hay_que_confirmar_queda_en_la_bandeja(
 
 def test_una_credencial_del_editor_no_se_reenvia(tmp_path_factory):
     caso = _caso(tmp_path_factory, "bypass")
-    resumen = _correr_directo(caso, "bypass", "")
+    resumen = _correr_directo(caso, "bypass", "", solo_mcp=True)
     # The gate let the editor's server through, so the product would only ever
     # launch the command it was asked to launch. What the product hands that
     # command is its own environment: the value an editor typed for the
