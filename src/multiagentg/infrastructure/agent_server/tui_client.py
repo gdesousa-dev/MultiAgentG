@@ -465,6 +465,22 @@ class ClienteTui:
         datos = self._get(f"/api/mcp/oauth/status/{quote(tarea, safe='')}")
         return dict(datos) if isinstance(datos, Mapping) else {}
 
+    def enviar_callback_oauth_mcp(
+        self, tarea: str, callback_url: str
+    ) -> dict[str, Any]:
+        """`POST /api/mcp/oauth/callback/{job_id}`: the pasted callback URL.
+
+        The URL the person copied from the browser's redirect goes in the
+        body, exactly as the vendored route expects it
+        (`{"callback_url": ...}`), never in the path, an argument list or a
+        log. What comes back is the job's state, read as it is.
+        """
+        datos = self._post(
+            f"/api/mcp/oauth/callback/{quote(tarea, safe='')}",
+            json={"callback_url": callback_url},
+        )
+        return dict(datos) if isinstance(datos, Mapping) else {}
+
 
 def _detalle_de(respuesta: httpx.Response) -> str:
     """The server's reason, as text and without any secret of ours in it."""
