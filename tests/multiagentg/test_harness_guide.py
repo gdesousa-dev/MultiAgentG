@@ -190,12 +190,24 @@ def test_the_codex_capture_is_the_documented_boundary():
     assert captura["parallel_tool_calls"] is True
     # Sin resumen de razonamiento: el objeto reasoning queda vacío.
     assert captura["reasoning"] == {}
-    # Lo que la captura trae y r1 rechaza se dice, no se calla.
+    # Lo que la captura trae y r1 acepta como pista, sin reenviarlo.
     assert captura["include"] == ["reasoning.encrypted_content"]
     plano = " ".join(seccion.split())
-    assert "`include` with `reasoning.encrypted_content`" in plano
-    assert "namespace tool" in plano
-    assert "refused with a safe 400" in plano
+    assert "accepts them as hints and ignores them" in plano
+    assert "`message_user` namespace" in plano
+
+
+def test_the_claude_code_capture_fields_are_documented_as_ignored():
+    plano = " ".join(_seccion("Claude Code").split())
+    assert "`metadata`" in plano
+    assert "`output_config`" in plano
+    assert "ignored" in plano
+
+
+def test_the_usage_mapping_is_documented():
+    plano = " ".join(_seccion("Session affinity").split())
+    assert "`prompt_tokens` becomes `input_tokens`" in plano
+    assert "neither adds nor subtracts" in plano
 
 
 def test_the_codex_capture_replays_readable_history_only():

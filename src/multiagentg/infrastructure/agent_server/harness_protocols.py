@@ -18,6 +18,7 @@ this module emits.
 import json
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal, cast
 
@@ -188,12 +189,42 @@ class AnthropicTool(BaseModel):
     input_schema: dict[str, object]
 
 
+class AnthropicMetadata(BaseModel):
+    """The client metadata Anthropic documents: one user id, bounded.
+
+    Accepted and ignored: it identifies the caller's user, and the gateway
+    neither forwards nor stores it. It is validated (one string field with a
+    length bound) so it cannot smuggle an unbounded payload into the process.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str | None = Field(default=None, max_length=1024)
+
+
+class AnthropicOutputConfig(BaseModel):
+    """The output config current clients send: one effort string, bounded.
+
+    Accepted and ignored: it is a generation preference the r1 translator does
+    not implement, and forwarding half of it would be worse than ignoring it
+    whole. The effort is the locked type's own set; any other key or value is
+    refused.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    effort: Literal["high", "medium", "low", "xhigh", "max"] | None = None
+
+
 class AnthropicBody(BaseModel):
     """The R2 top-level allow-list, closed with `extra='forbid'`.
 
     It is what validates at runtime: the locked `AnthropicMessagesRequest` is
     a TypedDict, so it only annotates the wire. Everything the recipes need is
-    here, and everything else is a safe 400 -- never a silent drop.
+    here, and everything else is a safe 400 -- never a silent drop. The two
+    fields current Claude Code additionally sends (`metadata` and
+    `output_config`) are accepted with their type and bounds and ignored: they
+    never reach the brain request.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -206,6 +237,8 @@ class AnthropicBody(BaseModel):
     temperature: float | None = Field(default=None, ge=0, le=1)
     top_p: float | None = Field(default=None, ge=0, le=1)
     stream: bool | None = None
+    metadata: AnthropicMetadata | None = None
+    output_config: AnthropicOutputConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +256,7 @@ class TranslatedRequest:
     stream: bool
 
 
-def translate_anthropic(body: dict[str, object]) -> TranslatedRequest:
+def translate_anthropic(body: Mapping[str, object]) -> TranslatedRequest:
     """Validates the Anthropic Messages subset and translates it (R2).
 
     `system` becomes system history; text and base64 image blocks keep their
@@ -267,16 +300,22 @@ def _history(mensaje: AnthropicMessage) -> list[dict[str, object]]:
         if bloque.type == "tool_result":
             resultados.append(_tool_message(bloque))
         elif bloque.type == "tool_use":
-            llamadas.append(
-                {
-                    "id": bloque.id,
-                    "type": "function",
-                    "function": {
-                        "name": bloque.name,
-                        "arguments": json.dumps(bloque.input, ensure_ascii=False),
-                    },
-                }
-            )
+            llamada: dict[str, object] = {
+                "id": bloque.id,
+                "type": "function",
+                "function": {
+                    "name": bloque.name,
+                    "arguments": json.dumps(bloque.input, ensure_ascii=False),
+                },
+            }
+            if bloque.cache_control is not None:
+                # The marker is preserved, not dropped: it is how the provider
+                # is told what to cache. Whether LiteLLM forwards it is its
+                # business, but our translation does not lose it.
+                llamada["cache_control"] = bloque.cache_control.model_dump(
+                    exclude_none=True
+                )
+            llamadas.append(llamada)
         else:
             partes.append(_parte(bloque))
     salida: list[dict[str, object]] = []
@@ -311,7 +350,7 @@ def _parte(bloque) -> dict[str, object]:
 
 
 def _tool_message(bloque: AnthropicToolResultBlock) -> dict[str, object]:
-    """A tool_result as a tool message.
+    """A tool_result as a tool message, its cache marker preserved.
 
     `is_error` is accepted because the wire carries it, but the internal chat
     model has no error flag for a tool message: the content is what the model
@@ -323,7 +362,14 @@ def _tool_message(bloque: AnthropicToolResultBlock) -> dict[str, object]:
         contenido = bloque.content
     else:
         contenido = _content([_parte(parte) for parte in bloque.content])
-    return {"role": "tool", "tool_call_id": bloque.tool_use_id, "content": contenido}
+    mensaje: dict[str, object] = {
+        "role": "tool",
+        "tool_call_id": bloque.tool_use_id,
+        "content": contenido,
+    }
+    if bloque.cache_control is not None:
+        mensaje["cache_control"] = bloque.cache_control.model_dump(exclude_none=True)
+    return mensaje
 
 
 def _content(partes: list[dict[str, object]]) -> object:
@@ -431,6 +477,15 @@ def _anthropic_usage(result: RouterResult) -> dict[str, object]:
     Anthropic requires input and output tokens. If the provider did not report
     both, a zero would read as a measurement, so the answer is the bounded
     upstream-protocol error instead.
+
+    The mapping is a copy, field by field, never an arithmetic one:
+    `prompt_tokens` -> `input_tokens`, `completion_tokens` -> `output_tokens`,
+    `cache_read_tokens` -> `cache_read_input_tokens` and `cache_write_tokens` ->
+    `cache_creation_input_tokens`. OpenAI's `prompt_tokens` includes the cached
+    tokens while Anthropic's `input_tokens` does not, but nothing is added or
+    subtracted here: the provider's own numbers are forwarded as reported, and
+    the two cache fields say separately what was served from and written to
+    cache.
     """
     uso = result.usage
     if uso is None or uso.prompt_tokens is None or uso.completion_tokens is None:
@@ -563,15 +618,18 @@ class UnsupportedRequest(ValueError):
 
 
 class ResponsesReasoning(BaseModel):
-    """The reasoning object of r1: an effort, nothing else.
+    """The reasoning object of r1: an effort and, ignored, a summary request.
 
-    A summary request is not silently dropped: the field does not exist here,
-    so the closed model refuses it.
+    `summary = "auto"` is what current Codex sends; it is accepted and
+    ignored because r1 never fabricates reasoning output. Any other summary
+    value asks for behavior the gateway does not implement, so it is refused
+    instead of silently dropped.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     effort: str | None = None
+    summary: Literal["auto"] | None = None
 
 
 class ResponsesFunctionTool(BaseModel):
@@ -584,6 +642,23 @@ class ResponsesFunctionTool(BaseModel):
     description: str | None = None
     parameters: dict[str, object]
     strict: bool | None = None
+
+
+class ResponsesNamespaceTool(BaseModel):
+    """A Codex client namespace tool. Only `message_user` is ignored.
+
+    It is a client-side tool the harness itself would run (asking the user a
+    question); the gateway cannot run it and does not forward it, so it is
+    removed before the bridge. Any other namespace is refused: ignoring an
+    unknown one could silently remove a capability the client relies on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["namespace"]
+    name: Literal["message_user"]
+    description: str | None = None
+    tools: list[dict[str, object]] | None = None
 
 
 class ResponsesStreamOptions(BaseModel):
@@ -620,7 +695,7 @@ class ResponsesBody(BaseModel):
     model: str = Field(min_length=1)
     input: str | list[dict[str, object]]
     instructions: str | None = None
-    tools: list[ResponsesFunctionTool] | None = None
+    tools: list[ResponsesFunctionTool | ResponsesNamespaceTool] | None = None
     tool_choice: Literal["auto"] | None = None
     parallel_tool_calls: bool | None = None
     reasoning: ResponsesReasoning | None = None
@@ -650,6 +725,22 @@ class ResponsesBody(BaseModel):
             _refuse_item(item)
         return value
 
+    @field_validator("include")
+    @classmethod
+    def _include_is_only_the_ignored_one(cls, value):
+        """`include` is a hint: empty, or the encrypted-reasoning request.
+
+        Current Codex always asks for `reasoning.encrypted_content`; r1 cannot
+        return encrypted reasoning, so the value is accepted and ignored, and
+        anything else is refused rather than silently dropped.
+        """
+        if value is None or value == [] or value == ["reasoning.encrypted_content"]:
+            return value
+        raise ValueError(
+            "include solo se acepta vacío o con 'reasoning.encrypted_content', "
+            "que r1 ignora"
+        )
+
     @model_validator(mode="after")
     def _policy(self):
         if self.store:
@@ -662,8 +753,6 @@ class ResponsesBody(BaseModel):
                 "previous_response_id no está en el subconjunto de r1: no hay "
                 "respuestas guardadas que recuperar"
             )
-        if self.include:
-            raise ValueError("include no está en el subconjunto de r1")
         if self.stream_options is not None and self.stream_options.include_obfuscation:
             raise ValueError(
                 "stream_options.include_obfuscation=true no está en el subconjunto "
@@ -709,6 +798,10 @@ def _refuse_message(item: dict[str, object]) -> None:
         permitidos = ("input_text", "input_image")
     elif rol == "assistant":
         permitidos = ("output_text",)
+    elif rol in ("developer", "system"):
+        # Current Codex sends its instructions as developer messages; the
+        # bridge maps them to system history. Only text is replayed there.
+        permitidos = ("input_text",)
     else:
         raise ValueError(
             f"el rol {rol!r} de un mensaje de input no está en el subconjunto de r1"
@@ -785,7 +878,9 @@ def translate_responses(body: dict[str, object]) -> ResponsesExchange:
     The bridge is LiteLLM's own
     `LiteLLMCompletionResponsesConfig.transform_responses_api_request_to_chat_completion_request`,
     called with only the fields the subset allows: the hints (client metadata,
-    prompt cache key/options) are accepted by validation and never forwarded.
+    prompt cache key/options, the encrypted-reasoning `include`) are accepted by
+    validation and never forwarded, and the `message_user` namespace tool is
+    removed before the bridge because the gateway cannot run it.
     """
     from litellm.responses.litellm_completion_transformation.transformation import (
         LiteLLMCompletionResponsesConfig,
@@ -801,6 +896,19 @@ def translate_responses(body: dict[str, object]) -> ResponsesExchange:
         for clave, valor in peticion.model_dump(exclude_none=True).items()
         if clave in _BRIDGE_FIELDS
     }
+    if "tools" in parametros:
+        # Only function tools reach the brain: the namespace one is the
+        # harness's own client-side tool and is ignored here, never forwarded
+        # blindly.
+        funciones = [
+            herramienta.model_dump(exclude_none=True)
+            for herramienta in peticion.tools or []
+            if isinstance(herramienta, ResponsesFunctionTool)
+        ]
+        if funciones:
+            parametros["tools"] = funciones
+        else:
+            del parametros["tools"]
     # The bridge has its own runtime adapters for the input items; ours already
     # validated them, so the cast only carries that validation to the checker.
     llamada = LiteLLMCompletionResponsesConfig.transform_responses_api_request_to_chat_completion_request(

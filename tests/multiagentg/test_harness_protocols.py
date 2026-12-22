@@ -234,7 +234,7 @@ def test_stream_is_read_from_the_body():
         {"thinking": {"type": "enabled", "budget_tokens": 1024}},
         {"stop_sequences": ["x"]},
         {"tool_choice": {"type": "auto"}},
-        {"metadata": {"user_id": "u"}},
+        {"service_tier": "auto"},
     ],
 )
 def test_fields_outside_the_subset_are_refused(cambios):
@@ -587,7 +587,6 @@ def test_the_codex_client_and_cache_hints_are_accepted_and_not_forwarded():
     "cambios",
     [
         {"desconocido": 1},
-        {"include": ["reasoning.encrypted_content"]},
         {"stream_options": {"include_obfuscation": True}},
         {"service_tier": "auto"},
         {"text": {"format": {"type": "json_object"}}},
@@ -595,7 +594,8 @@ def test_the_codex_client_and_cache_hints_are_accepted_and_not_forwarded():
         {"previous_response_id": "resp_1"},
         {"tool_choice": "required"},
         {"tools": [{"type": "web_search"}]},
-        {"reasoning": {"effort": "high", "summary": "auto"}},
+        {"background": True},
+        {"prompt_cache_retention": "24h"},
     ],
 )
 def test_responses_fields_outside_the_policy_are_refused(cambios):
@@ -617,11 +617,7 @@ def test_responses_fields_outside_the_policy_are_refused(cambios):
             "role": "user",
             "content": [{"type": "input_file", "file_id": "f"}],
         },
-        {
-            "type": "message",
-            "role": "developer",
-            "content": [{"type": "input_text", "text": "x"}],
-        },
+        {"type": "item_reference", "id": "x"},
     ],
 )
 def test_responses_history_items_outside_the_subset_are_refused(item):
@@ -767,3 +763,236 @@ def test_the_capped_responses_sse_ends_incomplete():
     assert eventos[-1][1]["response"]["incomplete_details"] == {
         "reason": "max_output_tokens"
     }
+
+
+# --- stock harness requests (audit WARNING, item 1) ---------------------------
+
+
+def _claude_code_request():
+    """The fields Claude Code 2.1.329 really sends, bounded."""
+    return {
+        "model": "local",
+        "max_tokens": 128000,
+        "stream": True,
+        "system": [{"type": "text", "text": "eres claude code"}],
+        "messages": [{"role": "user", "content": "hola"}],
+        "tools": [
+            {
+                "name": "Read",
+                "description": "lee un fichero",
+                "input_schema": {"type": "object", "properties": {}},
+            }
+        ],
+        "metadata": {"user_id": '{"device_id": "abc", "session_id": "def"}'},
+        "output_config": {"effort": "medium"},
+    }
+
+
+def test_the_stock_claude_code_request_is_accepted_and_ignored():
+    traducida = translate_anthropic(_claude_code_request())
+    assert traducida.messages[-1] == {"role": "user", "content": "hola"}
+    # metadata y output_config no se reenvían al cerebro.
+    volcado = json.dumps(traducida.messages, ensure_ascii=False)
+    assert "device_id" not in volcado
+    assert "effort" not in volcado
+
+
+def test_the_claude_code_request_fits_the_locked_wire_type():
+    """The fixture is the locked TypedDict, so ty checks it at this line."""
+    from litellm.types.llms.anthropic import AnthropicMessagesRequest
+
+    peticion: AnthropicMessagesRequest = {
+        "model": "local",
+        "max_tokens": 128000,
+        "stream": True,
+        "system": [{"type": "text", "text": "eres claude code"}],
+        "messages": [{"role": "user", "content": "hola"}],
+        "metadata": {"user_id": '{"device_id": "abc"}'},
+        "output_config": {"effort": "medium"},
+    }
+    assert translate_anthropic(peticion).messages[-1]["content"] == "hola"
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"metadata": {"user_id": 7}},
+        {"metadata": {"otra": "x"}},
+        {"metadata": {"user_id": "a" * 1025}},
+        {"output_config": {"effort": "enorme"}},
+        {"output_config": {"format": {"type": "json"}}},
+    ],
+)
+def test_metadata_and_output_config_are_bounded(cambios):
+    with pytest.raises(ValidationError):
+        translate_anthropic({**_claude_code_request(), **cambios})
+
+
+def test_tool_use_and_tool_result_cache_control_is_preserved():
+    traducida = translate_anthropic(
+        _peticion(
+            messages=[
+                {"role": "user", "content": "la hora"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "get_time",
+                            "input": {},
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_1",
+                            "content": "12:00",
+                            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                        }
+                    ],
+                },
+            ]
+        )
+    )
+    llamadas = traducida.messages[1]["tool_calls"]
+    assert isinstance(llamadas, list)
+    llamada = llamadas[0]
+    assert isinstance(llamada, dict)
+    assert llamada["cache_control"] == {"type": "ephemeral"}
+    assert traducida.messages[2]["cache_control"] == {
+        "type": "ephemeral",
+        "ttl": "1h",
+    }
+
+
+def test_the_usage_mapping_is_a_field_copy_not_an_arithmetic_one():
+    """prompt_tokens is copied, never split or summed with the cache counts."""
+    cuerpo = anthropic_response(
+        _resultado(
+            usage=Usage(
+                prompt_tokens=11,
+                completion_tokens=7,
+                cache_read_tokens=3,
+                cache_write_tokens=5,
+            )
+        )
+    )
+    assert cuerpo["usage"] == {
+        "input_tokens": 11,
+        "output_tokens": 7,
+        "cache_read_input_tokens": 3,
+        "cache_creation_input_tokens": 5,
+    }
+
+
+def test_text_and_tool_use_blocks_keep_their_order():
+    cuerpo = anthropic_response(
+        _resultado(
+            text="miro",
+            tool_calls=(ToolCall("call-1", "f", '{"a": 1}'),),
+            finish_reason="tool_calls",
+        )
+    )
+    contenido = cuerpo["content"]
+    assert isinstance(contenido, list)
+    assert [bloque["type"] for bloque in contenido] == ["text", "tool_use"]
+
+
+def test_the_sse_indices_grow_with_every_block():
+    eventos = _eventos(
+        anthropic_sse(
+            _resultado(
+                text="miro",
+                tool_calls=(ToolCall("call-1", "f", '{"a": 1}'),),
+                finish_reason="tool_calls",
+            )
+        )
+    )
+    indices = [
+        datos["index"]
+        for nombre, datos in eventos
+        if nombre
+        in ("content_block_start", "content_block_delta", "content_block_stop")
+    ]
+    assert indices == [0, 0, 0, 1, 1, 1]
+
+
+def _codex_guardado(**cambios):
+    """The fields Codex CLI 0.179.0 really sends, bounded."""
+    cuerpo = {
+        "model": "local",
+        "stream": True,
+        "store": False,
+        "tool_choice": "auto",
+        "parallel_tool_calls": True,
+        "reasoning": {"summary": "auto"},
+        "include": ["reasoning.encrypted_content"],
+        "prompt_cache_key": "rollout-1",
+        "client_metadata": {"x-codex-turn-metadata": "{}"},
+        "input": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "eres codex"}],
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "hola"}],
+            },
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "name": "exec_command",
+                "description": "corre",
+                "strict": False,
+                "parameters": {"type": "object", "properties": {}},
+            },
+            {
+                "type": "namespace",
+                "name": "message_user",
+                "description": "pregunta",
+                "tools": [],
+            },
+        ],
+    }
+    cuerpo.update(cambios)
+    return cuerpo
+
+
+def test_the_stock_codex_request_is_accepted():
+    intercambio = translate_responses(_codex_guardado())
+    assert intercambio.request.messages
+    assert intercambio.request.stream is True
+    # El historial de Codex no se pierde: su developer sigue en los mensajes.
+    assert "eres codex" in json.dumps(intercambio.request.messages, ensure_ascii=False)
+
+
+def test_the_message_user_namespace_is_not_forwarded():
+    intercambio = translate_responses(_codex_guardado())
+    assert intercambio.request.tools is not None
+    assert all(t["type"] == "function" for t in intercambio.request.tools)
+    assert "message_user" not in json.dumps(
+        intercambio.responses_api_request, ensure_ascii=False
+    )
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"include": ["otra.cosa"]},
+        {"include": ["reasoning.encrypted_content", "otra.cosa"]},
+        {"reasoning": {"summary": "detailed"}},
+        {"reasoning": {"summary": ["auto"]}},
+        {"tools": [{"type": "namespace", "name": "multi_agent_v1", "tools": []}]},
+    ],
+)
+def test_widened_fields_refuse_what_is_not_the_ignored_value(cambios):
+    with pytest.raises(ValidationError):
+        translate_responses(_codex_guardado(**cambios))

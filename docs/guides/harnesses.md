@@ -55,6 +55,13 @@ session metadata (HTTP) or the `x-litellm-session-id` handshake header
 (WebSocket): it is never persisted, logged, echoed, used as a credential, and
 none is invented when the header is absent.
 
+Usage is copied field by field, never computed: `prompt_tokens` becomes
+`input_tokens`, `completion_tokens` becomes `output_tokens`, and the cache
+read/write counts become `cache_read_input_tokens`/`cache_creation_input_tokens`.
+OpenAI's `prompt_tokens` includes the cached tokens while Anthropic's
+`input_tokens` does not, but the gateway neither adds nor subtracts: the
+provider's own numbers travel as it reported them.
+
 ## Claude Code
 
 ```bash
@@ -68,7 +75,9 @@ claude
 Claude Code appends `/v1/messages`, so it reaches `/brain/v1/messages`. The two
 flags are part of the recipe, not a preference: r1 does not replay extended
 thinking or its signatures, and the documented subset is what the local
-translator accepts.
+translator accepts. Current Claude Code also sends `metadata` (its user id) and
+`output_config` (an effort); both are accepted with their type and bounds and
+ignored: they never reach the brain request.
 
 ## Codex
 
@@ -93,14 +102,18 @@ wire_api = "responses"
 `codex` or `codex exec "..."` then talks to `/brain/v1/responses`.
 
 Tested against **Codex CLI 0.179.0** (`codex-cli 0.179.0`, `codex_exec/0.179.0`
-user agent) on 2026-12-22. Its captured request is recorded below. Two of its
-fields stay outside r1 and are refused with a safe 400: `include` with
-`reasoning.encrypted_content` (r1 accepts `include` only absent, null or empty)
-and the `message_user` namespace tool (r1 accepts function tools). The
-`multi_agent` and `goals` namespaces were turned off for the capture with
-`--disable multi_agent --disable goals`. A Codex session that has reached
-opaque compaction is outside r1 as well: the gateway refuses `compaction`,
-`compaction_summary` and `context_compaction` items instead of dropping them.
+user agent) on 2026-12-22. Its captured request is recorded below. Codex also
+sends `include: ["reasoning.encrypted_content"]`, a `message_user` namespace
+tool and, unless summaries are disabled, `reasoning.summary = "auto"`: the
+gateway accepts them as hints and ignores them. Encrypted reasoning is never
+returned, the `message_user` namespace is the harness's own client-side tool
+and is not forwarded to the brain, and no reasoning summary is fabricated.
+`model_reasoning_summary = "none"` and `web_search = "disabled"` keep the
+request minimal; the `multi_agent` and `goals` namespaces were turned off for
+the capture with `--disable multi_agent --disable goals` and are not part of
+the subset. A Codex session that has reached opaque compaction is outside r1:
+the gateway refuses `compaction`, `compaction_summary` and `context_compaction`
+items instead of dropping them.
 
 ### Captured Codex request
 

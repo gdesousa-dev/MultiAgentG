@@ -831,6 +831,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
                 tool_choice=body.tool_choice,
                 parallel_tool_calls=body.parallel_tool_calls,
             ),
+            harness=True,
         )
 
     async def _chat(
@@ -838,6 +839,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         body: ChatCompletionRequest,
         *,
         options: RequestOptions | None = None,
+        harness: bool = False,
     ):
         _require_bearer(request)
         if options is not None and options.is_empty():
@@ -851,6 +853,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
                 tools=body.tools,
                 options=options,
             ),
+            harness=harness,
         )
         result = respuesta.result
         routed_via = respuesta.routed_via
@@ -959,6 +962,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
                 tools=traducida.tools,
                 options=traducida.options,
             ),
+            harness=True,
         )
         try:
             if traducida.stream:
@@ -994,6 +998,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
                 tools=intercambio.request.tools,
                 options=intercambio.request.options,
             ),
+            harness=True,
         )
         try:
             if intercambio.request.stream:

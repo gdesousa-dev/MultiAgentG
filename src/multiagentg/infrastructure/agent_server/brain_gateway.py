@@ -206,14 +206,22 @@ class BrainGateway:
             # is affinity metadata, and a malformed one is the caller's error.
             raise HTTPException(status_code=400, detail=str(e)) from e
 
-    async def ejecutar(self, request: Request, entrada: BrainRequest) -> BrainAnswer:
-        """One brain call through the whole pipeline, accounted exactly once."""
+    async def ejecutar(
+        self, request: Request, entrada: BrainRequest, *, harness: bool = False
+    ) -> BrainAnswer:
+        """One brain call through the whole pipeline, accounted exactly once.
+
+        `harness` says whether this call comes from a /brain/v1 protocol. Only
+        there the native session headers are read and become ephemeral affinity
+        metadata; the legacy /v1 request is untouched by them, exactly as it
+        was before the harness contract existed.
+        """
         from multiagentg.infrastructure.agent_server import (
             presupuesto as presupuesto_v1,
         )
         from multiagentg.infrastructure.agent_server.mag_api import MagApiError
 
-        sesion = self.session(request)
+        sesion = self.session(request) if harness else None
         opciones = _con_sesion(entrada.options, sesion)
         store = self.cargar_perfiles()
         router = self._router(store)

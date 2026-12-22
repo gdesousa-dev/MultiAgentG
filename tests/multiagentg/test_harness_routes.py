@@ -20,6 +20,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from multiagentg.application.brain_routing.router import BrainRouter
 from multiagentg.application.brain_routing.transport import Completion, TextChunk
 from multiagentg.domain.clave_api import RESTRINGIDO
 from multiagentg.infrastructure.agent_server.agent_server import create_app
@@ -284,7 +285,8 @@ def _capturar_opciones(tmp_path, monkeypatch):
         LiteLLMTransport,
         "complete",
         lambda self, profile, messages, api_key, *, tools=None, options=None: (
-            vistas.append(options) or Completion((TextChunk("hola"),))
+            vistas.append(options)
+            or Completion((TextChunk("hola", finish_reason="stop"),))
         ),
     )
     _write_toml(tmp_path, _two_profiles_toml())
@@ -395,6 +397,182 @@ def test_the_session_is_not_echoed_nor_persisted(tmp_path, monkeypatch):
     for fichero in tmp_path.rglob("*"):
         if fichero.is_file():
             assert sesion not in fichero.read_text(encoding="utf-8", errors="replace")
+
+
+def test_the_first_present_session_header_decides_never_the_next(tmp_path, monkeypatch):
+    """R5: an invalid first header is a 400, not a re-read of the next one."""
+    cliente, vistas = _capturar_opciones(tmp_path, monkeypatch)
+    respuesta = cliente.post(
+        "/brain/v1/chat/completions",
+        headers={
+            **HEADERS,
+            "x-opencode-session": "corta",
+            "thread-id": "codex-thread-1",
+        },
+        json=_TURNO,
+    )
+    assert respuesta.status_code == 400
+    assert vistas == []
+
+
+def test_the_session_reaches_the_responses_route(tmp_path, monkeypatch):
+    cliente, vistas = _capturar_opciones(tmp_path, monkeypatch)
+    respuesta = cliente.post(
+        "/brain/v1/responses",
+        headers={**HEADERS, "x-opencode-session": "sesion-de-prueba-1"},
+        json=_CODEX,
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert vistas[0].session_id == "sesion-de-prueba-1"
+
+
+def test_v1_chat_ignores_the_harness_session_headers(tmp_path, monkeypatch):
+    """The legacy /v1 route does not validate nor forward harness headers."""
+    cliente, vistas = _capturar_opciones(tmp_path, monkeypatch)
+    for valor in ("sesion-de-prueba-1", "corta"):
+        vistas.clear()
+        respuesta = cliente.post(
+            "/v1/chat/completions",
+            headers={**HEADERS, "x-opencode-session": valor},
+            json=_TURNO,
+        )
+        assert respuesta.status_code == 200, valor
+        assert vistas[0] is None
+
+
+def test_exactly_one_hook_per_brain_call(tmp_path, monkeypatch):
+    """R1: the shared pipeline asks the pre_message hook exactly once."""
+    _write_toml(tmp_path, _two_profiles_toml())
+    monkeypatch.setattr(
+        LiteLLMTransport,
+        "complete",
+        lambda self, profile, messages, api_key, *, tools=None, options=None: (
+            Completion((TextChunk("hola", finish_reason="stop"),), _uso_de_prueba())
+        ),
+    )
+    consultas = []
+    original = BrainRouter.comprobar_pre_message
+
+    def comprobar(self, messages, model=None):
+        consultas.append(model)
+        return original(self, messages, model)
+
+    monkeypatch.setattr(BrainRouter, "comprobar_pre_message", comprobar)
+    cliente = _client(_app(tmp_path, monkeypatch))
+    respuesta = cliente.post("/brain/v1/messages", headers=HEADERS, json=_ANTHROPIC)
+    assert respuesta.status_code == 200, respuesta.text
+    assert len(consultas) == 1
+
+
+def test_a_revoked_brain_key_makes_no_upstream_call(tmp_path, monkeypatch):
+    from multiagentg.infrastructure.cerebros import claves_api
+
+    with ServidorFalso() as servidor:
+        valor = _clave_de_harness(tmp_path)
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+        con_clave = {**HEADERS, "Authorization": f"Bearer {valor}"}
+        assert (
+            cliente.post(
+                "/brain/v1/messages", headers=con_clave, json=_ANTHROPIC
+            ).status_code
+            == 200
+        )
+        assert len(servidor.chats()) == 1
+        assert claves_api.revocar(tmp_path, "harness") is True
+        assert (
+            cliente.post(
+                "/brain/v1/messages", headers=con_clave, json=_ANTHROPIC
+            ).status_code
+            == 401
+        )
+        # La clave muerta no llegó al cerebro.
+        assert len(servidor.chats()) == 1
+
+
+def test_an_expired_brain_key_makes_no_upstream_call(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    with ServidorFalso() as servidor:
+        ayer = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        valor = _clave_de_harness(tmp_path, caduca_en=ayer)
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+        respuesta = cliente.post(
+            "/brain/v1/messages",
+            headers={**HEADERS, "Authorization": f"Bearer {valor}"},
+            json=_ANTHROPIC,
+        )
+        assert respuesta.status_code == 401
+        assert servidor.chats() == []
+
+
+# --- stock harness requests get a real answer (audit item 1) ------------------
+
+
+def test_a_stock_claude_code_request_gets_a_real_answer(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor(
+        tmp_path,
+        monkeypatch,
+        {
+            **_ANTHROPIC,
+            "metadata": {"user_id": '{"device_id": "abc"}'},
+            "output_config": {"effort": "medium"},
+        },
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["type"] == "message"
+    assert len(chats) == 1
+
+
+def test_a_stock_codex_request_gets_a_real_answer(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor_codex(
+        tmp_path,
+        monkeypatch,
+        {
+            **_CODEX,
+            "stream": False,
+            "tool_choice": "auto",
+            "parallel_tool_calls": True,
+            "reasoning": {"summary": "auto"},
+            "include": ["reasoning.encrypted_content"],
+            "prompt_cache_key": "rollout-1",
+            "client_metadata": {"x-codex-turn-metadata": "{}"},
+            "input": [
+                {
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": "eres codex"}],
+                },
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "hi"}],
+                },
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "name": "exec_command",
+                    "description": "corre",
+                    "strict": False,
+                    "parameters": {"type": "object", "properties": {}},
+                },
+                {
+                    "type": "namespace",
+                    "name": "message_user",
+                    "description": "pregunta",
+                    "tools": [],
+                },
+            ],
+        },
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["object"] == "response"
+    assert len(chats) == 1
+    # El namespace del cliente no se reenvía al cerebro.
+    enviado = json.dumps(chats[0].cuerpo, ensure_ascii=False)
+    assert "message_user" not in enviado
 
 
 # --- R4: the generation options arrive from the body --------------------------
