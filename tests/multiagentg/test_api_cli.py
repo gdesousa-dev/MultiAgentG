@@ -168,3 +168,105 @@ def test_una_url_no_loopback_se_rechaza_con_su_motivo(monkeypatch):
     assert time.monotonic() - inicio < cli.PLAZO_API_S
     assert "loopback" in salida
     assert "clave-de-la-prueba" not in salida
+
+
+# --- `mag mcp auth` / `logout`: the grammar (R1 of spec 016) ------------------
+
+
+def _mcp(*extra: str) -> argparse.Namespace:
+    return cli.build_parser().parse_args(["mcp", *extra])
+
+
+def test_el_parser_de_auth_lleva_un_nombre_y_la_url_por_defecto():
+    args = _mcp("auth", "documentos")
+
+    assert args.mcp_cmd == "auth"
+    assert args.nombre == "documentos"
+    assert args.url == "http://127.0.0.1:8082"
+    # Omitted is not the same as named: the default directory is only the
+    # default when nobody named it (R7).
+    assert args.state_dir is None
+
+
+def test_el_parser_de_auth_acepta_una_url_explicita():
+    args = _mcp("auth", "documentos", "--url", "http://localhost:9000")
+
+    assert args.url == "http://localhost:9000"
+
+
+def test_el_parser_de_logout_lleva_un_nombre_y_el_estado():
+    args = _mcp("--state-dir", "C:/estado", "logout", "documentos")
+
+    assert args.mcp_cmd == "logout"
+    assert args.nombre == "documentos"
+    assert args.state_dir == "C:/estado"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("auth",),
+        ("logout",),
+        ("auth", "uno", "dos"),
+        ("logout", "uno", "dos"),
+    ],
+)
+def test_los_comandos_de_oauth_llevan_exactamente_un_nombre(argv):
+    with pytest.raises(SystemExit):
+        _mcp(*argv)
+
+
+@pytest.mark.parametrize("comando", ["auth", "logout"])
+def test_los_comandos_de_oauth_no_admiten_un_token(comando):
+    """The session token comes from MAG_AUTH_TOKEN, never from argv (P-092)."""
+    with pytest.raises(SystemExit):
+        _mcp(comando, "documentos", "--token", "x")
+
+
+def test_sin_subcomando_la_ayuda_de_mcp_nombra_los_cinco(monkeypatch, tmp_path):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    salida = io.StringIO()
+
+    codigo = cli._run_mcp(_mcp(), salida)
+
+    assert codigo == 1
+    assert salida.getvalue() == "uso: mag mcp {list,add,remove,auth,logout}\n"
+
+
+def test_auth_rechaza_una_url_que_no_es_de_loopback(monkeypatch, tmp_path):
+    """The refusal is `asegurar_loopback`'s, before any route or store read."""
+    monkeypatch.setenv("MAG_AUTH_TOKEN", "clave-de-la-prueba")
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    salida = io.StringIO()
+
+    codigo = cli._run_mcp(
+        _mcp(
+            "--state-dir",
+            str(tmp_path / "estado"),
+            "auth",
+            "documentos",
+            "--url",
+            "http://192.0.2.10:8082",
+        ),
+        salida,
+    )
+
+    assert codigo == 1
+    assert "loopback" in salida.getvalue()
+    assert "clave-de-la-prueba" not in salida.getvalue()
+
+
+def test_auth_sin_clave_de_sesion_sale_1_antes_de_la_ruta(monkeypatch, tmp_path):
+    """No `MAG_AUTH_TOKEN`: a fixed message, exit 1 and no store or route use."""
+    monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "home"))
+    salida = io.StringIO()
+    args = cli.build_parser().parse_args(
+        ["mcp", "--state-dir", str(tmp_path / "estado"), "auth", "documentos"]
+    )
+
+    codigo = cli._run_mcp(args, salida)
+
+    assert codigo == 1
+    assert "sin clave de sesión" in salida.getvalue()
+    assert not (tmp_path / "estado").exists()

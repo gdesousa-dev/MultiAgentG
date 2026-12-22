@@ -58,17 +58,32 @@ are the same kind: a letter typed in the message box is part of the message,
 so they act on the server the MCP list has selected. The screen refreshes
 from the server every second on its own, so the agent's answer and a new tray
 entry appear without touching anything.
+
+The theme and the keybind map are configuration this terminal READS (`prefs.toml`,
+read with the product's own reader, the same one the gate and the interface's
+Preferences sections read and write): `appearance.theme` says which palette the
+screen is drawn with —`dark`, `light` or `auto`, the terminal's own background—
+and `shortcuts` says which key opens the command menu and which one toggles the
+theme, so the combo that answers is the one written in the file and not the one
+this revision happened to hardcode. Both are read ONCE, when the terminal opens:
+a key the terminal is already listening on cannot be re-keyed in the middle of a
+turn, and a map read again on every refresh would leave a key half-bound while a
+conversation is being answered. The keybind map governs the actions the schema
+publishes (`domain/config.py`, B-18); the terminal's own keys —send, open, approve,
+deny, option— are the ones a chat in a terminal has always had, and the map
+re-keys them only when the schema publishes them, which today it does not.
 """
 
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from shlex import split as separar
 from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingsMap
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
@@ -91,6 +106,11 @@ PLACEHOLDER_ENTRADA = (
 PLACEHOLDER_MCP = (
     "Servidor MCP: nombre destino [estrategia] y Enter para conectarlo; escape cancela"
 )
+
+#: The history commands of ordinary message mode (spec 017), and the direction
+#: each one asks the backend for. Matching is exact and case-sensitive after
+#: trimming: anything else, `/undo anything` included, is still a message.
+COMANDOS_DE_HISTORIAL = {"/undo": "deshacer", "/redo": "rehacer"}
 
 
 def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
@@ -146,6 +166,131 @@ def _opciones_de(pendiente: Mapping[str, Any] | None) -> list[str]:
     if pendiente is None:
         return []
     return [str(opcion) for opcion in pendiente.get("opciones") or []]
+
+
+#: The theme the screen is drawn with for each value `appearance.theme` declares
+#: (`domain/config.py`, B-18). `auto` is the terminal's own palette: the same
+#: decision the interface makes with the system's light/dark preference, and a
+#: terminal says its background the long-standing way —`COLORFGBG`, written
+#: "foreground;background", the last value the background—. A terminal that
+#: says nothing keeps the product's own default, which is the dark one.
+TEMA_OSCURO = "textual-dark"
+TEMA_CLARO = "textual-light"
+
+#: How a light background is written in `COLORFGBG`: the ANSI indices 7 (white)
+#: and 15 (bright white), with the names a terminal may use instead. Every
+#: other value is a dark background, which is the side a terminal is on by
+#: default.
+FONDOS_CLAROS = frozenset({"7", "15", "white", "brightwhite"})
+
+#: The actions the keybind map publishes (`shortcuts`, B-18) and what the
+#: terminal runs for each one. The map is a contract and not "whatever keys the
+#: file has", so a name this revision does not know is IGNORED instead of being
+#: bound to nothing: an unknown action must not look like a key that works.
+ACCIONES_DEL_MAPA = {
+    "command_menu": ("command_palette", "Menú de comandos"),
+    "toggle_theme": ("toggle_theme", "Tema"),
+}
+
+
+@dataclass(frozen=True)
+class ConfigTui:
+    """What the terminal reads of the product's configuration for itself.
+
+    The theme it draws with and the keybind map it answers to, read with the
+    product's own reader so `appearance.theme` and `shortcuts.*` keep ONE
+    meaning in the whole product.
+    """
+
+    tema: str
+    atajos: Mapping[str, str]
+
+
+def _fondo_claro(declarado: str) -> bool:
+    """Is the background this terminal declares a light one?
+
+    The last value of `COLORFGBG` is the background, and an index or a name from
+    the light side of the palette (`FONDOS_CLAROS`) means light. Anything else
+    —including a value that is neither a number nor a known name— is dark,
+    because saying "light" needs evidence.
+    """
+    valores = [v.strip().lower() for v in declarado.split(";") if v.strip()]
+    return bool(valores) and valores[-1] in FONDOS_CLAROS
+
+
+def tema_de_textual(declarado: str, entorno: Mapping[str, str]) -> str:
+    """The theme the screen is drawn with, for what the configuration says."""
+    if declarado == "light":
+        return TEMA_CLARO
+    if declarado == "auto":
+        return TEMA_CLARO if _fondo_claro(entorno.get("COLORFGBG", "")) else TEMA_OSCURO
+    return TEMA_OSCURO
+
+
+def config_de_tui(
+    directorio: str, entorno: Mapping[str, str] | None = None
+) -> ConfigTui:
+    """The theme and the map, read from `prefs.toml` with the product's reader.
+
+    The state folder's file with a project's own layer over it (the reader the
+    gate and the interface already use, `mag_api.leer_prefs`), so a theme
+    declared for a project governs that project's terminal too —and a file that
+    cannot be read leaves the defaults in force with a line on the screen
+    instead of closing the terminal, which is the same side the plugins list
+    takes: the terminal's own configuration has to survive what a file says.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    entorno = os.environ if entorno is None else entorno
+    try:
+        prefs = mag_api.leer_prefs(str(directorio) or None)
+        return ConfigTui(
+            tema=str(prefs["appearance"]["theme"]),
+            atajos={
+                str(clave): str(valor) for clave, valor in prefs["shortcuts"].items()
+            },
+        )
+    except mag_api.MagApiError, OSError:
+        return ConfigTui(
+            tema=str(mag_api.PREFS_DEFECTO["appearance"]["theme"]),
+            atajos=dict(mag_api.PREFS_DEFECTO["shortcuts"]),
+        )
+
+
+def _ligaduras_del_mapa(
+    atajos: Mapping[str, str], propias: Sequence[Binding]
+) -> list[Binding]:
+    """The map's combos, as bindings over the ones the terminal already has.
+
+    Two decisions, both from what a keybind map means:
+
+    - a combo the terminal already binds is left alone. The map may re-key an
+      action, and it cannot unset one a conversation needs in the middle of a
+      turn;
+    - the framework adds a key of its own for the command palette
+      (`COMMAND_PALETTE_BINDING`), and the terminal REPLACES it with the
+      configured one, so there is ONE key for the menu and it is the
+      configuration's —the default `ctrl+p` stops answering for it.
+    """
+    en_uso = {ligadura.key for ligadura in propias}
+    del_mapa = []
+    for accion, tecla in atajos.items():
+        publicada = ACCIONES_DEL_MAPA.get(accion)
+        if publicada is None or not tecla or tecla in en_uso:
+            continue
+        correr, descripcion = publicada
+        # The menu goes with priority, the way the framework's own palette key
+        # does: the message box consumes combos for its cursor, and opening the
+        # menu cannot be a thing of where the cursor happens to be.
+        del_mapa.append(
+            Binding(
+                tecla,
+                correr,
+                descripcion,
+                priority=correr == "command_palette",
+            )
+        )
+    return [*propias, *del_mapa]
 
 
 def _linea_de_mcp(servidor: Mapping[str, Any]) -> str:
@@ -349,6 +494,14 @@ class TuiApp(App):
         super().__init__()
         self.cliente = cliente
         self.directorio = str(directorio)
+        # The theme and the keybind map, read once when the terminal opens: the
+        # screen is drawn with the palette the configuration declares and the
+        # map's combos replace the framework's own key for the command menu.
+        self.config = config_de_tui(self.directorio)
+        self._bindings = BindingsMap(
+            _ligaduras_del_mapa(self.config.atajos, list(self.BINDINGS))
+        )
+        self.theme = tema_de_textual(self.config.tema, os.environ)
         # The conversation in view, what the tray shows and its status.
         self.abierta = ""
         self.conversaciones: Sequence[Mapping[str, Any]] = ()
@@ -812,6 +965,19 @@ class TuiApp(App):
     def action_salir(self) -> None:
         self.exit()
 
+    def action_toggle_theme(self) -> None:
+        """The key the map publishes as `toggle_theme`: dark and light, in turn.
+
+        The palette in force changes, exactly as the interface's own key does.
+        What does NOT change is the declared configuration: a toggle in the
+        middle of a conversation is a decision for this run, and writing the
+        state file from the screen would make the product's configuration
+        depend on which terminal happened to be open —and would be invisible
+        under a project's own layer (P-120), which would look like a key that
+        works until the terminal is opened again.
+        """
+        self.theme = TEMA_CLARO if self.theme == TEMA_OSCURO else TEMA_OSCURO
+
     def action_refrescar(self) -> None:
         self.run_worker(self._refrescar, name="refresco", exclusive=True)
 
@@ -959,6 +1125,25 @@ class TuiApp(App):
             return
         if not texto:
             return
+        sentido = COMANDOS_DE_HISTORIAL.get(texto)
+        if sentido is not None:
+            # A history command of the product, not a message: the box is
+            # cleared at once and the operation never waits in the composer.
+            evento.input.value = ""
+            if not self.abierta:
+                self.query_one("#transcripcion", RichLog).write(
+                    "(sin conversación abierta: ctrl+n crea una)"
+                )
+                return
+            # The conversation is captured HERE, at submission: a selection
+            # change while the worker runs cannot retarget the operation.
+            conversacion = self.abierta
+            self.run_worker(
+                partial(self._historial, sentido, conversacion),
+                name="enviar",
+                exclusive=True,
+            )
+            return
         if not self.abierta:
             self.query_one("#transcripcion", RichLog).write(
                 "(sin conversación abierta: ctrl+n crea una)"
@@ -966,6 +1151,35 @@ class TuiApp(App):
             return
         evento.input.value = ""
         self.run_worker(partial(self._enviar, texto), name="enviar", exclusive=True)
+
+    async def _historial(self, sentido: str, conversacion: str) -> None:
+        """Undo or redo one step of the conversation that was open at submission.
+
+        The backend owns the pointer, the tree and the record (P-114): this
+        terminal only names the conversation and paints the validated answer.
+        What is painted is its safe part: the direction, the id of the step,
+        the pointer, the stash entry with what was set aside and the message
+        for the person. The whole step is never painted, because its
+        snapshots are internal names of the history.
+        """
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        try:
+            if sentido == "deshacer":
+                respuesta = self.cliente.deshacer(conversacion)
+            else:
+                respuesta = self.cliente.rehacer(conversacion)
+        except tui_client.ErrorTui as e:
+            transcripcion.write(f"(no se pudo {sentido}: {e.detalle})")
+            return
+        paso = respuesta["paso"]
+        resguardo = (
+            f" · resguardo {respuesta['resguardo']}" if respuesta["resguardo"] else ""
+        )
+        transcripcion.write(
+            f"(historial: {respuesta['sentido']} · paso {paso['id']} · "
+            f"punto {respuesta['punto']}{resguardo} · {respuesta['aviso']})"
+        )
+        await self._refrescar()
 
     async def _enviar(self, texto: str) -> None:
         """Send it and let the refresh paint the answer: no echo of our own.

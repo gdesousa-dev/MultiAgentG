@@ -62,7 +62,11 @@ from pathlib import Path
 from typing import Protocol
 
 from multiagentg.domain.clave_api import ClaveApi
-from multiagentg.infrastructure.agent_server import sesion_viva
+from multiagentg.infrastructure.agent_server import (
+    entorno_servidor,
+    relevo,
+    sesion_viva,
+)
 from multiagentg.infrastructure.agent_server.cookie_workspace import (
     HardenedWorkspaceCookie,
 )
@@ -484,6 +488,14 @@ def _autorizar_clave(request, presented: str | None):
 _METODOS_CON_CUERPO = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+async def _drenar_cuerpo(receive) -> None:
+    """Consume raw frames without parsing them, so an early refusal is not a TCP reset."""
+    while True:
+        mensaje = await receive()
+        if not mensaje.get("more_body", False):
+            return
+
+
 class _AuthAntesDelCuerpo:
     """Middleware ASGI: Bearer + loopback en las rutas propias con cuerpo.
 
@@ -581,6 +593,10 @@ class _AuthAntesDelCuerpo:
                     except SecurityError as e:
                         rechazo = (e.status_code, e.detail)
             if rechazo is not None:
+                # Do not close with unread request bytes: Windows can turn that
+                # into WinError 10053/10054 instead of the intended 401/403.
+                # The outer LimiteCuerpo still enforces its 32 MiB cap here.
+                await _drenar_cuerpo(receive)
                 respuesta = JSONResponse({"detail": rechazo[1]}, status_code=rechazo[0])
                 await respuesta(scope, receive, send)
                 return
@@ -1423,7 +1439,7 @@ def _mount_own_static(app, static_files_path: Path | None, sesion=None) -> bool:
 SERVER_TITLE = "MultiAgentG Agent Server"
 
 
-def _server_info_payload(vendor_disponible: bool) -> dict:
+def _server_info_payload(vendor_disponible: bool, arranque: str = "") -> dict:
     return {
         "title": SERVER_TITLE,
         "version": _get_version(),
@@ -1435,15 +1451,35 @@ def _server_info_payload(vendor_disponible: bool) -> dict:
         "auth": "bearer+loopback",
         "telemetry": "none",
         "persistence": "FileStore (vendor) + SqliteStore epoch/cursor",
+        # B-15: la identidad de ESTA corrida. No es una credencial ni un dato de
+        # nadie: ocho hexadecimales del `secrets` del proceso, para que un
+        # cliente diga «este es otro proceso» sin leer el pid de otro. Es lo
+        # que mide `mag server set` cuando reinicia el servidor, y lo que la
+        # interfaz puede mirar para saber que el servidor se reconstruyó.
+        "arranque": arranque,
     }
 
 
-def _register_server_info(app, vendor_disponible: bool):
+def _arranque_de(registro: object) -> str:
+    """The run id of this process, or "" when there is no relay record.
+
+    `mag server` writes the record (`relevo.Registro`) and hands it here; a test
+    or an app built without one publishes no run id, which is the state the
+    payload had before B-15.
+
+    The parameter is the RECORD, not the module: the two live in the same scope
+    of `create_app` under names one letter apart, and passing the module answers
+    "" in silence.
+    """
+    return str(getattr(registro, "arranque", "") or "")
+
+
+def _register_server_info(app, vendor_disponible: bool, arranque: str = ""):
     """GET /api/server_info público en ambas ramas (stub y servidor completo)."""
 
     @app.get("/api/server_info")
     async def server_info():
-        return _server_info_payload(vendor_disponible)
+        return _server_info_payload(vendor_disponible, arranque)
 
 
 def _register_vendor_server_info(
@@ -1648,6 +1684,7 @@ def create_app(
     automatizaciones: ConfigAutomatizaciones | None = None,
     puerto_propio: int | None = None,
     emparejar: bool = False,
+    registro_relevo: relevo.Registro | None = None,
 ):
     """Crea la app FastAPI con el servidor vendido completo detrás de mag.
 
@@ -1672,6 +1709,13 @@ def create_app(
     el comportamiento de siempre. El registro vive en `app.state.emparejamiento`
     para que quien arranca el servidor (`mag pair`) pueda emitir el enlace con
     el puerto real.
+
+    `registro_relevo` monta el reinicio por relevo (B-15): `POST /api/motor/reiniciar`,
+    con el nonce del registro, hace que ESTE servidor lance su reemplazo con las
+    credenciales que tiene en memoria (nunca a disco, P-075) y salga. sirve
+    además para que `/api/server_info` publique la identidad de esta corrida
+    (`arranque`), que es lo que permite decir «este ya es otro proceso». Sin él
+    no hay ruta nueva, y una app de test sigue siendo exactamente la de siempre.
     """
     _sin_telemetria_de_powershell()
     token = _ensure_auth_token(auth_token)
@@ -1698,7 +1742,10 @@ def create_app(
         # `_registrar_rutas_propias` porque no es una ruta con credencial: es
         # la puerta de un solo uso, y su ciclo de vida lo maneja `mag pair`.
         pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
-        _register_server_info(app, vendor_disponible=False)
+        _register_server_info(
+            app, vendor_disponible=False, arranque=_arranque_de(registro_relevo)
+        )
+        relevo.instalar_ruta(app, token, aprobacion, registro_relevo)
 
         ui_built = _mount_own_static(app, static_files_path, sesion=sesion)
         if ui_built:
@@ -1802,6 +1849,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.webfetch_tool import (
         install as install_webfetch,
     )
+    from multiagentg.infrastructure.agent_server.websearch_tool import (
+        install as install_websearch,
+    )
     from multiagentg.infrastructure.git_seguro import (
         instalar_git_sin_config_ejecutable,
     )
@@ -1814,6 +1864,10 @@ def create_app(
     # vía que usan las suyas. Va antes de la tolerancia para que la lista de
     # herramientas registradas que ésta consulta ya la lleve.
     install_webfetch()
+    # The web search tool of the agent (B-41), the same way and in the same
+    # place: the policy decides at startup whether it registers, and it has to
+    # be in the registry before the tolerance reads that list.
+    install_websearch()
     # The patch tool of the agent (B-28), in the vendor's registry the same
     # way. Its name and its `patch` argument are the ones the execution gate
     # already reads, so every path of a patch is decided as an `edit` and one
@@ -1870,10 +1924,23 @@ def create_app(
         automatizaciones_montadas=servicio is not None,
         workspace_path=workspace_path,
     )
+    # The limiter and the accounting of the web search tool (B-41) are THE
+    # instances the application already has: the same window `/api/investigar`
+    # uses and the same accumulator `/v1` counts with, handed over once, with no
+    # second limiter and no second accumulator. They go after the routes
+    # because registering them is what creates them on the app state.
+    from multiagentg.infrastructure.agent_server import websearch_body
+
+    websearch_body.fijar_limite(app.state.limite_investigar)
+    websearch_body.fijar_contabilidad(app.state.uso_v1)
     # B-37: the pairing surface, when it was asked for. Here and not in
     # `_registrar_rutas_propias` because it is not a credentialed route: it is
     # the one-time door, and its lifecycle belongs to `mag pair`.
     pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
+    _register_server_info(
+        app, vendor_disponible=True, arranque=_arranque_de(registro_relevo)
+    )
+    relevo.instalar_ruta(app, token, aprobacion, registro_relevo)
     # The accounting of the image generation tool (B-29) is THE one above: the
     # instance the `/v1` routes count with, handed over once so a generation is
     # counted in the only accumulator the product has. It goes after the routes
@@ -1925,9 +1992,16 @@ def create_app(
     # CORS: la política de localhost del vendor para TODAS las rutas. No su
     # CORSDispatcher, que en las del workspace (con cookie) refleja cualquier
     # origen con credenciales: una web ajena podría leer los ficheros (P-022).
+    # B-15: los orígenes extra que `[server].cors` declara, sobre esa política.
+    # Cada uno pasa por `security.origin_allowed` —la única decisión sobre un
+    # Origin (P-059)—, así que el knob puede abrir otro puerto de loopback (el
+    # servidor de desarrollo de una interfaz) y nada que no sea de esta máquina.
     app.add_middleware(
         VendorCORS,
-        allow_origins=vendor_config.allow_cors_origins,
+        allow_origins=[
+            *(vendor_config.allow_cors_origins or []),
+            *entorno_servidor.origenes_cors(),
+        ],
         allow_origin_regex=vendor_config.allow_cors_origin_regex,
     )
     # Cookie, the same idea from our own layer (P-060): the vendored server
@@ -1988,6 +2062,7 @@ def create_app_for_mag(
     workspace_path: Path | None = None,
     static_files_path: Path | None = None,
     emparejar: bool = False,
+    registro_relevo: relevo.Registro | None = None,
 ):
     """Helper que usa mag server: valida bind y crea app con almacén epoch/cursor."""
     mount = mount_for_mag(store, host=host, port=port, auth_token=auth_token)
@@ -2000,6 +2075,7 @@ def create_app_for_mag(
         automatizaciones=_config_de_automatizaciones(mount, conversations_path),
         puerto_propio=mount.port,
         emparejar=emparejar,
+        registro_relevo=registro_relevo,
     )
     app.state.__dict__["mag_mount"] = mount
     return app, mount
