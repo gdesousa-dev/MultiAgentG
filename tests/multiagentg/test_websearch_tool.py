@@ -29,7 +29,11 @@ from multiagentg.application.command_gate import Accion, ContextoDePuerta
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
 from multiagentg.domain.websearch import SearchProvider
-from multiagentg.infrastructure.agent_server import gate_ejecucion, websearch_body
+from multiagentg.infrastructure.agent_server import (
+    gate_ejecucion,
+    websearch_body,
+    websearch_route,
+)
 from multiagentg.infrastructure.agent_server.limite_frecuencia import LimiteFrecuencia
 from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1
 from multiagentg.infrastructure.agent_server.websearch_route import ACCION_DE_BUSQUEDA
@@ -212,6 +216,29 @@ def test_the_off_switch_comes_before_the_gate(tmp_path, monkeypatch):
     assert preguntas == []
 
 
+def test_an_empty_query_is_refused_before_the_policy_is_read(
+    tmp_path, monkeypatch, caplog
+):
+    """The empty check is first, not merely side-effect free.
+
+    An invalid section is read with a warning (`websearch_route.py:78-80`), so
+    if the empty query reached the policy it would leave that warning in the
+    log. The control reads the same file on purpose: it proves the file WOULD
+    warn, so the silence of the empty query is the order and not a file nobody
+    read.
+    """
+    _home(tmp_path, monkeypatch, '[websearch]\nmax_per_minute = "x"\n')
+    with caplog.at_level(logging.WARNING, logger="multiagentg.agent_server"):
+        assert websearch_body.buscar("  ").texto == "consulta vacía"
+        assert not any(
+            "websearch invalid" in registro.getMessage() for registro in caplog.records
+        )
+        websearch_route.politica_de_busqueda()
+        assert any(
+            "websearch invalid" in registro.getMessage() for registro in caplog.records
+        )
+
+
 def test_an_unknown_provider_is_refused_with_the_valid_names(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch, '[websearch]\nprovider = "no-existe"\n')
     preguntas = _provider(monkeypatch)
@@ -365,6 +392,13 @@ def test_the_pattern_looks_at_the_query_not_at_the_name_of_the_tool():
         herramientas, _Accion("otra cosa"), _contexto(reglas=reglas)
     )
     assert decision.accion is Accion.CONFIRMAR
+    # The positive control: a pattern the query matches DOES allow it, so the
+    # test fails if the pattern is not matched against the query at all.
+    positivo = (Regla(ACCION_DE_BUSQUEDA, "*otra*", "allow"),)
+    decision = gate_ejecucion.decidir_accion(
+        herramientas, _Accion("otra cosa"), _contexto(reglas=positivo)
+    )
+    assert decision.accion is Accion.PERMITIR
 
 
 def test_a_deny_rule_denies_the_action_of_the_search_tool():
@@ -584,6 +618,18 @@ if salida["registrada"]:
         anotaciones.idempotentHint,
         anotaciones.openWorldHint,
     ]
+    # The executor is the tool's only runtime entry: an empty query comes back
+    # as an error observation, and an answered one as the JSON of the body.
+    providers.ask_of = lambda proveedor: lambda consulta, clave: []
+    vacia = herramienta.executor(websearch_tool.WebsearchAction(query="   "), None)
+    salida["ejecuta_vacia"] = [vacia.is_error, vacia.text]
+    contestada = herramienta.executor(
+        websearch_tool.WebsearchAction(query="consulta"), None
+    )
+    salida["ejecuta_contada"] = [
+        contestada.is_error,
+        json.loads(contestada.text)["contado"],
+    ]
 
     class Accion:
         def __init__(self, consulta):
@@ -617,7 +663,6 @@ if salida["registrada"]:
     # The one confirmation is the vendor gate's: the body proceeds with the
     # query and leaves the tray empty.
     bandeja = gate_ejecucion.CONFIRMACIONES
-    providers.ask_of = lambda proveedor: lambda consulta, clave: []
     respuesta = websearch_body.buscar("consulta")
     salida["bandeja"] = len(bandeja.pendientes())
     try:
@@ -734,3 +779,9 @@ def test_the_websearch_use_identity_is_the_one_confirmed_once(sonda_encendida):
 
 def test_a_profile_parameter_is_refused(sonda_encendida):
     assert "does not accept parameters" in sonda_encendida["parametros"]
+
+
+def test_the_executor_is_the_runtime_entry(sonda_encendida):
+    """Dropping `is_error=respuesta.error` or the query trim would fail here."""
+    assert sonda_encendida["ejecuta_vacia"] == [True, "consulta vacía"]
+    assert sonda_encendida["ejecuta_contada"] == [False, True]
