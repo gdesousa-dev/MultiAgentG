@@ -704,6 +704,37 @@ def test_un_servidor_caido_deja_la_lista_y_no_pinta_ninguna_ruta_del_estado() ->
     _correr(paso())
 
 
+# --- The MCP line goes first (spec 017) ----------------------------------------
+
+
+@pytest.mark.parametrize("comando", ["/undo", "/redo"])
+def test_un_comando_de_historial_mientras_se_escribe_un_mcp_no_se_intercepta(
+    comando: str,
+) -> None:
+    """While the box takes an MCP line, the MCP branch handles every input.
+
+    The history command is not a history command there: it is the line being
+    typed for `POST /api/mcp`, and it ends as a reported input error, never as
+    a call to the undo or redo route.
+    """
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+            await caso.pulsar("a")
+            await caso.pulsar(*comando, "enter")
+
+            escritos = caso.estado["escritos"]
+            assert "/api/deshacer/deshacer" not in escritos
+            assert "/api/deshacer/rehacer" not in escritos
+            # The MCP branch handled it and gave the box back.
+            assert caso.app._linea_pedida == ""
+            assert caso.marcador().startswith("Escribe un mensaje")
+            assert "no se pudo conectar" in caso.texto()
+
+    _correr(paso())
+
+
 # --- Worker ownership at shutdown ----------------------------------------------
 
 

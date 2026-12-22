@@ -107,6 +107,11 @@ PLACEHOLDER_MCP = (
     "Servidor MCP: nombre destino [estrategia] y Enter para conectarlo; escape cancela"
 )
 
+#: The history commands of ordinary message mode (spec 017), and the direction
+#: each one asks the backend for. Matching is exact and case-sensitive after
+#: trimming: anything else, `/undo anything` included, is still a message.
+COMANDOS_DE_HISTORIAL = {"/undo": "deshacer", "/redo": "rehacer"}
+
 
 def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
     """One line for the conversation list: its title, or its id if it has none."""
@@ -1120,6 +1125,25 @@ class TuiApp(App):
             return
         if not texto:
             return
+        sentido = COMANDOS_DE_HISTORIAL.get(texto)
+        if sentido is not None:
+            # A history command of the product, not a message: the box is
+            # cleared at once and the operation never waits in the composer.
+            evento.input.value = ""
+            if not self.abierta:
+                self.query_one("#transcripcion", RichLog).write(
+                    "(sin conversación abierta: ctrl+n crea una)"
+                )
+                return
+            # The conversation is captured HERE, at submission: a selection
+            # change while the worker runs cannot retarget the operation.
+            conversacion = self.abierta
+            self.run_worker(
+                partial(self._historial, sentido, conversacion),
+                name="enviar",
+                exclusive=True,
+            )
+            return
         if not self.abierta:
             self.query_one("#transcripcion", RichLog).write(
                 "(sin conversación abierta: ctrl+n crea una)"
@@ -1127,6 +1151,35 @@ class TuiApp(App):
             return
         evento.input.value = ""
         self.run_worker(partial(self._enviar, texto), name="enviar", exclusive=True)
+
+    async def _historial(self, sentido: str, conversacion: str) -> None:
+        """Undo or redo one step of the conversation that was open at submission.
+
+        The backend owns the pointer, the tree and the record (P-114): this
+        terminal only names the conversation and paints the validated answer.
+        What is painted is its safe part: the direction, the id of the step,
+        the pointer, the stash entry with what was set aside and the message
+        for the person. The whole step is never painted, because its
+        snapshots are internal names of the history.
+        """
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        try:
+            if sentido == "deshacer":
+                respuesta = self.cliente.deshacer(conversacion)
+            else:
+                respuesta = self.cliente.rehacer(conversacion)
+        except tui_client.ErrorTui as e:
+            transcripcion.write(f"(no se pudo {sentido}: {e.detalle})")
+            return
+        paso = respuesta["paso"]
+        resguardo = (
+            f" · resguardo {respuesta['resguardo']}" if respuesta["resguardo"] else ""
+        )
+        transcripcion.write(
+            f"(historial: {respuesta['sentido']} · paso {paso['id']} · "
+            f"punto {respuesta['punto']}{resguardo} · {respuesta['aviso']})"
+        )
+        await self._refrescar()
 
     async def _enviar(self, texto: str) -> None:
         """Send it and let the refresh paint the answer: no echo of our own.

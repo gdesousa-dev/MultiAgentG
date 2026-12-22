@@ -130,6 +130,12 @@ from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
+from multiagentg.infrastructure.agent_server.websearch_body import (
+    ACCION as _WEBSEARCH_ACCION,
+)
+from multiagentg.infrastructure.agent_server.websearch_body import (
+    TOOL_NAME as _WEBSEARCH,
+)
 from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
@@ -1335,6 +1341,22 @@ def _recurso_de_web(accion) -> tuple[str, str] | None:
     return (_WEB, url) if isinstance(url, str) and url else None
 
 
+def _recurso_de_websearch(accion) -> tuple[str, str] | None:
+    """`(websearch.use, query)` of an action of the search tool (B-41).
+
+    It is one of ours, so its identity is the one the route already publishes
+    for the search, paired with its single operand: a rule `websearch.use *`
+    denies every query in every mode, and an `allow` one dispenses the
+    confirmation of `preguntar` exactly as it does for `webfetch`.
+    """
+    if getattr(accion, "tool_name", "") != _WEBSEARCH:
+        return None
+    consulta = getattr(accion.action, "query", None)
+    if not isinstance(consulta, str) or not consulta:
+        return None
+    return (_WEBSEARCH_ACCION, consulta)
+
+
 def _recurso_de_ejecuta(accion) -> tuple[str, str] | None:
     """`(execute, *)` of an action of the Code Mode tool (B-24).
 
@@ -1406,6 +1428,9 @@ def decidir_accion(
     recurso_web = _recurso_de_web(accion)
     if recurso_web is not None:
         recursos = (*recursos, recurso_web)
+    recurso_busqueda = _recurso_de_websearch(accion)
+    if recurso_busqueda is not None:
+        recursos = (*recursos, recurso_busqueda)
     recurso_skill = _recurso_de_skill(accion)
     if recurso_skill is not None:
         recursos = (*recursos, recurso_skill)
