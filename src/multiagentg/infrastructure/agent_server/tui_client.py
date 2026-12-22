@@ -397,6 +397,37 @@ class ClienteTui:
         """Deny it: it leaves the tray and nothing is remembered as refused."""
         self._post(f"/api/confirmaciones/{clave}/denegar")
 
+    # --- Undo and redo of the conversation's steps (P-114) -----------------------
+
+    def deshacer(self, conversacion: str) -> dict[str, Any]:
+        """`POST /api/deshacer/deshacer`: undo one step of this conversation.
+
+        The conversation travels in the JSON body (never as a query
+        parameter) and the backend moves the pointer, the tree and the
+        record together (P-114): this client only names it and reads the
+        validated answer, never a history of its own.
+        """
+        return self._operacion_de_historial("deshacer", conversacion)
+
+    def rehacer(self, conversacion: str) -> dict[str, Any]:
+        """`POST /api/deshacer/rehacer`: redo the next step of this conversation."""
+        return self._operacion_de_historial("rehacer", conversacion)
+
+    def _operacion_de_historial(
+        self, sentido: str, conversacion: str
+    ) -> dict[str, Any]:
+        """One undo or redo, through its route and only with a valid answer."""
+        try:
+            datos = self._post(
+                f"/api/deshacer/{sentido}", json={"conversation": conversacion}
+            )
+        except ValueError as e:
+            # A 2xx whose body is not JSON: the route answered, but not with
+            # the product's shape. HTTP and transport failures already left
+            # as `ErrorTui` with their own status and detail.
+            raise ErrorTui(0, "invalid history response") from e
+        return _validar_historial(datos, sentido)
+
     # --- The MCP servers (P-126) ---------------------------------------------------
 
     def servidores_mcp(self) -> list[dict[str, Any]]:
@@ -464,6 +495,55 @@ class ClienteTui:
         """
         datos = self._get(f"/api/mcp/oauth/status/{quote(tarea, safe='')}")
         return dict(datos) if isinstance(datos, Mapping) else {}
+
+    def enviar_callback_oauth_mcp(
+        self, tarea: str, callback_url: str
+    ) -> dict[str, Any]:
+        """`POST /api/mcp/oauth/callback/{job_id}`: the pasted callback URL.
+
+        The URL the person copied from the browser's redirect goes in the
+        body, exactly as the vendored route expects it
+        (`{"callback_url": ...}`), never in the path, an argument list or a
+        log. What comes back is the job's state, read as it is.
+        """
+        datos = self._post(
+            f"/api/mcp/oauth/callback/{quote(tarea, safe='')}",
+            json={"callback_url": callback_url},
+        )
+        return dict(datos) if isinstance(datos, Mapping) else {}
+
+
+def _es_entero(valor: Any) -> bool:
+    """An integer of the product, never a boolean (which Python counts as one)."""
+    return isinstance(valor, int) and not isinstance(valor, bool)
+
+
+def _validar_historial(datos: Any, sentido: str) -> dict[str, Any]:
+    """The answer of an undo or redo, only when it has the promised shape.
+
+    The route answers `Resultado.respuesta()`: the direction it moved, the
+    step it moved over, the stash entry with the state that was set aside,
+    the message for the person, the pointer and the limit of the history.
+    Only those fields are read, and only in their types: a missing one, or
+    one of another type (a boolean where an integer belongs, a step that is
+    not an object), is not a success this terminal can paint. The detail is
+    fixed and carries no value of the body, because it is shown: a
+    malformed answer must not leak what it said through the error.
+    """
+    if not isinstance(datos, dict):
+        raise ErrorTui(0, "invalid history response")
+    paso = datos.get("paso")
+    if datos.get("sentido") != sentido:
+        raise ErrorTui(0, "invalid history response")
+    if not isinstance(paso, dict) or not isinstance(paso.get("id"), str):
+        raise ErrorTui(0, "invalid history response")
+    if not _es_entero(datos.get("punto")) or not _es_entero(datos.get("limite")):
+        raise ErrorTui(0, "invalid history response")
+    if not isinstance(datos.get("resguardo"), str) or not isinstance(
+        datos.get("aviso"), str
+    ):
+        raise ErrorTui(0, "invalid history response")
+    return datos
 
 
 def _detalle_de(respuesta: httpx.Response) -> str:

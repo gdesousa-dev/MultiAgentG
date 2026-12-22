@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import sys
+import time
 import zipfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
@@ -35,8 +36,9 @@ def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
     """
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
+        default=None,
+        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no "
+        "arranca. Sin él, el nombre guardado en el estado (B-15).",
     )
     parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     parser.add_argument("--data-dir", type=Path, default=None)
@@ -44,6 +46,31 @@ def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
         "--app",
         action="store_true",
         help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
+
+
+def _argumentos_de_los_knobs(
+    parser: argparse.ArgumentParser, *, en_el_knob: bool = False
+) -> None:
+    """La carpeta de estado de `mag server set/unset/get` (B-15).
+
+    La misma que `mag env` y `mag secreto` aceptan, y con el mismo significado:
+    sin ella es la del producto (`MULTIAGENTG_HOME` o su valor por defecto), que
+    es también la que el servidor lee al arrancar.
+
+    Se declara también en cada knob (`env`, `hostname`, `cors`) porque argparse
+    deja de repartir opciones en cuanto entra en el subparser del knob: sin ella,
+    escribirlo donde la persona lo escribe —después del valor— caía en
+    `parse_known_args` como argumento desconocido y `main` lo contestaba con el
+    error del token (P-092), que no venía a cuento. En el knob el valor por
+    defecto es `SUPPRESS`: un subparser copia TODAS sus claves sobre el espacio
+    de nombres del padre, así que un `""` por defecto habría borrado el que el
+    padre ya había leído. Con `SUPPRESS` sólo se copia cuando alguien lo escribe.
+    """
+    parser.add_argument(
+        "--state-dir",
+        default=argparse.SUPPRESS if en_el_knob else "",
+        help="Carpeta de estado con prefs.toml (por defecto la del doctor).",
     )
 
 
@@ -102,6 +129,70 @@ def build_parser() -> argparse.ArgumentParser:
         help="Además emite un enlace de emparejamiento: un solo uso, cinco "
         "minutos, solo de loopback (B-37).",
     )
+    # B-15: los knobsdel servidor en el estado. `mag server` a secas arranca el
+    # servidor; con `set`/`unset`/`get` cambia la configuración persistida y
+    # reinicia el servidor que esté corriendo, que es la única forma de que un
+    # cambio llegue a un proceso vivo (`infrastructure/agent_server/relevo.py`).
+    server_sub = server_parser.add_subparsers(dest="server_cmd")
+    server_sub.default = argparse.SUPPRESS
+    set_parser = server_sub.add_parser(
+        "set", help="Guarda un knob del servidor en el estado (y reinicia)."
+    )
+    _argumentos_de_los_knobs(set_parser)
+    set_knob = set_parser.add_subparsers(dest="set_knob")
+    set_env = set_knob.add_parser("env", help="Una variable del entorno del servidor.")
+    _argumentos_de_los_knobs(set_env, en_el_knob=True)
+    # El nombre y el valor son opcionales a propósito (B-15): la fila del
+    # informe dice que un `set` sin variable, o con una vacía, es un no-op sin
+    # error y sin reinicio de más. Un argumento obligatorio haría salir a
+    # argparse con código 2 y un Usage, que es un error.
+    set_env.add_argument(
+        "variable",
+        nargs="?",
+        default="",
+        help="Nombre: letras, dígitos y guiones bajos.",
+    )
+    set_env.add_argument(
+        "valor",
+        nargs="?",
+        default="",
+        help="Valor. Nunca una credencial: va a `mag secreto`.",
+    )
+    set_hostname = set_knob.add_parser(
+        "hostname", help="El nombre de loopback al que escucha el servidor."
+    )
+    _argumentos_de_los_knobs(set_hostname, en_el_knob=True)
+    set_hostname.add_argument(
+        "nombre", nargs="?", default="", help="127.0.0.1, localhost o ::1 (ADR 0002)."
+    )
+    set_cors = set_knob.add_parser(
+        "cors", help="Un origen más que la política CORS admite."
+    )
+    _argumentos_de_los_knobs(set_cors, en_el_knob=True)
+    set_cors.add_argument(
+        "origen", nargs="?", default="", help="Origen absoluto de esta máquina (P-059)."
+    )
+
+    unset_parser = server_sub.add_parser(
+        "unset", help="Quita un knob guardado (y reinicia si cambia algo)."
+    )
+    _argumentos_de_los_knobs(unset_parser)
+    unset_knob = unset_parser.add_subparsers(dest="unset_knob")
+    unset_env = unset_knob.add_parser("env", help="Una variable guardada.")
+    _argumentos_de_los_knobs(unset_env, en_el_knob=True)
+    unset_env.add_argument("variable", nargs="?", default="")
+    unset_hostname = unset_knob.add_parser(
+        "hostname", help="El nombre guardado: vuelve el del bind."
+    )
+    _argumentos_de_los_knobs(unset_hostname, en_el_knob=True)
+    unset_cors = unset_knob.add_parser("cors", help="Un origen guardado.")
+    _argumentos_de_los_knobs(unset_cors, en_el_knob=True)
+    unset_cors.add_argument("origen", nargs="?", default="")
+
+    get_parser = server_sub.add_parser(
+        "get", help="Lo guardado, por nombre: ningún valor de variable se imprime."
+    )
+    _argumentos_de_los_knobs(get_parser)
 
     # B-37: el emparejamiento es `server` con el enlace emitido. No es un
     # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
@@ -734,9 +825,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mcp_parser.add_argument(
         "--state-dir",
-        default="",
+        default=None,
         help="Carpeta de estado (por defecto la del doctor): ahí guarda el vendor "
-        "los ajustes que el servidor de agentes lee.",
+        "los ajustes que el servidor de agentes lee. Nombrada, manda sobre "
+        "cualquier OH_PERSISTENCE_DIR heredado, aunque sea la misma.",
     )
     mcp_sub = mcp_parser.add_subparsers(dest="mcp_cmd")
 
@@ -792,6 +884,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
     quitar_mcp.add_argument("nombre")
+
+    auth_mcp = mcp_sub.add_parser(
+        "auth",
+        help="Autoriza un servidor OAuth2 contra el servidor local en marcha: abre "
+        "la URL que imprime y pega la de callback.",
+    )
+    auth_mcp.add_argument("nombre", help="Servidor OAuth2 ya configurado.")
+    auth_mcp.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback: una dirección de "
+        "LAN o remota se rechaza antes de abrir ningún socket.",
+    )
+
+    logout_mcp = mcp_sub.add_parser(
+        "logout",
+        help="Quita el estado de OAuth guardado de un servidor, sin borrar el "
+        "servidor ni su registro estático.",
+    )
+    logout_mcp.add_argument("nombre")
 
     plugins_terminal_parser = subparsers.add_parser(
         "plugins-terminal",
@@ -1469,10 +1581,25 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
         os.environ,
     )
+    # B-15: el entorno que el estado declara (`[server].env`) entra en el
+    # entorno de ESTE proceso antes de que nada lo lea, y lo que el entorno ya
+    # trae gana: un lanzador que pone una variable está hablando de esta corrida.
+    # Sin credenciales: una va al almacén protegido, no a prefs.toml.
+    from multiagentg.infrastructure.agent_server import entorno_servidor
+
+    try:
+        os.environ.update(entorno_servidor.entorno_del_servidor())
+    except Exception as e:  # un estado ilegible no debe impedir arrancar
+        stream.write(f"Aviso: [server] ilegible ({e}); se arranca sin su entorno.\n")
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
-        host = resolve_bind_host(args.host, auth_enabled=True)
+        # Sin `--host`, el nombre guardado en el estado; sin ninguno de los dos,
+        # el del bind. La decisión de a qué interfaz se escucha sigue siendo una
+        # y de siempre: `resolve_bind_host` (ADR 0002).
+        host = resolve_bind_host(
+            args.host or entorno_servidor.hostname_en_fuerza(), auth_enabled=True
+        )
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
@@ -1499,6 +1626,13 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             "ni por el disco del estado (P-075).\n"
         )
         return 1
+
+    # B-15: si este arranque es un reemplazo (lo lanzó el servidor anterior con
+    # la marca en su entorno), espera a que el puerto que hereda deje de
+    # responder antes de abrirlo. Nada se espera en un arranque normal.
+    from multiagentg.infrastructure.agent_server import relevo
+
+    relevo.esperar_relevo(os.environ, stream)
     try:
         legacy_cfg = LegacyConfig(
             host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
@@ -1533,6 +1667,18 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         bitacora.escribir(run_log, "server", "arranque", {"port": args.port})
     except Exception as e:
         stream.write(f"Aviso: bitácora sin iniciar ({e})\n")
+
+    # B-15: el registro de esta corrida, en la carpeta de estado. Con él,
+    # `mag server set` sabe a qué puerto pedir el reinicio y con qué nonce, y
+    # `/api/server_info` publica la identidad de esta corrida (`arranque`), que
+    # es lo que permite decir después «este ya es otro proceso». No lleva ninguna
+    # credencial: las dos viajan por el canal privado y de ahí no salen (P-075).
+    # La carpeta es la que el producto resuelve para su estado (`MULTIAGENTG_HOME`
+    # o la suya), que es la misma de la que `mag server set` sin `--state-dir`
+    # lee el registro: `entorno_servidor` la resuelve igual
+    # (`_carpeta_de_estado`), y un registro en otra carpeta sería un servidor que
+    # el comando que lo busca no encontraría.
+    registro = relevo.escribir(doctor.default_state_dir(), legacy_cfg.port, host)
 
     try:
         import uvicorn
@@ -1575,6 +1721,7 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             workspace_path=workspace_path,
             static_files_path=static_dir,
             emparejar=emparejar,
+            registro_relevo=registro,
         )
 
         stream.write(
@@ -1600,16 +1747,13 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         if args.app:
             url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
             url_app = f"http://{mount.host}:{mount.port}/static/"
-            hilo = threading.Thread(
-                target=uvicorn.run,
-                kwargs={
-                    "app": app,
-                    "host": mount.host,
-                    "port": mount.port,
-                    "log_level": "info",
-                },
-                daemon=True,
+            servidor = uvicorn.Server(
+                uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
             )
+            # B-15: el objeto servidor queda a mano de `relevo`, que es lo que
+            # `POST /api/motor/reiniciar` usa para pedir la salida elegante.
+            relevo.instalar_servidor(servidor)
+            hilo = threading.Thread(target=servidor.run, daemon=True)
             hilo.start()
             # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
             # esta ventana, el hilo muere y con él el servidor.
@@ -1621,7 +1765,11 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
                 return 1
             hilo.join()
             return 0
-        uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
+        servidor = uvicorn.Server(
+            uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
+        )
+        relevo.instalar_servidor(servidor)
+        servidor.run()
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
@@ -2557,6 +2705,185 @@ def _run_env(args: argparse.Namespace, stream) -> int:
     return 0
 
 
+def _carpeta_de_los_knobs(args: argparse.Namespace):
+    """The state folder the knobs live in, or None for the product's own.
+
+    None is the honest answer for "the one the doctor resolves": every reader of
+    `prefs.toml` uses that one, so the command and the server agree without a
+    second notion of where the state is.
+    """
+    return Path(args.state_dir) if getattr(args, "state_dir", "") else None
+
+
+def _reinicio_del_servidor(args: argparse.Namespace, stream) -> int:
+    """Restart the running server after a change, and say what happened.
+
+    Only reached when something CHANGED: a change that changes nothing neither
+    restarts nor announces (B-15). The answer is the one measured by
+    `relevo.solicitar_reinicio`, never an assumption: the process that served
+    the port stopped answering and a different run answers it now.
+    """
+    from multiagentg.infrastructure.agent_server import relevo
+
+    try:
+        resultado = relevo.solicitar_reinicio(carpeta=_carpeta_de_los_knobs(args))
+    except relevo.RelevoError as e:
+        stream.write(f"Aviso: el cambio está guardado, pero {e}\n")
+        return 1
+    if resultado.estado == "sin-servidor":
+        stream.write(
+            "no había servidor corriendo: el cambio aplica al próximo arranque.\n"
+        )
+    elif resultado.estado == "registro-ajeno":
+        stream.write("el registro era de otra corrida: no se reinició nada.\n")
+    else:
+        stream.write("servidor reiniciado.\n")
+    return 0
+
+
+def _transicion_de_knob(
+    args: argparse.Namespace, stream, mensaje: str, cambiado: bool
+) -> int:
+    """Announce one change by NAME —never by value— and restart when it did.
+
+    The value of a variable never goes to the stream: a variable of the server's
+    environment may hold anything, and the audit row is precisely about not
+    printing what is stored (B-15).
+    """
+    stream.write(mensaje)
+    if not cambiado:
+        return 0
+    return _reinicio_del_servidor(args, stream)
+
+
+def _nombre_del_knob(args: argparse.Namespace, knob: str) -> str:
+    """What the knob names, or "" when the person left it out (B-15).
+
+    Each knob writes its thing under its own name in the namespace (`variable`,
+    `nombre`, `origen`), so a single place reads all three and answers "" when
+    nobody wrote one. That is what the no-op row measures: the command has
+    nothing to store because nothing was named.
+    """
+    for campo in ("variable", "nombre", "origen"):
+        if hasattr(args, campo):
+            return str(getattr(args, campo) or "")
+    return ""
+
+
+def _run_server_knobs(args: argparse.Namespace, stream) -> int:
+    """`mag server set/unset/get`: the persisted knobs of the server (B-15).
+
+    Everything here writes the state folder's `prefs.toml` and nothing else. The
+    messages name what was stored and never its value; the only reason a
+    restart happens is a change that did change the file.
+    """
+    from multiagentg.infrastructure.agent_server import entorno_servidor
+
+    carpeta = _carpeta_de_los_knobs(args)
+    comando = getattr(args, "server_cmd", "")
+    knob = getattr(args, f"{comando}_knob", "")
+    if comando == "set" and not _nombre_del_knob(args, knob).strip():
+        # Un `set` sin variable, sin nombre o sin origen no es un error: nadie
+        # dijo QUÉ guardar, así que no hay nada que escribir ni que reiniciar
+        # (B-15, fila del no-op). `unset hostname` no lleva argumento por diseño
+        # —borra el nombre guardado, el que sea—, así que este atajo es sólo del
+        # `set`.
+        stream.write(f"sin cambio: falta el {knob}.\n")
+        return 0
+    if comando == "get":
+        estado = entorno_servidor.leer(carpeta=carpeta)
+        stream.write(f"hostname: {estado.hostname or '(el del bind)'}\n")
+        for origen in estado.cors:
+            stream.write(f"cors: {origen}\n")
+        for nombre in sorted(estado.env):
+            stream.write(f"env: {nombre} guardada\n")
+        if not (estado.hostname or estado.cors or estado.env):
+            stream.write("(nada guardado)\n")
+        return 0
+    if comando not in ("set", "unset"):
+        stream.write("uso: mag server {set|unset|get}\n")
+        return 2
+
+    try:
+        if knob == "env":
+            if comando == "set" and not (args.valor or "").strip():
+                # Un valor vacío es una variable que nadie puso: no se guarda,
+                # no se reinicia y no es un error (B-15).
+                stream.write("sin cambio: el valor está vacío.\n")
+                return 0
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_variable(
+                    args.variable, args.valor, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.variable} ya estaba guardada.\n"
+                    if not cambiado
+                    else f"env: {args.variable} guardada.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_variable(
+                    args.variable, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.variable} no estaba guardada.\n"
+                    if not cambiado
+                    else f"env: {args.variable} borrada.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+        if knob == "hostname":
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_hostname(
+                    args.nombre, carpeta=carpeta
+                )
+                texto = (
+                    "sin cambio: hostname ya estaba guardado.\n"
+                    if not cambiado
+                    else f"hostname: {args.nombre} guardado.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_hostname(carpeta=carpeta)
+                texto = (
+                    "sin cambio: no había hostname guardado.\n"
+                    if not cambiado
+                    else "hostname borrado: el bind usa su valor por defecto.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+        if knob == "cors":
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_origen(
+                    args.origen, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.origen} ya estaba admitido.\n"
+                    if not cambiado
+                    else f"cors: {args.origen} guardado.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_origen(
+                    args.origen, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.origen} no estaba admitido.\n"
+                    if not cambiado
+                    else f"cors: {args.origen} borrado.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+    except ValueError as e:
+        # The two refusals this command can give are the domain's and this
+        # module's own, and both say what is wrong with the value in words.
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write(
+        "uso: mag server "
+        + (
+            "set {env VAR VALOR|hostname NOMBRE|cors ORIGEN}\n"
+            if comando == "set"
+            else "unset {env VAR|hostname|cors ORIGEN}\n"
+        )
+    )
+    return 2
+
+
 def _run_secreto(args: argparse.Namespace, stream) -> int:
     from pathlib import Path as _Ruta
 
@@ -2802,6 +3129,295 @@ def _run_cerebro_auth(args: argparse.Namespace, estado: Path, stream, cuentas) -
     return 1
 
 
+#: The OAuth deadlines of `mag mcp auth` (spec 016, design.md): every HTTP
+#: request is finite and every poll is counted on `time.monotonic`.
+PLAZO_HTTP_OAUTH_S = 35.0
+PLAZO_CALLBACK_READY_S = 5.0
+PLAZO_OAUTH_S = 120.0
+INTERVALO_CALLBACK_S = 0.25
+INTERVALO_OAUTH_S = 1.0
+#: The states of the vendored job that end the wait.
+ESTADOS_FINALES = ("succeeded", "failed")
+
+
+def _cuerpo_oauth(nombre: str, servidor) -> dict[str, object]:
+    """The vendored start body, from the stored server and never from its view.
+
+    `MCPTestRequest` wants `name`, one server spec and a timeout. The spec is
+    built from the stored `MCPServer`: its URL, its transport and its complete
+    auth configuration (the static authentication and any state already
+    acquired). Its secrets go to the loopback server, which owns them, in the
+    form the vendor model dumps them.
+    """
+    auth = getattr(servidor, "auth", None)
+    especificacion: dict[str, object] = {
+        "type": getattr(servidor, "transport", None) or "http",
+        "url": servidor.url,
+    }
+    if auth is not None:
+        datos = auth.model_dump(
+            mode="python",
+            context={"expose_secrets": "plaintext"},
+            exclude_none=True,
+            exclude_defaults=True,
+        )
+        if datos:
+            especificacion["auth"] = datos
+    return {"name": nombre, "server": especificacion, "timeout": 120}
+
+
+def _motivo_oauth(respuesta: Mapping[str, object]) -> str:
+    """The safe reason of a vendor answer: its status word and error kind.
+
+    The route's `error` text and any HTTP detail may carry what the OAuth
+    exchange said, and none of it is printed (R3/R6): these fixed words come
+    from the state the job reports and the coarse class it gives.
+    """
+    palabra = str(respuesta.get("status") or "").strip()
+    clase = str(respuesta.get("error_kind") or "").strip()
+    partes: list[str] = []
+    if palabra:
+        partes.append(palabra)
+    if respuesta.get("ok") is False and palabra != "failed":
+        partes.append("sin ok")
+    if clase:
+        partes.append(clase)
+    return ", ".join(partes) or "sin detalle"
+
+
+def _error_oauth(operacion: str, error) -> str:
+    """A failed call as fixed text: the operation and the HTTP status, no more.
+
+    `ErrorTui.detalle` is not printed: it is the server's own answer and could
+    carry what the exchange said (R3).
+    """
+    if error.status_code:
+        return f"Error: {operacion}: el servidor respondió HTTP {error.status_code}."
+    return f"Error: {operacion}: el servidor local no respondió."
+
+
+class _PalabrasDelTrabajo:
+    """The job's status words, each printed once, when it changes.
+
+    One instance lives for the whole flow, so a word is not repeated when the
+    wait restarts after the callback. The terminal words are printed by the
+    closing step only, so a job that answers `succeeded` from the callback is
+    not painted twice.
+    """
+
+    def __init__(self, stream, nombre: str) -> None:
+        self._stream = stream
+        self._nombre = nombre
+        self.ultima = ""
+
+    def pinta(self, respuesta: Mapping[str, object]) -> None:
+        palabra = str(respuesta.get("status") or "").strip()
+        if palabra and palabra not in ESTADOS_FINALES and palabra != self.ultima:
+            self._stream.write(f"{self._nombre}: {palabra}\n")
+            self.ultima = palabra
+
+
+def _seguir_oauth(
+    cliente,
+    trabajo: str,
+    palabras: _PalabrasDelTrabajo,
+    *,
+    plazo: float,
+    intervalo: float,
+    esperar_callback: bool = False,
+    primera: Mapping[str, object] | None = None,
+) -> Mapping[str, object] | None:
+    """Poll the job until it ends, the callback is ready or the deadline is up.
+
+    The deadline is counted with `time.monotonic()`, so a clock change cannot
+    stretch it, and the poll interval is the caller's. `None` means the
+    deadline; the caller turns it into the fixed error.
+    """
+    inicio = time.monotonic()
+    respuesta = (
+        dict(primera) if primera is not None else cliente.estado_oauth_mcp(trabajo)
+    )
+    while True:
+        palabras.pinta(respuesta)
+        palabra = str(respuesta.get("status") or "").strip()
+        if palabra in ESTADOS_FINALES:
+            return respuesta
+        if esperar_callback and respuesta.get("callback_ready"):
+            return respuesta
+        if time.monotonic() - inicio >= plazo:
+            return None
+        time.sleep(intervalo)
+        respuesta = cliente.estado_oauth_mcp(trabajo)
+
+
+def _leer_callback() -> str:
+    """Read the pasted callback URL exactly once, without echoing it.
+
+    On a TTY it is `getpass` with a fixed, non-secret prompt, so the value
+    never appears on screen; piped, it is one line of the standard input.
+    Empty input or EOF is `""`, and the caller refuses before any POST.
+    """
+    if sys.stdin.isatty():
+        import getpass
+
+        return (getpass.getpass("pega la URL de callback: ") or "").strip()
+    return (sys.stdin.readline() or "").strip()
+
+
+def _cerrar_oauth_guardando(
+    nombre: str, respuesta: Mapping[str, object], stream, estado: Path, explicito: bool
+) -> int:
+    """Only a succeeded job with a valid state is persisted, and it is kept.
+
+    A terminal answer that is not that is a fixed error, with the previous
+    persisted content untouched (R3, R6).
+    """
+    from multiagentg.infrastructure.mcp import configuracion
+
+    palabra = str(respuesta.get("status") or "").strip()
+    if palabra:
+        stream.write(f"{nombre}: {palabra}\n")
+    if palabra != "succeeded" or not respuesta.get("ok"):
+        stream.write(
+            f"Error: {nombre} no quedó autorizado ({_motivo_oauth(respuesta)}).\n"
+        )
+        return 1
+    datos = respuesta.get("oauth_state")
+    if not isinstance(datos, Mapping):
+        stream.write(
+            f"Error: {nombre} quedó autorizado pero el servidor no devolvió "
+            "estado de OAuth que guardar.\n"
+        )
+        return 1
+    try:
+        configuracion.guardar_oauth(nombre, datos, estado, explicito=explicito)
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write(f"{nombre}: autorizado y estado de OAuth guardado.\n")
+    return 0
+
+
+def _mcp_auth_por_las_rutas(
+    cliente,
+    nombre: str,
+    cuerpo: Mapping[str, object],
+    stream,
+    estado: Path,
+    explicito: bool,
+) -> int:
+    """The three routes of the job: start, status (polled) and callback."""
+    arranque = cliente.empezar_oauth_mcp(cuerpo)
+    if not arranque.get("ok"):
+        stream.write(
+            f"Error: no se pudo empezar la autenticación de {nombre} "
+            f"({_motivo_oauth(arranque)}).\n"
+        )
+        return 1
+    trabajo = str(arranque.get("job_id") or "")
+    autorizacion = str(arranque.get("authorization_url") or "")
+    if not trabajo or not autorizacion:
+        stream.write(
+            "Error: la ruta de OAuth no devolvió una tarea o una dirección de "
+            f"autorización para {nombre}.\n"
+        )
+        return 1
+    # The only URL printed: the one the person has to open.
+    stream.write(
+        f"abre esta dirección en el navegador para autorizar {nombre}: {autorizacion}\n"
+    )
+    palabras = _PalabrasDelTrabajo(stream, nombre)
+    visto = _seguir_oauth(
+        cliente,
+        trabajo,
+        palabras,
+        plazo=PLAZO_CALLBACK_READY_S,
+        intervalo=INTERVALO_CALLBACK_S,
+        esperar_callback=True,
+    )
+    if visto is None:
+        stream.write(
+            f"Error: {nombre} no ofreció su callback en {PLAZO_CALLBACK_READY_S:g} s.\n"
+        )
+        return 1
+    if str(visto.get("status") or "").strip() not in ESTADOS_FINALES:
+        pegado = _leer_callback()
+        if not pegado:
+            stream.write(
+                "Error: no se pegó ninguna URL de callback; no se envió nada.\n"
+            )
+            return 1
+        visto = cliente.enviar_callback_oauth_mcp(trabajo, pegado)
+        if str(visto.get("status") or "").strip() not in ESTADOS_FINALES:
+            visto = _seguir_oauth(
+                cliente,
+                trabajo,
+                palabras,
+                plazo=PLAZO_OAUTH_S,
+                intervalo=INTERVALO_OAUTH_S,
+                primera=visto,
+            )
+            if visto is None:
+                stream.write(
+                    f"Error: {nombre} no terminó su autorización en "
+                    f"{PLAZO_OAUTH_S:g} s.\n"
+                )
+                return 1
+    return _cerrar_oauth_guardando(nombre, visto, stream, estado, explicito)
+
+
+def _mcp_auth(args: argparse.Namespace, stream, estado: Path, explicito: bool) -> int:
+    """`mag mcp auth`: one OAuth job through the running loopback server (R2).
+
+    It reads the stored server first (so every refusal happens before a route
+    is called), then starts the job, prints the authorization URL once, waits
+    for the callback, reads the pasted URL without echoing it, submits it and
+    follows the job to its end. No path prints a token, a client secret, the
+    callback URL or the `oauth_state` (R3, R6).
+    """
+    from multiagentg.infrastructure.agent_server import tui_client
+    from multiagentg.infrastructure.mcp import configuracion
+
+    nombre = args.nombre
+    try:
+        base = tui_client.asegurar_loopback(args.url)
+        token = tui_client.token_de_entorno(os.environ)
+        servidor = configuracion.servidor_oauth(nombre, estado, explicito=explicito)
+    except (ValueError, tui_client.SinToken, configuracion.McpInvalida) as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    cuerpo = _cuerpo_oauth(nombre, servidor)
+    try:
+        with tui_client.ClienteTui(
+            base, token, timeout_s=PLAZO_HTTP_OAUTH_S
+        ) as cliente:
+            return _mcp_auth_por_las_rutas(
+                cliente, nombre, cuerpo, stream, estado, explicito
+            )
+    except tui_client.ErrorTui as e:
+        stream.write(_error_oauth(f"la autenticación de {nombre}", e) + "\n")
+        return 1
+
+
+def _mcp_logout(args: argparse.Namespace, stream, estado: Path, explicito: bool) -> int:
+    """`mag mcp logout`: remove NAME's whole OAuth state, keeping the server."""
+    from multiagentg.infrastructure.mcp import configuracion
+
+    nombre = args.nombre
+    try:
+        quitado = configuracion.cerrar_sesion(nombre, estado, explicito=explicito)
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if quitado:
+        stream.write(
+            f"{nombre}: estado de OAuth quitado (el servidor sigue configurado).\n"
+        )
+    else:
+        stream.write(f"{nombre}: no tenía estado de OAuth guardado.\n")
+    return 0
+
+
 def _run_mcp(args: argparse.Namespace, stream) -> int:
     """Servidores MCP desde la línea de órdenes (P-126).
 
@@ -2815,6 +3431,9 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.mcp import configuracion
 
     estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    # Whether the flag was given, not whether it looks like the default: an
+    # explicitly named default directory still wins over inherited state (R7).
+    explicito = args.state_dir is not None
     # El vendor en el path, como en `mag server` y `mag conversacion`: sin él no
     # hay almacén de ajustes que escribir (P-126).
     vendor = _vendor_dir()
@@ -2838,14 +3457,14 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
                 scopes=args.scopes,
                 descripcion=args.descripcion,
             )
-            vista = configuracion.anadir(peticion, estado)
+            vista = configuracion.anadir(peticion, estado, explicito=explicito)
             stream.write(
                 f"servidor {vista.nombre} configurado ({vista.transporte}, "
                 f"{vista.destino or 'sin destino'}).\n"
             )
             return 0
         if args.mcp_cmd == "list":
-            servidores = configuracion.listar(estado)
+            servidores = configuracion.listar(estado, explicito=explicito)
             if not servidores:
                 stream.write("sin servidores MCP configurados.\n")
                 return 0
@@ -2855,16 +3474,23 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
                     linea += f"\tauth={vista.autorizacion}"
                     if vista.cabecera:
                         linea += f":{vista.cabecera}"
+                # The persisted credential state, never the live health: a
+                # server is not probed to be listed (R5 of spec 016).
+                linea += f"\toauth={vista.oauth}"
                 if not vista.activo:
                     linea += "\tapagado"
                 stream.write(linea + "\n")
             return 0
         if args.mcp_cmd == "remove":
-            if configuracion.quitar(args.nombre, estado):
+            if configuracion.quitar(args.nombre, estado, explicito=explicito):
                 stream.write(f"servidor {args.nombre} quitado.\n")
                 return 0
             stream.write(f"el servidor {args.nombre!r} no estaba configurado.\n")
             return 1
+        if args.mcp_cmd == "auth":
+            return _mcp_auth(args, stream, estado, explicito)
+        if args.mcp_cmd == "logout":
+            return _mcp_logout(args, stream, estado, explicito)
     except configuracion.McpInvalida as e:
         stream.write(f"Error: {e}\n")
         return 1
@@ -2874,7 +3500,7 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
             "`mag mcp` escribe los ajustes que él lee.\n"
         )
         return 1
-    stream.write("uso: mag mcp {list,add,remove}\n")
+    stream.write("uso: mag mcp {list,add,remove,auth,logout}\n")
     return 1
 
 
@@ -3957,20 +4583,38 @@ def _run_api(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+def _rechazar_token_en_argv(flag: str) -> int:
+    # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
+    # sacó además del disco y del entorno. Se contesta por dónde va el
+    # secreto en lugar de un "unrecognized arguments" pelado.
+    sys.stdout.write(
+        f"Error: {flag!r} no se admite: el token de sesión viaja solo por "
+        "el canal privado, una tubería en la entrada estándar con un marco "
+        "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
+        "entrega la ventana del producto.\n"
+    )
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args, extra = parser.parse_known_args(argv)
-    if extra and getattr(args, "command", "") == "server":
-        # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
-        # sacó además del disco y del entorno. Se contesta por dónde va el
-        # secreto en lugar de un "unrecognized arguments" pelado.
-        sys.stdout.write(
-            f"Error: {extra[0]!r} no se admite: el token de sesión viaja solo por "
-            "el canal privado, una tubería en la entrada estándar con un marco "
-            "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
-            "entrega la ventana del producto.\n"
+    crudos = list(sys.argv[1:] if argv is None else argv)
+    if crudos[:1] == ["server"]:
+        retirado = next(
+            (
+                argumento
+                for argumento in crudos[1:]
+                if argumento == "--auth-token" or argumento.startswith("--auth-token=")
+            ),
+            None,
         )
-        return 2
+        if retirado is not None:
+            # The server subparsers would otherwise consume the flag's value as
+            # a knob and exit before the private-channel guardian can answer.
+            return _rechazar_token_en_argv(retirado)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(crudos)
+    if extra and getattr(args, "command", "") == "server":
+        return _rechazar_token_en_argv(extra[0])
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
 
@@ -3980,6 +4624,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _print_doctor(args, sys.stdout)
     if args.command == "server":
+        if getattr(args, "server_cmd", ""):
+            return _run_server_knobs(args, sys.stdout)
         return _run_server(args, sys.stdout, emparejar=args.pair)
     if args.command == "pair":
         return _run_server(args, sys.stdout, emparejar=True)
