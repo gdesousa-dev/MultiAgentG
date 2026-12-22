@@ -1,15 +1,17 @@
 # Own CI runner
 
-The quality gates (`.github/workflows/tests.yml`) run on a **self-hosted** GitHub
-Actions runner on Windows, with the labels
-`self-hosted, windows, x64, mag-ci`. That way verification does not depend on the
-minutes or the billing state of GitHub's runners (P-012).
+Since 2026-12-22 the quality gates (`.github/workflows/tests.yml`) run on
+**GitHub-hosted** Windows runners (`windows-latest`), in parallel: the single
+self-hosted machine stopped being the bottleneck. The **self-hosted** GitHub
+Actions runner described in this guide, on Windows with the labels
+`self-hosted, windows, x64, mag-ci`, serves `loop-post-pr` and local work, so those
+do not depend on the minutes or the billing state of GitHub's runners (P-012).
 
 ## What runs and what does not
 
 | Workflow | Runner | Note |
 |---|---|---|
-| `CI` (`tests.yml`) | own | the seven gates: suppressions, `ruff format`, `ruff check`, `ty`, `pytest`, `canvas` and `dependencias` |
+| `CI` (`tests.yml`) | GitHub-hosted (`windows-latest`) | the seven gates: suppressions, `ruff format`, `ruff check`, `ty`, `pytest`, `canvas` and `dependencias` |
 | `loop-post-pr` | own | manual only (`workflow_dispatch`) |
 
 The `dependencias` job runs `scripts/auditar_dependencias.py`: `pip-audit`
@@ -163,7 +165,7 @@ How it works: every job of every workflow takes this machine's single CI slot at
 
 To apply it to another repo of this machine, add the two steps to each job of its workflow (first step: take the slot; last step: release it, with `if: always()`), and record the repo in this section's list.
 
-Repos with the rule in force: MultiAgentG (this file's repo). another-project runs its CI on this PC as well and must obey the same rule; the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
+Repos with the rule in force: MultiAgentG (this file's repo). Since 2026-12-22 the main CI of this repo runs on GitHub-hosted runners and no longer takes the slot; the rule still governs the work that runs on this machine (the post-PR loop and local runs). another-project runs its CI on this PC as well and must obey the same rule; the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
 ## Before starting a CI on this machine (owner, 2026-10-27)
 
 The lock above only binds the repos that use it. Before triggering or launching anything that loads the machine the same way a CI does — a push that starts a CI, a workflow_dispatch, a full suite, the canvas gate — check that no CI is already running on this PC, for ANY repo:

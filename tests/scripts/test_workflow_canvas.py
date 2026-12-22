@@ -20,18 +20,12 @@ def _job() -> dict:
 
 
 def _ordenes(job: dict) -> list[str]:
-    # Los pasos del candado de CI de la máquina (una CI a la vez, regla del
-    # dueño 2026-10-27) son de infraestructura, no del canvas: no se listan.
-    return [
-        p["run"].strip()
-        for p in job["steps"]
-        if "run" in p and "ci-slot.ps1" not in p["run"]
-    ]
+    return [p["run"].strip() for p in job["steps"] if "run" in p]
 
 
-def test_el_job_corre_en_el_runner_propio_y_excluye_forks():
+def test_el_job_corre_en_runner_alojado_y_excluye_forks():
     job = _job()
-    assert job["runs-on"] == ["self-hosted", "windows", "x64", "mag-ci"]
+    assert job["runs-on"] == "windows-latest"
     assert "head.repo.full_name == github.repository" in job["if"]
     assert job["permissions"] == {"contents": "read"}
     assert job["timeout-minutes"] <= 30
@@ -85,17 +79,14 @@ def test_la_proteccion_de_la_rama_lista_el_job_en_la_cabecera():
     assert "canvas" in cabecera
 
 
-def test_un_solo_trabajo_pesado_cada_vez_en_la_maquina():
-    """P-102 (owner, 2026-11-07): pytest, Rust, the canvas build and the packaging
-    do not compete on this machine, so the concurrency group is the whole
-    workflow and every new run cancels the previous one, whatever its ref or
-    event. A group per ref lets a push run of main and a PR run overlap, which
-    is the state under which the deadline tests failed."""
+def test_el_grupo_de_concurrencia_es_por_ref():
+    """Hosted runners run in parallel (there is no single machine to serialize,
+    so the whole-workflow group of P-102 no longer applies): the group is per
+    ref, and a push still cancels the same ref's in-flight run."""
     texto = TESTS_YML.read_text(encoding="utf-8")
     bloque = texto.split("concurrency:", 1)[1].split("jobs:", 1)[0]
-    assert "group: ${{ github.workflow }}" in bloque
+    assert "group: ${{ github.workflow }}-${{ github.ref }}" in bloque
     assert "cancel-in-progress: true" in bloque
-    assert "github.ref" not in bloque, "the group must not be per ref (P-102)"
 
 
 def _doc(nombre: str) -> str:
@@ -124,10 +115,11 @@ def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():
     nombres = [paso.get("name") for paso in pasos]
     inicio = nombres.index("Install Python")
 
-    assert nombres[inicio : inicio + 4] == [
+    assert nombres[inicio : inicio + 5] == [
         "Install Python",
         "Install Node",
         "Install Canvas dependencies",
+        "Put Git's sh on PATH",
         "Run",
     ]
     node, dependencias = pasos[inicio + 1 : inicio + 3]

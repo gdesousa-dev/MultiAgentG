@@ -1,4 +1,6 @@
-"""El CI corre en el runner propio y no deja abierta una puerta al código ajeno."""
+"""El CI principal corre en runners alojados por GitHub; el runner propio queda
+para el loop post-PR y el trabajo local, y ningún workflow deja abierta una
+puerta al código ajeno."""
 
 import os
 import re
@@ -30,9 +32,16 @@ def test_hay_workflows():
     assert {p.name for p in WORKFLOWS} == {"loop-post-pr.yml", "tests.yml"}
 
 
-@pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
-def test_todos_los_jobs_corren_en_el_runner_propio(ruta):
-    for nombre, job in _cargar(ruta)["jobs"].items():
+def test_los_jobs_de_tests_corren_en_runners_alojados_por_github():
+    flujo = _cargar(RAIZ / ".github" / "workflows" / "tests.yml")
+    for nombre, job in flujo["jobs"].items():
+        assert job["runs-on"] == "windows-latest", nombre
+        assert "self-hosted" not in str(job["runs-on"]), nombre
+
+
+def test_loop_post_pr_corre_en_el_runner_propio():
+    flujo = _cargar(RAIZ / ".github" / "workflows" / "loop-post-pr.yml")
+    for nombre, job in flujo["jobs"].items():
         etiquetas = job["runs-on"]
         assert isinstance(etiquetas, list), f"{nombre}: runs-on debe ser una lista"
         assert "self-hosted" in etiquetas and "mag-ci" in etiquetas, nombre

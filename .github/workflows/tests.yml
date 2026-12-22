@@ -1,4 +1,5 @@
-# Siete puertas de calidad. Corren en el runner propio (ver docs/guides/runner.md).
+# Siete puertas de calidad. Corren en runners alojados por GitHub (windows-latest);
+# el runner propio queda para el loop post-PR y el trabajo local (ver docs/guides/runner.md).
 #
 # Protección de la rama: exigir cada check que informa este workflow:
 #   Ban suppressions and legacy annotations
@@ -27,24 +28,20 @@ on:
 # Sin permisos por defecto: cada job pide solo lo que usa.
 permissions: {}
 
-# Un trabajo pesado cada vez en esta máquina (owner, 2026-11-07, P-102): pytest,
-# Rust, el build del canvas y el empaquetado no compiten. El grupo es del
-# workflow entero y no de la ref, así que una corrida nueva de tests.yml cancela
-# la anterior aunque sea de otra rama o de otro evento: la cola de esta máquina
-# es de uno en uno, y el slot de scripts/ci-slot.ps1 serializa los jobs dentro
-# de una misma corrida. Sin esto, una corrida de push de main y una de PR
-# pueden pisarse, que es exactamente el estado que hacía fallar las pruebas con
-# plazos apretados (P-102).
+# Hosted runners run in parallel, so the group is per ref and not the whole
+# workflow (the old whole-workflow group was the single-slot rule of the
+# self-hosted machine, P-102): a push still cancels the same ref's in-flight run.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   no-suppressions-or-legacy-annotations:
     name: Ban suppressions and legacy annotations
-    # El runner propio no ejecuta el código de PRs que vengan de forks.
+    # Los jobs no ejecutan el código de PRs que vengan de forks: la exclusión
+    # no cambia con el runner.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, windows, x64, mag-ci]
+    runs-on: windows-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -54,10 +51,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: "CI slot: take this machine's single slot"
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: "Fail on type ignores and legacy future annotations"
         run: |
@@ -69,15 +62,10 @@ jobs:
           if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
           exit 0
 
-      - name: "CI slot: release it"
-        if: ${{ always() }}
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
-
   quality:
     name: ${{ matrix.id }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, windows, x64, mag-ci]
+    runs-on: windows-latest
     # The ceiling is per JOB, and a matrix include entry cannot override it: the
     # previous attempt put 60 on the pytest include and the job still stopped at
     # 30m39s (the matrix's value won). Three CI runs came back cancelled with
@@ -86,8 +74,7 @@ jobs:
     # 50440511317 reached 89% and 70% when the ceiling cancelled them, the
     # latter while sharing the host with a local suite). The ceiling is 120 so
     # the job finishes instead of being cancelled; the other matrix entries
-    # finish in minutes; the machine's single slot (scripts/ci-slot.ps1) is
-    # what actually serializes jobs when something else claims the queue.
+    # finish in minutes.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -119,10 +106,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: "CI slot: take this machine's single slot"
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
-
       - name: Read Python version
         id: python
         run: |
@@ -152,6 +135,19 @@ jobs:
         working-directory: vendor/agent-canvas
         run: npm ci
 
+      # The tests ask shutil.which("sh"), so Git\bin is put on PATH for the rest
+      # of the job, the same way the self-hosted runner's task does it
+      # (scripts/instalar-runner.ps1, -GitBin).
+      - name: Put Git's sh on PATH
+        if: matrix.id == 'pytest'
+        shell: pwsh
+        run: |
+          $gitBin = Join-Path $env:ProgramFiles "Git\bin"
+          if (-not (Test-Path -LiteralPath (Join-Path $gitBin "sh.exe"))) {
+            throw "sh.exe is missing from '$gitBin': the tests that need sh would be lost"
+          }
+          $gitBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       - name: Run
         run: ${{ matrix.run }}
 
@@ -159,15 +155,10 @@ jobs:
         if: always() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
 
-      - name: "CI slot: release it"
-        if: ${{ always() }}
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
-
   canvas:
     name: canvas
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, windows, x64, mag-ci]
+    runs-on: windows-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -188,10 +179,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: "CI slot: take this machine's single slot"
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       # Node fijado a la version exacta que instala scripts/install-mag.ps1
       # ($MinNodeVersion); engines.node del canvas pide >=24. Accion fijada por
@@ -220,11 +207,6 @@ jobs:
       - name: Prettier
         run: npx prettier --check src
 
-      - name: "CI slot: release it"
-        if: ${{ always() }}
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
-
   # Vulnerabilidades conocidas en las dependencias (decisión del dueño,
   # 2026-10-01): pip-audit sobre el lock de Python y npm audit sobre el del
   # canvas. Falla si queda un aviso sin aceptar con motivo en
@@ -234,7 +216,7 @@ jobs:
   dependencias:
     name: dependencias
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, windows, x64, mag-ci]
+    runs-on: windows-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -248,10 +230,6 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: "CI slot: take this machine's single slot"
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action wait
 
       - name: Read Python version
         id: python
@@ -422,7 +400,3 @@ jobs:
           # script: sin este exit el job seguiría verde con avisos pendientes.
           exit $LASTEXITCODE
 
-      - name: "CI slot: release it"
-        if: ${{ always() }}
-        shell: pwsh
-        run: pwsh "${{ github.workspace }}/scripts/ci-slot.ps1" -Action release
