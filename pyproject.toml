@@ -255,10 +255,10 @@ filterwarnings = [
     "error",
     # Starlette's test client uses this deprecated alias, including in 1.6.0.
     'ignore:^The anyio\.abc\.BlockingPortal alias is deprecated, use anyio\.from_thread\.BlockingPortal instead\.$:DeprecationWarning:^starlette\.testclient$',
-    # Pydantic 2.14 warns when it generates the schema of a TypedDict that
-    # marks fields ReadOnly (LiteLLM's wire types do). It is informational:
-    # nothing in this product mutates those dictionaries. Scoped to the exact
-    # message and to the module that raises it.
+    # Pydantic's TypedDict schema generation warns when a field is ReadOnly
+    # (the pinned 2.13.5 already does; LiteLLM's wire types mark some). It is
+    # informational: nothing in this product mutates those dictionaries.
+    # Scoped to the exact message and to the module that raises it.
     'ignore:^Items? .* on TypedDict class .* (are|is) using the `ReadOnly` qualifier\. Pydantic will not protect items from any mutation on dictionary instances\.$:UserWarning:^pydantic\._internal\._generate_schema$',
 ]
 testpaths = ["tests"]
