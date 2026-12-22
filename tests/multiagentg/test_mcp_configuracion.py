@@ -559,11 +559,12 @@ def test_sin_estado_nombrado_y_sin_clave_la_lee_del_heredado(monkeypatch, tmp_pa
 
 
 class _AlmacenFalso:
-    """The vendored store's two calls, in memory, with a switch for a failure."""
+    """The vendored store's two calls, in memory, with switches for failures."""
 
-    def __init__(self, ajustes, *, falla: bool = False) -> None:
+    def __init__(self, ajustes, *, falla: bool = False, falla_os: bool = False) -> None:
         self.ajustes = ajustes
         self.falla = falla
+        self.falla_os = falla_os
         self.escrituras = 0
         self.cipher = None
 
@@ -571,6 +572,8 @@ class _AlmacenFalso:
         return self.ajustes
 
     def update(self, actualizar):
+        if self.falla_os:
+            raise OSError("el fichero de ajustes está bloqueado por otro proceso")
         if self.falla:
             raise RuntimeError("los ajustes no se pueden leer")
         self.ajustes = actualizar(self.ajustes)
@@ -865,3 +868,43 @@ def test_servidor_oauth_exige_la_estrategia_oauth2(
         mcp.servidor_oauth("svc", tmp_path)
 
     assert "OAuth2" in str(error.value)
+
+
+def test_cambiar_estado_igual_no_reemplaza_nada(vendor, sin_estado_real, monkeypatch):
+    """The no-op branch: an equal state leaves the settings object untouched."""
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(con_estado=True))
+    antes = almacen.ajustes.agent_settings.mcp_config["svc"]
+
+    mcp._cambiar_estado("svc", antes.auth.state)
+
+    assert almacen.ajustes.agent_settings.mcp_config["svc"] is antes
+
+
+def test_un_error_del_sistema_al_guardar_es_un_fallo_controlado(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    """An OSError of the store (a locked file, a full disk) is a clean refusal."""
+    almacen = _AlmacenFalso(_ajustes(_servidor_oauth()), falla_os=True)
+    monkeypatch.setattr(mcp, "_almacen", lambda config=None: almacen)
+
+    with pytest.raises(mcp.McpInvalida) as error:
+        mcp.guardar_oauth("svc", {"tokens": {"access_token": "x"}}, tmp_path)
+
+    assert "escribir" in str(error.value)
+    assert almacen.escrituras == 0
+
+
+def test_un_error_del_sistema_al_configurar_es_un_fallo_controlado(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    """The same OSError through the older write path (`_aplicar`)."""
+    almacen = _AlmacenFalso(_ajustes(_servidor_oauth()), falla_os=True)
+    monkeypatch.setattr(mcp, "_almacen", lambda config=None: almacen)
+    peticion = mcp.Peticion(
+        nombre="nuevo", url="http://127.0.0.1:9/mcp", autorizacion="none"
+    )
+
+    with pytest.raises(mcp.McpInvalida) as error:
+        mcp.anadir(peticion, tmp_path)
+
+    assert "escribir" in str(error.value)

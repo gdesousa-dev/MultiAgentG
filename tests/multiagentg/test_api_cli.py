@@ -254,3 +254,19 @@ def test_auth_rechaza_una_url_que_no_es_de_loopback(monkeypatch, tmp_path):
     assert codigo == 1
     assert "loopback" in salida.getvalue()
     assert "clave-de-la-prueba" not in salida.getvalue()
+
+
+def test_auth_sin_clave_de_sesion_sale_1_antes_de_la_ruta(monkeypatch, tmp_path):
+    """No `MAG_AUTH_TOKEN`: a fixed message, exit 1 and no store or route use."""
+    monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "home"))
+    salida = io.StringIO()
+    args = cli.build_parser().parse_args(
+        ["mcp", "--state-dir", str(tmp_path / "estado"), "auth", "documentos"]
+    )
+
+    codigo = cli._run_mcp(args, salida)
+
+    assert codigo == 1
+    assert "sin clave de sesión" in salida.getvalue()
+    assert not (tmp_path / "estado").exists()

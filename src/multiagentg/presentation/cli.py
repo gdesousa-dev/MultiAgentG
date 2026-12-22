@@ -3196,26 +3196,31 @@ def _error_oauth(operacion: str, error) -> str:
     return f"Error: {operacion}: el servidor local no respondió."
 
 
-def _imprimir_estado(
-    stream, nombre: str, previo: str, respuesta: Mapping[str, object]
-) -> str:
-    """Print an INTERIM status word only when it changes, and return it.
+class _PalabrasDelTrabajo:
+    """The job's status words, each printed once, when it changes.
 
-    The terminal words are printed once by the closing step, so a job that
-    answers `succeeded` from the callback is not painted twice.
+    One instance lives for the whole flow, so a word is not repeated when the
+    wait restarts after the callback. The terminal words are printed by the
+    closing step only, so a job that answers `succeeded` from the callback is
+    not painted twice.
     """
-    palabra = str(respuesta.get("status") or "").strip()
-    if palabra and palabra not in ESTADOS_FINALES and palabra != previo:
-        stream.write(f"{nombre}: {palabra}\n")
-        return palabra
-    return previo
+
+    def __init__(self, stream, nombre: str) -> None:
+        self._stream = stream
+        self._nombre = nombre
+        self.ultima = ""
+
+    def pinta(self, respuesta: Mapping[str, object]) -> None:
+        palabra = str(respuesta.get("status") or "").strip()
+        if palabra and palabra not in ESTADOS_FINALES and palabra != self.ultima:
+            self._stream.write(f"{self._nombre}: {palabra}\n")
+            self.ultima = palabra
 
 
 def _seguir_oauth(
     cliente,
     trabajo: str,
-    nombre: str,
-    stream,
+    palabras: _PalabrasDelTrabajo,
     *,
     plazo: float,
     intervalo: float,
@@ -3229,12 +3234,11 @@ def _seguir_oauth(
     deadline; the caller turns it into the fixed error.
     """
     inicio = time.monotonic()
-    previo = ""
     respuesta = (
         dict(primera) if primera is not None else cliente.estado_oauth_mcp(trabajo)
     )
     while True:
-        previo = _imprimir_estado(stream, nombre, previo, respuesta)
+        palabras.pinta(respuesta)
         palabra = str(respuesta.get("status") or "").strip()
         if palabra in ESTADOS_FINALES:
             return respuesta
@@ -3322,11 +3326,11 @@ def _mcp_auth_por_las_rutas(
     stream.write(
         f"abre esta dirección en el navegador para autorizar {nombre}: {autorizacion}\n"
     )
+    palabras = _PalabrasDelTrabajo(stream, nombre)
     visto = _seguir_oauth(
         cliente,
         trabajo,
-        nombre,
-        stream,
+        palabras,
         plazo=PLAZO_CALLBACK_READY_S,
         intervalo=INTERVALO_CALLBACK_S,
         esperar_callback=True,
@@ -3348,8 +3352,7 @@ def _mcp_auth_por_las_rutas(
             visto = _seguir_oauth(
                 cliente,
                 trabajo,
-                nombre,
-                stream,
+                palabras,
                 plazo=PLAZO_OAUTH_S,
                 intervalo=INTERVALO_OAUTH_S,
                 primera=visto,

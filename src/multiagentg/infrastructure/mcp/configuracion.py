@@ -557,6 +557,10 @@ def _aplicar(actualizar, config=None) -> None:
             "los ajustes del vendor no se pueden leer (¿otra clave de secretos?): "
             f"{exc}"
         ) from exc
+    except OSError as exc:
+        raise McpInvalida(
+            f"los ajustes del vendor no se pueden escribir: {exc}"
+        ) from exc
 
 
 def _servidores(almacen) -> dict:
@@ -607,6 +611,10 @@ def _cambiar_estado(nombre: str, nuevo, config=None) -> bool:
         raise McpInvalida(
             "los ajustes del vendor no se pueden leer (¿otra clave de secretos?): "
             f"{exc}"
+        ) from exc
+    except OSError as exc:
+        raise McpInvalida(
+            f"los ajustes del vendor no se pueden escribir: {exc}"
         ) from exc
     return cambiado
 

@@ -810,10 +810,25 @@ def _guardado(estado: Path) -> str:
     return (estado / "agente" / "settings.json").read_text(encoding="utf-8")
 
 
-def _mcp(monkeypatch, estado: Path, *argv: str, entrada: str = ""):
+class _EntradaTTY(io.StringIO):
+    """The standard input of a person in a terminal: `isatty` says yes."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def _mcp(
+    monkeypatch,
+    estado: Path,
+    *argv: str,
+    entrada: str = "",
+    tty: bool = False,
+):
     """Run `mag mcp --state-dir <estado> <argv>` in this process and capture it."""
     monkeypatch.setenv("MAG_AUTH_TOKEN", TOKEN_DE_SESION)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(entrada))
+    monkeypatch.setattr(
+        sys, "stdin", _EntradaTTY(entrada) if tty else io.StringIO(entrada)
+    )
     salida = io.StringIO()
     args = cli.build_parser().parse_args(["mcp", "--state-dir", str(estado), *argv])
     codigo = cli._run_mcp(args, salida)
@@ -954,6 +969,111 @@ def test_un_segundo_auth_lleva_el_estado_ya_adquirido(estado_aislado, monkeypatc
         assert sentinela not in salida, sentinela
 
 
+def test_la_palabra_pendiente_se_pinta_una_vez(estado_aislado, monkeypatch):
+    """R5 names all four current-job words; `pending` is exercised here too."""
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.estados = [
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "pending",
+                "callback_ready": False,
+            },
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "pending",
+                "callback_ready": True,
+            },
+        ]
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 0, salida
+    assert salida.count("documentos: pending") == 1
+    assert salida.count("documentos: succeeded") == 1
+
+
+def test_un_exito_que_llega_por_sondeo_se_pinta_una_vez(estado_aislado, monkeypatch):
+    """The terminal word is printed by the closing step, never twice."""
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.estados = [
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "authorizing",
+                "callback_ready": True,
+            },
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "succeeded",
+                "oauth_state": ESTADO_OAUTH,
+            },
+        ]
+        servidor.callback = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "authorizing",
+            "callback_ready": True,
+        }
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 0, salida
+    assert salida.count("documentos: succeeded") == 1
+    assert salida.count("documentos: authorizing") == 1
+
+
+def test_el_callback_por_terminal_se_pide_con_getpass_sin_eco(
+    estado_aislado, monkeypatch
+):
+    """A TTY reads the callback with `getpass`, with a fixed non-secret prompt."""
+    import getpass
+
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    preguntas: list[str] = []
+    monkeypatch.setattr(
+        getpass, "getpass", lambda prompt="": preguntas.append(prompt) or PEGADO
+    )
+    with _ServidorOAuth() as servidor:
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            tty=True,
+        )
+        callback = [p for p in servidor.peticiones if "callback" in p["ruta"]]
+
+    assert codigo == 0, salida
+    assert preguntas == ["pega la URL de callback: "]
+    assert callback[0]["cuerpo"] == {"callback_url": PEGADO}
+    assert PEGADO not in salida
+    assert CODIGO not in salida
+
+
 def test_un_callback_invalido_sale_1_sin_escribir(estado_aislado, monkeypatch):
     estado = estado_aislado
     _configurar_oauth(estado)
@@ -1009,6 +1129,7 @@ def test_un_trabajo_fallido_sale_1_con_su_clase_y_sin_texto_crudo(
     assert codigo == 1
     assert "failed" in salida
     assert "connection" in salida
+    assert salida.count("documentos: failed") == 1
     assert ACCESO not in salida
     assert "detalle crudo" not in salida
     # A failed job never gets its callback read or posted.
@@ -1513,3 +1634,167 @@ def test_el_cliente_oauth_usa_el_plazo_http_finito(estado_aislado, monkeypatch):
 
     assert codigo == 0, salida
     assert plazos == [cli.PLAZO_HTTP_OAUTH_S]
+
+
+# --- The real server and the CLI, on one store and one key (F-8) -------------
+
+SONDA_SERVIDOR_REAL = r"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+datos = Path(sys.argv[1])
+raiz = Path(sys.argv[2])
+estado = datos / "estado"
+estado.mkdir(parents=True)
+os.environ["MULTIAGENTG_HOME"] = str(estado)
+os.environ["OH_PERSISTENCE_DIR"] = str((estado / "agente").resolve())
+os.environ["OH_SECRET_KEY"] = "test-only-encryption-key"
+
+from multiagentg.infrastructure.engram.config import warm_up_sdk
+
+warm_up_sdk()
+import httpx
+import uvicorn
+
+from multiagentg.infrastructure.agent_server.agent_server import create_app
+
+TOKEN = "t" * 32
+app = create_app(
+    auth_token=TOKEN,
+    conversations_path=estado / "conversations",
+    workspace_path=estado / "workspace",
+)
+sonda = socket.socket()
+sonda.bind(("127.0.0.1", 0))
+puerto = sonda.getsockname()[1]
+sonda.close()
+servidor = uvicorn.Server(
+    uvicorn.Config(app, host="127.0.0.1", port=puerto, log_level="error")
+)
+threading.Thread(target=servidor.run, daemon=True).start()
+for _ in range(400):
+    if servidor.started:
+        break
+    time.sleep(0.05)
+base = f"http://127.0.0.1:{puerto}"
+salida = {"arrancado": bool(servidor.started)}
+cabeceras = {"Authorization": "Bearer " + TOKEN, "X-Session-API-Key": TOKEN}
+entorno = dict(os.environ)
+entorno["PYTHONPATH"] = os.pathsep.join([str(raiz / "src"), str(raiz / "vendor")])
+
+
+def cli(*argumentos, entrada=""):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "multiagentg.presentation.cli",
+            "mcp",
+            "--state-dir",
+            str(estado),
+            *argumentos,
+        ],
+        input=entrada,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=entorno,
+    )
+
+
+with httpx.Client(
+    base_url=base, timeout=30.0, trust_env=False, headers=cabeceras
+) as c:
+    alta = cli(
+        "add",
+        "compartido",
+        "--url",
+        "https://mcp.ejemplo.test/mcp",
+        "--autorizacion",
+        "oauth2",
+        "--client-id",
+        "app-de-prueba",
+        entrada="secreto-estatico\n",
+    )
+    salida["alta"] = alta.returncode
+    servidores = {s["nombre"]: s for s in c.get("/api/mcp").json()["servidores"]}
+    salida["pendiente_antes"] = servidores["compartido"]["oauth"]
+    salida["client_id_antes"] = servidores["compartido"]["client_id"]
+    r = c.patch(
+        "/api/settings/mcp/compartido",
+        json={
+            "auth": {
+                "strategy": "oauth2",
+                "authentication": {"type": "oauth", "client_id": "app-de-prueba"},
+                "state": {
+                    "tokens": {"access_token": "acceso-de-la-prueba"},
+                    "token_expires_at": 5.0,
+                },
+            }
+        },
+    )
+    salida["parche"] = r.status_code
+    lista = cli("list")
+    salida["lista_con_estado"] = "oauth=succeeded" in lista.stdout
+    salida["lista_sin_token"] = "acceso-de-la-prueba" not in lista.stdout
+    baja = cli("logout", "compartido")
+    salida["baja"] = baja.returncode
+    servidores = {s["nombre"]: s for s in c.get("/api/mcp").json()["servidores"]}
+    salida["pendiente_despues"] = servidores["compartido"]["oauth"]
+    salida["client_id_despues"] = servidores["compartido"]["client_id"]
+
+servidor.should_exit = True
+print("RESULTADO " + json.dumps(salida), flush=True)
+os._exit(0)
+"""
+
+
+def test_el_servidor_real_y_la_cli_comparten_estado_y_clave(tmp_path):
+    """The design's precondition, with the real server and the CLI on one store.
+
+    Both run in a clean subprocess, the pattern of the vendor probes of this
+    file: the suite's collection order can leave the vendor half-imported in
+    this process, and the real server needs its own import order. The OAuth
+    exchange itself belongs to the vendored routes and stays with the fake
+    server; this proves the shared directory and `OH_SECRET_KEY`.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    entorno = dict(os.environ)
+    entorno["HOME"] = str(home)
+    entorno["USERPROFILE"] = str(home)
+    entorno["PYTHONPATH"] = os.pathsep.join(
+        [str(RAIZ / "src"), str(RAIZ / "vendor"), entorno.get("PYTHONPATH", "")]
+    )
+    entorno.pop("OH_PERSISTENCE_DIR", None)
+    proceso = subprocess.run(
+        [sys.executable, "-c", SONDA_SERVIDOR_REAL, str(tmp_path), str(RAIZ)],
+        cwd=tmp_path,
+        env=entorno,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+    )
+    lineas = [x for x in proceso.stdout.splitlines() if x.startswith("RESULTADO ")]
+    assert lineas, proceso.stdout[-3000:] + proceso.stderr[-3000:]
+    salida = json.loads(lineas[-1][len("RESULTADO ") :])
+
+    assert salida["arrancado"] is True
+    assert salida["alta"] == 0
+    assert salida["pendiente_antes"] == "pending"
+    assert salida["client_id_antes"] == CLIENT_ID
+    assert salida["parche"] == 200
+    assert salida["lista_con_estado"] is True
+    assert salida["lista_sin_token"] is True
+    assert salida["baja"] == 0
+    assert salida["pendiente_despues"] == "pending"
+    assert salida["client_id_despues"] == CLIENT_ID
