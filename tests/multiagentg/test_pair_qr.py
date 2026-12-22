@@ -46,14 +46,17 @@ class FlujoDoble:
     raises. It is never skipped and it does not depend on the running platform.
     """
 
-    def __init__(self, encoding: str = "utf-8", *, tty: bool = False) -> None:
+    def __init__(
+        self, encoding: str = "utf-8", *, tty: bool = False, nueva_linea: str = "\n"
+    ) -> None:
         self.encoding = encoding
         self._tty = tty
+        self._nueva_linea = nueva_linea
         self.escrito = ""
 
     def write(self, texto: str) -> int:
         texto.encode(self.encoding)  # the failure of the real stream, same type
-        self.escrito += texto
+        self.escrito += texto.replace("\n", self._nueva_linea)
         return len(texto)
 
     def isatty(self) -> bool:
@@ -112,26 +115,52 @@ def test_a_terminal_gets_the_inverted_tty_form_of_the_library():
 def test_a_plain_stream_gets_half_blocks_and_no_escape_sequence():
     llano = FlujoDoble()
     pair_qr.escribir(URL, llano)
+    tty = FlujoDoble(tty=True)
+    pair_qr.escribir(URL, tty)
     assert "\x1b" not in llano.escrito
     assert set(BLOQUES) <= set(llano.escrito)
-    assert llano.escrito != FlujoDoble(tty=True).escrito
+    assert llano.escrito != tty.escrito
 
 
-@pytest.mark.parametrize("plataforma", ["windows", "posix"])
-def test_every_character_goes_and_comes_back_on_a_utf8_stream(plataforma: str):
-    flujo = FlujoDoble("utf-8")
+@pytest.mark.parametrize(
+    ("plataforma", "nueva_linea"), [("windows", "\r\n"), ("posix", "\n")]
+)
+def test_every_character_goes_and_comes_back_on_a_utf8_stream(
+    plataforma: str, nueva_linea: str
+):
+    flujo = FlujoDoble("utf-8", nueva_linea=nueva_linea)
     pair_qr.escribir(URL, flujo)
     for caracter in BLOQUES:
         assert caracter in flujo.escrito
         assert caracter.encode("utf-8").decode("utf-8") == caracter
+    assert ("\r\n" in flujo.escrito) is (plataforma == "windows")
 
 
-def test_the_two_platform_doubles_receive_the_same_text():
-    windows = FlujoDoble("utf-8")
+def test_the_two_platform_doubles_differ_only_in_their_line_endings():
+    windows = FlujoDoble("utf-8", nueva_linea="\r\n")
     posix = FlujoDoble("utf-8")
     pair_qr.escribir(URL, windows)
     pair_qr.escribir(URL, posix)
-    assert windows.escrito == posix.escrito
+    assert windows.escrito != posix.escrito
+    assert windows.escrito.replace("\r\n", "\n") == posix.escrito
+
+
+def test_a_stream_without_isatty_is_treated_as_plain():
+    class SinIsatty:
+        def __init__(self) -> None:
+            self.escrito = ""
+
+        def write(self, texto: str) -> int:
+            self.escrito += texto
+            return len(texto)
+
+        def flush(self) -> None:
+            return None
+
+    flujo = SinIsatty()
+    pair_qr.escribir(URL, flujo)
+    assert "\x1b" not in flujo.escrito
+    assert set(BLOQUES) <= set(flujo.escrito)
 
 
 def test_a_legacy_stream_raises_unicode_encode_error_for_the_caller():

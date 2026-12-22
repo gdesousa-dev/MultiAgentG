@@ -1555,8 +1555,11 @@ def _imprimir_enlace_de_emparejamiento(
         )
         return
     enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
+    # La cabecera, una sola vez: el respaldo la repite solo si su escritura falló.
+    cabecera = False
     try:
         stream.write(_CABECERA_ENLACE)
+        cabecera = True
         pair_qr.escribir(enlace.url, stream)
         for linea in lineas_del_enlace(enlace):
             stream.write(f"    {linea}\n")
@@ -1565,7 +1568,8 @@ def _imprimir_enlace_de_emparejamiento(
         # El aviso es constante y no lleva el error: ni su texto, ni la URL
         # fuera del enlace de siempre, ni el código, ni un rastro de pila.
         _escribir_sin_fallar(stream, AVISO_SIN_QR)
-        _escribir_sin_fallar(stream, _CABECERA_ENLACE)
+        if not cabecera:
+            _escribir_sin_fallar(stream, _CABECERA_ENLACE)
         for linea in lineas_del_enlace(enlace):
             _escribir_sin_fallar(stream, f"    {linea}\n")
         _escribir_sin_fallar(stream, _INSTRUCCION_TEXTO)

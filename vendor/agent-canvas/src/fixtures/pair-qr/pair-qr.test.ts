@@ -18,6 +18,10 @@ const FIXTURE = resolve(
 
 const SCALE = 8;
 
+// The fixture's URL is pinned here as well: the decode is only sound when it
+// is compared with the literal, not with whatever the artifact happens to say.
+const FIXED_URL = "http://127.0.0.1:8137/pair/0123456789abcdef0123456789abcdef";
+
 function readPairMatrix(): PairMatrix {
   return JSON.parse(readFileSync(FIXTURE, "utf8")) as PairMatrix;
 }
@@ -48,10 +52,11 @@ function toRgba(matrix: boolean[][]): {
 describe("pair QR matrix", () => {
   it("decodes the production matrix to the exact pairing URL", () => {
     const { url, matrix } = readPairMatrix();
+    expect(url).toBe(FIXED_URL);
     const { pixels, size } = toRgba(matrix);
     const decoded = jsQR(pixels, size, size);
     expect(decoded).not.toBeNull();
-    expect(decoded?.data).toBe(url);
+    expect(decoded?.data).toBe(FIXED_URL);
   });
 
   it("is square and keeps the four-module quiet zone", () => {

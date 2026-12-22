@@ -327,11 +327,27 @@ class _FlujoRoto(_FlujoDoble):
         raise RuntimeError(f"{SENTINELA} {TOKEN}")
 
 
-def _imprimir(flujo):
+class _FlujoQueFallaCon(_FlujoDoble):
+    """Fails the first write that carries `aguja`, then works like a stream."""
+
+    def __init__(self, aguja: str) -> None:
+        super().__init__()
+        self._aguja = aguja
+
+    def write(self, texto: str) -> int:
+        if self._aguja and self._aguja in texto:
+            self._aguja = ""
+            self.intentos += 1
+            raise RuntimeError(f"{SENTINELA} {TOKEN}")
+        return super().write(texto)
+
+
+def _imprimir(flujo, app=None):
     """The shared pairing output of both CLI forms, without a server around it."""
-    app = types.SimpleNamespace(
-        state=types.SimpleNamespace(emparejamiento=emp.Emparejamiento())
-    )
+    if app is None:
+        app = types.SimpleNamespace(
+            state=types.SimpleNamespace(emparejamiento=emp.Emparejamiento())
+        )
     montaje = types.SimpleNamespace(host="127.0.0.1", port=8137)
     args = build_parser().parse_args(["pair"])
     cli._imprimir_enlace_de_emparejamiento(args, app, montaje, flujo)
@@ -361,6 +377,7 @@ def test_a_broken_encoder_keeps_the_text_link_with_the_constant_warning(
     enlace = app.state.emparejamiento.enlace()
     assert enlace is not None
     assert enlace.url in flujo.escrito
+    assert "    abre el enlace en esta máquina.\n" in flujo.escrito
     assert SENTINELA not in flujo.escrito
     assert TOKEN not in flujo.escrito
     assert "Traceback" not in flujo.escrito
@@ -372,6 +389,7 @@ def test_a_legacy_stream_falls_back_to_the_text_link() -> None:
     _imprimir(flujo)
     assert AVISO_SIN_QR in flujo.escrito
     assert "/pair/" in flujo.escrito
+    assert "    abre el enlace en esta máquina.\n" in flujo.escrito
 
 
 def test_a_stream_that_fails_once_still_receives_the_fallback() -> None:
@@ -385,6 +403,33 @@ def test_a_stream_that_always_fails_swallows_every_write() -> None:
     flujo = _FlujoRoto()
     _imprimir(flujo)  # nothing escapes the pairing output
     assert flujo.intentos > 1
+
+
+@pytest.mark.parametrize(
+    "aguja", ["enlace de emparejamiento", "/pair/", "escanea el QR"]
+)
+def test_every_write_of_the_pairing_output_is_contained(aguja: str) -> None:
+    flujo = _FlujoQueFallaCon(aguja)
+    _imprimir(flujo)
+    assert AVISO_SIN_QR in flujo.escrito
+    assert "/pair/" in flujo.escrito
+    assert "    abre el enlace en esta máquina.\n" in flujo.escrito
+    assert flujo.escrito.count("enlace de emparejamiento (un solo uso") == 1
+    assert SENTINELA not in flujo.escrito
+    assert TOKEN not in flujo.escrito
+
+
+def test_a_server_without_pairing_says_so_and_does_not_fail() -> None:
+    flujo = _FlujoDoble()
+    app = types.SimpleNamespace(state=types.SimpleNamespace(emparejamiento=None))
+    _imprimir(flujo, app)
+    assert "no quedó montado" in flujo.escrito
+    assert "/pair/" not in flujo.escrito
+
+
+def test_a_server_without_pairing_survives_a_broken_stream() -> None:
+    app = types.SimpleNamespace(state=types.SimpleNamespace(emparejamiento=None))
+    _imprimir(_FlujoRoto(), app)  # nothing escapes
 
 
 @pytest.mark.parametrize("argv", (["pair"], ["server", "--pair"]))

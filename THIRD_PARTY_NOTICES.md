@@ -11,6 +11,7 @@ their first two lines, the holder, the license and the modification note.
 |---|---|
 | All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (with `vendor/openhands/automation/`, the automation service, which carries its own `LICENSE`) and `vendor/agent-canvas/` (each with its original `LICENSE`) and modified portions in `src/multiagentg/` |
 | Ali Khokhar | modified portions in `src/multiagentg/` |
+| Kazuhiko Arase (the JavaScript QR library that `qrcode` ports) | notice kept inside `qrcode` 8.2's own `LICENSE` |
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -30,6 +31,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+`qrcode` 8.2 also carries this notice of the JavaScript library it ports, kept
+here because the MIT license above requires it to be reproduced:
+
+```
+#Ported from the Javascript library by Sam Curren
+#
+#QRCode for Javascript
+#http://d-project.googlecode.com/svn/trunk/misc/qrcode/js/qrcode.js
+#
+#Copyright (c) 2009 Kazuhiko Arase
+#
+#URL: http://www.d-project.com/
+#
+#Licensed under the MIT license:
+#   http://www.opensource.org/licenses/mit-license.php
 ```
 
 ## Apache-2.0 License
