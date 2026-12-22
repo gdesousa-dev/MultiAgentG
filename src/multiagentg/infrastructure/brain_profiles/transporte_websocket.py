@@ -51,6 +51,7 @@ from multiagentg.application.brain_routing.transport import (
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     _choices_of,
+    _finish_of,
     _text_of,
     _tool_calls_of,
     _uso_de,
@@ -77,7 +78,7 @@ class TransporteWebsocket(LLMTransport):
     def __init__(self, conectar=None):
         self._conectar = conectar or _abrir
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         cuerpo = {
             "model": profile.model,
             "messages": messages,
@@ -87,10 +88,14 @@ class TransporteWebsocket(LLMTransport):
             # Sin herramientas no se manda el campo, igual que en el camino
             # HTTP: un `tools: []` es un error en varias APIs.
             cuerpo["tools"] = tools
+        if options is not None:
+            _aplicar_opciones(cuerpo, profile, options)
         try:
             with self._conectar(
                 _uri_de_websocket(profile.base_url),
-                cabeceras=_cabeceras(api_key),
+                cabeceras=_cabeceras(
+                    api_key, options.session_id if options is not None else None
+                ),
                 timeout_s=profile.timeout_s,
             ) as conexion:
                 conexion.send(json.dumps(cuerpo, ensure_ascii=False))
@@ -116,11 +121,33 @@ class TransporteWebsocket(LLMTransport):
         respuesta = _deserializar(cruda)
         return Completion(
             tuple(
-                TextChunk(_text_of(choice), _tool_calls_of(choice))
+                TextChunk(_text_of(choice), _tool_calls_of(choice), _finish_of(choice))
                 for choice in _choices_of(respuesta)
             ),
             _uso_de(respuesta),
         )
+
+
+def _aplicar_opciones(cuerpo: dict, perfil, options) -> None:
+    """Las opciones de la petición en la trama, con su tope acotado (spec 039).
+
+    Los nombres son los de la API de chat que la trama ya habla, y el tope de
+    salida pedido solo puede bajar el del perfil. La afinidad de sesión NO va
+    aquí: viaja en la cabecera del apretón de manos (`x-litellm-session-id`),
+    que es el metadato de la petición en este transporte.
+    """
+    if options.max_tokens is not None:
+        cuerpo["max_tokens"] = min(options.max_tokens, perfil.max_tokens)
+    for campo in (
+        "temperature",
+        "top_p",
+        "reasoning_effort",
+        "tool_choice",
+        "parallel_tool_calls",
+    ):
+        valor = getattr(options, campo)
+        if valor is not None:
+            cuerpo[campo] = valor
 
 
 def _abrir(uri, *, cabeceras, timeout_s):
@@ -136,16 +163,21 @@ def _abrir(uri, *, cabeceras, timeout_s):
     )
 
 
-def _cabeceras(api_key):
-    """La clave en la cabecera del apretones, o ninguna cabecera.
+def _cabeceras(api_key, session_id=None):
+    """Las cabeceras del apretón: la clave y la afinidad de sesión, si hay.
 
     Sin clave no se manda `Authorization` inventada: el centinela del camino
     HTTP (`ollama`) es una convención de litellm para sus clientes, no algo
-    que se le pueda mandar a un servidor en una cabecera.
+    que se le pueda mandar a un servidor en una cabecera. La sesión (spec 039)
+    viaja como `x-litellm-session-id`, el mismo metadato que el camino HTTP
+    manda dentro de la petición, y solo cuando la petición la trae.
     """
-    if not api_key:
-        return None
-    return [("Authorization", f"Bearer {api_key}")]
+    cabeceras = []
+    if api_key:
+        cabeceras.append(("Authorization", f"Bearer {api_key}"))
+    if session_id is not None:
+        cabeceras.append(("x-litellm-session-id", session_id))
+    return cabeceras or None
 
 
 def _uri_de_websocket(base_url):

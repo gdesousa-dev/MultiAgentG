@@ -41,7 +41,7 @@ def test_router_persiste_fallo_y_nuevo_router_lo_ve(tmp_path):
     tienda_store = BrainProfileStore(profiles=perfiles, default_profile="g")
 
     class Falla:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             raise TransportFailure(FailureKind.RATE_LIMIT, "x", 60_000)
 
     salud = SaludSqlite(tmp_path / "mag.db")

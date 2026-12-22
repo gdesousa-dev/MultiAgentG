@@ -49,19 +49,13 @@ Montaje completo:
 
 import asyncio
 import contextlib
-import dataclasses
-import functools
 import json
 import os
 import secrets
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from multiagentg.domain.clave_api import ClaveApi
 from multiagentg.infrastructure.agent_server import (
     entorno_servidor,
     relevo,
@@ -392,28 +386,8 @@ def _fijar_config_vendor(vendor_config: "VendorConfig") -> None:
     reset_stores()
 
 
-# Hilos para las llamadas al LLM, aparte del pool por defecto de asyncio. Ese
-# pool es de `min(32, cpu + 4)` hilos y lo comparten la bóveda, git o el
-# diagnóstico; una llamada al LLM dura hasta `timeout_s` (300 s por defecto).
-# Medido el 2026-09-30 con 4 CPU (8 hilos): 8 chats simultáneos de 2 s
-# tardaron 2,05 s y 9, 4,03 s; con ellos colgados, el resto de rutas
-# bloqueantes esperaba detrás (P-057). Aquí esperan solo otros chats.
-HILOS_LLM = 16
-_ejecutor_llm: ThreadPoolExecutor | None = None
-_ejecutor_llm_cerrojo = threading.Lock()
-
-
-def _en_hilo_llm(funcion, *args, **kwargs):
-    """Ejecuta `funcion` en el pool propio del LLM y devuelve su futuro."""
-    global _ejecutor_llm
-    with _ejecutor_llm_cerrojo:
-        if _ejecutor_llm is None:
-            _ejecutor_llm = ThreadPoolExecutor(
-                max_workers=HILOS_LLM, thread_name_prefix="mag-llm"
-            )
-        ejecutor = _ejecutor_llm
-    bucle = asyncio.get_running_loop()
-    return bucle.run_in_executor(ejecutor, functools.partial(funcion, *args, **kwargs))
+#: The LLM calls run in the pool of `brain_gateway` (P-057): the same pool for
+#: every /v1 and /brain/v1 call, so the event loop keeps answering.
 
 
 def _check_bearer_or_401(request, token) -> None:
@@ -603,64 +577,6 @@ class _AuthAntesDelCuerpo:
         await self.app(scope, receive, send)
 
 
-def _tool_calls_v1(tool_calls) -> list[dict[str, object]]:
-    """Las llamadas nativas en la forma de la API OpenAI (P-066).
-
-    El transporte entrega `ToolCall(id, name, arguments)`; el cliente de /v1
-    espera `{"id", "type": "function", "function": {"name", "arguments"}}`, con
-    los argumentos todavía en texto. Unas llamadas vacías dan lista vacía.
-    """
-    return [
-        {
-            "id": llamada.id,
-            "type": "function",
-            "function": {"name": llamada.name, "arguments": llamada.arguments},
-        }
-        for llamada in tool_calls
-    ]
-
-
-def _respuesta_de_hook(error):
-    """El 403 o el 409 con que contesta un hook de mensaje que frena (P-043).
-
-    Ningún cerebro recibió el mensaje, así que no es un fallo de perfil. El 409
-    de `pre_message` en `ask` lleva una confirmación con su id y su ruta, la
-    misma maquinaria que la ruta bash; aprobada la operación, la petición
-    repetida pasa.
-    """
-    from fastapi import HTTPException
-
-    from multiagentg.application.brain_routing.router import HookPideConfirmacion
-    from multiagentg.infrastructure.agent_server.gate_ejecucion import (
-        CONFIRMACIONES,
-        ORIGEN_CEREBRO,
-        EjecucionNoAutorizada,
-    )
-
-    if isinstance(error, HookPideConfirmacion):
-        clave = CONFIRMACIONES.pedir_operacion(
-            error.operacion,
-            etiqueta=error.hook,
-            detalle={"hook": error.hook, "motivo": str(error)},
-        )
-        return EjecucionNoAutorizada(
-            409,
-            {
-                "error": "requiere_confirmacion",
-                "hook": error.hook,
-                "confirmacion": clave,
-                "origen": ORIGEN_CEREBRO,
-                "huella": error.operacion,
-                "motivo": str(error),
-                "confirmar": {"metodo": "POST", "ruta": f"/api/confirmaciones/{clave}"},
-            },
-        )
-    return HTTPException(
-        status_code=403,
-        detail=f"{error}: el mensaje no se envió a ningún cerebro",
-    )
-
-
 def _registrar_rutas_propias(
     app,
     token: str,
@@ -795,97 +711,72 @@ def _db_junto_a(conversations_path) -> Path | None:
 
 
 def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
-    """Registra /v1/models y /v1/chat/completions propios con auth nuestra.
+    """Registers the own brain routes: /v1 and /brain/v1, with our auth.
 
-    Misma función en las dos ramas de create_app (stub sin vendor y servidor
-    completo con vendor): en la rama con vendor se llama ANTES de
-    _vendor_add_api_routes para ganar al match por orden de registro.
-    db_path activa el ledger persistido (Fase B); sin él, solo memoria.
-    workspace_path es el directorio de trabajo con el que arrancó el servidor
-    (B-34): identifica el nivel "workspace" del presupuesto mensual. Una
-    petición de /v1 no es una conversación, así que no trae cwd propio: el
-    workspace es este, y la capa `.mag/` de un proyecto no aplica aquí.
+    Same function in both branches of create_app (the stub without vendor and
+    the full server with it): in the vendor branch it is called BEFORE
+    _vendor_add_api_routes so it wins the match by registration order.
+    db_path activates the persisted ledger (phase B); without it, memory only.
+    workspace_path is the working directory the server started with (B-34):
+    it identifies the "workspace" level of the monthly budget. A /v1 request
+    is not a conversation, so it brings no cwd of its own: the workspace is
+    this one, and the `.mag/` layer of a project does not apply here.
+
+    /v1 keeps its two legacy routes with their exact contract (models and
+    chat); /brain/v1 mounts the same execution pipeline for the harness
+    protocols (spec 039) and model discovery with the declared context
+    window. The pipeline itself lives in `brain_gateway`.
     """
-    from fastapi import HTTPException, Request
+    from fastapi import Request
     from fastapi.responses import JSONResponse, Response
-    from pydantic import BaseModel
+    from pydantic import BaseModel, Field
 
-    from multiagentg.application.brain_routing.router import (
-        BrainRouter,
-        HookDenegado,
-        HookPideConfirmacion,
-        UnknownProfileError,
-    )
-    from multiagentg.application.brain_routing.transport import TransportFailure
-    from multiagentg.domain.brain import price_of
-    from multiagentg.domain.failures import FailureKind
-    from multiagentg.infrastructure.agent_server import gate_ejecucion
-    from multiagentg.infrastructure.agent_server.mag_api import TomlHookGate
-    from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1, tope_del_entorno
-    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
-        LiteLLMTransport,
-    )
-    from multiagentg.infrastructure.brain_profiles.profiles import (
-        BrainProfilesError,
-        load_brain_profiles,
+    from multiagentg.application.brain_routing.transport import RequestOptions
+    from multiagentg.infrastructure.agent_server.brain_gateway import (
+        BrainGateway,
+        BrainRequest,
+        tool_calls_v1,
     )
 
-    # La contabilidad y el tope de `/v1` (P-053): uno por aplicación, como el
-    # límite de la bóveda, y escrito al registrar las rutas para que un tope mal
-    # escrito se vea al arrancar y no en la primera conversación.
-    uso = UsoV1(tope_del_entorno())
-    app.state.uso_v1 = uso
-    # El presupuesto mensual (B-34) se declara en `prefs.toml` (`[presupuesto]`,
-    # con la capa `.mag/` de un proyecto) y se lee en cada petición, como el
-    # modo y las reglas: un tope cambiado en caliente vale ya. Sin topes
-    # declarados no hay presupuesto y nada se frena.
-    from multiagentg.infrastructure.agent_server import presupuesto as presupuesto_v1
-
-    # El resolvedor de claves que `/v1` usa, publicado en el estado para quien no
-    # puede importar este componente: el calentamiento (B-16) vive en
-    # `automatizaciones`, y R5 prohíbe el ciclo (`agent_server` importa
-    # `automatizaciones` para montar el servicio). Así sus peticiones reciben la
-    # clave por aquí —entorno o bóveda— en vez de abrir un segundo camino.
-    def _resolver_clave_de_perfil(perfil):
-        from multiagentg.infrastructure.agent_server.mag_api import (
-            resolver_clave_con_boveda,
-        )
-
-        return resolver_clave_con_boveda(app.state, perfil)
-
-    app.state.resolver_clave_de_perfil = _resolver_clave_de_perfil
+    gateway = BrainGateway(app, token, db_path, workspace_path)
 
     class ChatCompletionRequest(BaseModel):
         model: str | None = None
-        # content admite texto o bloques OpenAI (texto, image_url...):
-        # se reenvían tal cual al transporte (LiteLLM los entiende).
+        # content admits text or OpenAI blocks (text, image_url...): they are
+        # forwarded as they are to the transport (LiteLLM understands them).
         messages: list[dict[str, object]]
-        # Como en la API OpenAI: solo `true` pide SSE; falta o null es false.
+        # As in the OpenAI API: only `true` asks for SSE; missing or null is false.
         stream: bool | None = None
-        # Herramientas que el modelo puede llamar, en el esquema de OpenAI
-        # (P-066). Sin ellas la petición es la de siempre.
+        # Tools the model may call, in the OpenAI schema (P-066). Without them
+        # the request is the one of always.
         tools: list[dict[str, object]] | None = None
+
+    class BrainChatCompletionRequest(ChatCompletionRequest):
+        """The /brain/v1 chat body: the legacy fields plus generation options.
+
+        R4: all of them optional. The requested output cap can only lower the
+        profile's declared one, and omitting every field is the legacy call.
+        """
+
+        max_tokens: int | None = Field(default=None, gt=0)
+        temperature: float | None = None
+        top_p: float | None = None
+        reasoning_effort: str | None = None
+        tool_choice: object | None = None
+        parallel_tool_calls: bool | None = None
 
     def _require_bearer(request: Request) -> None:
         _check_bearer_or_401(request, token)
 
-    def _load_store():
-        try:
-            return load_brain_profiles()
-        except BrainProfilesError as e:
-            raise HTTPException(status_code=500, detail=str(e)) from e
-
     @app.get("/v1/models")
     async def v1_models(request: Request):
         _require_bearer(request)
-        store = _load_store()
-        return {
-            "object": "list",
-            "data": [
-                {"id": name, "object": "model", "owned_by": profile.kind}
-                for name, profile in store.profiles.items()
-            ],
-        }
+        return gateway.modelos()
+
+    @app.get("/brain/v1/models")
+    async def brain_v1_models(request: Request):
+        _require_bearer(request)
+        return gateway.modelos(context_window=True)
 
     @app.get("/api/uso/v1")
     async def uso_de_v1(request: Request):
@@ -905,160 +796,55 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         """
         _require_bearer(request)
         return {
-            "tope": uso.maximo,
-            "perfiles": uso.resumen(),
-            "llamadas": uso.llamadas(),
-            "totales": uso.totales(),
+            "tope": gateway.uso.maximo,
+            "perfiles": gateway.uso.resumen(),
+            "llamadas": gateway.uso.llamadas(),
+            "totales": gateway.uso.totales(),
         }
 
     @app.post("/v1/chat/completions")
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
-        from multiagentg.infrastructure.agent_server.mag_api import (
-            MagApiError,
-            resolver_clave_con_boveda,
+        return await _chat(request, body)
+
+    @app.post("/brain/v1/chat/completions")
+    async def brain_v1_chat_completions(
+        request: Request, body: BrainChatCompletionRequest
+    ):
+        return await _chat(
+            request,
+            body,
+            options=RequestOptions(
+                max_tokens=body.max_tokens,
+                temperature=body.temperature,
+                top_p=body.top_p,
+                reasoning_effort=body.reasoning_effort,
+                tool_choice=body.tool_choice,
+                parallel_tool_calls=body.parallel_tool_calls,
+            ),
         )
 
+    async def _chat(
+        request: Request,
+        body: ChatCompletionRequest,
+        *,
+        options: RequestOptions | None = None,
+    ):
         _require_bearer(request)
-        store = _load_store()
-
-        def _clave(perfil):
-            return resolver_clave_con_boveda(request.app.state, perfil)
-
-        salud = None
-        rankings = None
-        if db_path is not None:
-            from multiagentg.infrastructure.store.rankings_sqlite import RankingsSqlite
-            from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
-
-            salud = SaludSqlite(db_path)
-            # P-065: la banda en vigor sale de lo que `mag bench` midió; sin la
-            # base de datos, el router se queda con la de brains.toml.
-            rankings = RankingsSqlite(db_path)
-        router = BrainRouter(
-            store,
-            LiteLLMTransport(),
-            key_resolver=_clave,
-            hook_gate=TomlHookGate(),
-            salud=salud,
-            confirmaciones=gate_ejecucion.CONFIRMACIONES,
-            rankings=rankings,
-        )
-        # P-043: el hook de mensaje manda antes que el perfil. Su 403/409 no
-        # puede salir después del 404 de un modelo desconocido ni del 500 de
-        # una clave que falta: el mensaje no se envía a ningún cerebro.
-        try:
-            router.comprobar_pre_message(body.messages, model=body.model)
-        except MagApiError as e:
-            # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        except (HookDenegado, HookPideConfirmacion) as e:
-            raise _respuesta_de_hook(e) from e
-        try:
-            profile = router.resolve(body.model)
-        except UnknownProfileError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
-        if profile.api_key_env and not _clave(profile):
-            raise HTTPException(
-                status_code=500,
-                detail=(
-                    "falta la clave del perfil "
-                    + repr(profile.name)
-                    + ": la variable "
-                    + profile.api_key_env
-                    + " no está definida"
-                ),
-            )
-        # El presupuesto mensual de dinero se mira antes que el tope de llamadas
-        # (B-34): es el límite que no tolera nada, y un nivel agotado corta con
-        # el 429 de siempre y su `Retry-After` hasta el 1 de mes a las 00:00 UTC.
-        ahora = datetime.now(UTC)
-        ambitos = presupuesto_v1.scopes(workspace=workspace_path)
-        presupuesto_en_vigor = presupuesto_v1.budget_in_force()
-        # B-35: si la petición entró con una clave con permiso, su dinero es
-        # suyo y su tope es el que la clave declara. La identidad del nivel
-        # `user` pasa a ser el nombre de la clave —el punto que `domain.budget`
-        # ya tenía marcado para cuando este producto tuviera más de una—, y el
-        # presupuesto en vigor sustituye `monthly_user` por el de la clave
-        # cuando lo declara. La cuenta NO es otra: es la misma `UsoV1` de
-        # siempre, con la misma llamada y el mismo cerrojo, así que lo que una
-        # clave gasta se ve en `/api/uso/v1` como el resto.
-        clave = getattr(request.state, "clave", None)
-        if isinstance(clave, ClaveApi):
-            ambitos = dataclasses.replace(ambitos, user=clave.nombre)
-            if clave.dinero_declarado():
-                presupuesto_en_vigor = dataclasses.replace(
-                    presupuesto_en_vigor, monthly_user=clave.monthly_usd
-                )
-        uso.exigir_presupuesto(ambitos, presupuesto_en_vigor, ahora)
-        # El tope se mira antes de llamar a ningún cerebro (P-053).
-        uso.exigir_cupo(profile.name)
-        try:
-            # La llamada al LLM es síncrona y puede durar minutos: fuera del
-            # bucle, o el servidor entero se queda parado mientras tanto, y en
-            # su propio pool, o deja sin hilos a las demás rutas (P-057).
-            # `pre_message_comprobado`: el hook ya se aplicó antes de resolver
-            # el perfil, y su aprobación es de un solo uso.
-            result = await _en_hilo_llm(
-                router.chat,
-                body.messages,
+        if options is not None and options.is_empty():
+            # Nothing was requested: the legacy call, without even the argument.
+            options = None
+        respuesta = await gateway.ejecutar(
+            request,
+            BrainRequest(
+                messages=body.messages,
                 model=body.model,
                 tools=body.tools,
-                pre_message_comprobado=True,
-            )
-        except UnknownProfileError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
-        except (HookDenegado, HookPideConfirmacion) as e:
-            # Lo frena un hook del usuario (hooks.toml): ningún cerebro recibió
-            # el mensaje, así que no es un fallo de perfil (502).
-            raise _respuesta_de_hook(e) from e
-        except MagApiError as e:
-            # hooks.toml ilegible: sin poder leer la puerta no se deja pasar.
-            raise HTTPException(status_code=500, detail=str(e)) from e
-        except TransportFailure as e:
-            # Sin texto del upstream: puede traer secretos (claves,
-            # tokens) y el cliente no los necesita; basta perfil y causa.
-            # Tras un hop, el que falló en último intento no es el inicial:
-            # el router lo deja en last_profile durante el bucle.
-            failed = router.last_profile or profile
-            if e.kind is FailureKind.INVALID_REQUEST:
-                # P-080: una petición inválida (400, 422, un modelo que no
-                # existe, un contenido vetado) es culpa de quien la envió, no
-                # del cerebro: 400, no 502. El router tampoco salta con este
-                # fallo (NO_SALTAN en la escalera), así que el perfil que queda
-                # en last_profile es el que rechazó la petición.
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"el perfil {failed.name!r} rechazó la petición "
-                        f"({e.kind}): revisa el model, los mensajes y los parámetros"
-                    ),
-                ) from e
-            raise HTTPException(
-                status_code=502,
-                detail=f"el perfil {failed.name!r} no respondió ({e.kind})",
-            ) from e
-        # Contestada: se cuenta en el perfil que respondió, que tras un salto
-        # de failover no es el que se pidió (P-053), con lo que el proveedor
-        # contó de la llamada (P-115). El dinero sale del precio que ESE perfil
-        # declara para ESE modelo; sin precio declarado hay tokens y nada más,
-        # y así se dice en `/api/uso/v1`.
-        respondio = router.last_profile or profile
-        uso.contar(
-            result.profile_name,
-            result.responded_model,
-            result.usage,
-            price_of(respondio, result.responded_model),
-            ambitos=ambitos,
-            ahora=ahora,
+                options=options,
+            ),
         )
-        routed_via = {"X-Routed-Via": f"{profile.name}/{result.responded_model}"}
-        if result.band_drop:
-            # PC-03: el plan §6.3 pide avisar "en la sesión, no en un log", y
-            # en /v1 la sesión es la respuesta HTTP. La bajada viaja junto al
-            # X-Routed-Via ya publicado, con las bandas (S/A/B/C) que la
-            # decisión publicó, sin tokens ni nombres internos del proveedor
-            # (los mismos datos que el aviso del CLI, spec 001 §6.3).
-            routed_via["X-Band-Drop"] = f"{result.from_band}->{result.to_band}"
+        result = respuesta.result
+        routed_via = respuesta.routed_via
+
         completion = {
             "id": "chatcmpl-" + secrets.token_hex(8),
             "created": int(time.time()),
@@ -1071,7 +857,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
             completion["usage"] = result.usage.payload()
         # Las llamadas nativas viajan en `message.tool_calls`, como en la API
         # OpenAI (P-066): no como texto dentro de `content`.
-        llamadas = _tool_calls_v1(result.tool_calls)
+        llamadas = tool_calls_v1(result.tool_calls)
         mensaje = {"role": "assistant", "content": result.text}
         if llamadas:
             mensaje["tool_calls"] = llamadas

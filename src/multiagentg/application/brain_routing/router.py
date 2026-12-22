@@ -84,6 +84,10 @@ class RouterResult:
     #: Lo que el proveedor contó de esta llamada (P-115), o None si no contó
     #: nada. Viaja tal cual llegó: ni se suma ni se completa con ceros.
     usage: Usage | None = None
+    #: La razón con la que el proveedor cerró la respuesta (spec 039), o None
+    #: si no la dijo. Los adaptadores de protocolo la mapean a su vocabulario;
+    #: el Chat de siempre la ignora y sigue sintetizando su `stop`/`tool_calls`.
+    finish_reason: str | None = None
 
 
 #: El prefijo con que un cliente LiteLLM nombra al perfil que apunta a este
@@ -202,8 +206,15 @@ class BrainRouter:
         *,
         tools=None,
         pre_message_comprobado=False,
+        options=None,
     ):
-        """Un turno del modelo. `tools` son las herramientas que puede llamar."""
+        """Un turno del modelo. `tools` son las herramientas que puede llamar.
+
+        `options` son los valores opcionales de esta petición (spec 039): se
+        pasan al transporte en cada intento, y sin ellos la llamada es la de
+        siempre -- ni siquiera se manda el argumento, para que un transporte
+        que no lo conoce siga funcionando.
+        """
         if not pre_message_comprobado:
             # El hook manda antes que el perfil: su 403/409 no sale después del
             # 404 de un modelo desconocido ni del 500 de una clave que falta.
@@ -221,9 +232,14 @@ class BrainRouter:
                     api_key = None
                 else:
                     api_key = self._key_resolver(profile)
-                respuesta = self.transport.complete(
-                    profile, messages, api_key, tools=tools
-                )
+                if options is None:
+                    respuesta = self.transport.complete(
+                        profile, messages, api_key, tools=tools
+                    )
+                else:
+                    respuesta = self.transport.complete(
+                        profile, messages, api_key, tools=tools, options=options
+                    )
                 chunks = respuesta.chunks
                 uso = respuesta.usage
                 text = "".join(c.text for c in chunks)
@@ -238,6 +254,7 @@ class BrainRouter:
                     to_band=to_band,
                     tool_calls=llamadas,
                     usage=uso,
+                    finish_reason=respuesta.finish_reason,
                 )
             except TransportFailure as e:
                 self._anotar_fallo(profile, e)

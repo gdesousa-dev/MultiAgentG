@@ -57,7 +57,7 @@ class Transporte:
         self.responder = responder
         self.llamadas: list[tuple[str, str | None, str]] = []
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         prompt = messages[-1]["content"]
         self.llamadas.append((profile.model, api_key, prompt))
         texto = self.responder(prompt)

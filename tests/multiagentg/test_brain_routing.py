@@ -71,7 +71,7 @@ class FakeTransport:
         self.script = script
         self.calls = []
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         self.calls.append(profile.name)
         kind, payload = self.script[profile.name]
         if kind == "ok":
@@ -243,7 +243,7 @@ def test_fallo_queda_anotado_con_retry_after(store_two_profiles):
     from multiagentg.application.ladder.health import HealthState
 
     class Falla429:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             raise TransportFailure(
                 FailureKind.RATE_LIMIT, "limite", retry_after_ms=90_000
             )
@@ -399,7 +399,7 @@ def test_api_key_resolved_per_attempt_including_hops(monkeypatch):
     seen = []
 
     class RecordingTransport:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             seen.append((profile.name, api_key))
             if profile.name == "a":
                 raise TransportFailure(FailureKind.UPSTREAM, "cae a")
@@ -419,7 +419,7 @@ def test_no_key_resolver_preserves_none_api_key(store_two_profiles):
     seen = []
 
     class RecordingTransport:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             seen.append(api_key)
             return Completion((TextChunk("hola"),))
 
@@ -541,7 +541,7 @@ def test_router_lleva_las_herramientas_y_devuelve_las_llamadas(store_two_profile
     vistas = []
 
     class Transporte:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             vistas.append(tools)
             return Completion(
                 (TextChunk("", (ToolCall("call-1", "get_time", '{"timezone": "x"}'),)),)
@@ -560,7 +560,7 @@ def test_router_sin_herramientas_no_manda_ninguna(store_two_profiles):
     vistas = []
 
     class Transporte:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             vistas.append(tools)
             return Completion((TextChunk("hola"),))
 
@@ -663,7 +663,7 @@ def _transporte_de_guion(guion: dict[str, object]) -> tuple:
         return {"choices": [{"message": {"content": "desde el segundo"}}]}
 
     class PorWebsocket:
-        def complete(self, profile, messages, api_key, *, tools=None):
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
             vistos.append(("websocket", profile.model))
             if profile.name == "uno":
                 raise TransportFailure(FailureKind.UPSTREAM, "el primero falla")

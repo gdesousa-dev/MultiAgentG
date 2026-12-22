@@ -26,7 +26,7 @@ class TransporteGuiado:
         self.texto = texto
         self.calls = []
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         self.calls.append(profile.name)
         if profile.name in self.fallan:
             raise TransportFailure(FailureKind.UPSTREAM, f"cae {profile.name}")

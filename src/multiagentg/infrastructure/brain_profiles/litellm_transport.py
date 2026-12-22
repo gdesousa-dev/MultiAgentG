@@ -15,6 +15,7 @@ import openai
 from multiagentg.application.brain_routing.transport import (
     Completion,
     LLMTransport,
+    RequestOptions,
     TextChunk,
     ToolCall,
     TransportFailure,
@@ -87,7 +88,7 @@ class LiteLLMTransport(LLMTransport):
         #: el módulo (y su comprobación) en cada proceso que solo habla HTTP.
         self._transporte_websocket = transporte_websocket
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         base, _ = partir_variante(profile.model)
         perfil = profile if base == profile.model else replace(profile, model=base)
         try:
@@ -100,7 +101,14 @@ class LiteLLMTransport(LLMTransport):
             raise TransportFailure(FailureKind.INVALID_REQUEST, str(e)) from e
         destino = perfil if modelo == perfil.model else replace(perfil, model=modelo)
         if transport_of(perfil, base) == TRANSPORTE_WEBSOCKET:
-            return self._websocket().complete(destino, messages, api_key, tools=tools)
+            websocket = self._websocket()
+            if options is None:
+                # No options: the legacy call, without even the argument, so a
+                # websocket transport that does not know it keeps working.
+                return websocket.complete(destino, messages, api_key, tools=tools)
+            return websocket.complete(
+                destino, messages, api_key, tools=tools, options=options
+            )
         try:
             model_ref = modelo if "/" in modelo else f"openai/{modelo}"
             kwargs = {
@@ -117,12 +125,14 @@ class LiteLLMTransport(LLMTransport):
                 # Sin herramientas no se manda el campo: un `tools: []` es un
                 # error en varias APIs, y la petición de siempre no cambia.
                 kwargs["tools"] = tools
+            if options is not None:
+                _aplicar_opciones(kwargs, perfil, options)
             response = self.complete_fn(**kwargs)
         except openai.APIError as e:
             raise _fallo_de(e) from e
         return Completion(
             tuple(
-                TextChunk(_text_of(choice), _tool_calls_of(choice))
+                TextChunk(_text_of(choice), _tool_calls_of(choice), _finish_of(choice))
                 for choice in _choices_of(response)
             ),
             _uso_de(response),
@@ -145,6 +155,36 @@ def _fallo_de(exc: openai.APIError) -> TransportFailure:
             retry = _retry_after_ms(exc) if kind in _CON_RETRY_AFTER else None
             return TransportFailure(kind, str(exc), retry)
     return TransportFailure(FailureKind.UPSTREAM, str(exc))
+
+
+def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
+    """Vuelca las opciones de la petición en la llamada a LiteLLM (spec 039).
+
+    Solo se escribe lo que la petición pidió, y el tope de salida pedido solo
+    puede BAJAR el que declara el perfil: un arnés no sube el techo que el
+    perfil posee. La afinidad de sesión viaja como metadato de la petición de
+    LiteLLM y en ningún otro sitio.
+    """
+    if options.max_tokens is not None:
+        kwargs["max_tokens"] = min(options.max_tokens, perfil.max_tokens)
+    for campo in (
+        "temperature",
+        "top_p",
+        "reasoning_effort",
+        "tool_choice",
+        "parallel_tool_calls",
+    ):
+        valor = getattr(options, campo)
+        if valor is not None:
+            kwargs[campo] = valor
+    if options.session_id is not None:
+        kwargs["metadata"] = {"litellm_session_id": options.session_id}
+
+
+def _finish_of(choice) -> str | None:
+    """La razón de cierre que el proveedor dio para esta elección, o None."""
+    valor = _campo_de(choice, "finish_reason")
+    return valor if isinstance(valor, str) and valor else None
 
 
 def _retry_after_ms(exc: Exception) -> int | None:

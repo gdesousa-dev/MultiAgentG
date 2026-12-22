@@ -126,7 +126,7 @@ class FakeTransport:
         self.llamadas: list[dict[str, object]] = []
         self._falla = falla
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         self.llamadas.append(
             {
                 "modelo": profile.model,

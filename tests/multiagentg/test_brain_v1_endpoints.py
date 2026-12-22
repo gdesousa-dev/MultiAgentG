@@ -378,7 +378,7 @@ def test_v1_chat_band_drop_se_publica_en_la_respuesta(tmp_path, monkeypatch):
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _write_toml(tmp_path, _two_profiles_toml())
 
-    def complete(self, profile, messages, api_key, *, tools=None):
+    def complete(self, profile, messages, api_key, *, tools=None, options=None):
         # Solo cae local: fuerza un salto a remoto, que sí responde.
         if profile.name == "local":
             raise TransportFailure(FailureKind.UPSTREAM, "cae local")
