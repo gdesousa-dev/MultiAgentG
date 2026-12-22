@@ -160,6 +160,7 @@ def _enlace(enlace: Path, objetivo: Path) -> bool:
             ["cmd", "/c", "mklink", "/J", str(enlace), str(objetivo)],
             capture_output=True,
             text=True,
+            errors="replace",
         )
         return resultado.returncode == 0
 
