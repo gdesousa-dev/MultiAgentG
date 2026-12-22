@@ -79,14 +79,15 @@ def test_la_proteccion_de_la_rama_lista_el_job_en_la_cabecera():
     assert "canvas" in cabecera
 
 
-def test_el_grupo_de_concurrencia_es_por_ref():
+def test_el_grupo_de_concurrencia_es_por_ref_y_no_cancela_main():
     """Hosted runners run in parallel (there is no single machine to serialize,
     so the whole-workflow group of P-102 no longer applies): the group is per
-    ref, and a push still cancels the same ref's in-flight run."""
+    ref, and a push cancels the same ref's in-flight run except on main, whose
+    post-merge CI of an earlier merge must finish."""
     texto = TESTS_YML.read_text(encoding="utf-8")
     bloque = texto.split("concurrency:", 1)[1].split("jobs:", 1)[0]
     assert "group: ${{ github.workflow }}-${{ github.ref }}" in bloque
-    assert "cancel-in-progress: true" in bloque
+    assert "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in bloque
 
 
 def _doc(nombre: str) -> str:
@@ -135,6 +136,21 @@ def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():
         "working-directory": "vendor/agent-canvas",
         "run": "npm ci",
     }
+    sh = pasos[nombres.index("Put Git's sh on PATH")]
+    assert sh["if"] == "matrix.id == 'pytest'"
+    assert sh["shell"] == "pwsh"
+    assert "GITHUB_PATH" in sh["run"]
+    assert 'Join-Path $env:ProgramFiles "Git\\bin"' in sh["run"]
+
+
+def test_ningun_job_vuelve_a_tomar_el_slot_de_la_maquina():
+    """The single-slot lock belonged to the self-hosted machine: with every job
+    on hosted runners no ci-slot step may come back."""
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    for nombre, job in flujo["jobs"].items():
+        for paso in job["steps"]:
+            texto = f"{paso.get('name', '')} {paso.get('run', '')}"
+            assert "ci-slot" not in texto, nombre
 
 
 def _descartes(arbol: ast.AST) -> list[tuple[int, str]]:

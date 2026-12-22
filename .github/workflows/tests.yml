@@ -30,10 +30,12 @@ permissions: {}
 
 # Hosted runners run in parallel, so the group is per ref and not the whole
 # workflow (the old whole-workflow group was the single-slot rule of the
-# self-hosted machine, P-102): a push still cancels the same ref's in-flight run.
+# self-hosted machine, P-102). On every ref but main, a push cancels the same
+# ref's in-flight run; main is excluded so a new push does not cancel the
+# post-merge CI of an earlier merge, which the workflow asks to check.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   no-suppressions-or-legacy-annotations:
@@ -399,4 +401,3 @@ jobs:
           # Un comando nativo que sale con 1 no cambia el código de salida del
           # script: sin este exit el job seguiría verde con avisos pendientes.
           exit $LASTEXITCODE
-

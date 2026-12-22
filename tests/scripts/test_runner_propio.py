@@ -43,8 +43,7 @@ def test_loop_post_pr_corre_en_el_runner_propio():
     flujo = _cargar(RAIZ / ".github" / "workflows" / "loop-post-pr.yml")
     for nombre, job in flujo["jobs"].items():
         etiquetas = job["runs-on"]
-        assert isinstance(etiquetas, list), f"{nombre}: runs-on debe ser una lista"
-        assert "self-hosted" in etiquetas and "mag-ci" in etiquetas, nombre
+        assert etiquetas == ["self-hosted", "windows", "x64", "mag-ci"], nombre
 
 
 @pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
