@@ -16,6 +16,8 @@ The gate is checked the way `test_gate_webfetch.py` checks the web tool: a
 dispenses the confirmation, and without a rule the mode decides.
 """
 
+import json
+import urllib.parse
 from typing import cast
 
 import pytest
@@ -47,7 +49,7 @@ from multiagentg.infrastructure.agent_server.websearch_route import (
     ACCION_DE_BUSQUEDA as ACTION,
 )
 from multiagentg.infrastructure.brain_health import destinos
-from multiagentg.infrastructure.web import providers
+from multiagentg.infrastructure.web import providers, providers_http
 from multiagentg.infrastructure.web.providers import (
     PROVIDERS,
     TAVILY,
@@ -133,11 +135,23 @@ def test_a_knob_that_is_not_what_it_is_says_which_one(bloque, clave):
 # --- The registry of providers -----------------------------------------------
 
 
-def test_the_registry_has_one_provider_and_one_stable_name():
-    assert names() == ("tavily",)
+def test_the_registry_has_five_providers_and_stable_names():
+    assert names() == ("exa", "firecrawl", "parallel", "tavily", "tinyfish")
     assert provider_of("TAVILY") is TAVILY
     assert TAVILY.endpoint == "https://api.tavily.com/search"
     assert TAVILY.secret_name == "TAVILY_API_KEY"
+    declarados = {}
+    for nombre in names():
+        proveedor = provider_of(nombre)
+        assert proveedor is not None
+        declarados[nombre] = (proveedor.endpoint, proveedor.secret_name)
+    assert declarados == {
+        "exa": ("https://api.exa.ai/search", "EXA_API_KEY"),
+        "firecrawl": ("https://api.firecrawl.dev/v2/search", "FIRECRAWL_API_KEY"),
+        "parallel": ("https://api.parallel.ai/v1/search", "PARALLEL_API_KEY"),
+        "tavily": ("https://api.tavily.com/search", "TAVILY_API_KEY"),
+        "tinyfish": ("https://api.search.tinyfish.ai", "TINYFISH_API_KEY"),
+    }
 
 
 def test_a_provider_that_does_not_exist_names_the_valid_ones():
@@ -168,11 +182,17 @@ def pedir_autorizacion(pedido) -> str:
 
 
 class _Respuesta:
+    status = 200
+
     def __init__(self, cuerpo):
         self._cuerpo = cuerpo
 
     def read(self):
         return self._cuerpo
+
+    def read1(self, n):
+        trozo, self._cuerpo = self._cuerpo[:n], self._cuerpo[n:]
+        return trozo
 
     def __enter__(self):
         return self
@@ -255,8 +275,131 @@ def test_the_answer_never_carries_the_key(monkeypatch):
 
 def test_a_provider_that_does_not_exist_is_refused_with_the_valid_names(monkeypatch):
     _falso(monkeypatch)
-    with pytest.raises(UnknownProvider, match="falso, tavily"):
+    with pytest.raises(
+        UnknownProvider, match="exa, falso, firecrawl, parallel, tavily, tinyfish"
+    ):
         run("algo", WebsearchPolicy(provider="otro"), ask=lambda c, k: [])
+
+
+# --- The direct providers through the pipeline --------------------------------
+
+
+#: What each direct provider answers when it has nothing, in its own shape.
+VACIA = {
+    "exa": {"results": []},
+    "firecrawl": {"success": True, "data": {"web": []}},
+    "parallel": {"results": []},
+    "tinyfish": {"results": []},
+}
+
+
+def _directo(monkeypatch, nombre, fallo=None):
+    """The direct provider registered, its DNS public and its transport fake.
+
+    Nothing leaves the machine: the destination rule sees a public address and
+    the opener is the test's, which answers each provider's empty shape or the
+    failure the test names.
+    """
+    proveedor = provider_of(nombre)
+    assert proveedor is not None, f"{nombre} is not registered"
+    host = urllib.parse.urlsplit(proveedor.endpoint).hostname
+    assert host is not None
+    resolver_nombres(monkeypatch, {host: ["93.184.216.34"]})
+    pedidos = []
+
+    def abrir(pedido, plazo):
+        pedidos.append(pedido)
+        if isinstance(fallo, BaseException):
+            raise fallo
+        return _Respuesta(json.dumps(VACIA[nombre]).encode())
+
+    monkeypatch.setattr(providers_http, "_open", abrir)
+    return proveedor, pedidos
+
+
+@pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel", "tinyfish"])
+def test_ask_of_dispatches_each_direct_provider(monkeypatch, nombre):
+    proveedor, pedidos = _directo(monkeypatch, nombre)
+    assert ask_of(proveedor)("una consulta", "clave") == []
+    assert len(pedidos) == 1
+    assert urllib.parse.urlsplit(pedidos[0].full_url).hostname == (
+        urllib.parse.urlsplit(proveedor.endpoint).hostname
+    )
+
+
+@pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel", "tinyfish"])
+def test_each_direct_answer_is_counted_once_even_when_empty(monkeypatch, nombre):
+    proveedor, _ = _directo(monkeypatch, nombre)
+    uso = UsoV1()
+    respuesta = run(
+        "algo",
+        WebsearchPolicy(provider=nombre, cost_per_query=0.003),
+        ask=ask_of(proveedor),
+        provider=proveedor,
+        ledger=_contabilidad(uso),
+        environ={proveedor.secret_name: "clave"},
+    )
+    assert respuesta.results == []
+    assert respuesta.counted is True
+    assert respuesta.cost == pytest.approx(0.003)
+    assert uso.resumen()["websearch"]["llamadas"] == 1
+    assert uso.resumen()["websearch"]["dinero"] == pytest.approx(0.003)
+
+
+@pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel", "tinyfish"])
+def test_a_direct_provider_without_declared_price_is_counted_with_no_money(
+    monkeypatch, nombre
+):
+    proveedor, _ = _directo(monkeypatch, nombre)
+    uso = UsoV1()
+    respuesta = run(
+        "algo",
+        WebsearchPolicy(provider=nombre),
+        ask=ask_of(proveedor),
+        provider=proveedor,
+        ledger=_contabilidad(uso),
+        environ={proveedor.secret_name: "clave"},
+    )
+    assert respuesta.cost is None
+    resumen = uso.resumen()["websearch"]
+    assert resumen["llamadas"] == 1
+    assert resumen["dinero"] is None
+    assert resumen["llamadas_con_precio"] == 0
+
+
+@pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel", "tinyfish"])
+def test_a_transport_error_of_a_direct_provider_is_not_counted(monkeypatch, nombre):
+    proveedor, _ = _directo(
+        monkeypatch, nombre, fallo=ConnectionRefusedError("sin ruta")
+    )
+    uso = UsoV1()
+    with pytest.raises(providers_http.ProviderSearchError):
+        run(
+            "algo",
+            WebsearchPolicy(provider=nombre),
+            ask=ask_of(proveedor),
+            provider=proveedor,
+            ledger=_contabilidad(uso),
+            environ={proveedor.secret_name: "clave"},
+        )
+    assert uso.totales()["llamadas"] == 0
+
+
+@pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel"])
+def test_a_missing_key_of_a_direct_provider_is_not_counted(monkeypatch, nombre):
+    proveedor, pedidos = _directo(monkeypatch, nombre)
+    uso = UsoV1()
+    with pytest.raises(providers_http.ProviderSearchError):
+        run(
+            "algo",
+            WebsearchPolicy(provider=nombre),
+            ask=ask_of(proveedor),
+            provider=proveedor,
+            ledger=_contabilidad(uso),
+            environ={},
+        )
+    assert pedidos == []
+    assert uso.totales()["llamadas"] == 0
 
 
 # --- The rate limit: the limiter the product already has ---------------------
