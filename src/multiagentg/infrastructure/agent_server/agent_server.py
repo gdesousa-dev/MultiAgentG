@@ -1849,6 +1849,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.webfetch_tool import (
         install as install_webfetch,
     )
+    from multiagentg.infrastructure.agent_server.websearch_tool import (
+        install as install_websearch,
+    )
     from multiagentg.infrastructure.git_seguro import (
         instalar_git_sin_config_ejecutable,
     )
@@ -1861,6 +1864,10 @@ def create_app(
     # vía que usan las suyas. Va antes de la tolerancia para que la lista de
     # herramientas registradas que ésta consulta ya la lleve.
     install_webfetch()
+    # The web search tool of the agent (B-41), the same way and in the same
+    # place: the policy decides at startup whether it registers, and it has to
+    # be in the registry before the tolerance reads that list.
+    install_websearch()
     # The patch tool of the agent (B-28), in the vendor's registry the same
     # way. Its name and its `patch` argument are the ones the execution gate
     # already reads, so every path of a patch is decided as an `edit` and one
@@ -1917,6 +1924,15 @@ def create_app(
         automatizaciones_montadas=servicio is not None,
         workspace_path=workspace_path,
     )
+    # The limiter and the accounting of the web search tool (B-41) are THE
+    # instances the application already has: the same window `/api/investigar`
+    # uses and the same accumulator `/v1` counts with, handed over once, with no
+    # second limiter and no second accumulator. They go after the routes
+    # because registering them is what creates them on the app state.
+    from multiagentg.infrastructure.agent_server import websearch_body
+
+    websearch_body.fijar_limite(app.state.limite_investigar)
+    websearch_body.fijar_contabilidad(app.state.uso_v1)
     # B-37: the pairing surface, when it was asked for. Here and not in
     # `_registrar_rutas_propias` because it is not a credentialed route: it is
     # the one-time door, and its lifecycle belongs to `mag pair`.
