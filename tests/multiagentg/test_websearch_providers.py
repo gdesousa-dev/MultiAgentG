@@ -648,7 +648,13 @@ def test_a_missing_result_array_is_an_invalid_response(transporte, nombre):
 
 @pytest.mark.parametrize(
     "datos",
-    [{"success": False, "data": {"web": []}}, {"data": {"web": []}}, {"success": True}],
+    [
+        {"success": False, "data": {"web": []}},
+        {"data": {"web": []}},
+        {"success": True},
+        {"success": 1, "data": {"web": []}},
+        {"success": "true", "data": {"web": []}},
+    ],
 )
 def test_firecrawl_without_success_true_is_an_invalid_response(transporte, datos):
     transporte("firecrawl", Respuesta(datos))
@@ -741,8 +747,8 @@ def test_a_redirect_status_is_an_http_error(transporte):
         pytest.param(" 120", False, id="leading-space"),
         pytest.param("Wed, 21 Oct 2015 07:28:00 GMT", True, id="http-date"),
         pytest.param("no es una fecha", False, id="not-a-date"),
-        pytest.param("120\r\nX-Injected: 1", False, id="control"),
-        pytest.param("x" * 65, False, id="too-long"),
+        pytest.param("Wed, 21 Oct 2015 07:28:00 GMT\t", False, id="control"),
+        pytest.param("Wed, 21 Oct 2015 07:28:00 GMT" + " " * 36, False, id="too-long"),
         pytest.param("ñ" * 5, False, id="not-ascii"),
         pytest.param("\uff11\uff12\uff13", False, id="not-ascii-digits"),
     ],
@@ -805,6 +811,30 @@ def test_transport_failures_are_two_fixed_forms(transporte, fallo, mensaje):
 )
 def test_a_body_that_is_not_strict_utf8_json_is_invalid(transporte, nombre, cuerpo):
     transporte(nombre, Respuesta(cuerpo))
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente(nombre)(PROVEEDORES[nombre], "q", "k")
+    assert str(error.value) == f"{PROVEEDORES[nombre].label}: invalid response"
+
+
+#: An otherwise valid answer of each provider whose only defect is one byte
+#: that is not UTF-8: a lenient decode would turn it into a usable item.
+INVALIDAS = {
+    "exa": b'{"results": [{"title": "\xff", "url": "https://x/1", "highlights": []}]}',
+    "firecrawl": (
+        b'{"success": true, "data": {"web": [{"title": "\xff", "url": "https://x/1"}]}}'
+    ),
+    "parallel": (
+        b'{"results": [{"title": "\xff", "url": "https://x/1", "excerpts": []}]}'
+    ),
+    "tinyfish": (
+        b'{"results": [{"title": "\xff", "url": "https://x/1", "snippet": "s"}]}'
+    ),
+}
+
+
+@pytest.mark.parametrize("nombre", list(PROVEEDORES))
+def test_an_invalid_utf8_byte_inside_a_valid_shape_is_invalid(transporte, nombre):
+    transporte(nombre, Respuesta(INVALIDAS[nombre]))
     with pytest.raises(providers_http.ProviderSearchError) as error:
         cliente(nombre)(PROVEEDORES[nombre], "q", "k")
     assert str(error.value) == f"{PROVEEDORES[nombre].label}: invalid response"

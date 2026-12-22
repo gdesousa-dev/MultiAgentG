@@ -325,6 +325,9 @@ def test_ask_of_dispatches_each_direct_provider(monkeypatch, nombre):
     assert urllib.parse.urlsplit(pedidos[0].full_url).hostname == (
         urllib.parse.urlsplit(proveedor.endpoint).hostname
     )
+    # Each name gets its own protocol, not another provider's client: the one
+    # GET is TinyFish's, and every other client posts.
+    assert pedidos[0].get_method() == ("GET" if nombre == "tinyfish" else "POST")
 
 
 @pytest.mark.parametrize("nombre", ["exa", "firecrawl", "parallel", "tinyfish"])
