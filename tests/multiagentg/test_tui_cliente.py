@@ -473,6 +473,18 @@ def test_el_tiempo_de_espera_del_cliente_es_finito() -> None:
 
     defecto = inspect.signature(tui_client.ClienteTui).parameters["timeout_s"].default
     assert defecto == 15.0
+    # The default is not a wish: the constructed client carries that value on
+    # every phase of the request (connect, read, write, pool), so a call that
+    # forgets its timeout waits that finite time and never forever.
+    cliente = tui_client.ClienteTui("http://127.0.0.1:9", "t" * 32)
+    try:
+        tiempo = cliente._cliente.timeout
+    finally:
+        cliente.close()
+    assert tiempo.connect == 15.0
+    assert tiempo.read == 15.0
+    assert tiempo.write == 15.0
+    assert tiempo.pool == 15.0
 
 
 def _sin(campo: str) -> dict[str, Any]:
@@ -494,7 +506,7 @@ def _con(campo: str, valor: Any) -> dict[str, Any]:
         pytest.param(b'"un texto"', id="non-dict-text"),
         pytest.param(_sin("sentido"), id="missing-sentido"),
         pytest.param(_con("sentido", "rehacer"), id="wrong-sentido"),
-        pytest.param(_con("sentido", "sentido-inventado"), id="non-string-sentido"),
+        pytest.param(_con("sentido", 7), id="non-string-sentido"),
         pytest.param(_sin("paso"), id="missing-paso"),
         pytest.param(_con("paso", "no-es-un-dict"), id="non-dict-paso"),
         pytest.param(_con("paso", None), id="null-paso"),

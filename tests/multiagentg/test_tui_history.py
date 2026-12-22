@@ -127,12 +127,15 @@ class _Caso:
         self.piloto = piloto
         self.cliente = cliente
 
-    def texto(self) -> str:
-        lineas = [
+    def lineas(self) -> list[str]:
+        """The transcript, one entry per rendered line."""
+        return [
             "".join(segmento.text for segmento in tira)
             for tira in self.app.query_one("#transcripcion", RichLog).lines
         ]
-        return "\n".join(lineas)
+
+    def texto(self) -> str:
+        return "\n".join(self.lineas())
 
     def texto_plano(self) -> str:
         """The transcript with its line wrapping undone, for a field assertion."""
@@ -303,9 +306,10 @@ def test_sin_conversacion_abierta_el_comando_solo_guia(
             caso.app.on_input_submitted(_evento(entrada, "/undo"))
 
             # The composer is already cleared, and the guidance is the exact
-            # one of the product: no route, worker, model send or refresh.
+            # one of the product, as its single rendered line: no route,
+            # worker, model send or refresh.
             assert entrada.value == ""
-            assert "(sin conversación abierta: ctrl+n crea una)" in caso.texto()
+            assert caso.lineas() == ["(sin conversación abierta: ctrl+n crea una)"]
             assert trabajos == []
             assert caso.cliente.historial == []
             assert caso.cliente.enviados == []
@@ -412,13 +416,20 @@ def test_un_resguardo_vacio_no_se_pinta(monkeypatch: pytest.MonkeyPatch) -> None
     asyncio.run(paso())
 
 
+@pytest.mark.parametrize(
+    ("codigo", "detalle"),
+    [
+        (409, "there is nothing to undo"),
+        (0, "invalid history response"),
+    ],
+)
 def test_un_error_no_refresca_ni_cambia_la_conversacion(
-    monkeypatch: pytest.MonkeyPatch,
+    codigo: int, detalle: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def paso() -> None:
         async with _interfaz() as caso:
             caso.app.abierta = "conv-A"
-            caso.cliente.error = tui_client.ErrorTui(409, "there is nothing to undo")
+            caso.cliente.error = tui_client.ErrorTui(codigo, detalle)
             refrescos: list[str] = []
 
             async def refrescar() -> None:
@@ -429,7 +440,7 @@ def test_un_error_no_refresca_ni_cambia_la_conversacion(
             await caso.app._historial("deshacer", "conv-A")
 
             texto = caso.texto()
-            assert "there is nothing to undo" in texto
+            assert detalle in texto
             # No fabricated success, no refresh and the open id untouched.
             assert "paso-1" not in texto
             assert refrescos == []
