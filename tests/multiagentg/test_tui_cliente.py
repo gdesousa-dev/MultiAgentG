@@ -24,8 +24,9 @@ Everything else here is pure.
 
 import json
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -356,3 +357,209 @@ def test_una_pregunta_sin_opcion_la_rechaza_el_servidor_y_llega_como_error():
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+# --- Undo and redo: the history routes (spec 017) --------------------------------
+#
+# The wrappers are two ordinary routes of the same server: the exact path, the
+# conversation in the JSON body (never a query parameter) and nothing else.
+# What they add is the SUCCESS contract: a 2xx is returned only when it carries
+# the shape the product promised, and a malformed one is the fixed
+# `invalid history response`, with no value of the body in its detail.
+
+_RESPUESTA_DE_HISTORIAL: dict[str, Any] = {
+    "sentido": "deshacer",
+    "paso": {
+        "id": "paso-1",
+        "etiqueta": "editor a.txt",
+        "rutas": ["a.txt"],
+        "pre": "guardado-antes",
+        "post": "guardado-despues",
+        "estado": "deshecho",
+    },
+    "resguardo": "stash@{0}",
+    "aviso": "the state that was there is kept in the stash: stash@{0}",
+    "punto": 2,
+    "limite": 25,
+}
+
+
+@contextmanager
+def _historial():
+    """A loopback server that answers the history routes and records the request."""
+    servidor, estado = _servidor_historial()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            yield cliente, estado
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def _servidor_historial() -> tuple[ThreadingHTTPServer, dict[str, Any]]:
+    estado: dict[str, Any] = {
+        "codigo": 200,
+        "cuerpo": json.dumps(_RESPUESTA_DE_HISTORIAL).encode(),
+        "vistos": {},
+    }
+
+    class Sonda(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_POST(self):
+            largo = int(self.headers.get("Content-Length", 0))
+            crudo = self.rfile.read(largo) or b"{}"
+            vistos = estado["vistos"]
+            vistos["ruta"] = self.path
+            vistos["cuerpo"] = json.loads(crudo)
+            vistos["clave"] = self.headers.get("x-session-api-key")
+            vistos["bearer"] = self.headers.get("authorization")
+            datos = estado["cuerpo"]
+            self.send_response(estado["codigo"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(datos)))
+            self.end_headers()
+            self.wfile.write(datos)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Sonda)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    return servidor, estado
+
+
+@pytest.mark.parametrize(
+    ("metodo", "ruta", "sentido"),
+    [
+        ("deshacer", "/api/deshacer/deshacer", "deshacer"),
+        ("rehacer", "/api/deshacer/rehacer", "rehacer"),
+    ],
+)
+def test_el_historial_usa_su_ruta_exacta_con_la_conversacion_en_el_cuerpo(
+    metodo: str, ruta: str, sentido: str
+) -> None:
+    with _historial() as (cliente, estado):
+        estado["cuerpo"] = json.dumps(
+            {**_RESPUESTA_DE_HISTORIAL, "sentido": sentido}
+        ).encode()
+        respuesta = getattr(cliente, metodo)("conv-1")
+    assert respuesta["sentido"] == sentido
+    vistos = estado["vistos"]
+    # The route exactly: no query parameter carrying the conversation.
+    assert vistos["ruta"] == ruta
+    assert vistos["cuerpo"] == {"conversation": "conv-1"}
+    # The two headers the server admits, both with the same session key.
+    assert vistos["clave"] == "clave-de-la-prueba"
+    assert vistos["bearer"] == "Bearer clave-de-la-prueba"
+
+
+def test_el_historial_no_usa_el_proxy_del_entorno(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`trust_env=False`: a proxy in the environment is not a destination here."""
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9")
+    with _historial() as (cliente, estado):
+        respuesta = cliente.deshacer("conv-1")
+    assert respuesta["punto"] == 2
+    assert estado["vistos"]["ruta"] == "/api/deshacer/deshacer"
+
+
+def test_el_tiempo_de_espera_del_cliente_es_finito() -> None:
+    import inspect
+
+    defecto = inspect.signature(tui_client.ClienteTui).parameters["timeout_s"].default
+    assert defecto == 15.0
+
+
+def _sin(campo: str) -> dict[str, Any]:
+    datos = dict(_RESPUESTA_DE_HISTORIAL)
+    datos.pop(campo)
+    return datos
+
+
+def _con(campo: str, valor: Any) -> dict[str, Any]:
+    return {**_RESPUESTA_DE_HISTORIAL, campo: valor}
+
+
+@pytest.mark.parametrize(
+    "cuerpo",
+    [
+        pytest.param(b"", id="empty-2xx"),
+        pytest.param(b"{esto no es json", id="invalid-json"),
+        pytest.param(b'["una", "lista"]', id="non-dict"),
+        pytest.param(b'"un texto"', id="non-dict-text"),
+        pytest.param(_sin("sentido"), id="missing-sentido"),
+        pytest.param(_con("sentido", "rehacer"), id="wrong-sentido"),
+        pytest.param(_con("sentido", "sentido-inventado"), id="non-string-sentido"),
+        pytest.param(_sin("paso"), id="missing-paso"),
+        pytest.param(_con("paso", "no-es-un-dict"), id="non-dict-paso"),
+        pytest.param(_con("paso", None), id="null-paso"),
+        pytest.param(_con("paso", {"estado": "deshecho"}), id="missing-paso-id"),
+        pytest.param(_con("paso", {"id": 7}), id="non-string-paso-id"),
+        pytest.param(_sin("punto"), id="missing-punto"),
+        pytest.param(_con("punto", "2"), id="non-integer-punto"),
+        pytest.param(_con("punto", True), id="bool-punto"),
+        pytest.param(_sin("limite"), id="missing-limite"),
+        pytest.param(_con("limite", "25"), id="non-integer-limite"),
+        pytest.param(_con("limite", False), id="bool-limite"),
+        pytest.param(_sin("resguardo"), id="missing-resguardo"),
+        pytest.param(_con("resguardo", 0), id="non-string-resguardo"),
+        pytest.param(_sin("aviso"), id="missing-aviso"),
+        pytest.param(_con("aviso", ["lista"]), id="non-string-aviso"),
+    ],
+)
+def test_una_respuesta_2xx_malformada_es_el_error_fijo(cuerpo: Any) -> None:
+    with _historial() as (cliente, estado):
+        estado["cuerpo"] = (
+            cuerpo if isinstance(cuerpo, bytes) else json.dumps(cuerpo).encode()
+        )
+        with pytest.raises(tui_client.ErrorTui) as exc:
+            cliente.deshacer("conv-1")
+    assert exc.value.status_code == 0
+    assert exc.value.detalle == "invalid history response"
+    # No body and no decoded value of it in the detail.
+    for sentinela in ("paso-1", "stash@{0}", "guardado-antes", "sentido-inventado"):
+        assert sentinela not in exc.value.detalle
+
+
+def test_una_respuesta_valida_vuelve_tal_cual_con_los_campos_extra() -> None:
+    """Extra fields are ignored by whoever renders them, never re-invented here."""
+    completa = {
+        **_RESPUESTA_DE_HISTORIAL,
+        "campo-extra": "no se pinta",
+        "paso": {**_RESPUESTA_DE_HISTORIAL["paso"], "campo-extra-del-paso": "tampoco"},
+    }
+    with _historial() as (cliente, estado):
+        estado["cuerpo"] = json.dumps(completa).encode()
+        respuesta = cliente.deshacer("conv-1")
+    assert respuesta == completa
+
+
+@pytest.mark.parametrize("codigo", [400, 401, 404, 409, 500])
+def test_un_error_http_del_historial_llega_con_su_estado_y_detalle(codigo: int) -> None:
+    with _historial() as (cliente, estado):
+        estado["codigo"] = codigo
+        estado["cuerpo"] = json.dumps({"detail": f"motivo {codigo}"}).encode()
+        with pytest.raises(tui_client.ErrorTui) as exc:
+            cliente.rehacer("conv-1")
+    assert exc.value.status_code == codigo
+    assert exc.value.detalle == f"motivo {codigo}"
+
+
+def test_un_fallo_de_transporte_del_historial_no_lleva_la_clave() -> None:
+    servidor, _estado = _servidor_historial()
+    base = f"http://127.0.0.1:{servidor.server_address[1]}"
+    servidor.shutdown()
+    servidor.server_close()
+    with (
+        tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente,
+        pytest.raises(tui_client.ErrorTui) as exc,
+    ):
+        cliente.deshacer("conv-1")
+    assert exc.value.status_code == 0
+    assert "/api/deshacer/deshacer" in exc.value.detalle
+    assert "clave-de-la-prueba" not in exc.value.detalle
