@@ -9,6 +9,12 @@
   remote OpenAI-compatible; local LLM via Ollama) on top of LiteLLM; TOML
   profiles in the state directory, keys only in the environment.
   Failover by bands S/A/B/C within a band.
+- **Brain gateway**: our own `/v1` and `/brain/v1` surfaces share one
+  execution pipeline (`infrastructure/agent_server/brain_gateway.py`); the
+  harness protocols (Anthropic Messages, OpenAI Responses) are translated at
+  the infrastructure boundary (`harness_protocols.py`), and a harness session
+  header is request-scoped affinity metadata only, never a credential, a
+  store or a log line.
 - **Layers**: Presentation → Application → Domain → Infrastructure (R1–R6,
   `mag capas --check`). Ports next to whoever consumes them; adapters in
   infrastructure.
