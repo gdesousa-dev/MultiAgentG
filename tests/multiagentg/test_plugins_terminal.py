@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.infrastructure.plugins.cargador import PluginCargado, PluginNoCargable
 from multiagentg.infrastructure.plugins.manifiesto import PluginNoDeclarado
 from multiagentg.infrastructure.plugins.registro import (
     cargar_declarados,
@@ -436,3 +437,194 @@ def test_the_cli_lists_a_refusal_with_its_reason(capsys, tmp_path):
     salida = _lineas(capsys)
     assert salida[0].startswith("rechazado: falso-de-b3")
     assert "ningún plugin descubierto" in salida[0]
+
+
+# --- The local lifecycle of plugins.toml, in the CLI (spec 018) ---------------
+
+
+def _cargar_falso(ruta: Path) -> PluginCargado:
+    """The loader of the CLI cases: the folder, or the reason it is missing."""
+    if not ruta.is_dir():
+        raise PluginNoCargable(f"la carpeta del plugin {ruta.name!r} no existe")
+    return PluginCargado(name=ruta.name, version="1.0.0", path=str(ruta))
+
+
+def _declarar_plugins(estado: Path, texto: str) -> None:
+    (estado / "plugins.toml").write_text(texto, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["plugin"],
+        ["plugin", "add"],
+        ["plugin", "add", "uno"],
+        ["plugin", "add", "uno", "ruta", "extra"],
+        ["plugin", "list", "extra"],
+        ["plugin", "list", "--builtin", "extra"],
+        ["plugin", "check", "--builtin"],
+        ["plugin", "update", "--builtin"],
+        ["plugin", "remove"],
+        ["plugin", "remove", "uno", "dos"],
+    ],
+)
+def test_the_plugin_grammar_is_closed_and_usage_errors_exit_2(argv, capsys):
+    from multiagentg.presentation import cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(argv)
+    assert excinfo.value.code == 2
+
+
+def test_the_plugin_cli_adds_lists_checks_updates_and_removes(
+    tmp_path, monkeypatch, capsys
+):
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "falso-de-b33")
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_falso
+    )
+    monkeypatch.chdir(estado / "plugins")
+
+    assert cli.main(["plugin", "add", "falso-de-b33", "falso-de-b33"]) == 0
+    assert "añadido" in capsys.readouterr().out
+
+    assert cli.main(["plugin", "list"]) == 0
+    listado = capsys.readouterr().out
+    assert "falso-de-b33\tfalso-de-b33\thooks: ninguna\tcargado: v1.0.0" in listado
+
+    assert cli.main(["plugin", "list", "--builtin"]) == 0
+    assert "builtins: ninguno" in capsys.readouterr().out
+
+    assert cli.main(["plugin", "check"]) == 0
+    comprobado = capsys.readouterr().out
+    assert "baseline=unknown" in comprobado and "cargado: v1.0.0" in comprobado
+
+    assert cli.main(["plugin", "update"]) == 0
+    assert "cargado: v1.0.0" in capsys.readouterr().out
+
+    assert cli.main(["plugin", "remove", "falso-de-b33"]) == 0
+    assert "quitado" in capsys.readouterr().out
+    assert cli.main(["plugin", "remove", "falso-de-b33"]) == 1
+    assert "Error:" in capsys.readouterr().out
+
+
+def test_the_plugin_cli_refuses_a_duplicate_an_outside_path_and_a_remote_source(
+    tmp_path, monkeypatch, capsys
+):
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "uno")
+    _plugin(estado / "plugins" / "dos")
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    monkeypatch.chdir(estado / "plugins")
+    assert cli.main(["plugin", "add", "uno", "uno"]) == 0
+    capsys.readouterr()
+    assert cli.main(["plugin", "add", "uno", "dos"]) == 1
+    assert "ya está declarado" in capsys.readouterr().out
+    assert cli.main(["plugin", "add", "dos", str(fuera)]) == 1
+    assert "sale de la carpeta" in capsys.readouterr().out
+    assert cli.main(["plugin", "add", "dos", "github:owner/repo"]) == 1
+    assert "no es local" in capsys.readouterr().out
+    assert cli.main(["plugin", "add", "Falso", "dos"]) == 1
+    assert "no válido" in capsys.readouterr().out
+
+
+def test_the_plugin_cli_check_and_update_fail_when_a_declaration_does_not_load(
+    tmp_path, monkeypatch, capsys
+):
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar_plugins(estado, '[[plugins]]\nname = "roto"\nsource = "roto"\n')
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_falso
+    )
+    assert cli.main(["plugin", "check"]) == 1
+    assert "error:" in capsys.readouterr().out
+    assert cli.main(["plugin", "update"]) == 1
+    assert "sin versión anterior:" in capsys.readouterr().out
+    assert cli.main(["plugin", "check", "otro"]) == 1
+    assert "no está declarado" in capsys.readouterr().out
+
+
+def test_the_plugin_cli_list_with_an_invalid_manifest_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar_plugins(estado, "[[plugins]\n")
+    assert cli.main(["plugin", "list"]) == 1
+    assert "corrupto" in capsys.readouterr().out
+
+
+def test_the_plugin_cli_with_the_switch_off_marks_disabled_and_keeps_writing(
+    tmp_path, monkeypatch, capsys
+):
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "uno")
+    monkeypatch.chdir(estado / "plugins")
+    monkeypatch.setenv("MAG_PLUGINS", "0")
+
+    assert cli.main(["plugin", "add", "uno", "uno"]) == 0
+    capsys.readouterr()
+    assert cli.main(["plugin", "list"]) == 0
+    assert "disabled by MAG_PLUGINS" in capsys.readouterr().out
+    assert cli.main(["plugin", "check"]) == 1
+    assert "disabled by MAG_PLUGINS" in capsys.readouterr().out
+    assert cli.main(["plugin", "update"]) == 1
+    assert "disabled by MAG_PLUGINS" in capsys.readouterr().out
+    assert cli.main(["plugin", "remove", "uno"]) == 0
+    assert "quitado" in capsys.readouterr().out
+
+
+# --- The guides, and the two terminal descriptions (R10) ----------------------
+
+
+def test_both_terminal_descriptions_say_the_terminal_manifest_is_handwritten(capsys):
+    from multiagentg.presentation import cli
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["plugins-terminal", "--help"])
+    assert excinfo.value.code == 0
+    ayuda = " ".join(capsys.readouterr().out.split())
+    assert "plugins_terminal.toml" in ayuda
+    assert "se escribe a mano" in ayuda
+    assert "mag plugin add" in ayuda and "mag plugin remove" in ayuda
+    assert "docs/guides/plugins.md" in ayuda
+
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["plugins-terminal", "list", "--help"])
+    assert excinfo.value.code == 0
+    lista = " ".join(capsys.readouterr().out.split())
+    assert "plugins_terminal.toml" in lista
+    assert "se escribe a mano" in lista
+    assert "mag plugin add" in lista and "mag plugin remove" in lista
+    assert "docs/guides/plugins.md" in lista
+
+
+def test_the_plugin_guides_document_the_lifecycle_and_cross_link():
+    raiz = Path(__file__).resolve().parents[2]
+    guia = (raiz / "docs" / "guides" / "plugins.md").read_text(encoding="utf-8")
+    terminal = (raiz / "docs" / "guides" / "terminal-plugins.md").read_text(
+        encoding="utf-8"
+    )
+    for comando in (
+        "mag plugin add",
+        "mag plugin list",
+        "mag plugin check",
+        "mag plugin update",
+        "mag plugin remove",
+    ):
+        assert comando in guia, comando
+    assert "terminal-plugins.md" in guia
+    assert "plugins.md" in terminal
+    assert "plugins_terminal.toml" in terminal
+    assert "written by hand" in terminal
