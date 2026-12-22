@@ -35,8 +35,9 @@ def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
     """
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no arranca.",
+        default=None,
+        help="Host de escucha. Siempre 127.0.0.1: un comodín o una IP de LAN no "
+        "arranca. Sin él, el nombre guardado en el estado (B-15).",
     )
     parser.add_argument("--port", type=int, default=doctor.DEFAULT_PORT)
     parser.add_argument("--data-dir", type=Path, default=None)
@@ -44,6 +45,31 @@ def _argumentos_del_servidor(parser: argparse.ArgumentParser) -> None:
         "--app",
         action="store_true",
         help="Modo aplicación: abre el navegador al estar listo y se queda corriendo.",
+    )
+
+
+def _argumentos_de_los_knobs(
+    parser: argparse.ArgumentParser, *, en_el_knob: bool = False
+) -> None:
+    """La carpeta de estado de `mag server set/unset/get` (B-15).
+
+    La misma que `mag env` y `mag secreto` aceptan, y con el mismo significado:
+    sin ella es la del producto (`MULTIAGENTG_HOME` o su valor por defecto), que
+    es también la que el servidor lee al arrancar.
+
+    Se declara también en cada knob (`env`, `hostname`, `cors`) porque argparse
+    deja de repartir opciones en cuanto entra en el subparser del knob: sin ella,
+    escribirlo donde la persona lo escribe —después del valor— caía en
+    `parse_known_args` como argumento desconocido y `main` lo contestaba con el
+    error del token (P-092), que no venía a cuento. En el knob el valor por
+    defecto es `SUPPRESS`: un subparser copia TODAS sus claves sobre el espacio
+    de nombres del padre, así que un `""` por defecto habría borrado el que el
+    padre ya había leído. Con `SUPPRESS` sólo se copia cuando alguien lo escribe.
+    """
+    parser.add_argument(
+        "--state-dir",
+        default=argparse.SUPPRESS if en_el_knob else "",
+        help="Carpeta de estado con prefs.toml (por defecto la del doctor).",
     )
 
 
@@ -102,6 +128,70 @@ def build_parser() -> argparse.ArgumentParser:
         help="Además emite un enlace de emparejamiento: un solo uso, cinco "
         "minutos, solo de loopback (B-37).",
     )
+    # B-15: los knobsdel servidor en el estado. `mag server` a secas arranca el
+    # servidor; con `set`/`unset`/`get` cambia la configuración persistida y
+    # reinicia el servidor que esté corriendo, que es la única forma de que un
+    # cambio llegue a un proceso vivo (`infrastructure/agent_server/relevo.py`).
+    server_sub = server_parser.add_subparsers(dest="server_cmd")
+    server_sub.default = argparse.SUPPRESS
+    set_parser = server_sub.add_parser(
+        "set", help="Guarda un knob del servidor en el estado (y reinicia)."
+    )
+    _argumentos_de_los_knobs(set_parser)
+    set_knob = set_parser.add_subparsers(dest="set_knob")
+    set_env = set_knob.add_parser("env", help="Una variable del entorno del servidor.")
+    _argumentos_de_los_knobs(set_env, en_el_knob=True)
+    # El nombre y el valor son opcionales a propósito (B-15): la fila del
+    # informe dice que un `set` sin variable, o con una vacía, es un no-op sin
+    # error y sin reinicio de más. Un argumento obligatorio haría salir a
+    # argparse con código 2 y un Usage, que es un error.
+    set_env.add_argument(
+        "variable",
+        nargs="?",
+        default="",
+        help="Nombre: letras, dígitos y guiones bajos.",
+    )
+    set_env.add_argument(
+        "valor",
+        nargs="?",
+        default="",
+        help="Valor. Nunca una credencial: va a `mag secreto`.",
+    )
+    set_hostname = set_knob.add_parser(
+        "hostname", help="El nombre de loopback al que escucha el servidor."
+    )
+    _argumentos_de_los_knobs(set_hostname, en_el_knob=True)
+    set_hostname.add_argument(
+        "nombre", nargs="?", default="", help="127.0.0.1, localhost o ::1 (ADR 0002)."
+    )
+    set_cors = set_knob.add_parser(
+        "cors", help="Un origen más que la política CORS admite."
+    )
+    _argumentos_de_los_knobs(set_cors, en_el_knob=True)
+    set_cors.add_argument(
+        "origen", nargs="?", default="", help="Origen absoluto de esta máquina (P-059)."
+    )
+
+    unset_parser = server_sub.add_parser(
+        "unset", help="Quita un knob guardado (y reinicia si cambia algo)."
+    )
+    _argumentos_de_los_knobs(unset_parser)
+    unset_knob = unset_parser.add_subparsers(dest="unset_knob")
+    unset_env = unset_knob.add_parser("env", help="Una variable guardada.")
+    _argumentos_de_los_knobs(unset_env, en_el_knob=True)
+    unset_env.add_argument("variable", nargs="?", default="")
+    unset_hostname = unset_knob.add_parser(
+        "hostname", help="El nombre guardado: vuelve el del bind."
+    )
+    _argumentos_de_los_knobs(unset_hostname, en_el_knob=True)
+    unset_cors = unset_knob.add_parser("cors", help="Un origen guardado.")
+    _argumentos_de_los_knobs(unset_cors, en_el_knob=True)
+    unset_cors.add_argument("origen", nargs="?", default="")
+
+    get_parser = server_sub.add_parser(
+        "get", help="Lo guardado, por nombre: ningún valor de variable se imprime."
+    )
+    _argumentos_de_los_knobs(get_parser)
 
     # B-37: el emparejamiento es `server` con el enlace emitido. No es un
     # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
@@ -1469,10 +1559,25 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
         os.environ,
     )
+    # B-15: el entorno que el estado declara (`[server].env`) entra en el
+    # entorno de ESTE proceso antes de que nada lo lea, y lo que el entorno ya
+    # trae gana: un lanzador que pone una variable está hablando de esta corrida.
+    # Sin credenciales: una va al almacén protegido, no a prefs.toml.
+    from multiagentg.infrastructure.agent_server import entorno_servidor
+
+    try:
+        os.environ.update(entorno_servidor.entorno_del_servidor())
+    except Exception as e:  # un estado ilegible no debe impedir arrancar
+        stream.write(f"Aviso: [server] ilegible ({e}); se arranca sin su entorno.\n")
     from multiagentg.infrastructure.agent_server import resolve_bind_host
 
     try:
-        host = resolve_bind_host(args.host, auth_enabled=True)
+        # Sin `--host`, el nombre guardado en el estado; sin ninguno de los dos,
+        # el del bind. La decisión de a qué interfaz se escucha sigue siendo una
+        # y de siempre: `resolve_bind_host` (ADR 0002).
+        host = resolve_bind_host(
+            args.host or entorno_servidor.hostname_en_fuerza(), auth_enabled=True
+        )
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
@@ -1499,6 +1604,13 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             "ni por el disco del estado (P-075).\n"
         )
         return 1
+
+    # B-15: si este arranque es un reemplazo (lo lanzó el servidor anterior con
+    # la marca en su entorno), espera a que el puerto que hereda deje de
+    # responder antes de abrirlo. Nada se espera en un arranque normal.
+    from multiagentg.infrastructure.agent_server import relevo
+
+    relevo.esperar_relevo(os.environ, stream)
     try:
         legacy_cfg = LegacyConfig(
             host=host, port=args.port, data_dir=args.data_dir, auth_token=auth_token
@@ -1533,6 +1645,18 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         bitacora.escribir(run_log, "server", "arranque", {"port": args.port})
     except Exception as e:
         stream.write(f"Aviso: bitácora sin iniciar ({e})\n")
+
+    # B-15: el registro de esta corrida, en la carpeta de estado. Con él,
+    # `mag server set` sabe a qué puerto pedir el reinicio y con qué nonce, y
+    # `/api/server_info` publica la identidad de esta corrida (`arranque`), que
+    # es lo que permite decir después «este ya es otro proceso». No lleva ninguna
+    # credencial: las dos viajan por el canal privado y de ahí no salen (P-075).
+    # La carpeta es la que el producto resuelve para su estado (`MULTIAGENTG_HOME`
+    # o la suya), que es la misma de la que `mag server set` sin `--state-dir`
+    # lee el registro: `entorno_servidor` la resuelve igual
+    # (`_carpeta_de_estado`), y un registro en otra carpeta sería un servidor que
+    # el comando que lo busca no encontraría.
+    registro = relevo.escribir(doctor.default_state_dir(), legacy_cfg.port, host)
 
     try:
         import uvicorn
@@ -1575,6 +1699,7 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             workspace_path=workspace_path,
             static_files_path=static_dir,
             emparejar=emparejar,
+            registro_relevo=registro,
         )
 
         stream.write(
@@ -1600,16 +1725,13 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
         if args.app:
             url_salud = f"http://{mount.host}:{mount.port}/api/server_info"
             url_app = f"http://{mount.host}:{mount.port}/static/"
-            hilo = threading.Thread(
-                target=uvicorn.run,
-                kwargs={
-                    "app": app,
-                    "host": mount.host,
-                    "port": mount.port,
-                    "log_level": "info",
-                },
-                daemon=True,
+            servidor = uvicorn.Server(
+                uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
             )
+            # B-15: el objeto servidor queda a mano de `relevo`, que es lo que
+            # `POST /api/motor/reiniciar` usa para pedir la salida elegante.
+            relevo.instalar_servidor(servidor)
+            hilo = threading.Thread(target=servidor.run, daemon=True)
             hilo.start()
             # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
             # esta ventana, el hilo muere y con él el servidor.
@@ -1621,7 +1743,11 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
                 return 1
             hilo.join()
             return 0
-        uvicorn.run(app, host=mount.host, port=mount.port, log_level="info")
+        servidor = uvicorn.Server(
+            uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
+        )
+        relevo.instalar_servidor(servidor)
+        servidor.run()
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
@@ -2555,6 +2681,185 @@ def _run_env(args: argparse.Namespace, stream) -> int:
     n = env_pool.fusionar(destino, pares)
     stream.write(f"fusionadas {n} en {destino}.\n")
     return 0
+
+
+def _carpeta_de_los_knobs(args: argparse.Namespace):
+    """The state folder the knobs live in, or None for the product's own.
+
+    None is the honest answer for "the one the doctor resolves": every reader of
+    `prefs.toml` uses that one, so the command and the server agree without a
+    second notion of where the state is.
+    """
+    return Path(args.state_dir) if getattr(args, "state_dir", "") else None
+
+
+def _reinicio_del_servidor(args: argparse.Namespace, stream) -> int:
+    """Restart the running server after a change, and say what happened.
+
+    Only reached when something CHANGED: a change that changes nothing neither
+    restarts nor announces (B-15). The answer is the one measured by
+    `relevo.solicitar_reinicio`, never an assumption: the process that served
+    the port stopped answering and a different run answers it now.
+    """
+    from multiagentg.infrastructure.agent_server import relevo
+
+    try:
+        resultado = relevo.solicitar_reinicio(carpeta=_carpeta_de_los_knobs(args))
+    except relevo.RelevoError as e:
+        stream.write(f"Aviso: el cambio está guardado, pero {e}\n")
+        return 1
+    if resultado.estado == "sin-servidor":
+        stream.write(
+            "no había servidor corriendo: el cambio aplica al próximo arranque.\n"
+        )
+    elif resultado.estado == "registro-ajeno":
+        stream.write("el registro era de otra corrida: no se reinició nada.\n")
+    else:
+        stream.write("servidor reiniciado.\n")
+    return 0
+
+
+def _transicion_de_knob(
+    args: argparse.Namespace, stream, mensaje: str, cambiado: bool
+) -> int:
+    """Announce one change by NAME —never by value— and restart when it did.
+
+    The value of a variable never goes to the stream: a variable of the server's
+    environment may hold anything, and the audit row is precisely about not
+    printing what is stored (B-15).
+    """
+    stream.write(mensaje)
+    if not cambiado:
+        return 0
+    return _reinicio_del_servidor(args, stream)
+
+
+def _nombre_del_knob(args: argparse.Namespace, knob: str) -> str:
+    """What the knob names, or "" when the person left it out (B-15).
+
+    Each knob writes its thing under its own name in the namespace (`variable`,
+    `nombre`, `origen`), so a single place reads all three and answers "" when
+    nobody wrote one. That is what the no-op row measures: the command has
+    nothing to store because nothing was named.
+    """
+    for campo in ("variable", "nombre", "origen"):
+        if hasattr(args, campo):
+            return str(getattr(args, campo) or "")
+    return ""
+
+
+def _run_server_knobs(args: argparse.Namespace, stream) -> int:
+    """`mag server set/unset/get`: the persisted knobs of the server (B-15).
+
+    Everything here writes the state folder's `prefs.toml` and nothing else. The
+    messages name what was stored and never its value; the only reason a
+    restart happens is a change that did change the file.
+    """
+    from multiagentg.infrastructure.agent_server import entorno_servidor
+
+    carpeta = _carpeta_de_los_knobs(args)
+    comando = getattr(args, "server_cmd", "")
+    knob = getattr(args, f"{comando}_knob", "")
+    if comando == "set" and not _nombre_del_knob(args, knob).strip():
+        # Un `set` sin variable, sin nombre o sin origen no es un error: nadie
+        # dijo QUÉ guardar, así que no hay nada que escribir ni que reiniciar
+        # (B-15, fila del no-op). `unset hostname` no lleva argumento por diseño
+        # —borra el nombre guardado, el que sea—, así que este atajo es sólo del
+        # `set`.
+        stream.write(f"sin cambio: falta el {knob}.\n")
+        return 0
+    if comando == "get":
+        estado = entorno_servidor.leer(carpeta=carpeta)
+        stream.write(f"hostname: {estado.hostname or '(el del bind)'}\n")
+        for origen in estado.cors:
+            stream.write(f"cors: {origen}\n")
+        for nombre in sorted(estado.env):
+            stream.write(f"env: {nombre} guardada\n")
+        if not (estado.hostname or estado.cors or estado.env):
+            stream.write("(nada guardado)\n")
+        return 0
+    if comando not in ("set", "unset"):
+        stream.write("uso: mag server {set|unset|get}\n")
+        return 2
+
+    try:
+        if knob == "env":
+            if comando == "set" and not (args.valor or "").strip():
+                # Un valor vacío es una variable que nadie puso: no se guarda,
+                # no se reinicia y no es un error (B-15).
+                stream.write("sin cambio: el valor está vacío.\n")
+                return 0
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_variable(
+                    args.variable, args.valor, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.variable} ya estaba guardada.\n"
+                    if not cambiado
+                    else f"env: {args.variable} guardada.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_variable(
+                    args.variable, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.variable} no estaba guardada.\n"
+                    if not cambiado
+                    else f"env: {args.variable} borrada.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+        if knob == "hostname":
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_hostname(
+                    args.nombre, carpeta=carpeta
+                )
+                texto = (
+                    "sin cambio: hostname ya estaba guardado.\n"
+                    if not cambiado
+                    else f"hostname: {args.nombre} guardado.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_hostname(carpeta=carpeta)
+                texto = (
+                    "sin cambio: no había hostname guardado.\n"
+                    if not cambiado
+                    else "hostname borrado: el bind usa su valor por defecto.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+        if knob == "cors":
+            if comando == "set":
+                cambiado, _ = entorno_servidor.fijar_origen(
+                    args.origen, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.origen} ya estaba admitido.\n"
+                    if not cambiado
+                    else f"cors: {args.origen} guardado.\n"
+                )
+            else:
+                cambiado, _ = entorno_servidor.quitar_origen(
+                    args.origen, carpeta=carpeta
+                )
+                texto = (
+                    f"sin cambio: {args.origen} no estaba admitido.\n"
+                    if not cambiado
+                    else f"cors: {args.origen} borrado.\n"
+                )
+            return _transicion_de_knob(args, stream, texto, cambiado)
+    except ValueError as e:
+        # The two refusals this command can give are the domain's and this
+        # module's own, and both say what is wrong with the value in words.
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write(
+        "uso: mag server "
+        + (
+            "set {env VAR VALOR|hostname NOMBRE|cors ORIGEN}\n"
+            if comando == "set"
+            else "unset {env VAR|hostname|cors ORIGEN}\n"
+        )
+    )
+    return 2
 
 
 def _run_secreto(args: argparse.Namespace, stream) -> int:
@@ -3957,20 +4262,38 @@ def _run_api(args: argparse.Namespace, stream) -> int:
         return 1
 
 
+def _rechazar_token_en_argv(flag: str) -> int:
+    # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
+    # sacó además del disco y del entorno. Se contesta por dónde va el
+    # secreto en lugar de un "unrecognized arguments" pelado.
+    sys.stdout.write(
+        f"Error: {flag!r} no se admite: el token de sesión viaja solo por "
+        "el canal privado, una tubería en la entrada estándar con un marco "
+        "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
+        "entrega la ventana del producto.\n"
+    )
+    return 2
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args, extra = parser.parse_known_args(argv)
-    if extra and getattr(args, "command", "") == "server":
-        # P-092: el token dejó de admitirse por la línea de órdenes, y P-075 lo
-        # sacó además del disco y del entorno. Se contesta por dónde va el
-        # secreto en lugar de un "unrecognized arguments" pelado.
-        sys.stdout.write(
-            f"Error: {extra[0]!r} no se admite: el token de sesión viaja solo por "
-            "el canal privado, una tubería en la entrada estándar con un marco "
-            "`mag-canal-v1` (`infrastructure/canal_token.py`), que es como lo "
-            "entrega la ventana del producto.\n"
+    crudos = list(sys.argv[1:] if argv is None else argv)
+    if crudos[:1] == ["server"]:
+        retirado = next(
+            (
+                argumento
+                for argumento in crudos[1:]
+                if argumento == "--auth-token" or argumento.startswith("--auth-token=")
+            ),
+            None,
         )
-        return 2
+        if retirado is not None:
+            # The server subparsers would otherwise consume the flag's value as
+            # a knob and exit before the private-channel guardian can answer.
+            return _rechazar_token_en_argv(retirado)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(crudos)
+    if extra and getattr(args, "command", "") == "server":
+        return _rechazar_token_en_argv(extra[0])
     if extra:
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
 
@@ -3980,6 +4303,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         return _print_doctor(args, sys.stdout)
     if args.command == "server":
+        if getattr(args, "server_cmd", ""):
+            return _run_server_knobs(args, sys.stdout)
         return _run_server(args, sys.stdout, emparejar=args.pair)
     if args.command == "pair":
         return _run_server(args, sys.stdout, emparejar=True)
