@@ -727,15 +727,21 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
     protocols (spec 039) and model discovery with the declared context
     window. The pipeline itself lives in `brain_gateway`.
     """
-    from fastapi import Request
+    from fastapi import HTTPException, Request
     from fastapi.responses import JSONResponse, Response
-    from pydantic import BaseModel, Field
+    from pydantic import BaseModel, Field, ValidationError
 
     from multiagentg.application.brain_routing.transport import RequestOptions
     from multiagentg.infrastructure.agent_server.brain_gateway import (
         BrainGateway,
         BrainRequest,
         tool_calls_v1,
+    )
+    from multiagentg.infrastructure.agent_server.harness_protocols import (
+        UpstreamProtocolError,
+        anthropic_response,
+        anthropic_sse,
+        translate_anthropic,
     )
 
     gateway = BrainGateway(app, token, db_path, workspace_path)
@@ -902,6 +908,68 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         sse = "".join("data: " + json.dumps(evento) + "\n\n" for evento in eventos)
         sse += "data: [DONE]\n\n"
         return Response(content=sse, media_type="text/event-stream", headers=routed_via)
+
+    async def _json_body(request: Request) -> dict[str, object]:
+        """The raw JSON object of the request, or the safe 400 of a bad body.
+
+        The protocol routes read the body themselves so their validation --with
+        its own closed field policy-- happens AFTER the session check, which is
+        what R2 and R3 require; a FastAPI-typed body would validate first.
+        """
+        try:
+            cuerpo = await request.json()
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail="el cuerpo no es JSON") from e
+        if not isinstance(cuerpo, dict):
+            raise HTTPException(
+                status_code=400, detail="el cuerpo no es un objeto JSON"
+            )
+        return cuerpo
+
+    def _validation_detail(error: ValidationError) -> list[dict[str, object]]:
+        """What is wrong and where, without echoing the input back.
+
+        The input of a validation error can carry message content, image data
+        or tool arguments: the location and the message are enough to fix the
+        request, and the route never returns a credential or a payload.
+        """
+        return [
+            {"loc": list(fallo["loc"]), "msg": fallo["msg"]} for fallo in error.errors()
+        ]
+
+    @app.post("/brain/v1/messages")
+    async def brain_v1_messages(request: Request):
+        _require_bearer(request)
+        # The session is validated before the body: an unsupported body is a
+        # 400 after the session check, never before it (R2).
+        gateway.session(request)
+        try:
+            traducida = translate_anthropic(await _json_body(request))
+        except ValidationError as e:
+            raise HTTPException(status_code=400, detail=_validation_detail(e)) from e
+        respuesta = await gateway.ejecutar(
+            request,
+            BrainRequest(
+                messages=traducida.messages,
+                model=traducida.model,
+                tools=traducida.tools,
+                options=traducida.options,
+            ),
+        )
+        try:
+            if traducida.stream:
+                sse = anthropic_sse(respuesta.result)
+                return Response(
+                    content=sse,
+                    media_type="text/event-stream",
+                    headers=respuesta.routed_via,
+                )
+            contestado = anthropic_response(respuesta.result)
+        except UpstreamProtocolError as e:
+            # After the one accounting entry: the call happened; what cannot
+            # be done is expressing its answer without inventing fields.
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        return JSONResponse(contestado, headers=respuesta.routed_via)
 
 
 def _register_brains_routes(app, token):

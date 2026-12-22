@@ -302,8 +302,9 @@ def test_the_finish_reason_of_a_tool_call_is_read_from_the_choice():
 def test_request_options_is_immutable_and_empty_when_nothing_is_set():
     assert RequestOptions().is_empty()
     assert not _OPCIONES.is_empty()
+    campo = "temperature"
     with pytest.raises(AttributeError):
-        setattr(_OPCIONES, "temperature", 1.0)
+        setattr(_OPCIONES, campo, 1.0)
 
 
 def test_the_session_value_is_ascii_bounded():

@@ -192,6 +192,20 @@ class BrainGateway:
             rankings=rankings,
         )
 
+    def session(self, request: Request) -> str | None:
+        """The selected harness session, or the safe 400 of an invalid one.
+
+        It is the one place the header contract becomes an HTTP answer, so a
+        route that must validate the session before translating its body calls
+        it first and the pipeline reads the same value again.
+        """
+        try:
+            return session_from_headers(request.headers)
+        except InvalidSessionId as e:
+            # Before any profile is loaded or any brain is called: the header
+            # is affinity metadata, and a malformed one is the caller's error.
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
     async def ejecutar(self, request: Request, entrada: BrainRequest) -> BrainAnswer:
         """One brain call through the whole pipeline, accounted exactly once."""
         from multiagentg.infrastructure.agent_server import (
@@ -199,12 +213,7 @@ class BrainGateway:
         )
         from multiagentg.infrastructure.agent_server.mag_api import MagApiError
 
-        try:
-            sesion = session_from_headers(request.headers)
-        except InvalidSessionId as e:
-            # Before any profile is loaded or any brain is called: the header
-            # is affinity metadata, and a malformed one is the caller's error.
-            raise HTTPException(status_code=400, detail=str(e)) from e
+        sesion = self.session(request)
         opciones = _con_sesion(entrada.options, sesion)
         store = self.cargar_perfiles()
         router = self._router(store)

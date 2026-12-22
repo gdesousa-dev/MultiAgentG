@@ -178,7 +178,7 @@ def test_every_brain_route_authenticates_before_the_body(tmp_path, monkeypatch):
     # Cuerpo ilegible a propósito: la credencial se decide antes de mirarlo,
     # así que la respuesta es 401 y no el 422 del esquema. Las rutas de
     # protocolo se suman a esta lista cuando existen (T2, T3).
-    for ruta in ("/brain/v1/chat/completions",):
+    for ruta in ("/brain/v1/chat/completions", "/brain/v1/messages"):
         respuesta = cliente.post(ruta, headers=sin_clave, content=b"{")
         assert respuesta.status_code == 401, ruta
 
@@ -229,11 +229,17 @@ def test_a_restricted_brain_key_works_only_on_brain_routes(tmp_path, monkeypatch
             ).status_code
             == 200
         )
+        assert (
+            cliente.post(
+                "/brain/v1/messages", headers=con_clave, json=_ANTHROPIC
+            ).status_code
+            == 200
+        )
         # Fuera de su restricción, con la misma clave: 403 de ámbito.
         fuera = cliente.post("/v1/chat/completions", headers=con_clave, json=_TURNO)
         assert fuera.status_code == 403
-        # Y el cerebro solo oyó la llamada que su ámbito permitía.
-        assert len(servidor.chats()) == 1
+        # Y el cerebro solo oyó las llamadas que su ámbito permitía.
+        assert len(servidor.chats()) == 2
 
 
 def test_a_revoked_brain_key_is_refused_on_the_next_request(tmp_path, monkeypatch):
@@ -419,6 +425,153 @@ def test_v1_chat_does_not_accept_the_new_options(tmp_path, monkeypatch):
     )
     assert respuesta.status_code == 200
     assert vistas[0] is None
+
+
+# --- R2: the Anthropic Messages route ----------------------------------------
+
+_ANTHROPIC = {
+    "model": "local",
+    "max_tokens": 32,
+    "messages": [{"role": "user", "content": "hi"}],
+}
+
+
+def _con_servidor(tmp_path, monkeypatch, peticion=_ANTHROPIC, cabeceras=None):
+    with ServidorFalso() as servidor:
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+        respuesta = cliente.post(
+            "/brain/v1/messages",
+            headers={**HEADERS, **(cabeceras or {})},
+            json=peticion,
+        )
+        return respuesta, servidor.chats()
+
+
+def test_brain_messages_answers_the_anthropic_shape(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor(tmp_path, monkeypatch)
+    assert respuesta.status_code == 200, respuesta.text
+    cuerpo = respuesta.json()
+    assert cuerpo["type"] == "message"
+    assert cuerpo["role"] == "assistant"
+    assert cuerpo["id"].startswith("msg_")
+    assert cuerpo["model"] == "m"
+    assert cuerpo["content"] == [{"type": "text", "text": "hola"}]
+    assert cuerpo["stop_reason"] == "end_turn"
+    assert cuerpo["usage"] == {"input_tokens": 1, "output_tokens": 1}
+    assert respuesta.headers["x-routed-via"] == "local/m"
+    # Una llamada al cerebro, una petición suya.
+    assert len(chats) == 1
+
+
+def test_brain_messages_streams_the_buffered_event_sequence(tmp_path, monkeypatch):
+    respuesta, _chats = _con_servidor(
+        tmp_path, monkeypatch, {**_ANTHROPIC, "stream": True}
+    )
+    assert respuesta.status_code == 200
+    assert "text/event-stream" in respuesta.headers["content-type"]
+    nombres = [
+        linea.removeprefix("event: ")
+        for linea in respuesta.text.splitlines()
+        if linea.startswith("event: ")
+    ]
+    assert nombres == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+
+
+def test_brain_messages_refuses_unknown_fields_before_the_brain(tmp_path, monkeypatch):
+    respuesta, chats = _con_servidor(
+        tmp_path, monkeypatch, {**_ANTHROPIC, "campo-que-no-existe": 1}
+    )
+    assert respuesta.status_code == 400
+    assert chats == []
+
+
+def test_brain_messages_refuses_malformed_blocks_before_the_brain(
+    tmp_path, monkeypatch
+):
+    respuesta, chats = _con_servidor(
+        tmp_path,
+        monkeypatch,
+        {
+            **_ANTHROPIC,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "thinking", "thinking": "x"}],
+                }
+            ],
+        },
+    )
+    assert respuesta.status_code == 400
+    assert chats == []
+
+
+def test_brain_messages_validates_the_session_before_the_body(tmp_path, monkeypatch):
+    """R2: the safe 400 of an unsupported body comes after the session check."""
+    respuesta, chats = _con_servidor(
+        tmp_path,
+        monkeypatch,
+        {"model": "local", "max_tokens": 1, "messages": [], "campo-que-no-existe": 1},
+        cabeceras={"x-opencode-session": "corta"},
+    )
+    assert respuesta.status_code == 400
+    assert "sesión" in respuesta.json()["detail"]
+    assert chats == []
+
+
+def test_brain_messages_requires_both_provider_token_counts(tmp_path, monkeypatch):
+    """R2: no zero is invented; the 502 comes after the single accounting entry.
+
+    The transport is the false part: it answers one call without reporting any
+    usage, which is what a provider that omits it looks like. The accounting is
+    the real one, so its single entry is what the test counts.
+    """
+    monkeypatch.setattr(
+        LiteLLMTransport,
+        "complete",
+        lambda self, profile, messages, api_key, *, tools=None, options=None: (
+            Completion((TextChunk("hola", finish_reason="stop"),), None)
+        ),
+    )
+    _write_toml(tmp_path, _two_profiles_toml())
+    app = _app(tmp_path, monkeypatch)
+    respuesta = _client(app).post(
+        "/brain/v1/messages", headers=HEADERS, json=_ANTHROPIC
+    )
+    assert respuesta.status_code == 502
+    assert app.state.uso_v1.totales()["llamadas"] == 1, respuesta.text
+    assert "hola" not in respuesta.text
+
+
+def test_brain_messages_reports_a_capped_output_as_max_tokens(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        LiteLLMTransport,
+        "complete",
+        lambda self, profile, messages, api_key, *, tools=None, options=None: (
+            Completion(
+                (TextChunk("cortado", finish_reason="length"),), _uso_de_prueba()
+            )
+        ),
+    )
+    _write_toml(tmp_path, _two_profiles_toml())
+    respuesta = _client(_app(tmp_path, monkeypatch)).post(
+        "/brain/v1/messages", headers=HEADERS, json=_ANTHROPIC
+    )
+    assert respuesta.status_code == 200
+    assert respuesta.json()["stop_reason"] == "max_tokens"
+
+
+def _uso_de_prueba():
+    from multiagentg.application.brain_routing.transport import Usage
+
+    return Usage(prompt_tokens=2, completion_tokens=1, total_tokens=3)
 
 
 # --- R1: the vendor's /v1/responses keeps its conversation behavior ----------
