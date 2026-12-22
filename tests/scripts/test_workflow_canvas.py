@@ -1,8 +1,10 @@
 """El canvas vendido es una puerta más de la CI (P-046): job `canvas` en `tests.yml`."""
 
+import ast
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -114,3 +116,81 @@ def test_las_docs_de_entorno_y_runner_cuentan_la_puerta_del_canvas():
     runner = _doc("docs/guides/runner.md")
     assert "`canvas`" in runner
     assert "24.14.1" in runner
+
+
+def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    pasos = flujo["jobs"]["quality"]["steps"]
+    nombres = [paso.get("name") for paso in pasos]
+    inicio = nombres.index("Install Python")
+
+    assert nombres[inicio : inicio + 4] == [
+        "Install Python",
+        "Install Node",
+        "Install Canvas dependencies",
+        "Run",
+    ]
+    node, dependencias = pasos[inicio + 1 : inicio + 3]
+    assert node == {
+        "name": "Install Node",
+        "if": "matrix.id == 'pytest'",
+        "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "with": {"node-version": NODE},
+    }
+    assert dependencias == {
+        "name": "Install Canvas dependencies",
+        "if": "matrix.id == 'pytest'",
+        "working-directory": "vendor/agent-canvas",
+        "run": "npm ci",
+    }
+
+
+def _descartes(arbol: ast.AST) -> list[tuple[int, str]]:
+    return [
+        (nodo.lineno, nodo.attr)
+        for nodo in ast.walk(arbol)
+        if isinstance(nodo, ast.Attribute) and nodo.attr in {"skip", "skipif", "xfail"}
+    ]
+
+
+def test_las_pruebas_afectadas_no_descartan_ni_esperan_fallos():
+    for nombre in (
+        "test_headless_run.py",
+        "test_vendor_conversacion.py",
+        "test_vendor_sesion_restaurada.py",
+        "test_vendor_canvas_skills.py",
+    ):
+        ruta = RAIZ / "tests" / "multiagentg" / nombre
+        arbol = ast.parse(ruta.read_text(encoding="utf-8"), filename=str(ruta))
+        assert _descartes(arbol) == [], f"{nombre}: {_descartes(arbol)}"
+
+
+def test_publica_los_totales_de_pytest_tanto_si_pasa_como_si_falla():
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    pasos = flujo["jobs"]["quality"]["steps"]
+    publicaciones = [
+        paso for paso in pasos if paso.get("name") == "Publish pytest failures"
+    ]
+
+    assert len(publicaciones) == 1
+    assert publicaciones[0]["if"] == "always() && matrix.id == 'pytest'"
+    assert publicaciones[0]["run"] == (
+        "uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml"
+    )
+    nombres = [paso.get("name") for paso in pasos]
+    assert nombres.index("Run") < nombres.index("Publish pytest failures")
+
+
+@pytest.mark.parametrize("atributo", ["skip", "skipif", "xfail"])
+def test_el_guardia_ast_detecta_cada_forma_de_descarte(atributo):
+    arbol = ast.fix_missing_locations(
+        ast.Expression(
+            body=ast.Attribute(
+                value=ast.Name(id="pytest", ctx=ast.Load()),
+                attr=atributo,
+                ctx=ast.Load(),
+            )
+        )
+    )
+
+    assert _descartes(arbol) == [(1, atributo)]

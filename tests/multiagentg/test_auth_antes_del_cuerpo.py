@@ -6,10 +6,16 @@ esquema de la ruta (nombres de campos y tipos) a quien no tenía permiso para
 verla. Medido el 2026-09-30: 8 de las 20 rutas propias con cuerpo.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
+from starlette.routing import Route
 
-from multiagentg.infrastructure.agent_server.agent_server import create_app
+from multiagentg.infrastructure.agent_server.agent_server import (
+    _AuthAntesDelCuerpo,
+    create_app,
+)
 
 RUTAS_CON_CUERPO = [
     ("POST", "/v1/chat/completions"),
@@ -58,3 +64,52 @@ def test_un_origen_ajeno_sigue_siendo_403_antes_del_cuerpo(cliente):
         },
     )
     assert respuesta.status_code == 403, respuesta.text
+
+
+@pytest.mark.asyncio
+async def test_el_rechazo_drena_el_cuerpo_crudo_antes_de_responder(
+    tmp_path, monkeypatch
+):
+    """An early 401 must not close a socket with unread request bytes."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    recibidos = []
+
+    async def receive():
+        frame = (
+            {"type": "http.request", "body": b'{"messages":', "more_body": True}
+            if not recibidos
+            else {"type": "http.request", "body": b"[]}", "more_body": False}
+        )
+        recibidos.append(frame)
+        return frame
+
+    enviados = []
+
+    async def send(message):
+        enviados.append(message)
+
+    async def no_se_llama(scope, receive, send):
+        raise AssertionError("the authorized route must not run")
+
+    middleware = _AuthAntesDelCuerpo(
+        no_se_llama,
+        rutas=[Route("/v1/chat/completions", no_se_llama, methods=["POST"])],
+        token="t",
+    )
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8082),
+        "app": SimpleNamespace(state=SimpleNamespace(approval_token=None)),
+    }
+    await middleware(scope, receive, send)
+    assert [frame["body"] for frame in recibidos] == [b'{"messages":', b"[]}"]
+    assert enviados[0]["status"] == 401

@@ -19,6 +19,7 @@ import json
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -260,6 +261,66 @@ def test_a_script_that_never_ends_is_killed_at_the_deadline(tmp_path, monkeypatc
     gastado = __import__("time").monotonic() - inicio
     assert respuesta["tiempo_agotado"] is True
     assert gastado < 60
+
+
+@necesita_nodo
+def test_close_reaps_the_owned_runtime_if_the_first_wait_times_out(
+    tmp_path, monkeypatch
+):
+    _estado(tmp_path, monkeypatch, prefs="[code_mode]\ntimeout_s = 1\n")
+    original = subprocess.Popen
+    externo = original(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    procesos = []
+    esperas = {}
+    llamadas = []
+
+    def espia(*args, **kwargs):
+        proceso = original(*args, **kwargs)
+        procesos.append(proceso)
+        esperar = proceso.wait
+        esperas[id(proceso)] = esperar
+        primera = True
+
+        def una_espera_agotada(timeout=None):
+            nonlocal primera
+            llamadas.append(timeout)
+            if primera:
+                primera = False
+                raise subprocess.TimeoutExpired(proceso.args, cuerpo.CIERRE_S)
+            return esperar(timeout=timeout)
+
+        monkeypatch.setattr(proceso, "wait", una_espera_agotada)
+        return proceso
+
+    monkeypatch.setattr(cuerpo.subprocess, "Popen", espia)
+    try:
+        respuesta = _respuesta(_correr("while (true) {}").texto)
+        assert respuesta["tiempo_agotado"] is True
+        assert llamadas == [cuerpo.CIERRE_S, None]
+        assert len(procesos) == 1
+        proceso = procesos[0]
+        assert proceso.returncode is not None
+        assert all(
+            flujo is None or flujo.closed
+            for flujo in (proceso.stdout, proceso.stderr, proceso.stdin)
+        )
+        assert externo.poll() is None
+    finally:
+        for proceso in procesos:
+            if proceso.poll() is None:
+                proceso.kill()
+            esperas[id(proceso)](timeout=10)
+            for flujo in (proceso.stdout, proceso.stderr, proceso.stdin):
+                if flujo is not None:
+                    flujo.close()
+        if externo.poll() is None:
+            externo.kill()
+        externo.wait(timeout=10)
 
 
 @necesita_nodo
