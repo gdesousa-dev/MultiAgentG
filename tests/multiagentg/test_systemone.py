@@ -976,3 +976,30 @@ def test_el_plazo_es_uno_solo_y_acumulado_por_toda_la_respuesta(monkeypatch):
     assert visto["timeouts"] == [PLAZO, PLAZO]
     assert respuesta.instantes == [10.0, 20.0, 30.0]
     assert respuesta.entregados == 3
+
+
+def test_el_timeout_recibe_solo_lo_que_queda_del_plazo(monkeypatch):
+    """Each timeout is the remainder, not the whole 30 s.
+
+    The clock advances five seconds on every read, so each timeout is built
+    when the budget has already shrunk: a hardcoded PLAZO_S would answer
+    [30.0, 30.0]. The first read starts the budget at 35 (5 + 30), so the client
+    timeout is 35 - 10 = 25 and the request one 35 - 15 = 20.
+    """
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+
+    class RelojQueAvanza:
+        def __init__(self, salto=5.0):
+            self.ahora = 0.0
+            self.salto = salto
+
+        def __call__(self):
+            self.ahora += self.salto
+            return self.ahora
+
+    visto = _instalar_transporte(
+        monkeypatch, RespuestaFalsa(trozos=[b'"ok"']), reloj=RelojQueAvanza()
+    )
+
+    assert systemone.enviar(_peticion_de_trabajo()) == "ok"
+    assert visto["timeouts"] == [25.0, 20.0]

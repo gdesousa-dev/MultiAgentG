@@ -357,6 +357,65 @@ def test_se_cuenta_una_vez_con_la_identidad_del_contrato(tmp_path, monkeypatch):
     ]
 
 
+def test_la_identidad_contada_es_el_modelo_que_respondio(tmp_path, monkeypatch):
+    """R8: the ledger records the response model, not the requested one.
+
+    The request says "jev-latest" and the answer says "otro-modelo": counting
+    `peticion["model"]` instead of `respuesta["model"]` would read the same here
+    only if the two were equal, and they are not.
+    """
+    app, cliente, _visto = _con_transporte(
+        tmp_path,
+        monkeypatch,
+        RespuestaFalsa(trozos=[_cuerpo_json(_exito(model="otro-modelo"))]),
+    )
+
+    assert _post(cliente).status_code == 200
+
+    (llamada,) = app.state.uso_v1.llamadas()
+    assert llamada["modelo"] == "otro-modelo"
+    assert llamada["modelo"] != _peticion_de_trabajo()["model"]
+
+
+def test_una_clave_con_permiso_hace_lo_que_dice_su_restriccion(tmp_path, monkeypatch):
+    """R1: the scoped keys are admitted or refused here exactly as on chat.
+
+    It is the same gate (`_check_bearer_or_401` → `puerta_de_claves`), so a key
+    that names this route with its method passes, and one that does not is
+    refused by scope before the body and without touching the transport.
+    """
+    from multiagentg.domain.clave_api import RESTRINGIDO
+    from multiagentg.infrastructure.cerebros import claves_api
+
+    app = _app(tmp_path, monkeypatch)
+    monkeypatch.setenv("TYPESAFE_API_KEY", CLAVE)
+    cliente = _cliente(app)
+    de_systemone = claves_api.crear(
+        tmp_path, "systemone", RESTRINGIDO, rutas=("/v1/systemone",), metodos=("POST",)
+    )
+    de_otra_ruta = claves_api.crear(
+        tmp_path, "modelos", RESTRINGIDO, rutas=("/v1/models",), metodos=("GET",)
+    )
+
+    # A key of another route: 403 by scope, before the body and the transport.
+    _instalar_transporte(monkeypatch, RespuestaFalsa(), al_abrir=_nunca_abre)
+    fuera = _post(
+        cliente,
+        cabeceras={"Authorization": f"Bearer {de_otra_ruta}", "host": "127.0.0.1"},
+    )
+    assert fuera.status_code == 403
+    assert "scope" in fuera.json()["detail"].lower()
+
+    # Its route with its method: admitted, and the same request goes on to the
+    # transport (which the normal fake answers).
+    _instalar_transporte(monkeypatch, RespuestaFalsa(trozos=[_cuerpo_json(_exito())]))
+    dentro = _post(
+        cliente,
+        cabeceras={"Authorization": f"Bearer {de_systemone}", "host": "127.0.0.1"},
+    )
+    assert dentro.status_code == 200
+
+
 def test_el_ledger_real_guarda_el_cero_cero(tmp_path, monkeypatch):
     """A real 0/0 is counted as zero, not dropped as "no usage"."""
     _app_con, cliente, _visto = _con_transporte(
