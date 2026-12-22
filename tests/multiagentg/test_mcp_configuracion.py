@@ -827,3 +827,41 @@ def test_un_estado_cifrado_con_otra_clave_no_se_guarda(
 
     assert "clave" in str(error.value)
     assert almacen.escrituras == 0
+
+
+def test_servidor_oauth_exige_un_servidor_remoto(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    from openhands.sdk.mcp.config import (
+        MCPOAuthAuthCredential,
+        MCPOAuthAuthentication,
+        MCPServer,
+    )
+
+    servidor = MCPServer(
+        command="python",
+        transport="stdio",
+        auth=MCPOAuthAuthCredential(
+            strategy="oauth2",
+            authentication=MCPOAuthAuthentication(type="oauth", client_id="app"),
+        ),
+    )
+    _almacen_para(monkeypatch, servidor)
+
+    with pytest.raises(mcp.McpInvalida) as error:
+        mcp.servidor_oauth("svc", tmp_path)
+
+    assert "remoto" in str(error.value)
+
+
+def test_servidor_oauth_exige_la_estrategia_oauth2(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    from openhands.sdk.mcp.config import MCPServer
+
+    _almacen_para(monkeypatch, MCPServer(url="https://x.test/mcp"))
+
+    with pytest.raises(mcp.McpInvalida) as error:
+        mcp.servidor_oauth("svc", tmp_path)
+
+    assert "OAuth2" in str(error.value)
