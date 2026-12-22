@@ -37,10 +37,20 @@ SOFTWARE.
 | Holder | Where |
 |---|---|
 | Aider-AI | modified portions in `src/multiagentg/application/patching/` and `src/multiagentg/application/repomap/` |
+| jsQR contributors (Cosmo Wolfe and Jeff Nelson) | `jsqr` 1.4.0, dev-only independent decoder of the pairing QR in `vendor/agent-canvas/src/fixtures/pair-qr/` |
 
 The affected files are modified from the original and say so in
 their header. The full text of the license is in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
+
+## BSD-3-Clause License
+
+| Holder | Where |
+|---|---|
+| Lincoln Loop | `qrcode` 8.2, the terminal QR of the pairing link |
+
+The full text of the license is in
+[`LICENSES/BSD-3-Clause.txt`](LICENSES/BSD-3-Clause.txt).
 
 ## tree-sitter query definitions
 

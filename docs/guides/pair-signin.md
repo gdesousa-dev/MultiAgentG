@@ -15,9 +15,9 @@ mag pair                       # the same server as `mag server`, plus a link
 MultiAgentG server en http://127.0.0.1:8082 (auth activa, vendor=sí, ...)
   epoch=... cursor=... db=...
   enlace de emparejamiento (un solo uso, caduca en 5 minutos):
+  [the QR of that same URL, as terminal text]
     http://127.0.0.1:8082/pair/BA8babEweTdaY3KoXPDjyb-alxzUGq2Z
-    ábrelo en esta máquina; no hay codificador de QR vendido, así que el
-    enlace se imprime como texto.
+    escanea el QR o abre el enlace en esta máquina.
 ```
 
 `mag server --pair` prints the same link and starts the same server. Nothing
@@ -51,14 +51,31 @@ the vendored canvas's design and is unchanged here. A terminal client
 way it always did —the private channel, or `MAG_AUTH_TOKEN` in compatibility
 with a hand-made launcher (P-075).
 
-## The QR is not rendered, and why
+## The QR, and what it encodes
 
-No QR encoder is vendored: not in `pyproject.toml`, not in `uv.lock`, not in the
-vendored tree. Adding one is a dependency decision that belongs to the owner
-(P-035: every range carries its ceiling, and a new package is a decision, not a
-detail of a fix). So the link is printed as text, which is exactly what a QR
-would encode. When a QR is wanted, the change is one function and one
-dependency; the route, the expiry and the loopback check do not move.
+The link is drawn as a terminal QR before the text: `qrcode` 8.2 (pinned in
+`pyproject.toml` and `uv.lock`) with automatic fit, its default medium error
+correction and a four-module quiet zone. The payload is exactly the issued URL
+and nothing else: the code in it is public and what is one-time is the link, so
+no session or approval token enters the drawing.
+
+- On a plain stream (a pipe, a file, CI output) the text uses half blocks
+  (U+2580, U+2584, U+2588) and the quiet zone is U+00A0; it carries no ANSI
+  escape.
+- On an interactive terminal the library's inverted TTY form is used instead.
+- A stream that cannot encode those characters (a legacy console code page)
+  falls back: the CLI writes exactly `Aviso: QR no disponible; se conserva el
+  enlace textual.` and then the textual URL with the open instruction. Encoder
+  and stream failures are contained there, so the server still starts and the
+  link can still be redeemed; a stream where every write fails simply receives
+  nothing more.
+
+The drawing is proven independently: `tests/fixtures/pair-qr/matrix.json` is
+the only matrix artifact, the Python test regenerates it through the production
+helper, and `vendor/agent-canvas/src/fixtures/pair-qr/pair-qr.test.ts` reads
+that same file, expands each module to an 8x8 RGBA block and decodes it with
+the dev-only `jsqr` 1.4.0, asserting the exact URL. Neither dependency brings a
+camera or a second pairing flow.
 
 ## Why loopback and nothing else
 
@@ -76,6 +93,8 @@ compared.
 | --- | --- |
 | The link, its one use and its five minutes | `infrastructure/agent_server/emparejamiento.py` |
 | The route that redeems it | `registrar_rutas`, same file |
+| The QR drawing and its fallback | `infrastructure/agent_server/pair_qr.py` |
+| The independent decode of the matrix | `vendor/agent-canvas/src/fixtures/pair-qr/pair-qr.test.ts`, over `tests/fixtures/pair-qr/matrix.json` |
 | Mounting it, only when asked | `agent_server._registrar_emparejamiento` |
 | The subcommand that asks for it | `presentation/cli.py` (`pair` and `server --pair`) |
-| The proof | `tests/multiagentg/test_emparejamiento.py` |
+| The proof | `tests/multiagentg/test_emparejamiento.py` and `tests/multiagentg/test_pair_qr.py` |
