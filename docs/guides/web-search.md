@@ -110,6 +110,34 @@ With `cost_per_query` absent, `dinero` is `null` and `llamadas_con_precio` is `0
 the queries are counted, and the absence of a price is said instead of showing a
 zero that would read as "the provider charges nothing".
 
+## The agent tool
+
+The agent reaches the same search as a tool named `websearch` (one required
+string, `query`), registered at startup when the section is enabled. With
+`enabled = false` the name is not registered at all; a saved profile or
+conversation that still names it keeps working without it, with the server's
+one warning about an unavailable tool.
+
+A tool call goes through the same policy, in the same order, with two
+differences that belong to the agent and not to the HTTP route:
+
+- the gate applies only its **deny** half. What the mode would ask for is asked
+  once by the agent's execution gate, which is the only confirmation: an
+  `allow` rule for `websearch.use` dispenses it, and the tool never opens a
+  second tray of its own;
+- the answer is an observation for the agent: an answered query is the JSON
+  `{"resultados": [...], "proveedor": "tavily", "coste": 0.004, "contado": true}`
+  (`contado` says whether it reached the accounting: `false` when the mount
+  wired none, never a second accumulator), and a refusal, a spent rate or a
+  provider failure comes back marked as an error with the reason instead of an
+  exception. An over-rate answer keeps the route's `Retry-After` line.
+
+An empty or whitespace-only query is refused with `consulta vacía` before the
+policy, the gate, the provider, the limiter or the accounting: it spends no
+rate window. The provider's key is read only from the environment name the
+provider declares, and it never appears in the arguments, the answer, the logs
+or a preference file; a provider error that carries it is redacted first.
+
 ## What is not here
 
 - **A query the rate cut is not counted.** What nobody was charged for is not in
