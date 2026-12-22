@@ -27,15 +27,22 @@ fixed string, nothing else. The store, the gate, the settings routes and
 the CLI are the product's own.
 """
 
+import io
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from multiagentg.presentation import cli
 from tests.multiagentg.plazos import PLAZO_PROCESO_S
+from tests.multiagentg.servidor_falso import puerto_libre
 
 RAIZ = Path(__file__).resolve().parents[2]
 TOKEN = "t" * 32
@@ -587,3 +594,922 @@ def test_el_cli_rechaza_un_destino_privado(tmp_path):
     assert proceso.returncode == 1, proceso.stdout + proceso.stderr
     assert "169.254.169.254" in proceso.stdout
     assert not (estado / "agente" / "settings.json").exists()
+
+
+# --- `mag mcp auth` / `logout`: the flow and its failures (spec 016) ----------
+
+#: The store's key for the tests: a non-secret one, so the OS key store is
+#: not opened and the encryption is still real.
+CLAVE_DE_PRUEBA = "test-only-encryption-key"
+#: The session token the CLI sends in both headers, and the server admits.
+TOKEN_DE_SESION = "s" * 32
+CLIENT_ID = "app-de-prueba"
+#: Sentinels: every one of them must be absent from output, argv and the
+#: plaintext settings file, and each is asserted where it legitimately lives.
+SECRETO_ESTATICO = "secreto-estatico-sentinel-016"
+SECRETO_DINAMICO = "secreto-dinamico-sentinel-016"
+ACCESO = "acceso-sentinel-016"
+REFRESCO = "refresco-sentinel-016"
+CODIGO = "codigo-callback-sentinel-016"
+TRABAJO = "j" * 32
+AUTORIZACION = "http://127.0.0.1:9/autoriza"
+PEGADO = f"http://localhost:9/callback?code={CODIGO}&state=estado-sentinel-016"
+ESTADO_OAUTH = {
+    "tokens": {"access_token": ACCESO, "refresh_token": REFRESCO},
+    "client_info": {"client_secret": SECRETO_DINAMICO},
+    "token_expires_at": 1234.5,
+}
+SENTINELAS = (
+    SECRETO_ESTATICO,
+    SECRETO_DINAMICO,
+    ACCESO,
+    REFRESCO,
+    CODIGO,
+    PEGADO,
+    "oauth_state",
+)
+
+
+class _ServidorOAuth:
+    """A loopback stand-in for the running server's three OAuth routes.
+
+    Every request is recorded (method, path, body and both headers) and the
+    answers are scripted by the test: what start says, the list of status
+    answers (the last one repeats) and what callback says. The routes are the
+    vendor's own paths, so a test asserts the exact door the CLI used.
+    """
+
+    def __init__(self) -> None:
+        self.arranque: dict[str, Any] = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "authorization_url": AUTORIZACION,
+        }
+        self.estados: list[dict[str, Any]] = []
+        self.estado_fijo: dict[str, Any] = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "authorizing",
+            "authorization_url": AUTORIZACION,
+            "callback_ready": True,
+        }
+        self.callback: dict[str, Any] | list[dict[str, Any]] = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "succeeded",
+            "oauth_state": ESTADO_OAUTH,
+        }
+        self.callback_http = 200
+        self.status_http = 200
+        self.peticiones: list[dict[str, Any]] = []
+        servidor = self
+
+        class Manejador(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+            def _json(self, codigo: int, cuerpo: dict[str, Any]) -> None:
+                datos = json.dumps(cuerpo).encode()
+                self.send_response(codigo)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(datos)))
+                self.end_headers()
+                self.wfile.write(datos)
+
+            def _anotar(self, metodo: str) -> None:
+                # A POST's body is read BEFORE answering: with keep-alive, an
+                # unread body is parsed as the next request line.
+                cuerpo: dict[str, Any] = {}
+                if metodo == "POST":
+                    largo = int(self.headers.get("Content-Length", 0))
+                    cuerpo = json.loads(self.rfile.read(largo) or b"{}")
+                servidor.peticiones.append(
+                    {
+                        "metodo": metodo,
+                        "ruta": self.path,
+                        "cuerpo": cuerpo,
+                        "authorization": self.headers.get("Authorization", ""),
+                        "sesion": self.headers.get("X-Session-API-Key", ""),
+                    }
+                )
+
+            def do_GET(self) -> None:
+                self._anotar("GET")
+                if self.path.startswith("/api/mcp/oauth/status/"):
+                    if servidor.status_http != 200:
+                        self._json(
+                            servidor.status_http,
+                            {"detail": "el estado no se pudo leer"},
+                        )
+                        return
+                    respuesta = (
+                        servidor.estados.pop(0)
+                        if servidor.estados
+                        else servidor.estado_fijo
+                    )
+                    self._json(200, respuesta)
+                    return
+                self._json(404, {"detail": "no está"})
+
+            def do_POST(self) -> None:
+                self._anotar("POST")
+                if self.path == "/api/mcp/oauth/start":
+                    self._json(200, servidor.arranque)
+                    return
+                if self.path.startswith("/api/mcp/oauth/callback/"):
+                    respuesta = servidor.callback
+                    if isinstance(respuesta, list):
+                        respuesta = (
+                            respuesta.pop(0) if len(respuesta) > 1 else respuesta[0]
+                        )
+                    self._json(servidor.callback_http, respuesta)
+                    return
+                self._json(404, {"detail": "no está"})
+
+        self._http = ThreadingHTTPServer(("127.0.0.1", 0), Manejador)
+        self._http.daemon_threads = True
+        self._hilo = threading.Thread(target=self._http.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._http.server_address[1]}"
+
+    def __enter__(self) -> "_ServidorOAuth":
+        self._hilo.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+        self._hilo.join(timeout=5)
+
+    def rutas(self) -> list[str]:
+        return [
+            f"{peticion['metodo']} {peticion['ruta']}" for peticion in self.peticiones
+        ]
+
+
+@pytest.fixture
+def estado_aislado(tmp_path, monkeypatch):
+    """A product state of its own: its store, its key, and the vendor path.
+
+    The globals of the vendored store are reset around the test, so nothing
+    of the user's real store is read or written.
+    """
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv(
+        "OH_PERSISTENCE_DIR", str((tmp_path / "estado" / "agente").resolve())
+    )
+    monkeypatch.setenv("OH_SECRET_KEY", CLAVE_DE_PRUEBA)
+    monkeypatch.syspath_prepend(str(RAIZ / "vendor"))
+    from multiagentg.infrastructure.engram.config import warm_up_sdk
+
+    warm_up_sdk()
+    from openhands.agent_server import persistence
+
+    persistence.reset_stores()
+    yield tmp_path / "estado"
+    persistence.reset_stores()
+
+
+def _configurar_oauth(estado: Path, nombre: str = "documentos") -> None:
+    """Write the OAuth2 server the CLI will authorize, through its own writer."""
+    from multiagentg.infrastructure.mcp import configuracion
+
+    configuracion.anadir(
+        configuracion.Peticion(
+            nombre=nombre,
+            url="https://mcp.ejemplo.test/mcp",
+            autorizacion="oauth2",
+            client_id=CLIENT_ID,
+            secreto=SECRETO_ESTATICO,
+            scopes="leer escribir",
+        ),
+        estado,
+        explicito=True,
+    )
+
+
+def _configurar_bearer(estado: Path, nombre: str = "llano") -> None:
+    from multiagentg.infrastructure.mcp import configuracion
+
+    configuracion.anadir(
+        configuracion.Peticion(
+            nombre=nombre,
+            url="https://mcp.ejemplo.test/mcp",
+            autorizacion="bearer",
+            secreto="token-llano-de-la-prueba",
+        ),
+        estado,
+        explicito=True,
+    )
+
+
+def _guardado(estado: Path) -> str:
+    """The manifest on disk, as text, for asserting what never travels in clear."""
+    return (estado / "agente" / "settings.json").read_text(encoding="utf-8")
+
+
+def _mcp(monkeypatch, estado: Path, *argv: str, entrada: str = ""):
+    """Run `mag mcp --state-dir <estado> <argv>` in this process and capture it."""
+    monkeypatch.setenv("MAG_AUTH_TOKEN", TOKEN_DE_SESION)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(entrada))
+    salida = io.StringIO()
+    args = cli.build_parser().parse_args(["mcp", "--state-dir", str(estado), *argv])
+    codigo = cli._run_mcp(args, salida)
+    return codigo, salida.getvalue()
+
+
+def test_el_flujo_oauth_usa_las_tres_rutas_y_guarda_el_estado(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.estados = [
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "authorizing",
+                "authorization_url": AUTORIZACION,
+                "callback_ready": False,
+            },
+            {
+                "ok": True,
+                "job_id": TRABAJO,
+                "status": "authorizing",
+                "authorization_url": AUTORIZACION,
+                "callback_ready": True,
+            },
+        ]
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        rutas = servidor.rutas()
+        peticiones = servidor.peticiones
+
+    assert codigo == 0, salida
+    assert rutas == [
+        "POST /api/mcp/oauth/start",
+        f"GET /api/mcp/oauth/status/{TRABAJO}",
+        f"GET /api/mcp/oauth/status/{TRABAJO}",
+        f"POST /api/mcp/oauth/callback/{TRABAJO}",
+    ]
+    # The canonical start body: the stored server, its complete auth and timeout.
+    assert peticiones[0]["cuerpo"] == {
+        "name": "documentos",
+        "server": {
+            "type": "http",
+            "url": "https://mcp.ejemplo.test/mcp",
+            "auth": {
+                "strategy": "oauth2",
+                "authentication": {
+                    "type": "oauth",
+                    "scopes": "leer escribir",
+                    "client_id": CLIENT_ID,
+                    "client_secret": SECRETO_ESTATICO,
+                },
+            },
+        },
+        "timeout": 120,
+    }
+    # The callback body is exactly the pasted URL, under the one key.
+    assert peticiones[-1]["cuerpo"] == {"callback_url": PEGADO}
+    # Both token headers, on every request of the flow.
+    for peticion in peticiones:
+        assert peticion["authorization"] == f"Bearer {TOKEN_DE_SESION}"
+        assert peticion["sesion"] == TOKEN_DE_SESION
+    # Only the authorization URL is printed for the user, with the vendor words.
+    assert AUTORIZACION in salida
+    assert "authorizing" in salida
+    assert "succeeded" in salida
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida, sentinela
+    # The state landed in the encrypted store, whole, next to the static block.
+    from openhands.agent_server.persistence import get_settings_store
+
+    guardado = get_settings_store().load().agent_settings.mcp_config["documentos"]
+    assert guardado.auth.authentication.client_id == CLIENT_ID
+    assert (
+        guardado.auth.authentication.client_secret.get_secret_value()
+        == SECRETO_ESTATICO
+    )
+    assert guardado.auth.state.tokens.access_token.get_secret_value() == ACCESO
+    assert guardado.auth.state.tokens.refresh_token.get_secret_value() == REFRESCO
+    assert (
+        guardado.auth.state.client_info.client_secret.get_secret_value()
+        == SECRETO_DINAMICO
+    )
+    assert guardado.auth.state.token_expires_at == 1234.5
+    texto = _guardado(estado)
+    assert "gAAAAA" in texto
+    for sentinela in (SECRETO_ESTATICO, SECRETO_DINAMICO, ACCESO, REFRESCO):
+        assert sentinela not in texto, sentinela
+    # The listing reports persisted presence, and probes nothing.
+    codigo_lista, salida_lista = _mcp(monkeypatch, estado, "list")
+    assert codigo_lista == 0
+    assert "oauth=succeeded" in salida_lista
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida_lista, sentinela
+
+
+def test_un_segundo_auth_lleva_el_estado_ya_adquirido(estado_aislado, monkeypatch):
+    """The start body carries the complete auth: static AND the state acquired."""
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+    with _ServidorOAuth() as segundo:
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            segundo.url,
+            entrada=PEGADO + "\n",
+        )
+        cuerpo = segundo.peticiones[0]["cuerpo"]
+
+    assert codigo == 0, salida
+    auth = cuerpo["server"]["auth"]
+    assert auth["authentication"]["client_id"] == CLIENT_ID
+    assert auth["state"]["tokens"]["access_token"] == ACCESO
+    assert auth["state"]["tokens"]["refresh_token"] == REFRESCO
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida, sentinela
+
+
+def test_un_callback_invalido_sale_1_sin_escribir(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.callback_http = 400
+        servidor.callback = {"detail": "Invalid OAuth callback URL"}
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 1
+    assert "HTTP 400" in salida
+    assert "Invalid OAuth callback URL" not in salida
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida, sentinela
+    assert _guardado(estado) == antes
+
+
+def test_un_trabajo_fallido_sale_1_con_su_clase_y_sin_texto_crudo(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.estados = [
+            {
+                "ok": False,
+                "job_id": TRABAJO,
+                "status": "failed",
+                "error_kind": "connection",
+                "error": f"detalle crudo con {ACCESO}",
+            }
+        ]
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        rutas = servidor.rutas()
+
+    assert codigo == 1
+    assert "failed" in salida
+    assert "connection" in salida
+    assert ACCESO not in salida
+    assert "detalle crudo" not in salida
+    # A failed job never gets its callback read or posted.
+    assert not any("callback" in ruta for ruta in rutas)
+    assert _guardado(estado) == antes
+
+
+@pytest.mark.parametrize(
+    "oauth_state",
+    [
+        None,
+        {"tokens": "no-es-un-mapa"},
+        {"tokens": {"access_token": ACCESO}, "token_expires_at": "ayer"},
+        {},
+    ],
+)
+def test_un_estado_exitoso_mal_formado_o_vacio_sale_1_sin_escribir(
+    oauth_state, estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.callback = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "succeeded",
+            "oauth_state": oauth_state,
+        }
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 1
+    assert "succeeded" in salida
+    for sentinela in (ACCESO, PEGADO, CODIGO, SECRETO_ESTATICO, SECRETO_DINAMICO):
+        assert sentinela not in salida, sentinela
+    assert _guardado(estado) == antes
+
+
+@pytest.mark.parametrize(
+    "arranque",
+    [
+        {"ok": False, "error_kind": "timeout", "error": f"crudo con {ACCESO}"},
+        {"ok": True, "authorization_url": AUTORIZACION},
+        {"ok": True, "job_id": TRABAJO},
+    ],
+)
+def test_un_arranque_incompleto_sale_1_sin_pollear(
+    arranque, estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.arranque = arranque
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        rutas = servidor.rutas()
+
+    assert codigo == 1
+    assert rutas == ["POST /api/mcp/oauth/start"]
+    assert ACCESO not in salida
+    assert "crudo" not in salida
+    assert _guardado(estado) == antes
+
+
+def test_sin_servidor_escuchando_sale_1_con_un_motivo_fijo(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    inicio = time.monotonic()
+    codigo, salida = _mcp(
+        monkeypatch,
+        estado,
+        "auth",
+        "documentos",
+        "--url",
+        f"http://127.0.0.1:{puerto_libre()}",
+        entrada=PEGADO + "\n",
+    )
+
+    assert codigo == 1
+    assert "no respondió" in salida
+    assert "Traceback" not in salida
+    # The bound is the command's own deadline, never a bare number (P-102).
+    assert time.monotonic() - inicio < cli.PLAZO_HTTP_OAUTH_S
+
+
+def test_un_servidor_desconocido_o_no_oauth_se_rechaza_antes_de_la_ruta(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_bearer(estado)
+    with _ServidorOAuth() as servidor:
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "no-existe",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        codigo_llano, salida_llano = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "llano",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        assert servidor.peticiones == []
+
+    assert codigo == 1
+    assert "no está configurado" in salida
+    assert codigo_llano == 1
+    assert "OAuth2" in salida_llano
+
+
+@pytest.mark.parametrize("entrada", ["", "\n", "   \n"])
+def test_un_callback_vacio_no_se_envia(entrada, estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=entrada,
+        )
+        rutas = servidor.rutas()
+
+    assert codigo == 1
+    assert not any("callback" in ruta for ruta in rutas)
+    assert PEGADO not in salida
+    assert _guardado(estado) == antes
+
+
+def test_un_exito_sin_ok_no_guarda_nada(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.callback = {
+            "ok": False,
+            "job_id": TRABAJO,
+            "status": "succeeded",
+            "oauth_state": ESTADO_OAUTH,
+        }
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 1
+    assert "sin ok" in salida
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida, sentinela
+    assert _guardado(estado) == antes
+
+
+class _Reloj:
+    """A monotonic clock the test moves: the sleeps advance it, nothing waits."""
+
+    def __init__(self) -> None:
+        self.ahora = 0.0
+        self.dormido: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.ahora
+
+    def sleep(self, segundos: float) -> None:
+        self.dormido.append(segundos)
+        self.ahora += segundos
+
+
+def test_el_plazo_de_callback_ready_se_corta_por_monotonic(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    reloj = _Reloj()
+    monkeypatch.setattr(cli, "time", reloj)
+    with _ServidorOAuth() as servidor:
+        servidor.estado_fijo = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "authorizing",
+            "callback_ready": False,
+        }
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        consultas = [r for r in servidor.rutas() if r.startswith("GET")]
+        con_callback = [r for r in servidor.rutas() if "callback" in r]
+
+    assert codigo == 1
+    assert f"{cli.PLAZO_CALLBACK_READY_S:g} s" in salida
+    # t = 0, 0.25, ..., 5.0: the deadline is checked before sleeping again.
+    assert len(consultas) == 21
+    assert reloj.dormido == [cli.INTERVALO_CALLBACK_S] * 20
+    assert con_callback == []
+    # The word is printed once although the job repeated it 21 times.
+    assert salida.count("authorizing") == 1
+
+
+def test_el_plazo_terminal_se_corta_por_monotonic(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    reloj = _Reloj()
+    monkeypatch.setattr(cli, "time", reloj)
+    with _ServidorOAuth() as servidor:
+        servidor.estado_fijo = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "authorizing",
+            "callback_ready": True,
+        }
+        servidor.callback = {
+            "ok": True,
+            "job_id": TRABAJO,
+            "status": "authorizing",
+            "callback_ready": True,
+        }
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+        consultas = [r for r in servidor.rutas() if r.startswith("GET")]
+
+    assert codigo == 1
+    assert f"{cli.PLAZO_OAUTH_S:g} s" in salida
+    # The callback answer is the first poll of the terminal wait: 120 s more.
+    assert len(consultas) == 121
+    assert reloj.dormido == [cli.INTERVALO_OAUTH_S] * 120
+
+
+def test_logout_quita_el_estado_entero_y_conserva_el_servidor(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    codigo, salida = _mcp(monkeypatch, estado, "logout", "documentos")
+
+    assert codigo == 0
+    from openhands.agent_server.persistence import get_settings_store
+
+    guardado = get_settings_store().load().agent_settings.mcp_config["documentos"]
+    assert guardado.auth.state is None
+    assert guardado.auth.strategy == "oauth2"
+    assert guardado.auth.authentication.client_id == CLIENT_ID
+    assert (
+        guardado.auth.authentication.client_secret.get_secret_value()
+        == SECRETO_ESTATICO
+    )
+    assert guardado.auth.authentication.scopes == "leer escribir"
+    _, salida_lista = _mcp(monkeypatch, estado, "list")
+    assert "oauth=pending" in salida_lista
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida + salida_lista, sentinela
+    # A second logout has nothing to remove: exit 0 and the file is untouched.
+    ruta = estado / "agente" / "settings.json"
+    antes = ruta.read_bytes()
+    codigo_otra, salida_otra = _mcp(monkeypatch, estado, "logout", "documentos")
+    assert codigo_otra == 0
+    assert "no tenía" in salida_otra
+    assert ruta.read_bytes() == antes
+
+
+def test_logout_de_un_desconocido_o_no_oauth_sale_1_sin_tocar(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_bearer(estado)
+    antes = _guardado(estado)
+
+    codigo, salida = _mcp(monkeypatch, estado, "logout", "no-existe")
+    codigo_llano, salida_llano = _mcp(monkeypatch, estado, "logout", "llano")
+
+    assert codigo == 1
+    assert "no está configurado" in salida
+    assert codigo_llano == 1
+    assert "OAuth2" in salida_llano
+    assert _guardado(estado) == antes
+
+
+def _almacen_roto(monkeypatch):
+    """The store that reads but cannot write: a failure with the file intact."""
+    from multiagentg.infrastructure.mcp import configuracion
+
+    real = configuracion._almacen
+
+    class Roto:
+        def __init__(self, almacen) -> None:
+            self._almacen = almacen
+            self.cipher = getattr(almacen, "cipher", None)
+
+        def load(self):
+            return self._almacen.load()
+
+        def update(self, actualizar):
+            raise RuntimeError("el disco no deja escribir")
+
+    monkeypatch.setattr(
+        configuracion, "_almacen", lambda config=None: Roto(real(config))
+    )
+
+
+def test_un_fallo_del_almacen_en_logout_no_cambia_nada(estado_aislado, monkeypatch):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    with _ServidorOAuth() as servidor:
+        _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+    antes = _guardado(estado)
+    _almacen_roto(monkeypatch)
+
+    codigo, salida = _mcp(monkeypatch, estado, "logout", "documentos")
+
+    assert codigo == 1
+    assert "clave de secretos" in salida
+    assert _guardado(estado) == antes
+
+
+def test_un_fallo_del_almacen_al_guardar_sale_1_sin_escribir(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        _almacen_roto(monkeypatch)
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 1
+    for sentinela in SENTINELAS:
+        assert sentinela not in salida, sentinela
+    assert _guardado(estado) == antes
+
+
+def test_auth_lee_el_estado_nombrado_aunque_sea_el_de_defecto(
+    estado_aislado, monkeypatch, tmp_path
+):
+    """A named default directory wins over an inherited store (R7).
+
+    The store globals are reset after arranging the environment, so what is
+    measured is the CLI's own decision, as in a fresh process.
+    """
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(defecto))
+    _configurar_oauth(defecto)
+    from openhands.agent_server import persistence
+
+    persistence.reset_stores()
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str((heredado / "agente").resolve()))
+    monkeypatch.setenv("OH_SECRET_KEY", CLAVE_DE_PRUEBA)
+    with _ServidorOAuth() as servidor:
+        codigo, salida = _mcp(
+            monkeypatch,
+            defecto,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 0, salida
+    assert not (heredado / "agente" / "settings.json").exists()
+    assert "gAAAAA" in _guardado(defecto)
+
+
+def test_la_lista_no_sonda_el_servidor(estado_aislado, monkeypatch):
+    """`list` reports what is stored; it opens nothing (R5)."""
+    from multiagentg.infrastructure.mcp import configuracion
+
+    estado = estado_aislado
+    with _ServidorOAuth() as servidor:
+        configuracion.anadir(
+            configuracion.Peticion(
+                nombre="sin-sonda", url=servidor.url, autorizacion="none"
+            ),
+            estado,
+            explicito=True,
+        )
+        codigo, salida = _mcp(monkeypatch, estado, "list")
+
+        assert servidor.peticiones == []
+
+    assert codigo == 0
+    assert "sin-sonda" in salida
+    assert "oauth=not-required" in salida
+
+
+def test_un_error_http_de_una_ruta_sale_1_con_su_estado_y_nada_mas(
+    estado_aislado, monkeypatch
+):
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    antes = _guardado(estado)
+    with _ServidorOAuth() as servidor:
+        servidor.status_http = 500
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 1
+    assert "HTTP 500" in salida
+    assert "el estado no se pudo leer" not in salida
+    assert _guardado(estado) == antes
+
+
+def test_el_cliente_oauth_usa_el_plazo_http_finito(estado_aislado, monkeypatch):
+    """Every request of the flow is bounded by `PLAZO_HTTP_OAUTH_S`."""
+    from multiagentg.infrastructure.agent_server import tui_client
+
+    estado = estado_aislado
+    _configurar_oauth(estado)
+    plazos: list[float | None] = []
+
+    class ClienteGrabado(tui_client.ClienteTui):
+        def __init__(self, *args, **kwargs):
+            plazos.append(kwargs.get("timeout_s"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(tui_client, "ClienteTui", ClienteGrabado)
+    with _ServidorOAuth() as servidor:
+        codigo, salida = _mcp(
+            monkeypatch,
+            estado,
+            "auth",
+            "documentos",
+            "--url",
+            servidor.url,
+            entrada=PEGADO + "\n",
+        )
+
+    assert codigo == 0, salida
+    assert plazos == [cli.PLAZO_HTTP_OAUTH_S]

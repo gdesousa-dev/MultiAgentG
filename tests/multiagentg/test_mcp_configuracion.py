@@ -324,7 +324,7 @@ def test_un_estado_distinto_no_hereda_la_clave_del_estado_anterior(
         lambda estado: leidos.append(estado) or "test-key-b",
     )
 
-    mcp._preparar_estado(propio)
+    mcp._preparar_estado(propio, explicito=True)
 
     assert leidos == [propio]
     assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-b"
@@ -346,7 +346,7 @@ def test_la_clave_explicita_se_conserva_para_el_mismo_estado(monkeypatch, tmp_pa
         ),
     )
 
-    mcp._preparar_estado(propio)
+    mcp._preparar_estado(propio, explicito=True)
 
     assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-explicita"
 
@@ -363,7 +363,7 @@ def test_un_estado_distinto_sin_clave_heredada_lee_la_suya(monkeypatch, tmp_path
         clave_secretos, "clave_de_secretos", lambda estado: "test-key-b"
     )
 
-    mcp._preparar_estado(propio)
+    mcp._preparar_estado(propio, explicito=True)
 
     assert mcp.os.environ["OH_SECRET_KEY"] == "test-key-b"
 
@@ -427,3 +427,403 @@ def test_el_almacen_respeta_la_clave_explicita_del_entorno(monkeypatch, tmp_path
 
     config = capturada["config"]
     assert config.secret_key.get_secret_value() == "test-only-encryption-key"
+
+
+# --- What a listing says about the stored OAuth state (R5) -------------------
+
+
+def _vista_de(auth) -> mcp.Vista:
+    return mcp._vista(
+        "svc",
+        SimpleNamespace(
+            url="https://mcp.ejemplo.test/mcp",
+            command=None,
+            args=None,
+            auth=auth,
+            enabled=True,
+            description="",
+        ),
+    )
+
+
+def test_un_servidor_sin_oauth_no_pide_credenciales():
+    assert _vista_de(SimpleNamespace(strategy="bearer")).oauth == "not-required"
+
+
+def test_un_servidor_oauth_sin_estado_queda_pendiente():
+    auth = SimpleNamespace(strategy="oauth2", authentication=None, state=None)
+    assert _vista_de(auth).oauth == "pending"
+
+
+def test_un_servidor_oauth_con_estado_guardado_dice_hecho():
+    auth = SimpleNamespace(
+        strategy="oauth2",
+        authentication=None,
+        state=SimpleNamespace(has_values=True),
+    )
+    assert _vista_de(auth).oauth == "succeeded"
+
+
+def test_un_estado_oauth_vacio_no_cuenta_como_hecho():
+    auth = SimpleNamespace(
+        strategy="oauth2",
+        authentication=None,
+        state=SimpleNamespace(has_values=False),
+    )
+    assert _vista_de(auth).oauth == "pending"
+
+
+def test_la_vista_publica_el_estado_oauth_en_su_diccionario():
+    auth = SimpleNamespace(strategy="oauth2", authentication=None, state=None)
+    assert _vista_de(auth).como_diccionario()["oauth"] == "pending"
+
+
+# --- The named state directory is a decision, not a path comparison (R7) ----
+
+
+def test_un_estado_explicito_igual_al_de_defecto_gana_sobre_el_heredado(
+    monkeypatch, tmp_path
+):
+    """An explicitly named default directory is still explicit (R7).
+
+    Comparing paths would call it «the default» and keep the other store's
+    key; only the flag says whether the caller named it.
+    """
+    from multiagentg.infrastructure import clave_secretos
+
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(defecto))
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(heredado / "agente"))
+    monkeypatch.setenv("OH_SECRET_KEY", "clave-del-heredado")
+    leidos = []
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: leidos.append(estado) or "clave-del-defecto",
+    )
+
+    mcp._preparar_estado(defecto, explicito=True)
+
+    assert leidos == [defecto]
+    assert mcp.os.environ["OH_SECRET_KEY"] == "clave-del-defecto"
+    assert mcp.os.environ["OH_PERSISTENCE_DIR"] == str((defecto / "agente").resolve())
+
+
+def test_sin_estado_nombrado_manda_el_heredado_aunque_sea_de_otro(
+    monkeypatch, tmp_path
+):
+    from multiagentg.infrastructure import clave_secretos
+
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(defecto))
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(heredado / "agente"))
+    monkeypatch.setenv("OH_SECRET_KEY", "clave-del-heredado")
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: (_ for _ in ()).throw(
+            AssertionError("con el estado heredado su clave es la del heredado")
+        ),
+    )
+
+    mcp._preparar_estado(defecto)
+
+    assert mcp.os.environ["OH_SECRET_KEY"] == "clave-del-heredado"
+    assert mcp.os.environ["OH_PERSISTENCE_DIR"] == str(heredado / "agente")
+
+
+def test_sin_estado_nombrado_y_sin_clave_la_lee_del_heredado(monkeypatch, tmp_path):
+    from multiagentg.infrastructure import clave_secretos
+
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado"
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(defecto))
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(heredado / "agente"))
+    monkeypatch.delenv("OH_SECRET_KEY", raising=False)
+    leidos = []
+    monkeypatch.setattr(
+        clave_secretos,
+        "clave_de_secretos",
+        lambda estado: leidos.append(estado) or "clave-del-heredado",
+    )
+
+    mcp._preparar_estado(defecto)
+
+    assert leidos == [heredado]
+    assert mcp.os.environ["OH_SECRET_KEY"] == "clave-del-heredado"
+
+
+# --- Persisting the acquired OAuth state, and clearing it (R3, R4) ----------
+
+
+class _AlmacenFalso:
+    """The vendored store's two calls, in memory, with a switch for a failure."""
+
+    def __init__(self, ajustes, *, falla: bool = False) -> None:
+        self.ajustes = ajustes
+        self.falla = falla
+        self.escrituras = 0
+        self.cipher = None
+
+    def load(self):
+        return self.ajustes
+
+    def update(self, actualizar):
+        if self.falla:
+            raise RuntimeError("los ajustes no se pueden leer")
+        self.ajustes = actualizar(self.ajustes)
+        self.escrituras += 1
+        return self.ajustes
+
+
+def _servidor_oauth(*, con_estado: bool = False):
+    from openhands.sdk.mcp.config import (
+        MCPOAuthAuthCredential,
+        MCPOAuthAuthentication,
+        MCPOAuthState,
+        MCPServer,
+    )
+    from pydantic import SecretStr
+
+    estado = (
+        MCPOAuthState.model_validate(
+            {
+                "tokens": {"access_token": "viejo", "refresh_token": "r-viejo"},
+                "token_expires_at": 1.0,
+            }
+        )
+        if con_estado
+        else None
+    )
+    return MCPServer(
+        url="https://mcp.ejemplo.test/mcp",
+        transport="http",
+        auth=MCPOAuthAuthCredential(
+            strategy="oauth2",
+            authentication=MCPOAuthAuthentication(
+                type="oauth",
+                client_id="app-de-prueba",
+                client_secret=SecretStr("secreto-estatico"),
+                scopes="leer escribir",
+            ),
+            state=estado,
+        ),
+    )
+
+
+def _ajustes(servidor):
+    from openhands.agent_server.persistence import PersistedSettings
+    from openhands.sdk.mcp.config import MCPServer
+
+    ajustes = PersistedSettings()
+    ajustes.agent_settings = ajustes.agent_settings.model_copy(
+        update={
+            "mcp_config": {
+                "svc": servidor,
+                "hermano": MCPServer(
+                    url="https://otro.ejemplo.test/mcp", transport="sse"
+                ),
+            }
+        }
+    )
+    return ajustes
+
+
+@pytest.fixture
+def vendor(monkeypatch):
+    """The vendored SDK on the path and warmed up in its own order."""
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "vendor"))
+    from multiagentg.infrastructure.engram.config import warm_up_sdk
+
+    warm_up_sdk()
+
+
+@pytest.fixture
+def sin_estado_real(monkeypatch):
+    """The environment side of the store is proven apart: here it is a no-op."""
+    monkeypatch.setattr(mcp, "_preparar_estado", lambda estado, explicito=False: None)
+
+
+def _almacen_para(monkeypatch, servidor, *, falla: bool = False) -> _AlmacenFalso:
+    almacen = _AlmacenFalso(_ajustes(servidor), falla=falla)
+    monkeypatch.setattr(mcp, "_almacen", lambda config=None: almacen)
+    return almacen
+
+
+def test_guardar_oauth_reemplaza_el_estado_entero(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(con_estado=True))
+
+    mcp.guardar_oauth(
+        "svc",
+        {
+            "tokens": {"access_token": "nuevo"},
+            "client_info": {"client_secret": "dinamico"},
+            "token_expires_at": 99.0,
+        },
+        tmp_path,
+    )
+
+    assert almacen.escrituras == 1
+    auth = almacen.ajustes.agent_settings.mcp_config["svc"].auth
+    assert auth.state.tokens.access_token.get_secret_value() == "nuevo"
+    # Whole replacement: the old refresh token is not merged into the new one.
+    assert auth.state.tokens.refresh_token is None
+    assert auth.state.client_info.client_secret.get_secret_value() == "dinamico"
+    assert auth.state.token_expires_at == 99.0
+    # The static registration and the sibling server stay exactly as they were.
+    assert auth.authentication.client_id == "app-de-prueba"
+    assert auth.authentication.client_secret.get_secret_value() == "secreto-estatico"
+    assert auth.authentication.scopes == "leer escribir"
+    assert "hermano" in almacen.ajustes.agent_settings.mcp_config
+
+
+def test_guardar_oauth_rechaza_un_estado_mal_formado(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth())
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.guardar_oauth("svc", {"tokens": "no-es-un-mapa"}, tmp_path)
+
+    assert almacen.escrituras == 0
+    assert almacen.ajustes.agent_settings.mcp_config["svc"].auth.state is None
+
+
+def test_guardar_oauth_rechaza_un_estado_vacio(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth())
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.guardar_oauth("svc", {}, tmp_path)
+
+    assert almacen.escrituras == 0
+
+
+def test_guardar_oauth_no_escribe_en_un_servidor_desconocido(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth())
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.guardar_oauth("otro", {"tokens": {"access_token": "x"}}, tmp_path)
+
+    assert almacen.escrituras == 0
+
+
+def test_guardar_oauth_no_escribe_en_un_servidor_que_no_es_oauth(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    from openhands.sdk.mcp.config import MCPBearerAuthCredential, MCPServer
+    from pydantic import SecretStr
+
+    servidor = MCPServer(
+        url="https://mcp.ejemplo.test/mcp",
+        transport="http",
+        auth=MCPBearerAuthCredential(strategy="bearer", value=SecretStr("x")),
+    )
+    almacen = _almacen_para(monkeypatch, servidor)
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.guardar_oauth("svc", {"tokens": {"access_token": "x"}}, tmp_path)
+
+    assert almacen.escrituras == 0
+
+
+def test_guardar_oauth_con_el_almacen_roto_no_cambia_nada(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(), falla=True)
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.guardar_oauth("svc", {"tokens": {"access_token": "x"}}, tmp_path)
+
+    assert almacen.escrituras == 0
+    assert almacen.ajustes.agent_settings.mcp_config["svc"].auth.state is None
+
+
+def test_cerrar_sesion_quita_el_estado_y_deja_lo_estatico(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(con_estado=True))
+
+    assert mcp.cerrar_sesion("svc", tmp_path) is True
+
+    assert almacen.escrituras == 1
+    auth = almacen.ajustes.agent_settings.mcp_config["svc"].auth
+    assert auth.state is None
+    assert auth.strategy == "oauth2"
+    assert auth.authentication.client_id == "app-de-prueba"
+    assert auth.authentication.client_secret.get_secret_value() == "secreto-estatico"
+    assert auth.authentication.scopes == "leer escribir"
+    assert "hermano" in almacen.ajustes.agent_settings.mcp_config
+
+
+def test_cerrar_sesion_sin_estado_no_reescribe(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth())
+
+    assert mcp.cerrar_sesion("svc", tmp_path) is False
+
+    assert almacen.escrituras == 0
+
+
+def test_cerrar_sesion_no_toca_un_servidor_desconocido(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(con_estado=True))
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.cerrar_sesion("otro", tmp_path)
+
+    assert almacen.escrituras == 0
+
+
+def test_cerrar_sesion_no_toca_un_servidor_que_no_es_oauth(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    from openhands.sdk.mcp.config import MCPServer
+
+    almacen = _almacen_para(monkeypatch, MCPServer(url="https://x.test/mcp"))
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.cerrar_sesion("svc", tmp_path)
+
+    assert almacen.escrituras == 0
+
+
+def test_cerrar_sesion_con_el_almacen_roto_no_cambia_nada(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    almacen = _almacen_para(monkeypatch, _servidor_oauth(con_estado=True), falla=True)
+
+    with pytest.raises(mcp.McpInvalida):
+        mcp.cerrar_sesion("svc", tmp_path)
+
+    assert almacen.escrituras == 0
+    assert almacen.ajustes.agent_settings.mcp_config["svc"].auth.state is not None
+
+
+def test_un_estado_cifrado_con_otra_clave_no_se_guarda(
+    vendor, sin_estado_real, monkeypatch, tmp_path
+):
+    """A state the selected store cannot read is refused, not half-saved (R7)."""
+    almacen = _almacen_para(monkeypatch, _servidor_oauth())
+    almacen.cipher = SimpleNamespace(decrypt=lambda valor: None)
+
+    with pytest.raises(mcp.McpInvalida) as error:
+        mcp.guardar_oauth(
+            "svc",
+            {"tokens": {"access_token": "gAAAAA-no-se-puede-leer"}},
+            tmp_path,
+        )
+
+    assert "clave" in str(error.value)
+    assert almacen.escrituras == 0
