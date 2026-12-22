@@ -5,6 +5,7 @@ secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
 import argparse
 import asyncio
+import contextlib
 import csv
 import difflib
 import io
@@ -1533,7 +1534,13 @@ def _imprimir_enlace_de_emparejamiento(
     con el puerto por el que este servidor se sirve de verdad: el código no lo
     inventa la CLI ni viaja por ningún sitio que no sea la memoria del proceso.
     Un solo uso, cinco minutos, y solo desde esta máquina.
+
+    El QR es lo primero y lo prescindible (`pair_qr.py`): si el codificador o la
+    terminal no pueden con él, queda el enlace textual con su aviso, y el
+    servidor arranca igual. Por eso nada de lo que se escribe aquí puede
+    escapar: el arranque no depende de que una terminal sepa dibujar.
     """
+    from multiagentg.infrastructure.agent_server import pair_qr
     from multiagentg.infrastructure.agent_server.emparejamiento import (
         Emparejamiento,
         lineas_del_enlace,
@@ -1541,19 +1548,40 @@ def _imprimir_enlace_de_emparejamiento(
 
     pareja = getattr(app.state, "emparejamiento", None)
     if not isinstance(pareja, Emparejamiento):
-        stream.write(
+        _escribir_sin_fallar(
+            stream,
             "Aviso: el emparejamiento no quedó montado: el servidor arrancó sin "
-            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n"
+            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n",
         )
         return
     enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
-    stream.write("  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n")
-    for linea in lineas_del_enlace(enlace):
-        stream.write(f"    {linea}\n")
-    stream.write(
-        "    ábrelo en esta máquina; no hay codificador de QR vendido, así que el "
-        "enlace se imprime como texto.\n"
-    )
+    try:
+        stream.write(_CABECERA_ENLACE)
+        pair_qr.escribir(enlace.url, stream)
+        for linea in lineas_del_enlace(enlace):
+            stream.write(f"    {linea}\n")
+        stream.write(_INSTRUCCION_QR)
+    except Exception:
+        # El aviso es constante y no lleva el error: ni su texto, ni la URL
+        # fuera del enlace de siempre, ni el código, ni un rastro de pila.
+        _escribir_sin_fallar(stream, AVISO_SIN_QR)
+        _escribir_sin_fallar(stream, _CABECERA_ENLACE)
+        for linea in lineas_del_enlace(enlace):
+            _escribir_sin_fallar(stream, f"    {linea}\n")
+        _escribir_sin_fallar(stream, _INSTRUCCION_TEXTO)
+
+
+#: The pairing output when the QR cannot be drawn: constant, and never the error.
+AVISO_SIN_QR = "Aviso: QR no disponible; se conserva el enlace textual.\n"
+_CABECERA_ENLACE = "  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n"
+_INSTRUCCION_QR = "    escanea el QR o abre el enlace en esta máquina.\n"
+_INSTRUCCION_TEXTO = "    abre el enlace en esta máquina.\n"
+
+
+def _escribir_sin_fallar(stream, texto: str) -> None:
+    """Mejor esfuerzo: una terminal que no escribe no impide arrancar."""
+    with contextlib.suppress(Exception):
+        stream.write(texto)
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
