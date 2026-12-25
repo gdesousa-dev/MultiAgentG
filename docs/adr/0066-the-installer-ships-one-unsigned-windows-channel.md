@@ -21,6 +21,11 @@ What the code ships is what is true: one channel, the Windows setup, and unsigne
 of spec 001 is a migrated historical body and is not rewritten (spec 006 R1 keeps migrated
 bodies unchanged). This ADR records the decision, and the report keeps the row.
 
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): the
+Windows setup stays the current channel, and the Linux and macOS channels (AppImage/deb/rpm, Homebrew
+tap, pipx/winget manifests) are built unsigned; Authenticode signing stays out until a certificate is
+bought (paid).
+
 ## Consequences
 
 The plan's channel table and slice 5 stay as written and are read as the state of
