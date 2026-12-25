@@ -145,12 +145,16 @@ def _failure(provider: SearchProvider, exc: Exception) -> ProviderSearchError:
         return _error(provider.label, "network failure")
     if isinstance(exc, (OSError, http.client.HTTPException, ValueError)):
         return _error(provider.label, "network failure")
+    if isinstance(exc, Exception):
+        # Anything the transport may still raise keeps the fixed form: no
+        # exception type or text (which could carry a credential) leaks.
+        return _error(provider.label, "network failure")
     raise exc
 
 
 def _fetch(
     provider: SearchProvider, pedido: urllib.request.Request, plazo: sonda._Plazo
-) -> tuple[int, bytes]:
+) -> tuple[int, bytes, str]:
     """Send one prepared request inside a hard wall, or answer the fixed error.
 
     The request runs in a thread the deadline can abandon: a socket timeout is
@@ -159,18 +163,27 @@ def _fetch(
     deadline passes, the sockets the opener registered are shut down
     (`plazo.cortar`, the same wall `web/fetch.py` uses) and the answer is the
     timeout form, never a truncated body.
+
+    The `Retry-After` of the answer travels with the status, already validated:
+    the error forms of every status rule (any non-2xx, and Firecrawl's
+    non-200) append it when it is standard.
     """
-    salida: list[tuple[int, bytes] | Exception] = []
+    salida: list[tuple[int, bytes, str] | Exception] = []
 
     def trabajo() -> None:
         try:
             with _open(pedido, plazo) as respuesta:
                 estado = int(respuesta.status)
+                reintento = _retry_after(
+                    respuesta.headers.get("Retry-After")
+                    if respuesta.headers is not None
+                    else None
+                )
                 cuerpo = sonda._leer_acotado(respuesta, MAX_BYTES, plazo)
         except Exception as exc:
             salida.append(exc)
             return
-        salida.append((estado, cuerpo))
+        salida.append((estado, cuerpo, reintento))
 
     hilo = threading.Thread(target=trabajo, name="websearch", daemon=True)
     hilo.start()
@@ -184,10 +197,10 @@ def _fetch(
     resultado = salida[0]
     if isinstance(resultado, Exception):
         raise _failure(provider, resultado) from None
-    estado, cuerpo = resultado
+    estado, cuerpo, reintento = resultado
     if len(cuerpo) > MAX_BYTES:
         raise _error(provider.label, "response exceeds 2 MiB")
-    return estado, cuerpo
+    return estado, cuerpo, reintento
 
 
 def _json_body(cuerpo: dict[str, Any]) -> bytes:
@@ -309,7 +322,7 @@ def _search(
 ) -> list[dict[str, str]]:
     """Ask once and normalize: one deadline, one request, one answer."""
     plazo = _deadline()
-    _, cuerpo = _fetch(provider, pedido, plazo)
+    _, cuerpo, _ = _fetch(provider, pedido, plazo)
     return normalizar(provider, _decoded(cuerpo, provider))
 
 
@@ -318,9 +331,9 @@ def _search_firecrawl(
 ) -> list[dict[str, str]]:
     """Firecrawl accepts exactly HTTP 200; any other status is the fixed HTTP error."""
     plazo = _deadline()
-    estado, cuerpo = _fetch(provider, pedido, plazo)
+    estado, cuerpo, reintento = _fetch(provider, pedido, plazo)
     if estado != 200:
-        raise _error(provider.label, f"HTTP {estado}")
+        raise _error(provider.label, f"HTTP {estado}{reintento}")
     return _firecrawl(provider, _decoded(cuerpo, provider))
 
 

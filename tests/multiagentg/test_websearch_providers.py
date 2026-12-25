@@ -1067,3 +1067,29 @@ def test_retry_after_is_copied_on_a_503_too(transporte):
     with pytest.raises(providers_http.ProviderSearchError) as error:
         cliente("exa")(EXA, "q", "k")
     assert str(error.value) == "Exa: HTTP 503\nRetry-After: 120"
+
+
+@pytest.mark.parametrize("estado", [201, 204])
+def test_firecrawl_keeps_retry_after_on_a_non_200_2xx(transporte, estado):
+    """R4: every non-200 Firecrawl status is an HTTP error, with its Retry-After."""
+    transporte(
+        "firecrawl",
+        Respuesta(
+            {"success": True, "data": {"web": []}},
+            status=estado,
+            headers={"Retry-After": "45"},
+        ),
+    )
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente("firecrawl")(FIRECRAWL, "q", "k")
+    assert str(error.value) == f"Firecrawl: HTTP {estado}\nRetry-After: 45"
+
+
+def test_an_unknown_transport_exception_is_the_fixed_network_form(transporte):
+    """R4: an unmapped exception type never leaks; the fixed form answers."""
+    centinela = "secreto-interno-no-reproducible"
+    transporte("exa", RuntimeError(f"boom {centinela}"))
+    with pytest.raises(providers_http.ProviderSearchError) as error:
+        cliente("exa")(EXA, "q", "k")
+    assert str(error.value) == "Exa: network failure"
+    assert centinela not in str(error.value)
