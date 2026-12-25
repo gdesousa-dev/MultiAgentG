@@ -64,6 +64,12 @@ CON_SECRETO = ("bearer", "api_key", "header", "basic", "oauth2")
 #: take it, so a user's server cannot silently replace the memory one.
 RESERVADO = "engram"
 
+#: What `Vista.oauth` says about a server: the presence of persisted OAuth
+#: credentials, never the live health of a connection (R5 of spec 016).
+OAUTH_NO_HACE_FALTA = "not-required"
+OAUTH_PENDIENTE = "pending"
+OAUTH_HECHA = "succeeded"
+
 
 class McpInvalida(ValueError):
     """A configuration that cannot be what it says it is."""
@@ -109,6 +115,7 @@ class Vista:
     client_id: str = ""
     activo: bool = True
     descripcion: str = ""
+    oauth: str = OAUTH_NO_HACE_FALTA
 
     def como_diccionario(self) -> dict[str, object]:
         return {
@@ -123,6 +130,7 @@ class Vista:
             "client_id": self.client_id,
             "activo": self.activo,
             "descripcion": self.descripcion,
+            "oauth": self.oauth,
         }
 
 
@@ -323,7 +331,7 @@ def _lleva_secreto(autorizacion: str) -> bool:
     return (autorizacion.strip().lower() or "none") in CON_SECRETO
 
 
-def _preparar_estado(estado: Path) -> None:
+def _preparar_estado(estado: Path, *, explicito: bool = False) -> None:
     """The environment `mag server` starts with, in this process.
 
     P-030/P-027: the key that encrypts the secrets of the store, protected
@@ -332,36 +340,31 @@ def _preparar_estado(estado: Path) -> None:
     steps are no-ops; on the CLI they are what makes the write land in the
     same store the server reads, encrypted.
 
-    A state directory the caller NAMES wins over an `OH_PERSISTENCE_DIR`
-    already in the environment. The variable travels: a shell that ran
-    `mag server`, a test that left it set, a CI runner with it exported —
-    and the first assignment in a process pins it, so a CLI given
-    `--state-dir B` used to answer 0, say «servidor X configurado» and
-    leave B empty while the entry landed in the other store. Only the
-    product's own default state directory honours what the environment
-    already carries, which is what keeps `mag mcp` with no `--state-dir`
-    agreeing with `mag server` about which store is the user's.
+    `explicito` says whether the caller NAMED `estado` or took the
+    product's default (R7 of spec 016). A named directory wins over an
+    `OH_PERSISTENCE_DIR` already in the environment, even when it equals
+    the default: the variable travels (a shell that ran `mag server`, a
+    test that left it set, a CI runner with it exported), and comparing
+    paths to guess explicitness would keep another store's key for a
+    directory the person did name. Only an omitted flag honours what the
+    environment already carries, which is what keeps `mag mcp` agreeing
+    with `mag server` about which store is the user's.
     """
-    from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.clave_secretos import asegurar_en_entorno
 
-    destino = str((estado / "agente").resolve())
-    por_defecto = estado.resolve() == doctor.default_state_dir().resolve()
     persistencia = os.environ.get("OH_PERSISTENCE_DIR")
-    if (
-        not por_defecto
-        and persistencia
-        and Path(persistencia).resolve().parent != estado.resolve()
-    ):
+    if persistencia and not explicito:
+        # Only an omitted flag honours inherited persistence: the store and
+        # the key are the inherited pair's, wherever they point.
+        asegurar_en_entorno(Path(persistencia).resolve().parent, os.environ)
+        return
+    if persistencia and Path(persistencia).resolve().parent != estado.resolve():
         # The inherited pair belongs to another state's server. Keeping its key
         # after moving the store would make this state unreadable by its own
         # server; an explicit key for THIS same state remains authoritative.
         os.environ.pop("OH_SECRET_KEY", None)
     asegurar_en_entorno(estado, os.environ)
-    if por_defecto:
-        os.environ.setdefault("OH_PERSISTENCE_DIR", destino)
-    else:
-        os.environ["OH_PERSISTENCE_DIR"] = destino
+    os.environ["OH_PERSISTENCE_DIR"] = str((estado / "agente").resolve())
 
 
 def _almacen(config=None):
@@ -554,44 +557,220 @@ def _aplicar(actualizar, config=None) -> None:
             "los ajustes del vendor no se pueden leer (¿otra clave de secretos?): "
             f"{exc}"
         ) from exc
+    except OSError as exc:
+        raise McpInvalida(
+            f"los ajustes del vendor no se pueden escribir: {exc}"
+        ) from exc
 
 
-def anadir(peticion: Peticion, estado: Path, config=None) -> Vista:
+def _servidores(almacen) -> dict:
+    """The configured servers of a store, by name."""
+    ajustes = almacen.load()
+    if not ajustes:
+        return {}
+    return dict(getattr(ajustes.agent_settings, "mcp_config", None) or {})
+
+
+def _cambiar_estado(nombre: str, nuevo, config=None) -> bool:
+    """Replace NAME's whole `auth.state` (None clears it) in one store write.
+
+    The write mutates the loaded settings object and lets the store persist
+    it, the way the vendor's own token store does
+    (`openhands/agent_server/mcp_oauth_store.py`): a merge patch would keep
+    the members the new state does not repeat, and the state is replaced
+    whole. A store that fails leaves the previous content unchanged.
+    """
+    from openhands.sdk.mcp.config import MCPOAuthAuthCredential
+
+    cambiado = False
+
+    def actualizar(ajustes):
+        nonlocal cambiado
+        configurados = dict(getattr(ajustes.agent_settings, "mcp_config", None) or {})
+        servidor = configurados.get(nombre)
+        if servidor is None:
+            raise McpInvalida(f"el servidor {nombre!r} no está configurado")
+        auth = getattr(servidor, "auth", None)
+        if not isinstance(auth, MCPOAuthAuthCredential):
+            raise McpInvalida(f"el servidor {nombre!r} no usa OAuth2")
+        if auth.state == nuevo:
+            return ajustes
+        configurados[nombre] = servidor.model_copy(
+            update={"auth": auth.model_copy(update={"state": nuevo})}
+        )
+        ajustes.agent_settings = ajustes.agent_settings.model_copy(
+            update={"mcp_config": configurados}
+        )
+        cambiado = True
+        return ajustes
+
+    almacen = _almacen(config)
+    try:
+        almacen.update(actualizar)
+    except RuntimeError as exc:
+        raise McpInvalida(
+            "los ajustes del vendor no se pueden leer (¿otra clave de secretos?): "
+            f"{exc}"
+        ) from exc
+    except OSError as exc:
+        raise McpInvalida(
+            f"los ajustes del vendor no se pueden escribir: {exc}"
+        ) from exc
+    return cambiado
+
+
+def servidor_oauth(nombre: str, estado: Path, *, explicito: bool = False, config=None):
+    """The stored server NAME, if it is a remote OAuth2 one (R2 of spec 016).
+
+    The start body is built from this manifest entry, never from the
+    redacted view: it needs the URL, the transport and the complete auth
+    configuration the vendor model holds. Every refusal happens here, before
+    any OAuth route is called.
+    """
+    limpio = nombre.strip()
+    _validar_nombre(limpio)
+    # The state first: the vendored SDK freezes its persistence directory at
+    # import time (`openhands/sdk/utils/path.py`), so importing it before this
+    # would pin the directory the environment happened to carry.
+    _preparar_estado(estado, explicito=explicito)
+    from openhands.sdk.mcp.config import MCPOAuthAuthCredential
+
+    servidor = _servidores(_almacen(config)).get(limpio)
+    if servidor is None:
+        raise McpInvalida(f"el servidor {limpio!r} no está configurado")
+    if not getattr(servidor, "url", None):
+        raise McpInvalida(
+            f"el servidor {limpio!r} no es remoto: OAuth necesita una URL"
+        )
+    if not isinstance(getattr(servidor, "auth", None), MCPOAuthAuthCredential):
+        raise McpInvalida(
+            f"el servidor {limpio!r} no usa OAuth2 "
+            "(auth.strategy='oauth2'): configúralo antes con `mag mcp add`"
+        )
+    return servidor
+
+
+def guardar_oauth(
+    nombre: str,
+    oauth_state: Mapping[str, object],
+    estado: Path,
+    *,
+    explicito: bool = False,
+    config=None,
+) -> None:
+    """Persist a succeeded job's OAuth state under NAME's `auth.state` (R3).
+
+    The state is validated as the vendor's response model and then as its
+    persistent model with this store's cipher: a state this store cannot
+    read is refused, and nothing is written. The static `authentication`,
+    the server entry and its siblings are kept exactly as they were.
+    """
+    limpio = nombre.strip()
+    _validar_nombre(limpio)
+    _preparar_estado(estado, explicito=explicito)
+    almacen = _almacen(config)
+    from openhands.sdk.mcp.config import MCPOAuthState, MCPOAuthStateResponse
+    from pydantic import ValidationError
+
+    try:
+        respuesta = MCPOAuthStateResponse.model_validate(dict(oauth_state))
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise McpInvalida(
+            "el estado de OAuth que devolvió el servidor no tiene la forma esperada"
+        ) from exc
+    cifrador = getattr(almacen, "cipher", None)
+    datos = respuesta.model_dump(mode="python", exclude_none=True)
+    try:
+        nuevo = MCPOAuthState.model_validate(
+            datos,
+            context={"cipher": cifrador} if cifrador is not None else None,
+        )
+    except ValidationError as exc:
+        raise McpInvalida(
+            "el estado de OAuth que devolvió el servidor no se puede guardar"
+        ) from exc
+    # A value this store's cipher cannot read comes back as None (the cipher
+    # refuses instead of raising): a state that loses one is another store's
+    # or another key's, and it is not written half-way.
+    plano = nuevo.to_plain_dict()
+    perdidos = [
+        clave
+        for campo in ("tokens", "client_info")
+        for clave, valor in (datos.get(campo) or {}).items()
+        if valor and (plano.get(campo) or {}).get(clave) is None
+    ]
+    if perdidos:
+        raise McpInvalida(
+            "el estado de OAuth no se puede leer con la clave de este estado: "
+            "el servidor y la CLI han de compartir estado y clave"
+        )
+    if not nuevo.has_values:
+        raise McpInvalida(
+            "el servidor quedó autorizado sin estado de OAuth que guardar"
+        )
+    _cambiar_estado(limpio, nuevo, config)
+
+
+def cerrar_sesion(
+    nombre: str, estado: Path, *, explicito: bool = False, config=None
+) -> bool:
+    """Remove NAME's whole `auth.state`, keeping the server (R4 of spec 016).
+
+    `True` if a state was removed, `False` if the OAuth server had none: a
+    logout with nothing to remove rewrites nothing. An unknown name or a
+    non-OAuth server is a refusal before any write, and a store failure
+    leaves the previous content unchanged.
+    """
+    limpio = nombre.strip()
+    _validar_nombre(limpio)
+    _preparar_estado(estado, explicito=explicito)
+    from openhands.sdk.mcp.config import MCPOAuthAuthCredential
+
+    servidor = _servidores(_almacen(config)).get(limpio)
+    if servidor is None:
+        raise McpInvalida(f"el servidor {limpio!r} no está configurado")
+    auth = getattr(servidor, "auth", None)
+    if not isinstance(auth, MCPOAuthAuthCredential):
+        raise McpInvalida(f"el servidor {limpio!r} no usa OAuth2")
+    if getattr(auth, "state", None) is None:
+        return False
+    return _cambiar_estado(limpio, None, config)
+
+
+def anadir(
+    peticion: Peticion, estado: Path, config=None, *, explicito: bool = False
+) -> Vista:
     """Write the server into the manifest the vendor reads.
 
     The request is validated whole before anything is written, the store
     is the one the agent-server reads, and the answer carries the name,
     the destination and the strategy —never the secret—, which is what a
-    surface can show.
+    surface can show. `explicito` says whether `estado` was named by the
+    caller (R7 of spec 016) and is passed to the store's environment.
     """
     validar(peticion)
-    _preparar_estado(estado)
+    _preparar_estado(estado, explicito=explicito)
     nombre = peticion.nombre.strip()
     servidor = _manifiesto(peticion)
     _escribir(nombre, servidor, config)
     return _vista(nombre, servidor)
 
 
-def quitar(nombre: str, estado: Path, config=None) -> bool:
+def quitar(nombre: str, estado: Path, config=None, *, explicito: bool = False) -> bool:
     """Remove the entry from the manifest. `False` if it was not there."""
     _validar_nombre(nombre)
-    _preparar_estado(estado)
+    _preparar_estado(estado, explicito=explicito)
     return _borrar(nombre.strip(), config)
 
 
-def listar(estado: Path, config=None) -> list[Vista]:
+def listar(estado: Path, config=None, *, explicito: bool = False) -> list[Vista]:
     """The configured servers, sorted, with no secret in any of them."""
-    _preparar_estado(estado)
+    _preparar_estado(estado, explicito=explicito)
     almacen = _almacen(config)
-    ajustes = almacen.load()
-    mcp = (
-        dict(
-            getattr(getattr(ajustes, "agent_settings", None), "mcp_config", None) or {}
-        )
-        if ajustes
-        else {}
-    )
-    return [_vista(nombre, servidor) for nombre, servidor in sorted(mcp.items())]
+    return [
+        _vista(nombre, servidor)
+        for nombre, servidor in sorted(_servidores(almacen).items())
+    ]
 
 
 def _vista(nombre: str, servidor) -> Vista:
@@ -620,6 +799,12 @@ def _vista(nombre: str, servidor) -> Vista:
         autenticacion = getattr(auth, "authentication", None)
         client_id = getattr(autenticacion, "client_id", "") or ""
     destino = url if url else " ".join([comando, *args]).strip()
+    if estrategia != "oauth2":
+        oauth = OAUTH_NO_HACE_FALTA
+    elif getattr(getattr(auth, "state", None), "has_values", False):
+        oauth = OAUTH_HECHA
+    else:
+        oauth = OAUTH_PENDIENTE
     return Vista(
         nombre=nombre,
         destino=destino,
@@ -632,4 +817,5 @@ def _vista(nombre: str, servidor) -> Vista:
         client_id=client_id,
         activo=bool(getattr(servidor, "enabled", True)),
         descripcion=getattr(servidor, "description", "") or "",
+        oauth=oauth,
     )

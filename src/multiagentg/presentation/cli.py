@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import sys
+import time
 import zipfile
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
@@ -824,9 +825,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mcp_parser.add_argument(
         "--state-dir",
-        default="",
+        default=None,
         help="Carpeta de estado (por defecto la del doctor): ahí guarda el vendor "
-        "los ajustes que el servidor de agentes lee.",
+        "los ajustes que el servidor de agentes lee. Nombrada, manda sobre "
+        "cualquier OH_PERSISTENCE_DIR heredado, aunque sea la misma.",
     )
     mcp_sub = mcp_parser.add_subparsers(dest="mcp_cmd")
 
@@ -882,6 +884,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     quitar_mcp = mcp_sub.add_parser("remove", help="Quita un servidor por su nombre.")
     quitar_mcp.add_argument("nombre")
+
+    auth_mcp = mcp_sub.add_parser(
+        "auth",
+        help="Autoriza un servidor OAuth2 contra el servidor local en marcha: abre "
+        "la URL que imprime y pega la de callback.",
+    )
+    auth_mcp.add_argument("nombre", help="Servidor OAuth2 ya configurado.")
+    auth_mcp.add_argument(
+        "--url",
+        default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+        help="Dirección del servidor local. Solo loopback: una dirección de "
+        "LAN o remota se rechaza antes de abrir ningún socket.",
+    )
+
+    logout_mcp = mcp_sub.add_parser(
+        "logout",
+        help="Quita el estado de OAuth guardado de un servidor, sin borrar el "
+        "servidor ni su registro estático.",
+    )
+    logout_mcp.add_argument("nombre")
 
     plugins_terminal_parser = subparsers.add_parser(
         "plugins-terminal",
@@ -3169,6 +3191,295 @@ def _run_cerebro_auth(args: argparse.Namespace, estado: Path, stream, cuentas) -
     return 1
 
 
+#: The OAuth deadlines of `mag mcp auth` (spec 016, design.md): every HTTP
+#: request is finite and every poll is counted on `time.monotonic`.
+PLAZO_HTTP_OAUTH_S = 35.0
+PLAZO_CALLBACK_READY_S = 5.0
+PLAZO_OAUTH_S = 120.0
+INTERVALO_CALLBACK_S = 0.25
+INTERVALO_OAUTH_S = 1.0
+#: The states of the vendored job that end the wait.
+ESTADOS_FINALES = ("succeeded", "failed")
+
+
+def _cuerpo_oauth(nombre: str, servidor) -> dict[str, object]:
+    """The vendored start body, from the stored server and never from its view.
+
+    `MCPTestRequest` wants `name`, one server spec and a timeout. The spec is
+    built from the stored `MCPServer`: its URL, its transport and its complete
+    auth configuration (the static authentication and any state already
+    acquired). Its secrets go to the loopback server, which owns them, in the
+    form the vendor model dumps them.
+    """
+    auth = getattr(servidor, "auth", None)
+    especificacion: dict[str, object] = {
+        "type": getattr(servidor, "transport", None) or "http",
+        "url": servidor.url,
+    }
+    if auth is not None:
+        datos = auth.model_dump(
+            mode="python",
+            context={"expose_secrets": "plaintext"},
+            exclude_none=True,
+            exclude_defaults=True,
+        )
+        if datos:
+            especificacion["auth"] = datos
+    return {"name": nombre, "server": especificacion, "timeout": 120}
+
+
+def _motivo_oauth(respuesta: Mapping[str, object]) -> str:
+    """The safe reason of a vendor answer: its status word and error kind.
+
+    The route's `error` text and any HTTP detail may carry what the OAuth
+    exchange said, and none of it is printed (R3/R6): these fixed words come
+    from the state the job reports and the coarse class it gives.
+    """
+    palabra = str(respuesta.get("status") or "").strip()
+    clase = str(respuesta.get("error_kind") or "").strip()
+    partes: list[str] = []
+    if palabra:
+        partes.append(palabra)
+    if respuesta.get("ok") is False and palabra != "failed":
+        partes.append("sin ok")
+    if clase:
+        partes.append(clase)
+    return ", ".join(partes) or "sin detalle"
+
+
+def _error_oauth(operacion: str, error) -> str:
+    """A failed call as fixed text: the operation and the HTTP status, no more.
+
+    `ErrorTui.detalle` is not printed: it is the server's own answer and could
+    carry what the exchange said (R3).
+    """
+    if error.status_code:
+        return f"Error: {operacion}: el servidor respondió HTTP {error.status_code}."
+    return f"Error: {operacion}: el servidor local no respondió."
+
+
+class _PalabrasDelTrabajo:
+    """The job's status words, each printed once, when it changes.
+
+    One instance lives for the whole flow, so a word is not repeated when the
+    wait restarts after the callback. The terminal words are printed by the
+    closing step only, so a job that answers `succeeded` from the callback is
+    not painted twice.
+    """
+
+    def __init__(self, stream, nombre: str) -> None:
+        self._stream = stream
+        self._nombre = nombre
+        self.ultima = ""
+
+    def pinta(self, respuesta: Mapping[str, object]) -> None:
+        palabra = str(respuesta.get("status") or "").strip()
+        if palabra and palabra not in ESTADOS_FINALES and palabra != self.ultima:
+            self._stream.write(f"{self._nombre}: {palabra}\n")
+            self.ultima = palabra
+
+
+def _seguir_oauth(
+    cliente,
+    trabajo: str,
+    palabras: _PalabrasDelTrabajo,
+    *,
+    plazo: float,
+    intervalo: float,
+    esperar_callback: bool = False,
+    primera: Mapping[str, object] | None = None,
+) -> Mapping[str, object] | None:
+    """Poll the job until it ends, the callback is ready or the deadline is up.
+
+    The deadline is counted with `time.monotonic()`, so a clock change cannot
+    stretch it, and the poll interval is the caller's. `None` means the
+    deadline; the caller turns it into the fixed error.
+    """
+    inicio = time.monotonic()
+    respuesta = (
+        dict(primera) if primera is not None else cliente.estado_oauth_mcp(trabajo)
+    )
+    while True:
+        palabras.pinta(respuesta)
+        palabra = str(respuesta.get("status") or "").strip()
+        if palabra in ESTADOS_FINALES:
+            return respuesta
+        if esperar_callback and respuesta.get("callback_ready"):
+            return respuesta
+        if time.monotonic() - inicio >= plazo:
+            return None
+        time.sleep(intervalo)
+        respuesta = cliente.estado_oauth_mcp(trabajo)
+
+
+def _leer_callback() -> str:
+    """Read the pasted callback URL exactly once, without echoing it.
+
+    On a TTY it is `getpass` with a fixed, non-secret prompt, so the value
+    never appears on screen; piped, it is one line of the standard input.
+    Empty input or EOF is `""`, and the caller refuses before any POST.
+    """
+    if sys.stdin.isatty():
+        import getpass
+
+        return (getpass.getpass("pega la URL de callback: ") or "").strip()
+    return (sys.stdin.readline() or "").strip()
+
+
+def _cerrar_oauth_guardando(
+    nombre: str, respuesta: Mapping[str, object], stream, estado: Path, explicito: bool
+) -> int:
+    """Only a succeeded job with a valid state is persisted, and it is kept.
+
+    A terminal answer that is not that is a fixed error, with the previous
+    persisted content untouched (R3, R6).
+    """
+    from multiagentg.infrastructure.mcp import configuracion
+
+    palabra = str(respuesta.get("status") or "").strip()
+    if palabra:
+        stream.write(f"{nombre}: {palabra}\n")
+    if palabra != "succeeded" or not respuesta.get("ok"):
+        stream.write(
+            f"Error: {nombre} no quedó autorizado ({_motivo_oauth(respuesta)}).\n"
+        )
+        return 1
+    datos = respuesta.get("oauth_state")
+    if not isinstance(datos, Mapping):
+        stream.write(
+            f"Error: {nombre} quedó autorizado pero el servidor no devolvió "
+            "estado de OAuth que guardar.\n"
+        )
+        return 1
+    try:
+        configuracion.guardar_oauth(nombre, datos, estado, explicito=explicito)
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    stream.write(f"{nombre}: autorizado y estado de OAuth guardado.\n")
+    return 0
+
+
+def _mcp_auth_por_las_rutas(
+    cliente,
+    nombre: str,
+    cuerpo: Mapping[str, object],
+    stream,
+    estado: Path,
+    explicito: bool,
+) -> int:
+    """The three routes of the job: start, status (polled) and callback."""
+    arranque = cliente.empezar_oauth_mcp(cuerpo)
+    if not arranque.get("ok"):
+        stream.write(
+            f"Error: no se pudo empezar la autenticación de {nombre} "
+            f"({_motivo_oauth(arranque)}).\n"
+        )
+        return 1
+    trabajo = str(arranque.get("job_id") or "")
+    autorizacion = str(arranque.get("authorization_url") or "")
+    if not trabajo or not autorizacion:
+        stream.write(
+            "Error: la ruta de OAuth no devolvió una tarea o una dirección de "
+            f"autorización para {nombre}.\n"
+        )
+        return 1
+    # The only URL printed: the one the person has to open.
+    stream.write(
+        f"abre esta dirección en el navegador para autorizar {nombre}: {autorizacion}\n"
+    )
+    palabras = _PalabrasDelTrabajo(stream, nombre)
+    visto = _seguir_oauth(
+        cliente,
+        trabajo,
+        palabras,
+        plazo=PLAZO_CALLBACK_READY_S,
+        intervalo=INTERVALO_CALLBACK_S,
+        esperar_callback=True,
+    )
+    if visto is None:
+        stream.write(
+            f"Error: {nombre} no ofreció su callback en {PLAZO_CALLBACK_READY_S:g} s.\n"
+        )
+        return 1
+    if str(visto.get("status") or "").strip() not in ESTADOS_FINALES:
+        pegado = _leer_callback()
+        if not pegado:
+            stream.write(
+                "Error: no se pegó ninguna URL de callback; no se envió nada.\n"
+            )
+            return 1
+        visto = cliente.enviar_callback_oauth_mcp(trabajo, pegado)
+        if str(visto.get("status") or "").strip() not in ESTADOS_FINALES:
+            visto = _seguir_oauth(
+                cliente,
+                trabajo,
+                palabras,
+                plazo=PLAZO_OAUTH_S,
+                intervalo=INTERVALO_OAUTH_S,
+                primera=visto,
+            )
+            if visto is None:
+                stream.write(
+                    f"Error: {nombre} no terminó su autorización en "
+                    f"{PLAZO_OAUTH_S:g} s.\n"
+                )
+                return 1
+    return _cerrar_oauth_guardando(nombre, visto, stream, estado, explicito)
+
+
+def _mcp_auth(args: argparse.Namespace, stream, estado: Path, explicito: bool) -> int:
+    """`mag mcp auth`: one OAuth job through the running loopback server (R2).
+
+    It reads the stored server first (so every refusal happens before a route
+    is called), then starts the job, prints the authorization URL once, waits
+    for the callback, reads the pasted URL without echoing it, submits it and
+    follows the job to its end. No path prints a token, a client secret, the
+    callback URL or the `oauth_state` (R3, R6).
+    """
+    from multiagentg.infrastructure.agent_server import tui_client
+    from multiagentg.infrastructure.mcp import configuracion
+
+    nombre = args.nombre
+    try:
+        base = tui_client.asegurar_loopback(args.url)
+        token = tui_client.token_de_entorno(os.environ)
+        servidor = configuracion.servidor_oauth(nombre, estado, explicito=explicito)
+    except (ValueError, tui_client.SinToken, configuracion.McpInvalida) as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    cuerpo = _cuerpo_oauth(nombre, servidor)
+    try:
+        with tui_client.ClienteTui(
+            base, token, timeout_s=PLAZO_HTTP_OAUTH_S
+        ) as cliente:
+            return _mcp_auth_por_las_rutas(
+                cliente, nombre, cuerpo, stream, estado, explicito
+            )
+    except tui_client.ErrorTui as e:
+        stream.write(_error_oauth(f"la autenticación de {nombre}", e) + "\n")
+        return 1
+
+
+def _mcp_logout(args: argparse.Namespace, stream, estado: Path, explicito: bool) -> int:
+    """`mag mcp logout`: remove NAME's whole OAuth state, keeping the server."""
+    from multiagentg.infrastructure.mcp import configuracion
+
+    nombre = args.nombre
+    try:
+        quitado = configuracion.cerrar_sesion(nombre, estado, explicito=explicito)
+    except configuracion.McpInvalida as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    if quitado:
+        stream.write(
+            f"{nombre}: estado de OAuth quitado (el servidor sigue configurado).\n"
+        )
+    else:
+        stream.write(f"{nombre}: no tenía estado de OAuth guardado.\n")
+    return 0
+
+
 def _run_mcp(args: argparse.Namespace, stream) -> int:
     """Servidores MCP desde la línea de órdenes (P-126).
 
@@ -3182,6 +3493,9 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
     from multiagentg.infrastructure.mcp import configuracion
 
     estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    # Whether the flag was given, not whether it looks like the default: an
+    # explicitly named default directory still wins over inherited state (R7).
+    explicito = args.state_dir is not None
     # El vendor en el path, como en `mag server` y `mag conversacion`: sin él no
     # hay almacén de ajustes que escribir (P-126).
     vendor = _vendor_dir()
@@ -3205,14 +3519,14 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
                 scopes=args.scopes,
                 descripcion=args.descripcion,
             )
-            vista = configuracion.anadir(peticion, estado)
+            vista = configuracion.anadir(peticion, estado, explicito=explicito)
             stream.write(
                 f"servidor {vista.nombre} configurado ({vista.transporte}, "
                 f"{vista.destino or 'sin destino'}).\n"
             )
             return 0
         if args.mcp_cmd == "list":
-            servidores = configuracion.listar(estado)
+            servidores = configuracion.listar(estado, explicito=explicito)
             if not servidores:
                 stream.write("sin servidores MCP configurados.\n")
                 return 0
@@ -3222,16 +3536,23 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
                     linea += f"\tauth={vista.autorizacion}"
                     if vista.cabecera:
                         linea += f":{vista.cabecera}"
+                # The persisted credential state, never the live health: a
+                # server is not probed to be listed (R5 of spec 016).
+                linea += f"\toauth={vista.oauth}"
                 if not vista.activo:
                     linea += "\tapagado"
                 stream.write(linea + "\n")
             return 0
         if args.mcp_cmd == "remove":
-            if configuracion.quitar(args.nombre, estado):
+            if configuracion.quitar(args.nombre, estado, explicito=explicito):
                 stream.write(f"servidor {args.nombre} quitado.\n")
                 return 0
             stream.write(f"el servidor {args.nombre!r} no estaba configurado.\n")
             return 1
+        if args.mcp_cmd == "auth":
+            return _mcp_auth(args, stream, estado, explicito)
+        if args.mcp_cmd == "logout":
+            return _mcp_logout(args, stream, estado, explicito)
     except configuracion.McpInvalida as e:
         stream.write(f"Error: {e}\n")
         return 1
@@ -3241,7 +3562,7 @@ def _run_mcp(args: argparse.Namespace, stream) -> int:
             "`mag mcp` escribe los ajustes que él lee.\n"
         )
         return 1
-    stream.write("uso: mag mcp {list,add,remove}\n")
+    stream.write("uso: mag mcp {list,add,remove,auth,logout}\n")
     return 1
 
 

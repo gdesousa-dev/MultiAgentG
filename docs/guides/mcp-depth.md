@@ -174,6 +174,51 @@ the one factory builds, the settings-backed provider and the conversation's
 runtime MCP tools— are marked and idempotent, so a second installation wraps
 nothing twice.
 
+## OAuth from the CLI
+
+`mag mcp auth NAME` drives the OAuth exchange of an already configured remote
+OAuth2 server through the running local server, and `mag mcp logout NAME`
+clears what it acquired:
+
+```powershell
+# The server runs with the same state directory and OH_SECRET_KEY as this terminal.
+$env:MAG_AUTH_TOKEN = "<the session token the server was launched with>"
+mag mcp [--state-dir DIR] auth NAME [--url http://127.0.0.1:8082]
+mag mcp [--state-dir DIR] logout NAME
+```
+
+- `NAME` is one server already in the manifest, remote and with
+  `auth.strategy="oauth2"` (`mag mcp add ... --autorizacion oauth2`); anything
+  else exits 1 before a route is called.
+- The token is the session one, read from `MAG_AUTH_TOKEN` (never an
+  argument); `--url` is loopback only, the same rule as `mag api`.
+- `auth` starts one job on `POST /api/mcp/oauth/start` and prints the
+  authorization URL once. The person opens it, authorizes, and pastes the
+  callback URL back: on a terminal it is asked with `getpass` (never echoed);
+  piped, it is one line of standard input. Blank input or EOF exits 1 before
+  anything is sent.
+- The job is then followed until it ends. The deadlines are finite and
+  counted on the monotonic clock: 35 s per HTTP request, 5 s waiting for the
+  callback to be ready (polled every 0.25 s) and 120 s for the job to end
+  (polled every 1 s). A timeout exits 1 with nothing written.
+- Only a `succeeded` job with `ok=true` and a valid `oauth_state` writes: it
+  replaces the whole `auth.state` of that server in the encrypted settings
+  store, keeping the server, its static `authentication` and the sibling
+  settings. `logout` removes that whole `auth.state` and keeps everything
+  else; a server without state exits 0 without rewriting the file.
+- `mag mcp list` reports the persisted credential state, not live health:
+  `oauth=not-required` (not OAuth), `oauth=pending` (OAuth, no state yet) or
+  `oauth=succeeded` (OAuth with state). `pending`, `authorizing`, `succeeded`
+  and `failed` are the running job's words, printed only by `auth`.
+- Nothing secret is printed on any path: not the callback URL or its
+  authorization code, not the tokens, the client secrets or `oauth_state`.
+  Errors are fixed text selected from the operation, the HTTP status, the job
+  status and `error_kind`. The authorization URL is the only URL printed.
+- The server and the CLI must use the same state directory and the same
+  `OH_SECRET_KEY`. An explicitly named `--state-dir` always wins over an
+  inherited `OH_PERSISTENCE_DIR`, even when it is the default one; only an
+  omitted flag honors the inherited value.
+
 ## What is not here yet
 
 - **Declaring the deadline from `mag mcp add`.** The field is read and honoured

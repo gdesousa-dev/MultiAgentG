@@ -11,9 +11,11 @@ One of the project's closed decisions ("Decisiones cerradas (no reabrir sin moti
 
 The server listens on `127.0.0.1` by default and authentication is always on, the most robust enterprise option: our own token, loopback, constant time, `.env` never committed; no third-party cookies; no telemetry to third parties except the configured LLM.
 
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): an explicit `--hostname` or `mag server set hostname` may bind a non-loopback address, never a silent wildcard, and shows a visible warning; the CORS allow-list is configurable with `mag server set cors` and `mag server unset cors` (comma-separated list, `--cors` per origin). The rest stands: own token, constant time, no third-party cookies.
+
 ## Consequences
 
-It is a closed decision: it is not reopened without a reason.
+It is a closed decision: it is not reopened without a reason. It was reopened on 2026-12-22 for the parity rule (only paid-service features stay out).
 
 ## Alternatives discarded
 

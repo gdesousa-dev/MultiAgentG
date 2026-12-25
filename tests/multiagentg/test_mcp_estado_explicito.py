@@ -47,6 +47,10 @@ def _entorno(**cambios: str) -> dict[str, str]:
     entorno["PYTHONPATH"] = os.pathsep.join(
         [str(RAIZ / "src"), str(RAIZ / "vendor"), entorno.get("PYTHONPATH", "")]
     )
+    # The ambient store and key never decide a test: each one names what it
+    # wants (R7 of spec 016), and no test reads the user's real state.
+    entorno.pop("OH_PERSISTENCE_DIR", None)
+    entorno.pop("OH_SECRET_KEY", None)
     # These tests cover state routing, not the OS key store. Encryption stays
     # on, using an explicit non-secret key instead of the user's DPAPI profile.
     entorno["OH_SECRET_KEY"] = CLAVE_DE_PRUEBA
@@ -195,3 +199,82 @@ def test_sin_estado_nombrado_se_honra_el_entorno_heredado(tmp_path):
     ajustes = _esperar(heredado / "agente" / "settings.json", '"sin-nombrar"')
     assert '"sin-nombrar"' in ajustes
     assert not (defecto / "agente" / "settings.json").exists()
+
+
+def test_el_estado_por_defecto_nombrado_gana_sobre_el_heredado(tmp_path):
+    """Naming the default directory is still naming it (R7 of spec 016).
+
+    The old rule compared paths: a named directory equal to the default was
+    «the default», so an inherited store and key won. Only the flag decides.
+    """
+    defecto = tmp_path / "defecto"
+    heredado = tmp_path / "heredado"
+    limpio = _entorno(MULTIAGENTG_HOME=str(defecto))
+    assert (
+        _mag(
+            "--state-dir",
+            str(defecto),
+            "add",
+            "del-defecto",
+            "--url",
+            URL,
+            entorno=limpio,
+        ).returncode
+        == 0
+    )
+    _esperar(defecto / "agente" / "settings.json", '"del-defecto"')
+    # Another store and another key in the environment: the named default
+    # directory still wins, with its own key.
+    ajeno = _entorno(
+        MULTIAGENTG_HOME=str(defecto),
+        OH_PERSISTENCE_DIR=str((heredado / "agente").resolve()),
+        OH_SECRET_KEY="clave-ajena-al-estado-por-defecto",
+    )
+    alta = _mag("--state-dir", str(defecto), "add", "otro", "--url", URL, entorno=ajeno)
+    assert alta.returncode == 0, alta.stdout + alta.stderr
+    ajustes = _esperar(defecto / "agente" / "settings.json", '"otro"')
+    assert '"del-defecto"' in ajustes
+    assert not (heredado / "agente" / "settings.json").exists()
+
+
+def test_logout_y_lista_leen_el_estado_nombrado(tmp_path):
+    """`logout` and `list` follow the named store, never the inherited one."""
+    propio = tmp_path / "propio"
+    heredado = tmp_path / "heredado"
+    limpio = _entorno(MULTIAGENTG_HOME=str(tmp_path / "defecto"))
+    for estado, nombre in ((propio, "oauth-propio"), (heredado, "oauth-heredado")):
+        alta = _mag(
+            "--state-dir",
+            str(estado),
+            "add",
+            nombre,
+            "--url",
+            URL,
+            "--autorizacion",
+            "oauth2",
+            "--client-id",
+            "app-de-prueba",
+            entorno=limpio,
+            secreto="secreto-estatico-de-la-prueba",
+        )
+        assert alta.returncode == 0, alta.stdout + alta.stderr
+    _esperar(propio / "agente" / "settings.json", '"oauth-propio"')
+    _esperar(heredado / "agente" / "settings.json", '"oauth-heredado"')
+    entorno = _entorno(
+        MULTIAGENTG_HOME=str(tmp_path / "defecto"),
+        OH_PERSISTENCE_DIR=str((heredado / "agente").resolve()),
+    )
+    lista = _mag("--state-dir", str(propio), "list", entorno=entorno)
+    assert lista.returncode == 0, lista.stdout + lista.stderr
+    assert "oauth-propio" in lista.stdout
+    assert "oauth-heredado" not in lista.stdout
+    assert "oauth=pending" in lista.stdout
+    # A logout that reads the right store finds its server (no state yet: 0).
+    baja = _mag("--state-dir", str(propio), "logout", "oauth-propio", entorno=entorno)
+    assert baja.returncode == 0, baja.stdout + baja.stderr
+    assert "oauth-propio:" in baja.stdout
+    assert "estado de OAuth guardado" in baja.stdout
+    # And the inherited store keeps its own server untouched.
+    otra = _mag("--state-dir", str(heredado), "list", entorno=entorno)
+    assert "oauth-heredado" in otra.stdout
+    assert "oauth-propio" not in otra.stdout
