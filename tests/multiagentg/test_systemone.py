@@ -9,11 +9,18 @@ asserts the destination, credential, proxy policy, deadline and read size the
 adapter is required to use.
 """
 
+import contextlib
 import json
+import socket
+import ssl
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from cryptography.hazmat.primitives import serialization
 
 from multiagentg.domain.systemone import (
     ErrorDeEsquema,
@@ -21,6 +28,7 @@ from multiagentg.domain.systemone import (
     validar_respuesta,
 )
 from multiagentg.infrastructure import systemone
+from tests.multiagentg.test_sonda_proxy import _certificar, _nombre, _par
 
 # --- Request shapes ---------------------------------------------------------
 
@@ -607,6 +615,20 @@ RESPUESTAS_INVALIDAS = {
         _PREGUNTA_SCORE,
         "score",
     ),
+    "score_sin_confianza": (
+        _respuesta(
+            answers={
+                "q": {
+                    "type": "score",
+                    "score": 1,
+                    "legend": {"0": "uno", "1": "dos", "2": "tres"},
+                    "probabilities": {"0": 0.5, "1": 0.5, "2": 0},
+                }
+            }
+        ),
+        _PREGUNTA_SCORE,
+        "confidence",
+    ),
     "score_leyenda_falta": (
         _respuesta(
             answers={
@@ -680,6 +702,55 @@ def test_una_respuesta_que_no_corresponde_se_rechaza(valor, preguntas, palabra):
     assert any(palabra in motivo for motivo in excinfo.value.motivos), (
         excinfo.value.motivos
     )
+
+
+# --- Values that could not be written back -----------------------------------
+
+#: Containers nested in one body, the body itself included.
+HONDURA = 128
+
+
+def _anidado(niveles):
+    valor: object = "hoja"
+    for _ in range(niveles):
+        valor = [valor]
+    return valor
+
+
+def test_la_hondura_maxima_se_acepta_en_la_peticion_y_en_la_respuesta():
+    peticion = _peticion(state=_anidado(HONDURA - 1))
+    assert validar_peticion(peticion) is peticion
+    respuesta = _respuesta(extra=_anidado(HONDURA - 1))
+    assert validar_respuesta(respuesta, _PREGUNTA_NOUL) is respuesta
+
+
+#: What `json.loads` hands over and no honest JSON writer can give back.
+NO_REPRESENTABLES = {
+    "hondo": (_anidado(HONDURA), "nested"),
+    "nan": (float("nan"), "number"),
+    "infinito": ([float("inf")], "number"),
+    "menos_infinito": ({"a": float("-inf")}, "number"),
+    "sustituto_suelto": ("\ud800", "Unicode"),
+    "sustituto_en_una_clave": ({"\udfff": 1}, "Unicode"),
+}
+
+
+@pytest.mark.parametrize(
+    ("valor", "palabra"), NO_REPRESENTABLES.values(), ids=NO_REPRESENTABLES
+)
+def test_lo_que_no_se_puede_volver_a_escribir_se_rechaza(valor, palabra):
+    for validar in (
+        lambda: validar_peticion(
+            _peticion(state=[valor] if palabra != "nested" else valor)
+        ),
+        lambda: validar_respuesta(_respuesta(extra=valor), _PREGUNTA_NOUL),
+    ):
+        with pytest.raises(ErrorDeEsquema) as excinfo:
+            validar()
+        (motivo,) = excinfo.value.motivos
+        assert palabra in motivo
+        # The reason travels in an HTTP answer: it never repeats the value.
+        motivo.encode("utf-8")
 
 
 # --- The bounded exchange ----------------------------------------------------
@@ -765,7 +836,9 @@ def _instalar_transporte(
         def __exit__(self, *exc):
             return False
 
-        def stream(self, metodo, url, *, headers=None, content=None, timeout=None):
+        def stream(
+            self, metodo, url, *, headers=None, content=None, timeout=None, **_resto
+        ):
             visto["peticion"] = {
                 "metodo": metodo,
                 "url": url,
@@ -833,11 +906,15 @@ def test_la_peticion_va_al_destino_fijo_con_la_clave_del_entorno(monkeypatch):
     # Decoded-value identity: the parsed request goes out, not a typed model.
     assert json.loads(enviada["content"]) == peticion
     assert enviada["timeout"].valor == PLAZO
-    # Incremental read, in bounded pieces.
-    assert respuesta.tam_pedido == systemone.LECTURA_BYTES
+    # Each piece as the network hands it over: asking for a size would make the
+    # client hold a drip until the piece is full, past the budget.
+    assert respuesta.tam_pedido is None
 
 
-@pytest.mark.parametrize("clave", [None, "", "   "])
+@pytest.mark.parametrize(
+    "clave",
+    [None, "", "   ", "clave-con-ñ", "clave\U0001f511", "dos\nlineas", "tab\there"],
+)
 def test_sin_clave_no_se_abre_ningun_cliente(monkeypatch, clave):
     if clave is None:
         monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
@@ -1003,3 +1080,236 @@ def test_el_timeout_recibe_solo_lo_que_queda_del_plazo(monkeypatch):
 
     assert systemone.enviar(_peticion_de_trabajo()) == "ok"
     assert visto["timeouts"] == [25.0, 20.0]
+
+
+# --- One wall over the whole exchange, with the real client ------------------
+
+#: The budget of these tests, wide enough for a loaded machine to connect and
+#: send inside it, and the longest any of their servers misbehaves.
+PARED = 1.0
+DURA_S = 8.0
+#: Well above the wall and well below what an unbounded exchange would take.
+HOLGURA = 4.0
+
+
+def _pared_corta(monkeypatch):
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    monkeypatch.setattr(systemone, "PLAZO_S", PARED)
+
+
+def _falla_dentro_de_la_pared():
+    inicio = time.monotonic()
+    with pytest.raises(systemone.TransporteFallido):
+        systemone.enviar(_peticion_de_trabajo())
+    assert time.monotonic() - inicio < HOLGURA
+
+
+def _no_quedan_hilos():
+    """Whether every exchange thread ends on its own shortly after the wall."""
+    limite = time.monotonic() + HOLGURA
+    while time.monotonic() < limite:
+        if not any(hilo.name == "systemone" for hilo in threading.enumerate()):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class _Goteo(httpx.SyncByteStream):
+    """A body that arrives a byte at a time and takes DURA_S to end."""
+
+    def __iter__(self):
+        for _ in range(int(DURA_S / 0.05)):
+            time.sleep(0.05)
+            yield b" "
+
+
+def test_un_cuerpo_que_gotea_no_pasa_de_la_pared(monkeypatch):
+    """The real `httpx.Client` and `Response` over a slow byte stream."""
+    _pared_corta(monkeypatch)
+    transporte = httpx.MockTransport(
+        lambda _pedido: httpx.Response(200, stream=_Goteo())
+    )
+    monkeypatch.setattr(
+        systemone,
+        "_abrir_cliente_httpx",
+        lambda _plazo: httpx.Client(transport=transporte, trust_env=False),
+    )
+
+    _falla_dentro_de_la_pared()
+
+    assert _no_quedan_hilos()
+
+
+@pytest.fixture
+def servidor(monkeypatch):
+    """A one-connection loopback server behind the real client and transport."""
+    parar = threading.Event()
+    escucha = socket.create_server(("127.0.0.1", 0))
+    escucha.settimeout(DURA_S)
+    hilos = []
+
+    def arrancar(conducta, esquema="http"):
+        recibido = bytearray()
+
+        def servir():
+            with contextlib.suppress(OSError):
+                conexion, _ = escucha.accept()
+                with conexion:
+                    conexion.settimeout(DURA_S)
+                    conducta(conexion, parar, recibido)
+
+        hilo = threading.Thread(target=servir, daemon=True)
+        hilo.start()
+        hilos.append(hilo)
+        puerto = escucha.getsockname()[1]
+        monkeypatch.setattr(
+            systemone, "URL", f"{esquema}://127.0.0.1:{puerto}/v1/systemone"
+        )
+        return recibido, hilo
+
+    yield arrancar
+    parar.set()
+    escucha.close()
+    for hilo in hilos:
+        hilo.join(DURA_S)
+
+
+def _gotear(conexion, parar):
+    for _ in range(int(DURA_S / 0.05)):
+        if parar.wait(0.05):
+            return
+        conexion.sendall(b"a")
+
+
+def _gotea_las_cabeceras(conexion, parar, recibido):
+    recibido.extend(conexion.recv(65536))
+    conexion.sendall(b"HTTP/1.1 200 OK\r\nX-Goteo: ")
+    _gotear(conexion, parar)
+
+
+def _gotea_el_cuerpo(conexion, parar, recibido):
+    recibido.extend(conexion.recv(65536))
+    conexion.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+    _gotear(conexion, parar)
+
+
+def _calla_a_media_cabecera(conexion, parar, recibido):
+    recibido.extend(conexion.recv(65536))
+    conexion.sendall(b"HTTP/1.1 200 OK\r\n")
+    parar.wait(DURA_S)
+
+
+def _anota_lo_que_llega(conexion, _parar, recibido):
+    while trozo := conexion.recv(65536):
+        recibido.extend(trozo)
+
+
+@pytest.mark.parametrize(
+    "conducta",
+    [_gotea_las_cabeceras, _gotea_el_cuerpo, _calla_a_media_cabecera],
+    ids=["goteo_de_cabeceras", "goteo_de_cuerpo", "silencio"],
+)
+def test_la_pared_corta_la_conexion_de_un_servidor_que_no_termina(
+    monkeypatch, servidor, conducta
+):
+    _pared_corta(monkeypatch)
+    # Generous per-operation timeouts, so only the wall can end these.
+    monkeypatch.setattr(systemone, "MINIMO_S", DURA_S)
+    recibido, _atendiendo = servidor(conducta)
+
+    _falla_dentro_de_la_pared()
+
+    assert _no_quedan_hilos()
+    # The request had left: what was cut is a read in progress.
+    assert recibido.startswith(b"POST /v1/systemone")
+
+
+@pytest.fixture
+def tls(tmp_path, monkeypatch):
+    """A certificate for 127.0.0.1 the real client trusts; returns the server side."""
+    clave = _par()
+    nombre = _nombre("127.0.0.1")
+    certificado = _certificar(
+        clave, nombre, "127.0.0.1", clave.public_key(), clave.public_key(), ca=True
+    )
+    pem = tmp_path / "loopback.pem"
+    pem.write_bytes(
+        certificado.public_bytes(serialization.Encoding.PEM)
+        + clave.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    del_servidor = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    del_servidor.load_cert_chain(certfile=str(pem))
+    del_cliente = ssl.create_default_context(cafile=str(pem))
+    monkeypatch.setattr(
+        systemone,
+        "_abrir_cliente_httpx",
+        lambda _plazo: httpx.Client(verify=del_cliente, trust_env=False),
+    )
+    return del_servidor
+
+
+def test_la_pared_corta_tambien_la_conexion_tls(monkeypatch, servidor, tls):
+    """The TLS layer takes the socket over, and the cut must reach that one."""
+    _pared_corta(monkeypatch)
+    monkeypatch.setattr(systemone, "MINIMO_S", DURA_S)
+    atendidas = []
+
+    def calla(conexion, parar, _recibido):
+        with tls.wrap_socket(conexion, server_side=True) as cifrada:
+            atendidas.append(cifrada.recv(65536))
+            cifrada.sendall(b"HTTP/1.1 200 OK\r\n")
+            parar.wait(DURA_S)
+
+    servidor(calla, "https")
+
+    _falla_dentro_de_la_pared()
+
+    assert _no_quedan_hilos()
+    assert atendidas[0].startswith(b"POST /v1/systemone")
+
+
+def test_un_apreton_tls_que_acaba_tarde_no_envia_nada(monkeypatch, servidor, tls):
+    """A handshake cannot be woken, but the key never leaves past the wall."""
+    _pared_corta(monkeypatch)
+    monkeypatch.setattr(systemone, "MINIMO_S", DURA_S)
+    recibido_cifrado = bytearray()
+
+    def tarda(conexion, parar, _recibido):
+        parar.wait(PARED * 3)
+        with tls.wrap_socket(conexion, server_side=True) as cifrada:
+            _anota_lo_que_llega(cifrada, parar, recibido_cifrado)
+
+    _recibido, atendiendo = servidor(tarda, "https")
+
+    _falla_dentro_de_la_pared()
+
+    assert _no_quedan_hilos()
+    atendiendo.join(HOLGURA)
+    assert not atendiendo.is_alive()
+    assert recibido_cifrado == b""
+
+
+def test_la_resolucion_del_nombre_esta_dentro_de_la_pared(monkeypatch, servidor):
+    """A resolver has no timeout of its own, and a late one sends nothing."""
+    _pared_corta(monkeypatch)
+    recibido, atendiendo = servidor(_anota_lo_que_llega)
+    soltar = threading.Event()
+    resolver = socket.getaddrinfo
+
+    def lento(*args, **kwargs):
+        soltar.wait(DURA_S)
+        return resolver(*args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lento)
+
+    _falla_dentro_de_la_pared()
+
+    soltar.set()
+    assert _no_quedan_hilos()
+    atendiendo.join(HOLGURA)
+    assert not atendiendo.is_alive()
+    assert recibido == b""

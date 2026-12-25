@@ -10,9 +10,10 @@ The order of a request is the one the app already has, and this module adds
 nothing before it: the 32 MiB body cap (413), then the middleware that
 authenticates before the body (401/403), then this handler. Inside it: JSON and
 schema (422), the TypeSafe exchange, the success correspondence (a malformed
-success is a 502, never a partial 200), and only then one line in `UsoV1` with
-`perfil="systemone"`, the response's model and the two token counts as they
-came. A failure is never counted, and there is no second accumulator.
+success is a 502, never a partial 200), the rendering of the answer, and only
+then one line in `UsoV1` with `perfil="systemone"`, the response's model and the
+two token counts as they came. A failure is never counted, and there is no
+second accumulator.
 """
 
 import asyncio
@@ -55,6 +56,8 @@ def registrar_ruta(app, token, uso, exigir_auth) -> None:
         exigir_auth(request)
         peticion = _peticion_valida(await _cuerpo(request))
         respuesta = _respuesta_valida(await _consultar(peticion), peticion["questions"])
+        # Rendered before it is counted: an answer that cannot leave costs no line.
+        salida = JSONResponse(respuesta)
         uso.contar(
             PERFIL,
             respuesta["model"],
@@ -64,14 +67,14 @@ def registrar_ruta(app, token, uso, exigir_auth) -> None:
             ),
             precio=None,
         )
-        return JSONResponse(respuesta)
+        return salida
 
 
 async def _cuerpo(request: Request) -> object:
     """The body as JSON, or the 422 of a body that is not."""
     try:
         return await request.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail="invalid JSON body") from exc
 
 

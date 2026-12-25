@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from multiagentg.application.brain_routing.transport import Usage
-from multiagentg.infrastructure.agent_server import limite_cuerpo
+from multiagentg.infrastructure.agent_server import limite_cuerpo, systemone_route
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from tests.multiagentg.test_systemone import (
     PLAZO,
@@ -66,6 +66,13 @@ def _nunca_abre(_kwargs):
     raise AssertionError("no HTTP client may be built here")
 
 
+def _sin_transporte(tmp_path, monkeypatch):
+    """The real app with its key set, where any upstream call fails the test."""
+    return _con_transporte(
+        tmp_path, monkeypatch, RespuestaFalsa(), al_abrir=_nunca_abre
+    )
+
+
 # --- Mouting and auth --------------------------------------------------------
 
 
@@ -87,8 +94,7 @@ def test_la_ruta_esta_en_el_snapshot_de_las_propias(tmp_path, monkeypatch):
 
 def test_sin_credencial_es_401_y_no_422(tmp_path, monkeypatch):
     """Auth runs before the body is read: a broken body without auth is 401."""
-    app = _app(tmp_path, monkeypatch)
-    cliente = _cliente(app)
+    _app_con, cliente, _visto = _sin_transporte(tmp_path, monkeypatch)
     respuesta = cliente.post(
         "/v1/systemone", headers={"host": "127.0.0.1"}, content="{no es json"
     )
@@ -98,26 +104,26 @@ def test_sin_credencial_es_401_y_no_422(tmp_path, monkeypatch):
 
 
 def test_una_credencial_que_no_es_la_de_la_sesion_es_401(tmp_path, monkeypatch):
-    app = _app(tmp_path, monkeypatch)
+    _app_con, cliente, _visto = _sin_transporte(tmp_path, monkeypatch)
     respuesta = _post(
-        _cliente(app), cabeceras={"Authorization": "Bearer otra", "host": "127.0.0.1"}
+        cliente, cabeceras={"Authorization": "Bearer otra", "host": "127.0.0.1"}
     )
     assert respuesta.status_code == 401
 
 
 def test_la_credencial_de_aprobacion_fuera_de_su_ruta_es_403(tmp_path, monkeypatch):
-    app = _app(tmp_path, monkeypatch)
+    _app_con, cliente, _visto = _sin_transporte(tmp_path, monkeypatch)
     respuesta = _post(
-        _cliente(app), cabeceras={"Authorization": "Bearer a", "host": "127.0.0.1"}
+        cliente, cabeceras={"Authorization": "Bearer a", "host": "127.0.0.1"}
     )
     assert respuesta.status_code == 403
     assert "approval credential only covers" in respuesta.json()["detail"]
 
 
 def test_la_ruta_solo_escucha_en_loopback(tmp_path, monkeypatch):
-    app = _app(tmp_path, monkeypatch)
+    app, _cliente_local, _visto = _sin_transporte(tmp_path, monkeypatch)
     # The default TestClient is "testclient", not a loopback address.
-    respuesta = TestClient(app).post("/v1/systemone", headers=CABECERAS, json={})
+    respuesta = _post(TestClient(app))
     assert respuesta.status_code == 403
     assert "local-only" in respuesta.json()["detail"]
 
@@ -162,8 +168,7 @@ def test_el_tope_del_cuerpo_va_antes_que_la_auth_y_que_el_esquema(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(limite_cuerpo, "MAX_BYTES_CUERPO", 1024)
-    app = _app(tmp_path, monkeypatch)
-    cliente = _cliente(app)
+    _app_con, cliente, _visto = _sin_transporte(tmp_path, monkeypatch)
     grande = '{"model": "' + "x" * 5000 + '"}'
     sin_auth = {"host": "127.0.0.1", "content-type": "application/json"}
     assert (
@@ -475,3 +480,120 @@ def test_ningun_fallo_se_cuenta(tmp_path, monkeypatch):
     assert _post(cliente).status_code == 400
 
     assert llamadas == []
+
+
+# --- Values that cannot be written back --------------------------------------
+
+
+def _hondo(niveles):
+    return "[" * niveles + "]" * niveles
+
+
+def _exito_crudo(model='"m"', noul="0.5", extra="0"):
+    """A success body written by hand: `json.dumps` cannot write all of these."""
+    return (
+        f'{{"model": {model}, "answers": {{"q": {{"type": "noul", "noul": {noul}}}}},'
+        f' "usage": {{"input_tokens": 1, "output_tokens": 1}}, "extra": {extra}}}'
+    ).encode("ascii")
+
+
+EXITOS_IMPOSIBLES = {
+    "noul_nan": _exito_crudo(noul="NaN"),
+    "infinito": _exito_crudo(extra="Infinity"),
+    "menos_infinito": _exito_crudo(extra="-Infinity"),
+    "desbordado": _exito_crudo(noul="1e999"),
+    "sustituto_en_el_modelo": _exito_crudo(model='"\\ud800"'),
+    "sustituto_en_una_clave": _exito_crudo(extra='{"\\udfff": 1}'),
+    "hondo": _exito_crudo(extra=_hondo(500)),
+    "hondisimo": _exito_crudo(extra=_hondo(100_000)),
+}
+
+
+@pytest.mark.parametrize("cuerpo", EXITOS_IMPOSIBLES.values(), ids=EXITOS_IMPOSIBLES)
+def test_un_200_que_no_se_puede_devolver_es_502_y_no_se_cuenta(
+    tmp_path, monkeypatch, cuerpo
+):
+    app, _cliente_local, _visto = _con_transporte(
+        tmp_path, monkeypatch, RespuestaFalsa(trozos=[cuerpo])
+    )
+    cliente = TestClient(
+        app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    )
+
+    respuesta = _post(cliente)
+
+    assert respuesta.status_code == 502
+    assert respuesta.json() == {"detail": FALLO_TRANSPORTE}
+    assert app.state.uso_v1.llamadas() == []
+
+
+def _peticion_cruda(state='"s"', nombre="q", tipo="noul"):
+    return (
+        f'{{"model": "m", "state": {state},'
+        f' "questions": {{"{nombre}": {{"type": "{tipo}"}}}}}}'
+    )
+
+
+PETICIONES_IMPOSIBLES = {
+    "honda": _peticion_cruda(state=_hondo(500)),
+    "hondisima": _peticion_cruda(state=_hondo(100_000)),
+    "nan": _peticion_cruda(state="[NaN]"),
+    "desbordada": _peticion_cruda(state="[1e999]"),
+    "sustituto": _peticion_cruda(state='"\\ud800"'),
+    # Refused for its type too: the reason would name the question.
+    "sustituto_en_un_nombre": _peticion_cruda(nombre="\\ud800", tipo="box"),
+}
+
+
+@pytest.mark.parametrize(
+    "cuerpo", PETICIONES_IMPOSIBLES.values(), ids=PETICIONES_IMPOSIBLES
+)
+def test_una_peticion_que_no_se_puede_reenviar_es_422_sin_llamar(
+    tmp_path, monkeypatch, cuerpo
+):
+    app, _cliente_local, _visto = _sin_transporte(tmp_path, monkeypatch)
+    cliente = TestClient(
+        app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    )
+
+    respuesta = cliente.post(
+        "/v1/systemone",
+        headers={**CABECERAS, "content-type": "application/json"},
+        content=cuerpo,
+    )
+
+    assert respuesta.status_code == 422
+    assert app.state.uso_v1.llamadas() == []
+
+
+def test_la_respuesta_se_pinta_antes_de_contarla(tmp_path, monkeypatch):
+    app, _cliente_local, _visto = _con_transporte(
+        tmp_path, monkeypatch, RespuestaFalsa(trozos=[_cuerpo_json(_exito())])
+    )
+
+    def no_pinta(*_args, **_kwargs):
+        raise RuntimeError("the answer cannot be rendered")
+
+    monkeypatch.setattr(systemone_route, "JSONResponse", no_pinta)
+    cliente = TestClient(
+        app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    )
+
+    assert _post(cliente).status_code == 500
+    assert app.state.uso_v1.llamadas() == []
+
+
+@pytest.mark.parametrize("clave", ["clave-con-ñ", "dos\nlineas"])
+def test_una_clave_que_no_cabe_en_una_cabecera_es_500_y_no_abre_nada(
+    tmp_path, monkeypatch, clave
+):
+    app, _cliente_local, _visto = _sin_transporte(tmp_path, monkeypatch)
+    monkeypatch.setenv("TYPESAFE_API_KEY", clave)
+    cliente = TestClient(
+        app, client=("127.0.0.1", 50000), raise_server_exceptions=False
+    )
+
+    respuesta = _post(cliente)
+
+    assert respuesta.status_code == 500
+    assert respuesta.json() == {"detail": SIN_CLAVE}

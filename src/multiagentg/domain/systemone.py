@@ -19,8 +19,13 @@ an object or an array, and the model may read each shape differently. Flattening
 them into text would change the question. The answer is held to the same rule:
 it is checked for structure and correspondence, never recomputed, and the
 route returns the original decoded value.
+
+Because the value goes on as it is, what cannot be written back as JSON is
+refused on both sides: a non-finite number, a string that is not valid Unicode
+text and a body nested past `PROFUNDIDAD_MAXIMA`.
 """
 
+import math
 from collections.abc import Mapping
 
 #: The question families this route accepts. `box` is refused: it needs images.
@@ -29,6 +34,10 @@ TIPOS_DE_PREGUNTA = ("noul", "choice", "score")
 #: Ceilings the official schema declares for the structured families.
 MAXIMO_CHOICE = 255
 MAXIMO_SCORE = 10
+
+#: Containers nested in one body, the body itself included: far beyond what a
+#: question needs and far below where the JSON reader or writer gives up.
+PROFUNDIDAD_MAXIMA = 128
 
 #: Members that only make sense with the image flow this route does not have.
 MIEMBROS_CON_IMAGENES = ("assets", "box")
@@ -58,6 +67,7 @@ def validar_peticion(valor: object) -> dict:
     normalized copy. `model` keeps its exact text (surrounding spaces included)
     and every unknown member is left where it was.
     """
+    _comprobar_representable(valor, "body")
     if not isinstance(valor, dict):
         raise ErrorDeEsquema(["body: an object is required"])
     motivos: list[str] = [
@@ -84,6 +94,36 @@ def validar_peticion(valor: object) -> dict:
     if motivos:
         raise ErrorDeEsquema(motivos)
     return valor
+
+
+def _comprobar_representable(valor: object, donde: str) -> None:
+    """ErrorDeEsquema for a decoded value that cannot be written back as JSON.
+
+    A JSON reader hands over `NaN`, infinities (`1e999` too), lone surrogates
+    and any depth. The walk keeps its own stack instead of recursing, and the
+    reason never repeats the value: it travels in an HTTP answer.
+    """
+    pendientes: list[tuple[object, int]] = [(valor, 1)]
+    while pendientes:
+        actual, nivel = pendientes.pop()
+        if isinstance(actual, (dict, list)):
+            if nivel > PROFUNDIDAD_MAXIMA:
+                raise ErrorDeEsquema(
+                    [f"{donde}: nested deeper than {PROFUNDIDAD_MAXIMA} levels"]
+                )
+            if isinstance(actual, dict):
+                pendientes.extend((clave, nivel + 1) for clave in actual)
+                actual = actual.values()
+            pendientes.extend((hijo, nivel + 1) for hijo in actual)
+        elif isinstance(actual, str):
+            try:
+                actual.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ErrorDeEsquema(
+                    [f"{donde}: a string is not valid Unicode text"]
+                ) from exc
+        elif isinstance(actual, float) and not math.isfinite(actual):
+            raise ErrorDeEsquema([f"{donde}: a number is not finite"])
 
 
 def _motivos_de_pregunta(nombre: str, pregunta: object) -> list[str]:
@@ -183,6 +223,7 @@ def validar_respuesta(valor: object, preguntas: Mapping) -> dict:
 
     The returned dict is the SAME object, so the caller returns what arrived.
     """
+    _comprobar_representable(valor, "response")
     if not isinstance(valor, dict):
         raise ErrorDeEsquema(["response: an object is required"])
     motivos: list[str] = []

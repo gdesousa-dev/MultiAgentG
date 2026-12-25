@@ -63,6 +63,11 @@ Unknown members are forwarded as they came, but nothing in the body can change
 where the call goes, which credential it uses, its proxy, its deadline or a
 price: those are fixed by the server.
 
+Since the values travel unchanged, the body must be one that can be written back
+as JSON: `NaN`, `Infinity`, an overflowing number such as `1e999`, a string with
+a lone surrogate, or more than 128 nested objects and arrays (the body itself
+included) is a `422`. A TypeSafe answer with any of these is a `502`.
+
 ## The answer
 
 ```json
@@ -104,7 +109,7 @@ response you receive is the original decoded value, unknown members included.
 | Missing or wrong credential, foreign client | `401` / `403` | the server's existing auth detail |
 | Approval credential outside its routes | `403` | the server's existing scope detail |
 | Invalid JSON or schema | `422` | `detail` with the reasons |
-| `TYPESAFE_API_KEY` missing or blank | `500` | `{"detail":"TYPESAFE_API_KEY is not configured"}` |
+| `TYPESAFE_API_KEY` missing, blank or not printable ASCII | `500` | `{"detail":"TYPESAFE_API_KEY is not configured"}` |
 | Network, timeout, oversize, invalid UTF-8/JSON, redirect, non-200 2xx, unlisted status, malformed success | `502` | `{"detail":"TypeSafe transport or invalid response"}` |
 
 
@@ -113,13 +118,19 @@ response you receive is the original decoded value, unknown members included.
 `TYPESAFE_API_KEY` is the only credential source, read from the environment of
 the server; the protected store of the product loads its keys there at startup
 (`mag doctor` says where it lives). It never goes in the URL, the body, a log or
-an error, and a missing or blank one is refused before anything is opened.
+an error, and a missing, blank or unsendable one (anything but printable ASCII)
+is refused before anything is opened.
 
 The exchange has one fixed destination (`https://api.typesafe.ai/v1/systemone`),
 no environment proxy (`trust_env=False`), no redirects, one 30-second
-monotonic wall budget for DNS, connection, sending, headers and the whole body,
-and a 2 MiB cap on the response read in pieces and refused before parsing when
-it is exceeded.
+monotonic wall for DNS, connection, sending, headers and the whole body, and a
+2 MiB cap on the response read in pieces and refused before parsing when it is
+exceeded.
+
+The wall is what you wait: at 30 seconds the request answers `502` and the
+connection is closed, however slowly the other side is talking. A step that
+cannot be interrupted (resolving the name, the TLS handshake) finishes in the
+background and then sends nothing.
 
 ## Counting
 

@@ -10,20 +10,23 @@ The exchange is bounded, and every bound is a decision:
 - **one destination.** `URL` is written here, never built from the request: no
   member of the body can change where the call goes.
 - **one credential.** `TYPESAFE_API_KEY` from the environment, and nothing
-  else: a caller cannot pass a key, and a missing or blank one is refused
-  before any client exists. The key only travels in the `Authorization`
-  header: never in the URL, the body, a log or an error text.
+  else: a caller cannot pass a key, and a missing, blank or unsendable one
+  (anything but printable ASCII) is refused before any client exists. The key
+  only travels in the `Authorization` header: never in the URL, the body, a log
+  or an error text.
 - **the user's proxy is not the product's.** `trust_env=False`: an environment
   proxy does not see the request or the key.
 - **no redirects.** `follow_redirects=False`: a redirect is an unlisted status
   and therefore a failed exchange, not a new destination.
-- **one wall budget.** Thirty seconds cover DNS, connection, sending, headers
-  and the whole body, measured with a monotonic clock. Each operation receives
-  only what is left, and the stream is checked between reads, so a server that
-  drips a byte every few seconds cannot reset the timeout read by read.
-- **a bounded read.** The body is read in pieces and refused past 2 MiB before
-  it is decoded or parsed: never an unbounded `read`, never a truncated body
-  parsed as if it were whole.
+- **one wall.** Thirty seconds cover DNS, connection, sending, headers and the
+  whole body. A socket timeout is per operation and the resolver has none, so
+  the exchange runs in a thread the caller stops waiting for at the deadline,
+  and its socket is shut down and closed (the wall of `brain_health.sonda`,
+  plus the close that wakes a blocked read on Windows). What no cut can wake, a
+  name being resolved or a TLS handshake, ends on its own and sends nothing.
+- **a bounded read.** The body is read piece by piece, as the network hands it
+  over, and refused past 2 MiB before it is decoded or parsed: never an
+  unbounded `read`, never a truncated body parsed as if it were whole.
 - **nothing raw comes back.** Only the decoded JSON value of a 200 does; an
   error status is a typed failure with its status (and `Retry-After`), and the
   provider's error body is never read, so it can never be returned.
@@ -31,10 +34,13 @@ The exchange is bounded, and every bound is a decision:
 
 import json
 import os
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import httpx
+
+from multiagentg.infrastructure.brain_health import sonda
 
 #: The one destination of a System One decision.
 URL = "https://api.typesafe.ai/v1/systemone"
@@ -45,25 +51,31 @@ CLAVE_ENV = "TYPESAFE_API_KEY"
 #: A response over this is refused, never truncated.
 MAX_BYTES = 2 * 1024 * 1024
 
-#: One wall budget for the whole exchange, in seconds.
+#: One wall for the whole exchange, in seconds.
 PLAZO_S = 30.0
-
-#: What is asked of the stream per read: the body is read incrementally.
-LECTURA_BYTES = 65536
 
 #: The smallest timeout handed to a socket: zero or less means "no timeout".
 MINIMO_S = 0.001
 
+#: The name of the thread an exchange runs in.
+HILO = "systemone"
+
+#: The `trace` events of httpcore that hand over a new socket: TCP, then TLS.
+SOCKETS_NUEVOS = (
+    "connection.connect_tcp.complete",
+    "connection.start_tls.complete",
+)
+
 #: The upstream statuses the product preserves; every other non-200 is a 502.
 ESTADOS_CONSERVADOS = (400, 401, 402, 403, 422, 429, 500)
 
-#: The clock of the wall budget. The tests replace it to prove the budget is
-#: cumulative without waiting thirty seconds.
+#: The clock of the budget each operation and read is given. The tests replace it
+#: to prove the budget is cumulative without waiting thirty seconds.
 _RELOJ = time.monotonic
 
 
 class SinClave(Exception):
-    """No credential in the environment: nothing is opened."""
+    """No usable credential in the environment: nothing is opened."""
 
 
 class TransporteFallido(Exception):
@@ -79,14 +91,16 @@ class ErrorUpstream(Exception):
         super().__init__(f"upstream answered HTTP {estado}")
 
 
-class PlazoVencido(Exception):
-    """The one wall budget ran out."""
+class Plazo(sonda._Plazo):
+    """The one wall of an exchange: `sonda`'s deadline, fed by httpx.
 
-
-class Plazo:
-    """The one wall budget of an exchange, over an injectable monotonic clock."""
+    The base keeps the live sockets and shuts them down; here the clock is
+    injectable, the sockets come from the request's `trace` hook and the cut
+    also closes them.
+    """
 
     def __init__(self, segundos: float, reloj=None) -> None:
+        super().__init__(segundos)
         self._reloj = _RELOJ if reloj is None else reloj
         self._limite = self._reloj() + segundos
 
@@ -94,17 +108,38 @@ class Plazo:
         """What is left of the budget, in seconds (never more than it started with)."""
         return self._limite - self._reloj()
 
-    def comprobar(self) -> None:
-        """Raise PlazoVencido once the budget is spent: nothing more is read."""
-        if self.restante() <= 0:
-            raise PlazoVencido("the 30-second wall budget is spent")
+    def anotar(self, evento: str, datos: Mapping) -> None:
+        """Keep each socket httpcore opens, before anything is sent over it.
+
+        Past the wall it raises instead, so a name or a handshake that ends late
+        sends nothing.
+        """
+        if evento not in SOCKETS_NUEVOS:
+            return
+        sock = datos["return_value"].get_extra_info("socket")
+        try:
+            self.registrar(sock)
+        except TimeoutError:
+            sock.close()
+            raise
+
+    def cortar(self) -> None:
+        """Shut the sockets down and close them, to wake a blocked read.
+
+        The shutdown does it on Linux; on Windows only closing the socket does.
+        """
+        super().cortar()
+        with self._cerrojo:
+            sockets = list(self._sockets)
+        for sock in sockets:
+            sock.close()
 
 
 def _abrir_cliente_httpx(plazo: Plazo) -> httpx.Client:
     """The real client: no environment proxy, no redirects, the remaining budget.
 
-    The timeout is per operation, which is all httpx offers; the budget as a
-    whole is enforced by checking it between reads (`_leer_acotado`).
+    The timeout is per operation, which is all httpx offers; the exchange as a
+    whole is bounded by the wall (`_dentro_de_la_pared`).
     """
     return httpx.Client(
         trust_env=False,
@@ -118,13 +153,54 @@ def enviar(peticion: dict) -> object:
 
     Raises `SinClave` before opening anything, `ErrorUpstream` for the statuses
     the product preserves, and `TransporteFallido` for everything else: a
-    network or timeout failure, an unlisted status, an oversized body, or one
+    network failure, the wall, an unlisted status, an oversized body, or one
     that is not strict UTF-8 JSON.
     """
-    clave = os.environ.get(CLAVE_ENV, "")
-    if not clave.strip():
-        raise SinClave()
+    clave = _clave()
+    contenido = json.dumps(peticion)
     plazo = Plazo(PLAZO_S)
+    cuerpo = _dentro_de_la_pared(plazo, lambda: _intercambio(clave, contenido, plazo))
+    return _json_de(cuerpo)
+
+
+def _clave() -> str:
+    """The credential, or `SinClave`: absent, blank or unfit for a header."""
+    clave = os.environ.get(CLAVE_ENV, "").strip()
+    if not clave or not clave.isascii() or not clave.isprintable():
+        raise SinClave()
+    return clave
+
+
+def _dentro_de_la_pared(plazo: Plazo, trabajo: Callable[[], bytes]) -> bytes:
+    """Run the exchange in a thread the wall can abandon.
+
+    Past the wall the caller stops waiting and the socket is cut, which ends the
+    abandoned thread. One still resolving, connecting or in the TLS handshake
+    ends when that step does (each but the resolver has its socket timeout), and
+    sends nothing.
+    """
+    salida: list[bytes | Exception] = []
+
+    def correr() -> None:
+        try:
+            salida.append(trabajo())
+        except Exception as exc:
+            salida.append(exc)
+
+    hilo = threading.Thread(target=correr, name=HILO, daemon=True)
+    hilo.start()
+    hilo.join(PLAZO_S)
+    if hilo.is_alive():
+        plazo.cortar()
+        raise TransporteFallido()
+    resultado = salida[0] if salida else TransporteFallido()
+    if isinstance(resultado, Exception):
+        raise resultado
+    return resultado
+
+
+def _intercambio(clave: str, contenido: str, plazo: Plazo) -> bytes:
+    """One request and its answer: the body of a 200, or the typed failure."""
     try:
         with (
             _abrir_cliente_httpx(plazo) as cliente,
@@ -132,22 +208,20 @@ def enviar(peticion: dict) -> object:
                 "POST",
                 URL,
                 headers={
-                    "Authorization": f"Bearer {clave.strip()}",
+                    "Authorization": f"Bearer {clave}",
                     "Content-Type": "application/json",
                 },
-                content=json.dumps(peticion),
+                content=contenido,
                 timeout=httpx.Timeout(max(plazo.restante(), MINIMO_S)),
+                extensions={"trace": plazo.anotar},
             ) as respuesta,
         ):
             plazo.comprobar()
             if respuesta.status_code != 200:
                 raise _fallo_de_estado(respuesta.status_code, respuesta.headers)
-            cuerpo = _leer_acotado(respuesta, plazo)
+            return _leer_acotado(respuesta, plazo)
     except (httpx.HTTPError, OSError) as exc:
         raise TransporteFallido() from exc
-    except PlazoVencido as exc:
-        raise TransporteFallido() from exc
-    return _json_de(cuerpo)
 
 
 def _fallo_de_estado(estado: int, cabeceras: Mapping) -> Exception:
@@ -166,15 +240,15 @@ def _cabecera(cabeceras: Mapping, nombre: str) -> str | None:
 
 
 def _leer_acotado(respuesta, plazo: Plazo) -> bytes:
-    """Read the body in pieces, inside the cap and inside the budget.
+    """Read the body piece by piece, inside the cap and inside the budget.
 
-    Past `MAX_BYTES` it raises; the bytes already read are dropped, never
-    parsed. The check between reads is the single budget: each piece may arrive
-    after a slow drip, but their sum cannot pass the deadline.
+    No piece size is asked for: with one, httpx holds what arrives until the
+    piece is full, and a drip would never reach the check. Past `MAX_BYTES` it
+    raises; the bytes already read are dropped, never parsed.
     """
     partes: list[bytes] = []
     total = 0
-    for trozo in respuesta.iter_bytes(LECTURA_BYTES):
+    for trozo in respuesta.iter_bytes():
         plazo.comprobar()
         total += len(trozo)
         if total > MAX_BYTES:
@@ -191,5 +265,5 @@ def _json_de(cuerpo: bytes) -> object:
         raise TransporteFallido() from exc
     try:
         return json.loads(texto)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise TransporteFallido() from exc
