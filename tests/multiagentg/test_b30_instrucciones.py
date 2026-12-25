@@ -42,7 +42,13 @@ from multiagentg.infrastructure.agent_server.instrucciones import (
     motivo_de_url,
     texto_de,
 )
-from tests.multiagentg.destinos_falsos import PUBLICO, resolver_nombres, sin_salida
+from tests.multiagentg.destinos_falsos import (
+    PUBLICO,
+    RESPUESTAS_QUE_CAMBIAN,
+    resolver_nombres,
+    resolver_por_turnos,
+    sin_salida,
+)
 
 #: A link that only this machine answers, the one the destination gate refuses.
 LOOPBACK = [
@@ -78,21 +84,16 @@ def _declarar(**campos):
 def conexiones(monkeypatch):
     """Every connection asked for, and none of them leaves."""
     resolver_nombres(monkeypatch, {"localhost": ["127.0.0.1"]})
+    monkeypatch.setenv("NO_PROXY", "*")
     return sin_salida(monkeypatch)
 
 
 @contextlib.contextmanager
-def _web(
-    monkeypatch, rutas: dict[str, tuple[int, str]]
-) -> Iterator[tuple[list[str], list[tuple]]]:
-    """A server on this machine that plays `guia.example`, a public host.
-
-    `rutas` maps a path to its status and its body, or its `Location` for a
-    redirect. It yields the paths asked of it and every address a connection was
-    asked for: only `guia.example` reaches the server, the rest does not leave.
-    """
+def _servidor(rutas: dict[str, tuple[int, str]]) -> Iterator[tuple[list[str], int]]:
+    """A server on this machine: `rutas` maps a path to its status and its body,
+    or its `Location` for a redirect. It yields the paths asked of it and its
+    port."""
     pedidas: list[str] = []
-    conexiones: list[tuple] = []
 
     class Pagina(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -112,24 +113,36 @@ def _web(
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), Pagina)
     servidor.daemon_threads = True
     threading.Thread(target=servidor.serve_forever, daemon=True).start()
-    real = socket.create_connection
-
-    def solo_la_publica(direccion, *args, **kwargs):
-        conexiones.append(direccion)
-        if direccion[0] != "guia.example":
-            raise OSError("el test no deja salir nada")
-        return real(("127.0.0.1", servidor.server_port), *args, **kwargs)
-
-    resolver_nombres(
-        monkeypatch, {"guia.example": [PUBLICO], "localhost": ["127.0.0.1"]}
-    )
-    monkeypatch.setattr(socket, "create_connection", solo_la_publica)
-    monkeypatch.setenv("NO_PROXY", "*")
     try:
-        yield pedidas, conexiones
+        yield pedidas, servidor.server_port
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+@contextlib.contextmanager
+def _web(
+    monkeypatch, rutas: dict[str, tuple[int, str]]
+) -> Iterator[tuple[list[str], list[tuple]]]:
+    """`_servidor` playing `guia.example`, a public host. It yields the paths
+    asked of it and every address a connection was asked for: only the address of
+    `guia.example` reaches the server, the rest does not leave."""
+    conexiones: list[tuple] = []
+    real = socket.create_connection
+    with _servidor(rutas) as (pedidas, puerto):
+
+        def solo_la_publica(direccion, *args, **kwargs):
+            conexiones.append(direccion)
+            if direccion[0] != PUBLICO:
+                raise OSError("el test no deja salir nada")
+            return real(("127.0.0.1", puerto), *args, **kwargs)
+
+        resolver_nombres(
+            monkeypatch, {"guia.example": [PUBLICO], "localhost": ["127.0.0.1"]}
+        )
+        monkeypatch.setattr(socket, "create_connection", solo_la_publica)
+        monkeypatch.setenv("NO_PROXY", "*")
+        yield pedidas, conexiones
 
 
 # --- The two shapes -----------------------------------------------------------
@@ -271,13 +284,42 @@ def test_el_encabezado_de_un_proyecto_no_pide_una_url_vetada(conexiones, tmp_pat
     assert conexiones == []
 
 
+# --- The address connected to is the one that was checked ----------------------
+
+
+@pytest.mark.parametrize("esquema", ["http", "https"])
+@pytest.mark.parametrize("caso", RESPUESTAS_QUE_CAMBIAN)
+def test_un_nombre_que_al_conectar_contesta_otra_cosa_no_se_alcanza(
+    monkeypatch, conexiones, tmp_path, caso, esquema
+):
+    resolver_por_turnos(monkeypatch, *RESPUESTAS_QUE_CAMBIAN[caso])
+    url = f"{esquema}://hostil.test/GUIDELINES.md"
+    texto = texto_de(_declarar(objetivo=url), tmp_path)
+    assert conexiones == []
+    assert "cannot be read" in texto and "destino no permitido" in texto
+
+
+def test_un_proxy_del_entorno_en_esta_maquina_se_sigue_usando(monkeypatch, tmp_path):
+    """The proxy is the environment's and not the destination: it is not vetoed."""
+    url = "http://guia.example/guia"
+    resolver_nombres(monkeypatch, {"guia.example": [PUBLICO]})
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with _servidor({url: (200, "REGLAS")}) as (pedidas, puerto):
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{puerto}")
+        texto = texto_de(_declarar(objetivo=url), tmp_path)
+    assert texto == "REGLAS"
+    assert pedidas == [url]
+
+
 # --- Every address a read is sent to is a destination too ----------------------
 
 
+@pytest.mark.parametrize("codigo", [302, 307, 308])
 @pytest.mark.parametrize(
     "destino",
     [
         "http://127.0.0.1:8000/secreto",
+        "//127.0.0.1/secreto",
         "http://localhost/secreto",
         "http://169.254.169.254/latest/meta-data",
         "http://%31%32%37.0.0.1/secreto",
@@ -285,24 +327,51 @@ def test_el_encabezado_de_un_proyecto_no_pide_una_url_vetada(conexiones, tmp_pat
     ],
 )
 def test_una_redireccion_a_una_direccion_vetada_no_se_sigue(
-    monkeypatch, tmp_path, destino
+    monkeypatch, tmp_path, destino, codigo
 ):
-    with _web(monkeypatch, {"/guia": (302, destino)}) as (pedidas, conexiones):
+    with _web(monkeypatch, {"/guia": (codigo, destino)}) as (pedidas, conexiones):
         texto = texto_de(_declarar(objetivo="http://guia.example/guia"), tmp_path)
-    assert conexiones == [("guia.example", 80)]
+    assert conexiones == [(PUBLICO, 80)]
     assert pedidas == ["/guia"]
     assert "cannot be read: it redirects to a refused address" in texto
 
 
-def test_una_redireccion_a_una_direccion_permitida_se_sigue(monkeypatch, tmp_path):
+@pytest.mark.parametrize("codigo", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "destino",
+    ["http://guia.example/docs/nueva", "//guia.example/docs/nueva", "nueva"],
+)
+def test_una_redireccion_a_una_direccion_permitida_se_sigue(
+    monkeypatch, tmp_path, destino, codigo
+):
+    rutas = {"/docs/guia": (codigo, destino), "/docs/nueva": (200, "REGLAS")}
+    with _web(monkeypatch, rutas) as (pedidas, _):
+        texto = texto_de(_declarar(objetivo="http://guia.example/docs/guia"), tmp_path)
+    assert texto == "REGLAS"
+    assert pedidas == ["/docs/guia", "/docs/nueva"]
+
+
+@pytest.mark.parametrize(
+    "firma",
+    [
+        "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261226&X-Amz-Signature=0a1b2c3d",
+        "jwt=eyJhbGciOiJub25lIn0.eyJzdWIiOiJwcnVlYmEifQ.c2luLWZpcm1h",
+        "token=una-firma-de-un-solo-uso",
+    ],
+)
+def test_una_redireccion_firmada_se_sigue(monkeypatch, tmp_path, firma):
+    """The signature of a redirect is the server's, not a credential of the user:
+    the same address declared in the user's file is still refused."""
+    destino = f"http://guia.example/descarga?{firma}"
+    assert "credential" in motivo_de_url(destino)
     rutas = {
-        "/guia": (301, "http://guia.example/nueva"),
-        "/nueva": (200, "REGLAS"),
+        "/guia": (302, destino),
+        f"/descarga?{firma}": (200, "REGLAS"),
     }
     with _web(monkeypatch, rutas) as (pedidas, _):
         texto = texto_de(_declarar(objetivo="http://guia.example/guia"), tmp_path)
     assert texto == "REGLAS"
-    assert pedidas == ["/guia", "/nueva"]
+    assert pedidas == ["/guia", f"/descarga?{firma}"]
 
 
 def test_un_error_del_servidor_se_dice_y_no_queda_abierto(monkeypatch, tmp_path):

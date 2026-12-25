@@ -23,11 +23,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from multiagentg.infrastructure.brain_health import destinos
 from multiagentg.infrastructure.web import fetch
 from multiagentg.infrastructure.web.fetch import FetchError, read
 from tests.multiagentg.destinos_falsos import (
     PUBLICO,
+    RESPUESTAS_QUE_CAMBIAN,
     resolver_nombres,
+    resolver_por_turnos,
     sin_salida,
 )
 
@@ -236,6 +239,13 @@ def test_only_http_and_https(connections):
         # "This host": on Linux and macOS a connection to it reaches this machine.
         "http://0.0.0.0:8080/",
         "http://[::]:8080/",
+        # IPv6 forms that carry an IPv4 address: NAT64, 6to4 and compatible.
+        "http://[64:ff9b::7f00:1]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+        "http://[2002:7f00:1::]/",
+        "http://[2002:a9fe:a9fe::]/",
+        "http://[::127.0.0.1]/",
+        "http://[::169.254.169.254]/",
     ],
 )
 def test_loopback_and_link_local_are_refused_without_a_connection(url, connections):
@@ -297,6 +307,100 @@ def test_the_brain_probe_still_goes_to_the_loopback():
     assert motivo_de_bloqueo("http://169.254.169.254/v1") != ""
     assert motivo_de_bloqueo("http://%31%36%39.254.169.254/v1") != ""
     assert motivo_de_bloqueo("http://169.254.169.254:+80/v1") != ""
+    assert motivo_de_bloqueo("http://[64:ff9b::a9fe:a9fe]/v1") != ""
+
+
+def test_a_public_ipv4_carried_in_ipv6_is_still_reached():
+    assert destinos.motivo_de_bloqueo_web("http://[64:ff9b::5db8:d822]/") == ""
+    assert destinos.motivo_de_bloqueo_web("http://[2002:5db8:d822::]/") == ""
+
+
+def test_the_refusal_claims_no_more_than_the_gate_does():
+    """A private network address is reached, so no refusal may say that only
+    public ones are."""
+    assert destinos.motivo_de_bloqueo_web("http://192.168.1.10/") == ""
+    assert "públicas" not in destinos.motivo_de_bloqueo_web("http://127.0.0.1/")
+
+
+# --- The address connected to is the one that was checked ----------------------
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("case", RESPUESTAS_QUE_CAMBIAN)
+def test_a_name_that_answers_differently_on_connecting_is_not_reached(
+    monkeypatch, connections, case, scheme
+):
+    monkeypatch.setenv("NO_PROXY", "*")
+    resolver_por_turnos(monkeypatch, *RESPUESTAS_QUE_CAMBIAN[case])
+    with pytest.raises(FetchError, match="destino no permitido"):
+        read(f"{scheme}://hostil.test/")
+    assert connections == []
+
+
+def test_a_proxy_of_the_environment_on_this_machine_is_still_used(monkeypatch):
+    resolver_nombres(monkeypatch, {"pagina.test": [PUBLICO]})
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with fake_web(monkeypatch) as (_, paths, port):
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{port}")
+        page = read("http://pagina.test/")
+    assert page.status == 200
+    assert paths == ["http://pagina.test/"]
+
+
+def test_https_through_a_proxy_on_this_machine_still_asks_it_for_a_tunnel(
+    monkeypatch,
+):
+    resolver_nombres(monkeypatch, {"pagina.test": [PUBLICO]})
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    asked: list[str] = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            asked.append(self.path)
+            self.send_error(403)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("https_proxy", f"http://127.0.0.1:{server.server_port}")
+        with pytest.raises(FetchError, match="did not answer"):
+            read("https://pagina.test/")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert asked == ["pagina.test:443"]
+
+
+def test_https_still_names_the_host_in_the_tls_handshake(monkeypatch):
+    """The connection goes to the checked address; the certificate is still asked
+    for, and checked against, the name."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    resolver_nombres(monkeypatch, {"pagina.test": [PUBLICO]})
+    hello: list[bytes] = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+
+        def accept():
+            peer, _ = listener.accept()
+            with peer:
+                hello.append(peer.recv(65536))
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        real = socket.create_connection
+        monkeypatch.setattr(
+            socket,
+            "create_connection",
+            lambda address, *args, **kwargs: real(("127.0.0.1", port), *args, **kwargs),
+        )
+        with pytest.raises(FetchError):
+            read("https://pagina.test/")
+        thread.join(5)
+    assert b"pagina.test" in hello[0]
 
 
 # --- The name of the tool ------------------------------------------------------

@@ -28,8 +28,8 @@ What this module does NOT do:
   is `brain_health.destinos.motivo_de_bloqueo_web`
   (`infrastructure/agent_server/references.py` applies the very same one to a
   reference, and `infrastructure/web/fetch.py` to the agent's `webfetch`): a
-  private link and loopback are refused here too, so the instruction layer has no
-  more reach than the agent has. No second copy of that rule;
+  link-local address and loopback are refused here too, so the instruction layer
+  has no more reach than the agent has. No second copy of that rule;
 - it does not accept a credential: `domain.secretos.hallazgos` (P-121), the rule the
   memories and the MCP writes obey, and it is applied before anything is read;
 - it does not render, patch or otherwise touch the text it reads: it reads it and
@@ -126,6 +126,15 @@ def motivo_de_url(url: str) -> str:
     visto = hallazgos(url)
     if visto:
         return "the address carries a credential: " + ", ".join(visto)
+    return _motivo_de_destino(url)
+
+
+def _motivo_de_destino(url: str) -> str:
+    """Why no request goes to this address, or '' when one may.
+
+    The half of `motivo_de_url` that also holds for where a redirect points: a
+    signed address there is the server's own, not a credential of the user.
+    """
     try:
         import urllib.parse
 
@@ -197,7 +206,7 @@ class _PuertaEnCadaSalto(urllib.request.HTTPRedirectHandler):
     first: whoever answers a redirect chooses where the next request goes."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        motivo = motivo_de_url(newurl)
+        motivo = _motivo_de_destino(newurl)
         if motivo:
             fp.close()
             raise InstruccionesError(f"it redirects to a refused address: {motivo}")
@@ -211,17 +220,20 @@ def _no_leida(url: str, motivo: object) -> str:
 def _texto_de_url(url: str) -> str:
     """The answer of an address, or the reason it could not be read.
 
-    No request is made to an address `motivo_de_url` refuses, the declared one or
-    one it redirects to. The request carries no key, no cookie and no
+    No request is made to an address `motivo_de_url` refuses, to one it redirects
+    to that the gate refuses, or to a refused address the name resolves to when
+    connecting (`web.guarded`). The request carries no key, no cookie and no
     `Authorization` of anyone: an instruction reads a page, it does not act as the
     user anywhere.
     """
     motivo = motivo_de_url(url)
     if motivo:
         return _no_leida(url, motivo)
+    from multiagentg.infrastructure.web import guarded
+
     peticion = urllib.request.Request(url, headers={"Accept": "text/plain, */*"})
     try:
-        abridor = urllib.request.build_opener(_PuertaEnCadaSalto)
+        abridor = guarded.opener(_PuertaEnCadaSalto)
         with abridor.open(peticion, timeout=TIMEOUT_S) as respuesta:
             crudo = respuesta.read(TOPE_RESPUESTA + 1)
     except urllib.error.HTTPError as e:

@@ -40,8 +40,7 @@ _ENLACE_LOCAL = (
 # loopback, `mag health` contra un servidor local, es el caso normal del producto.
 # Una herramienta que sale a la web en nombre del agente, no: lo que escucha en el
 # loopback habla con quien está sentado en la máquina, y el puerto que tiene
-# abierto otra aplicación —la base de datos del proyecto, el panel de un router—
-# no es la web.
+# abierto otra aplicación —la base de datos del proyecto— no es la web.
 _LOOPBACK = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
@@ -90,7 +89,8 @@ def direcciones(url: str) -> list[Direccion]:
     Se resuelve el host y no se mira el texto de la URL: un nombre puede apuntar
     a una dirección de enlace local, y una dirección puede escribirse de formas
     que no parecen una IP (`http://2852039166` es 169.254.169.254). Una dirección
-    IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4.
+    IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4
+    (`direcciones_de`).
     """
     try:
         peticion = urllib.request.Request(url)
@@ -102,14 +102,38 @@ def direcciones(url: str) -> list[Direccion]:
         crudas = _resolver(host, 443 if peticion.type == "https" else 80)
     except OSError, ValueError, UnicodeError:
         return []
+    return direcciones_de(crudas)
+
+
+#: The well-known NAT64 prefix: its last 32 bits are the IPv4 address it reaches.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _ipv4_dentro(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address this IPv6 one carries: mapped, 6to4, NAT64 or compatible."""
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip.sixtofour is not None:
+        return ip.sixtofour
+    valor = int(ip)
+    # The compatible form is `::a.b.c.d`; `::` and `::1` are addresses of their own.
+    if ip in _NAT64 or 1 < valor < 2**32:
+        return ipaddress.IPv4Address(valor & 0xFFFFFFFF)
+    return None
+
+
+def direcciones_de(crudas: list[str]) -> list[Direccion]:
+    """The addresses a resolver answered, as the gate judges them: an IPv6 form
+    that carries an IPv4 address counts as that IPv4 address. What is not an
+    address is left out."""
     encontradas: list[Direccion] = []
     for cruda in crudas:
         try:
             ip = ipaddress.ip_address(cruda.split("%")[0])
         except ValueError:
             continue
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
+        if isinstance(ip, ipaddress.IPv6Address):
+            ip = _ipv4_dentro(ip) or ip
         encontradas.append(ip)
     return encontradas
 
@@ -119,7 +143,7 @@ def _frase(ip: Direccion) -> str:
     if any(ip in red for red in (*_LOOPBACK, *_SIN_ESPECIFICAR)):
         return (
             f"{ip} es una dirección de esta máquina (loopback): la herramienta web "
-            "del agente no sale a servicios locales, solo a direcciones públicas"
+            "del agente no sale a los servicios de esta máquina"
         )
     return (
         f"{ip} es una dirección de enlace local (en la nube, el servicio de "
@@ -164,15 +188,22 @@ def es_loopback(destinos: list[Direccion]) -> bool:
     return any(ip in red for ip in destinos for red in _LOOPBACK)
 
 
+def bloqueo_web(destinos: list[Direccion]) -> str:
+    """Why the agent does not go to these addresses ('' when it does): the web's
+    list, for the gate of before a request and for the connection itself."""
+    return bloqueo_de(destinos, redes=_DEL_AGENTE)
+
+
 def motivo_de_bloqueo_web(url: str) -> str:
     """Por qué el agente no sale a esta URL ('' si se puede).
 
     Es `motivo_de_bloqueo` con el loopback también vetado (P-117): lo que escucha
     en esta máquina no es la web. Se resuelve el host, no se lee el texto de la
     URL, así que un nombre que apunte al loopback se veta igual que la dirección
-    escrita.
+    escrita. A name that does not resolve here passes: what the connection then
+    resolves is checked again (`web.guarded`).
     """
-    return bloqueo_de(direcciones(url), redes=_DEL_AGENTE)
+    return bloqueo_web(direcciones(url))
 
 
 def clave_iria_en_claro(base_url: str, destinos: list[Direccion]) -> bool:

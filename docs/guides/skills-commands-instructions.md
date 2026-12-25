@@ -143,11 +143,17 @@ nota     = "guidelines of the dependency"
   pattern with `..` in it names nothing.
 - **A URL** is a destination, and it is refused by the destination gate the
   agent's own `webfetch` goes through (`brain_health.destinos.motivo_de_bloqueo_web`,
-  P-117): loopback and the link-local addresses are refused, however they are
-  written and also as the target of a redirect, because the instruction layer has
-  no more reach than the agent has. Only http(s) is read, no
-  credential of the user is sent, the answer is cut at 2 MiB and a page that cannot
-  be read is said in the header instead of silently disappearing.
+  P-117), because the instruction layer has no more reach than the agent has.
+  Refused: this machine (loopback, `0.0.0.0`, `::`) and link-local addresses
+  (cloud metadata), however they are written, IPv6 forms that carry an IPv4
+  address included. It is checked on the declared address, on every redirect and
+  on the address the connection is about to reach. **Private network addresses
+  (`192.168.x.x`, `10.x.x.x`) are reached.** Behind a proxy of the environment the
+  proxy resolves the name, so only the check made before the request applies.
+  Only http(s) is read, a declared address that carries a credential is refused (a
+  signed address a server redirects to is followed), no credential of the user is
+  sent, the answer is cut at 2 MiB and a page that cannot be read is said in the
+  header instead of silently disappearing.
 - **A file that is too large** (over 256 KiB) is not read: the header goes into the
   prompt, so its size is a decision.
 

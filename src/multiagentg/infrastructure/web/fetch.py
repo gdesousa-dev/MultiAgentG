@@ -9,15 +9,16 @@ the model chooses, and it reuses what that probe already decided:
   decides to which addresses an outgoing request may go (P-055, P-083). For the
   web the loopback is forbidden too: what listens on this machine talks to
   whoever is sitting at it, and a port left open by another application —the
-  project's database, a router's panel— is not the web.
+  project's database— is not the web. The connection applies the same judgement
+  to the address it is about to reach (`web.guarded`).
 - **the deadline and the size cap**: the wall deadline of `brain_health.sonda`
   (P-081), which kills the sockets it opened. A socket timeout is per read and a
   server that drips one byte every few seconds never trips it; the deadline is
   for the whole read, resolution and connection included. The read itself is
   bounded at `max_bytes` (one byte more, which is what betrays the truncation).
-  The pieces are that module's (`_Plazo`, `_abridor`, `_leer_acotado`,
-  `_describir`): they are its own, and a second copy of a deadline that has to
-  shut sockets down is a second thing to keep right.
+  The pieces are that module's (`_Plazo`, `_leer_acotado`, `_describir`): they
+  are its own, and a second copy of a deadline that has to shut sockets down is a
+  second thing to keep right.
 - **no credentials in the request**: no `Authorization` header, no cookie, no key
   of the environment. The tool reads pages the user pointed at; nothing of the
   product's own belongs in a request to a third party.
@@ -36,6 +37,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 
 from multiagentg.infrastructure.brain_health import destinos, sonda
+from multiagentg.infrastructure.web import guarded
 
 #: The name the agent calls the tool with, and the one a rule of `permisos.toml`
 #: names it by. It lives here, with the code that does the reading, so the tool
@@ -242,7 +244,7 @@ def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
     """The GET and what it answered, inside the deadline."""
     request = urllib.request.Request(url, headers=HEADERS)
     try:
-        open_with = sonda._abridor(deadline).open
+        open_with = guarded.opener(sonda._SinRedirecciones, deadline=deadline).open
         with open_with(
             request, timeout=max(deadline.restante(), _MIN_TIMEOUT_S)
         ) as response:
@@ -253,6 +255,9 @@ def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
         exc.close()
         raise FetchError(_status_reason(int(exc.code))) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        refused = getattr(exc, "reason", None)
+        if isinstance(refused, guarded.RefusedDestination):
+            raise FetchError(str(refused)) from exc
         # `_describir` phrases a timeout in Spanish because it is the probe's
         # own message; the tool speaks English, so its reason is translated
         # here rather than reformulated in the probe.
