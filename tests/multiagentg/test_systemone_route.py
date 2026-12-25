@@ -6,6 +6,8 @@ the TypeSafe exchange is faked (`tests/multiagentg/test_systemone.py`), so no
 provider socket is opened and the request the adapter would send is inspectable.
 """
 
+import gzip
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -16,6 +18,7 @@ from tests.multiagentg.test_systemone import (
     PLAZO,
     RelojFalso,
     RespuestaFalsa,
+    _cliente_real_que_responde,
     _cuerpo_json,
     _instalar_transporte,
     _peticion_de_trabajo,
@@ -229,6 +232,21 @@ def test_el_200_devuelve_la_respuesta_original(tmp_path, monkeypatch):
     respuesta = _post(cliente)
     assert respuesta.status_code == 200
     assert respuesta.json() == original
+
+
+def test_un_200_comprimido_es_502_y_no_se_cuenta(tmp_path, monkeypatch):
+    app = _app(tmp_path, monkeypatch)
+    _cliente_real_que_responde(
+        monkeypatch,
+        gzip.compress(_cuerpo_json(_exito())),
+        {"Content-Encoding": "gzip"},
+    )
+
+    respuesta = _post(_cliente(app))
+
+    assert respuesta.status_code == 502
+    assert respuesta.json() == {"detail": FALLO_TRANSPORTE}
+    assert app.state.uso_v1.llamadas() == []
 
 
 def test_un_200_que_no_corresponde_es_502(tmp_path, monkeypatch):

@@ -10,11 +10,13 @@ adapter is required to use.
 """
 
 import contextlib
+import gzip
 import json
 import socket
 import ssl
 import threading
 import time
+import tracemalloc
 from types import SimpleNamespace
 from typing import Any
 
@@ -785,7 +787,7 @@ class RespuestaFalsa:
         self.instantes = []
         self.tam_pedido = None
 
-    def iter_bytes(self, tam=None):
+    def iter_raw(self, tam=None):
         self.tam_pedido = tam
         for trozo in self._trozos:
             if self._reloj is not None:
@@ -1080,6 +1082,109 @@ def test_el_timeout_recibe_solo_lo_que_queda_del_plazo(monkeypatch):
 
     assert systemone.enviar(_peticion_de_trabajo()) == "ok"
     assert visto["timeouts"] == [25.0, 20.0]
+
+
+# --- The cap bounds the bytes received ---------------------------------------
+
+
+class _Cuerpo(httpx.SyncByteStream):
+    """A streamed body: httpx neither preloads nor decodes it."""
+
+    def __init__(self, datos):
+        self.datos = datos
+
+    def __iter__(self):
+        yield self.datos
+
+
+def _cliente_real_que_responde(monkeypatch, cuerpo, cabeceras=None, estado=200):
+    """The real `httpx.Client` over a fake transport; returns the requests it saw."""
+    pedidos = []
+
+    def atender(pedido):
+        pedidos.append(pedido)
+        return httpx.Response(estado, headers=cabeceras, stream=_Cuerpo(cuerpo))
+
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    transporte = httpx.MockTransport(atender)
+    monkeypatch.setattr(
+        systemone,
+        "_abrir_cliente_httpx",
+        lambda _plazo: httpx.Client(transport=transporte, trust_env=False),
+    )
+    return pedidos
+
+
+def test_se_pide_el_cuerpo_sin_codificar(monkeypatch):
+    pedidos = _cliente_real_que_responde(
+        monkeypatch, _cuerpo_json(_respuesta_de_exito())
+    )
+    assert systemone.enviar(_peticion_de_trabajo()) == _respuesta_de_exito()
+    assert pedidos[0].headers["accept-encoding"] == "identity"
+
+
+def test_una_bomba_gzip_no_se_llega_a_expandir(monkeypatch):
+    """Decoding before counting would hold the whole expansion in memory."""
+    expandido = 32 * 1024 * 1024
+    bomba = gzip.compress(b" " * expandido)
+    assert len(bomba) < TOPE
+    _cliente_real_que_responde(monkeypatch, bomba, {"Content-Encoding": "gzip"})
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(systemone.TransporteFallido):
+            systemone.enviar(_peticion_de_trabajo())
+        _actual, pico = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert pico < expandido // 2
+
+
+_EXITO_PLANO = json.dumps(
+    {
+        "model": "m",
+        "answers": {"q": {"type": "noul", "noul": 1}},
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+).encode("utf-8")
+
+CODIFICADOS = {
+    "gzip": ("gzip", gzip.compress(_EXITO_PLANO)),
+    "lista": ("identity, gzip", gzip.compress(_EXITO_PLANO)),
+    "desconocida": ("x-nueva", _EXITO_PLANO),
+    "vacia": ("", _EXITO_PLANO),
+}
+
+
+@pytest.mark.parametrize(
+    ("codificacion", "cuerpo"), CODIFICADOS.values(), ids=CODIFICADOS
+)
+def test_un_200_codificado_es_fallo_de_transporte(monkeypatch, codificacion, cuerpo):
+    _cliente_real_que_responde(monkeypatch, cuerpo, {"Content-Encoding": codificacion})
+    with pytest.raises(systemone.TransporteFallido):
+        systemone.enviar(_peticion_de_trabajo())
+
+
+@pytest.mark.parametrize("codificacion", ["identity", "IDENTITY"])
+def test_identity_es_un_cuerpo_sin_codificar(monkeypatch, codificacion):
+    _cliente_real_que_responde(
+        monkeypatch, _EXITO_PLANO, {"Content-Encoding": codificacion}
+    )
+    assert systemone.enviar(_peticion_de_trabajo()) == json.loads(_EXITO_PLANO)
+
+
+def test_un_estado_del_contrato_codificado_conserva_su_status(monkeypatch):
+    """Its body is never read, so how it is encoded does not matter."""
+    _cliente_real_que_responde(
+        monkeypatch,
+        gzip.compress(b"x"),
+        {"Content-Encoding": "gzip", "Retry-After": "7"},
+        estado=429,
+    )
+    with pytest.raises(systemone.ErrorUpstream) as excinfo:
+        systemone.enviar(_peticion_de_trabajo())
+    assert (excinfo.value.estado, excinfo.value.retry_after) == (429, "7")
 
 
 # --- One wall over the whole exchange, with the real client ------------------

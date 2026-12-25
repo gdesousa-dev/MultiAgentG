@@ -24,9 +24,10 @@ The exchange is bounded, and every bound is a decision:
   and its socket is shut down and closed (the wall of `brain_health.sonda`,
   plus the close that wakes a blocked read on Windows). What no cut can wake, a
   name being resolved or a TLS handshake, ends on its own and sends nothing.
-- **a bounded read.** The body is read piece by piece, as the network hands it
-  over, and refused past 2 MiB before it is decoded or parsed: never an
-  unbounded `read`, never a truncated body parsed as if it were whole.
+- **a bounded read.** The body is asked for unencoded, and a 200 that arrives
+  encoded anyway is a failed exchange. It is read piece by piece, as the network
+  hands it over, and refused past 2 MiB received before it is decoded or parsed:
+  never an unbounded `read`, never a truncated body parsed as if it were whole.
 - **nothing raw comes back.** Only the decoded JSON value of a 200 does; an
   error status is a typed failure with its status (and `Retry-After`), and the
   provider's error body is never read, so it can never be returned.
@@ -210,6 +211,8 @@ def _intercambio(clave: str, contenido: str, plazo: Plazo) -> bytes:
                 headers={
                     "Authorization": f"Bearer {clave}",
                     "Content-Type": "application/json",
+                    # The cap counts what arrives, so nothing may arrive packed.
+                    "Accept-Encoding": "identity",
                 },
                 content=contenido,
                 timeout=httpx.Timeout(max(plazo.restante(), MINIMO_S)),
@@ -219,6 +222,9 @@ def _intercambio(clave: str, contenido: str, plazo: Plazo) -> bytes:
             plazo.comprobar()
             if respuesta.status_code != 200:
                 raise _fallo_de_estado(respuesta.status_code, respuesta.headers)
+            codificacion = _cabecera(respuesta.headers, "content-encoding")
+            if codificacion is not None and codificacion.lower() != "identity":
+                raise TransporteFallido()
             return _leer_acotado(respuesta, plazo)
     except (httpx.HTTPError, OSError) as exc:
         raise TransporteFallido() from exc
@@ -242,13 +248,15 @@ def _cabecera(cabeceras: Mapping, nombre: str) -> str | None:
 def _leer_acotado(respuesta, plazo: Plazo) -> bytes:
     """Read the body piece by piece, inside the cap and inside the budget.
 
-    No piece size is asked for: with one, httpx holds what arrives until the
-    piece is full, and a drip would never reach the check. Past `MAX_BYTES` it
-    raises; the bytes already read are dropped, never parsed.
+    The bytes are the ones received, never decoded: a decoder would expand a
+    small compressed piece far past the cap before it could be counted. No piece
+    size is asked for: with one, httpx holds what arrives until the piece is
+    full, and a drip would never reach the check. Past `MAX_BYTES` it raises;
+    the bytes already read are dropped, never parsed.
     """
     partes: list[bytes] = []
     total = 0
-    for trozo in respuesta.iter_bytes():
+    for trozo in respuesta.iter_raw():
         plazo.comprobar()
         total += len(trozo)
         if total > MAX_BYTES:

@@ -8,6 +8,7 @@ JSON values that travel unchanged, and nothing is turned into a prompt.
 The official contract is TypeSafe's OpenAPI for `POST /v1/systemone`
 (`https://api.typesafe.ai/openapi.json`). This route is the text-only part of it:
 the three question families `noul`, `choice` and `score`. The image flow (`box`
+questions, `assets`, multipart) is refused before any upstream traffic.
 
 ## Authentication
 
@@ -17,6 +18,7 @@ The permission keys of the vault are admitted too, with their scope. The
 approval credential of the confirmation tray is not: it only covers its own
 routes and is refused here with a 403.
 
+A request is decided in this order, and a refusal costs nothing upstream:
 
 1. the 32 MiB body cap → `413`;
 2. loopback and credentials → `401` / `403`;
@@ -111,7 +113,10 @@ response you receive is the original decoded value, unknown members included.
 | Invalid JSON or schema | `422` | `detail` with the reasons |
 | `TYPESAFE_API_KEY` missing, blank or not printable ASCII | `500` | `{"detail":"TYPESAFE_API_KEY is not configured"}` |
 | Network, timeout, oversize, invalid UTF-8/JSON, redirect, non-200 2xx, unlisted status, malformed success | `502` | `{"detail":"TypeSafe transport or invalid response"}` |
+| Upstream `400`, `401`, `402`, `403`, `422`, `429`, `500` | the same status | `{"detail":"TypeSafe upstream error (HTTP <status>)"}` |
 
+A `429` copies the upstream `Retry-After` unchanged when it is present. No
+upstream error body and no exception text is ever returned.
 
 ## The key and the bounds
 
@@ -125,7 +130,9 @@ The exchange has one fixed destination (`https://api.typesafe.ai/v1/systemone`),
 no environment proxy (`trust_env=False`), no redirects, one 30-second
 monotonic wall for DNS, connection, sending, headers and the whole body, and a
 2 MiB cap on the response read in pieces and refused before parsing when it is
-exceeded.
+exceeded. The answer is requested with `Accept-Encoding: identity`, so the cap
+counts the bytes that arrive; a `200` with any other `Content-Encoding` is a
+`502`.
 
 The wall is what you wait: at 30 seconds the request answers `502` and the
 connection is closed, however slowly the other side is talking. A step that
