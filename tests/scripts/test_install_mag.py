@@ -1195,6 +1195,39 @@ def test_el_path_se_rehace_con_el_del_registro_sin_perder_ni_reordenar_el_actual
     assert not any(r.lower() == "c:\\a" for r in rutas[1:]), "sin duplicados"
 
 
+def _decir_que_falta_en_el_path(lista: str) -> str:
+    """PowerShell que dice qué carpetas de `lista` (una expresión con forma de PATH)
+    no están en `$env:Path`, comparadas como las compara el instalador: sin la barra
+    final (`-notcontains` ya ignora las mayúsculas)."""
+    return (
+        "    $clave = { param($ruta) $ruta.TrimEnd('\\', '/') }\n"
+        f"    $esperadas = @(({lista}) -split ';' | ForEach-Object {{"
+        " [Environment]::ExpandEnvironmentVariables($_.Trim()) } |"
+        " Where-Object { (& $clave $_) -ne '' })\n"
+        "    $presentes = @($env:Path -split ';' | ForEach-Object { & $clave $_ })\n"
+        "    $faltan = @($esperadas | Where-Object { $presentes -notcontains (& $clave $_) })\n"
+        "    Write-Output ('RESULTADO=' + $(if ($faltan.Count -eq 0) { 'registro-leido' }"
+        " else { 'faltan ' + ($faltan -join '|') }))\n"
+    )
+
+
+def test_una_carpeta_escrita_dos_veces_en_el_path_no_falta(repo_root, tmp_path):
+    """A machine PATH may name one folder twice, with and without the trailing slash
+    (a hosted runner does, for `dotnet`): the installer adds one of the two, and the
+    other is not a missing folder. A folder that is not there still is one."""
+    lista = "C:\\dotnet\\;C:\\dotnet;C:\\Git/"
+    cuerpo = (
+        "$env:Path = 'C:\\solo-esto'\n"
+        f"Update-PathDesdeElRegistro -Maquina '{lista}' -Usuario ''\n"
+        + _decir_que_falta_en_el_path(f"'{lista};C:\\no-esta'")
+    )
+    resultado = _ejecutar_funciones_del_instalador(
+        repo_root, tmp_path, ("Update-PathDesdeElRegistro",), cuerpo
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert "RESULTADO=faltan C:\\no-esta" in resultado.stdout.splitlines()
+
+
 def test_el_path_se_rehace_leyendo_el_registro_de_verdad(repo_root, tmp_path):
     """Sin parámetros la función lee el registro de Windows (y fuera de Windows no
     hace nada). Un `[string] $Maquina = $null` valía "" y la rama del registro no
@@ -1203,13 +1236,10 @@ def test_el_path_se_rehace_leyendo_el_registro_de_verdad(repo_root, tmp_path):
         "$env:Path = 'C:\\solo-esto'\n"
         "Update-PathDesdeElRegistro\n"
         "if ($env:OS -eq 'Windows_NT') {\n"
-        "    $esperadas = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' |"
-        " Where-Object { $_ -ne '' } | ForEach-Object {"
-        " [Environment]::ExpandEnvironmentVariables($_) })\n"
-        "    $faltan = @($esperadas | Where-Object { ($env:Path -split ';') -notcontains $_ })\n"
-        "    Write-Output ('RESULTADO=' + $(if ($faltan.Count -eq 0) { 'registro-leido' }"
-        " else { 'faltan ' + ($faltan -join '|') }))\n"
-        "}\n"
+        + _decir_que_falta_en_el_path(
+            "[Environment]::GetEnvironmentVariable('Path', 'Machine')"
+        )
+        + "}\n"
         "else {\n"
         "    Write-Output ('RESULTADO=' + $(if ($env:Path -eq 'C:\\solo-esto')"
         " { 'sin-registro' } else { 'cambio' }))\n"
