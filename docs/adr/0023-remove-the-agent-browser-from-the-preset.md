@@ -11,6 +11,8 @@ One of the owner's decisions of the cloud session of 2026-09-30. Problem P-028: 
 
 The agent's browser is removed from the preset instead of installing `browser-use`.
 
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): the agent's browser stays in the preset as a locally built tool, the browser namespace over the local runtime; if its runtime is missing it degrades explicitly ([ADR-0074](0074-a-tool-the-server-does-not-register-degrades-explicitly.md)), and `browser-use` is still not installed.
+
 ## Consequences
 
 Web search continues with Tavily.
