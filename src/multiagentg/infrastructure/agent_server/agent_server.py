@@ -728,7 +728,9 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
     window. The pipeline itself lives in `brain_gateway`.
     """
     from fastapi import HTTPException, Request
+    from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse, Response
+    from fastapi.routing import APIRoute
     from pydantic import BaseModel, Field, ValidationError
 
     from multiagentg.application.brain_routing.transport import RequestOptions
@@ -742,6 +744,7 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         UpstreamProtocolError,
         anthropic_response,
         anthropic_sse,
+        bounded,
         responses_response,
         responses_sse,
         translate_anthropic,
@@ -816,7 +819,25 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
     async def v1_chat_completions(request: Request, body: ChatCompletionRequest):
         return await _chat(request, body)
 
-    @app.post("/brain/v1/chat/completions")
+    class _SchemaRefusalCut(APIRoute):
+        """The typed body's 422, cut like every other harness refusal.
+
+        FastAPI's own answer repeats the rejected input, whatever its size.
+        """
+
+        def get_route_handler(self):
+            manejar = super().get_route_handler()
+
+            async def acotado(request: Request):
+                try:
+                    return await manejar(request)
+                except RequestValidationError as e:
+                    return JSONResponse(
+                        {"detail": _validation_detail(e)}, status_code=422
+                    )
+
+            return acotado
+
     async def brain_v1_chat_completions(
         request: Request, body: BrainChatCompletionRequest
     ):
@@ -833,6 +854,13 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
             ),
             harness=True,
         )
+
+    app.router.add_api_route(
+        "/brain/v1/chat/completions",
+        brain_v1_chat_completions,
+        methods=["POST"],
+        route_class_override=_SchemaRefusalCut,
+    )
 
     async def _chat(
         request: Request,
@@ -933,15 +961,26 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
             )
         return cuerpo
 
-    def _validation_detail(error: ValidationError) -> list[dict[str, object]]:
+    def _validation_detail(
+        error: ValidationError | RequestValidationError,
+    ) -> list[dict[str, object]]:
         """What is wrong and where, without echoing the input back.
 
         The input of a validation error can carry message content, image data
         or tool arguments: the location and the message are enough to fix the
-        request, and the route never returns a credential or a payload.
+        request, and the route never returns a credential or a payload. An
+        unknown key or a block tag is caller text of any length, and there can
+        be any number of them: both are cut, and only the first errors travel.
         """
         return [
-            {"loc": list(fallo["loc"]), "msg": fallo["msg"]} for fallo in error.errors()
+            {
+                "loc": [
+                    bounded(paso) if isinstance(paso, str) else paso
+                    for paso in fallo["loc"]
+                ],
+                "msg": bounded(fallo["msg"], 300),
+            }
+            for fallo in error.errors()[:20]
         ]
 
     @app.post("/brain/v1/messages")

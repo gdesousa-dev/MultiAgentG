@@ -162,8 +162,7 @@ def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
 
     Solo se escribe lo que la petición pidió, y el tope de salida pedido solo
     puede BAJAR el que declara el perfil: un arnés no sube el techo que el
-    perfil posee. La afinidad de sesión viaja como metadato de la petición de
-    LiteLLM y en ningún otro sitio.
+    perfil posee. La sesión viaja con esta petición y en ningún otro sitio.
     """
     if options.max_tokens is not None:
         kwargs["max_tokens"] = min(options.max_tokens, perfil.max_tokens)
@@ -178,7 +177,11 @@ def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
         if valor is not None:
             kwargs[campo] = valor
     if options.session_id is not None:
-        kwargs["metadata"] = {"litellm_session_id": options.session_id}
+        # `litellm_session_id` is the session the library reads (it fills a
+        # provider's own affinity header from it); the explicit header is what
+        # reaches every other backend, the one the websocket handshake sends.
+        kwargs["litellm_session_id"] = options.session_id
+        kwargs["extra_headers"] = {"x-litellm-session-id": options.session_id}
 
 
 def _finish_of(choice) -> str | None:

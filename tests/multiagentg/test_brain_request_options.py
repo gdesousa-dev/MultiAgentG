@@ -27,6 +27,7 @@ from multiagentg.infrastructure.brain_profiles.profiles import BrainProfileStore
 from multiagentg.infrastructure.brain_profiles.transporte_websocket import (
     TransporteWebsocket,
 )
+from tests.multiagentg.servidor_falso import ServidorFalso
 
 _OPCIONES = RequestOptions(
     max_tokens=128,
@@ -170,13 +171,55 @@ def test_without_options_the_http_kwargs_are_exactly_the_legacy_ones():
     }
 
 
-def test_the_session_travels_only_as_request_metadata():
+def test_the_session_travels_only_as_request_affinity():
     visto = _http(opciones=RequestOptions(session_id="sesion-de-prueba-1"))
-    assert visto["metadata"] == {"litellm_session_id": "sesion-de-prueba-1"}
+    assert visto["litellm_session_id"] == "sesion-de-prueba-1"
+    assert visto["extra_headers"] == {"x-litellm-session-id": "sesion-de-prueba-1"}
+    assert "metadata" not in visto
 
 
-def test_no_session_no_metadata():
-    assert "metadata" not in _http(opciones=RequestOptions(temperature=0.5))
+def test_no_session_no_affinity():
+    visto = _http(opciones=RequestOptions(temperature=0.5))
+    assert not {"litellm_session_id", "extra_headers", "metadata"} & set(visto)
+
+
+def _por_la_libreria(opciones):
+    """One call through the real `litellm.completion` to a real loopback server."""
+    with ServidorFalso() as servidor:
+        LiteLLMTransport().complete(
+            _perfil(base_url=servidor.url),
+            [{"role": "user", "content": "hi"}],
+            None,
+            options=opciones,
+        )
+        (peticion,) = servidor.chats()
+    return peticion
+
+
+def test_the_session_reaches_the_backend_as_a_header():
+    """R5: what leaves the process, not what was handed to the library."""
+    peticion = _por_la_libreria(RequestOptions(session_id="sesion-de-prueba-1"))
+    assert peticion.cabeceras["x-litellm-session-id"] == "sesion-de-prueba-1"
+    assert "sesion-de-prueba-1" not in json.dumps(peticion.cuerpo)
+
+
+def test_the_library_reads_the_session_for_its_own_affinity_header(monkeypatch):
+    """For a host with a native affinity header the library fills it itself.
+
+    The host is the false part: the loopback server is declared to be one.
+    """
+    monkeypatch.setattr(
+        "litellm.main.get_provider_affinity_header",
+        lambda api_base: "x-opencode-session",
+    )
+    peticion = _por_la_libreria(RequestOptions(session_id="sesion-de-prueba-1"))
+    assert peticion.cabeceras["x-opencode-session"] == "sesion-de-prueba-1"
+
+
+def test_without_a_session_no_affinity_header_leaves():
+    peticion = _por_la_libreria(RequestOptions(temperature=0.5))
+    assert "x-litellm-session-id" not in peticion.cabeceras
+    assert "x-opencode-session" not in peticion.cabeceras
 
 
 # --- the websocket transport maps them ---------------------------------------

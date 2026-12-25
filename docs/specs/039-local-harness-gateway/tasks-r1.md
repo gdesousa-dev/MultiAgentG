@@ -96,7 +96,19 @@ None yet.
 
 ## Deviations accepted in the audit
 
-None yet.
+Fields accepted and ignored beyond the first text of R2 and R3 (commit `36101374`, plus the item keys
+closed after audit 2). None of them is forwarded to the brain:
+
+- Anthropic: top-level `metadata` (`user_id`, at most 1024 characters) and `output_config`
+  (`effort` only); `tool_result.is_error`.
+- Responses: `include: ["reasoning.encrypted_content"]`; `reasoning.summary: "auto"`; the
+  `message_user` namespace tool.
+- Responses input items: `id`, `status`, `phase`, the `name` of a `function_call_output`, a null
+  `namespace`, `caller` or `file_id`, the `annotations` and `logprobs` of `output_text`, and an
+  opaque `encrypted_content` beside readable reasoning.
+
+Also accepted and, unlike the list above, forwarded: `developer` and `system` messages. Current
+Codex sends its instructions that way; their text reaches the brain as history under that role.
 
 ## Log
 

@@ -238,7 +238,7 @@ class BrainGateway:
         try:
             profile = router.resolve(entrada.model)
         except UnknownProfileError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
+            raise _perfil_desconocido(e, entrada.model, harness) from e
         if profile.api_key_env and not self.resolver_clave(profile):
             raise HTTPException(
                 status_code=500,
@@ -279,7 +279,7 @@ class BrainGateway:
                 options=opciones,
             )
         except UnknownProfileError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
+            raise _perfil_desconocido(e, entrada.model, harness) from e
         except (HookDenegado, HookPideConfirmacion) as e:
             # A hook of the user stopped it: no brain received the message, so
             # it is not a profile failure (502).
@@ -307,6 +307,20 @@ class BrainGateway:
             # in /v1 the session is the HTTP answer.
             routed_via["X-Band-Drop"] = f"{result.from_band}->{result.to_band}"
         return BrainAnswer(result=result, routed_via=routed_via)
+
+
+def _perfil_desconocido(
+    error: UnknownProfileError, model: str | None, harness: bool
+) -> HTTPException:
+    """The 404 of a model that names no profile.
+
+    A harness gets no unbounded value of its own back; the legacy /v1 answer is
+    the one of always.
+    """
+    detalle = str(error)
+    if harness and model is not None and len(model) > 128:
+        detalle = "el model pedido no nombra ningún perfil"
+    return HTTPException(status_code=404, detail=detalle)
 
 
 def _con_sesion(

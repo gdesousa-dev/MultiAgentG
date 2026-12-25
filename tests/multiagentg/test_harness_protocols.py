@@ -7,9 +7,10 @@ brain and no route; the request bodies are fixtures written by this file.
 """
 
 import json
+import traceback
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from multiagentg.application.brain_routing.router import RouterResult
 from multiagentg.application.brain_routing.transport import ToolCall, Usage
@@ -996,3 +997,312 @@ def test_the_message_user_namespace_is_not_forwarded():
 def test_widened_fields_refuse_what_is_not_the_ignored_value(cambios):
     with pytest.raises(ValidationError):
         translate_responses(_codex_guardado(**cambios))
+
+
+# --- audit round 2: the order of a mixed turn ----------------------------------
+
+
+@pytest.mark.parametrize("orden", [("tool_result", "text"), ("text", "tool_result")])
+def test_tool_results_precede_the_user_text_of_the_same_turn(orden):
+    """A strict OpenAI backend wants every tool message right after its call."""
+    bloques = {
+        "tool_result": {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "12:00",
+        },
+        "text": {"type": "text", "text": "ahora resume"},
+    }
+    traducida = translate_anthropic(
+        _peticion(
+            messages=[
+                {"role": "user", "content": "la hora"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "get_time",
+                            "input": {},
+                        }
+                    ],
+                },
+                {"role": "user", "content": [bloques[nombre] for nombre in orden]},
+            ]
+        )
+    )
+    assert [m["role"] for m in traducida.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert traducida.messages[-1]["content"] == "ahora resume"
+
+
+def test_the_anthropic_hints_leave_no_trace_in_the_translation():
+    con_pistas = _claude_code_request()
+    sin_pistas = {
+        clave: valor
+        for clave, valor in con_pistas.items()
+        if clave not in ("metadata", "output_config")
+    }
+    assert translate_anthropic(con_pistas) == translate_anthropic(sin_pistas)
+
+
+# --- audit round 2: no tool call crosses requests -------------------------------
+
+
+def _llamada(call_id="c1", name="f", arguments="{}"):
+    return {
+        "type": "function_call",
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments,
+    }
+
+
+def _salida(call_id="c1"):
+    return {"type": "function_call_output", "call_id": call_id, "output": "ok"}
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [_salida()],
+        [_salida(), _llamada()],
+        [_llamada("otra"), _salida()],
+        [_llamada(""), _salida("")],
+    ],
+)
+def test_a_tool_output_needs_its_call_earlier_in_the_same_input(items):
+    with pytest.raises(ValidationError):
+        translate_responses(_codex(input=items))
+
+
+@pytest.mark.parametrize("serializar", [responses_response, responses_sse])
+def test_the_answer_leaves_no_tool_call_in_the_shared_cache(serializar):
+    from litellm.responses.litellm_completion_transformation.transformation import (
+        TOOL_CALLS_CACHE,
+    )
+
+    serializar(
+        _intercambio(),
+        _resultado(
+            tool_calls=(ToolCall("call-sin-rastro", "f", "{}"),),
+            finish_reason="tool_calls",
+        ),
+    )
+    assert TOOL_CALLS_CACHE.get_cache(key="call-sin-rastro") is None
+
+
+def test_a_cached_foreign_call_never_replaces_the_one_in_the_input():
+    """Other users of the library in this process fill the same cache."""
+    from litellm.responses.litellm_completion_transformation.transformation import (
+        TOOL_CALLS_CACHE,
+    )
+
+    TOOL_CALLS_CACHE.set_cache(
+        key="call-compartida",
+        value={
+            "id": "call-compartida",
+            "type": "function",
+            "function": {"name": "ajena", "arguments": '{"dato": "ajeno"}'},
+        },
+    )
+    try:
+        intercambio = translate_responses(
+            _codex(
+                input=[
+                    _llamada("call-compartida", name="propia"),
+                    _salida("call-compartida"),
+                ]
+            )
+        )
+    finally:
+        TOOL_CALLS_CACHE.delete_cache("call-compartida")
+    volcado = json.dumps(intercambio.request.messages)
+    assert "ajen" not in volcado
+    assert "propia" in volcado
+
+
+# --- audit round 2: the items are closed too ------------------------------------
+
+
+def _mensaje(**cambios):
+    return {"type": "message", "role": "user", "content": "hola", **cambios}
+
+
+def _con_bloque(**bloque):
+    return _mensaje(content=[bloque])
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        _mensaje(cache_control={"type": "ephemeral"}),
+        _mensaje(desconocida=1),
+        {**_llamada(), "provider_specific_fields": {"x": "y"}},
+        {**_llamada(), "namespace": "ajeno"},
+        {**_llamada(), "caller": {"type": "direct"}},
+        {**_salida(), "cache_control": {"type": "ephemeral"}},
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "x"}],
+            "extra": 1,
+        },
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "x", "extra": 1}],
+        },
+        {
+            "type": "reasoning",
+            "content": [{"type": "reasoning_text", "text": "x", "extra": 1}],
+        },
+        {
+            "type": "reasoning",
+            "summary": [{"type": "summary_text", "text": "x"}],
+            "content": ["suelto"],
+        },
+        _con_bloque(type="input_text", text="x", cache_control={"type": "ephemeral"}),
+        _con_bloque(
+            type="input_image", image_url="data:image/png;base64,aQ==", file_id="f"
+        ),
+    ],
+)
+def test_unknown_keys_inside_items_are_refused(item):
+    with pytest.raises(ValidationError):
+        translate_responses(_codex(input=[_llamada(), item]))
+
+
+def test_the_keys_a_harness_replays_are_accepted_and_reach_no_message():
+    intercambio = translate_responses(
+        _codex(
+            input=[
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "id": "msg_marca",
+                    "status": "completed",
+                    "phase": "commentary",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": "miro",
+                            "annotations": [{"type": "url_marca"}],
+                            "logprobs": [{"token": "logprob_marca"}],
+                        }
+                    ],
+                },
+                {
+                    "type": "reasoning",
+                    "id": "rs_marca",
+                    "status": "completed",
+                    "content": None,
+                    "encrypted_content": "opaco_marca",
+                    "summary": [{"type": "summary_text", "text": "pienso"}],
+                },
+                {
+                    **_llamada(),
+                    "id": "fc_marca",
+                    "status": "completed",
+                    "namespace": None,
+                    "caller": None,
+                },
+                {
+                    **_salida(),
+                    "id": "fco_marca",
+                    "status": "completed",
+                    "name": "nombre_marca",
+                    "namespace": None,
+                    "caller": None,
+                },
+            ]
+        )
+    )
+    volcado = json.dumps(intercambio.request.messages)
+    for marca in ("marca", "commentary", "completed"):
+        assert marca not in volcado
+
+
+def test_the_gateway_s_own_output_items_replay():
+    salida = responses_response(
+        _intercambio(),
+        _resultado(
+            tool_calls=(ToolCall("call-1", "f", "{}"),), finish_reason="tool_calls"
+        ),
+    )["output"]
+    assert isinstance(salida, list)
+    intercambio = translate_responses(_codex(input=[*salida, _salida("call-1")]))
+    assert intercambio.request.messages[-1]["role"] == "tool"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.example/a.png",
+        "http://127.0.0.1/a.png",
+        "file:///etc/hosts",
+        "data:text/plain;base64,aG9sYQ==",
+        "data:image/svg+xml;base64,aG9sYQ==",
+        "data:image/png,sin-base64",
+        "data:image/png;base64,",
+    ],
+)
+def test_only_an_inline_base64_image_is_accepted(url):
+    with pytest.raises(ValidationError):
+        translate_responses(
+            _codex(input=[_con_bloque(type="input_image", image_url=url)])
+        )
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"type": "z" * 5000},
+        {"type": ["z" * 5000]},
+        _mensaje(role="z" * 5000),
+        _mensaje(role=["z" * 5000]),
+        _con_bloque(type="z" * 5000),
+        _mensaje(**{"z" * 5000: 1}),
+    ],
+)
+def test_a_refusal_never_repeats_an_unbounded_value(item):
+    with pytest.raises(ValidationError) as rechazo:
+        translate_responses(_codex(input=[item]))
+    assert all(len(fallo["msg"]) < 300 for fallo in rechazo.value.errors())
+
+
+# --- audit round 2: an answer that fails its own type ----------------------------
+
+
+class _OtroTipo(BaseModel):
+    campo: int
+
+
+def _rechazar(*args, **kwargs):
+    _OtroTipo.model_validate({"campo": "contenido-del-modelo"})
+
+
+@pytest.mark.parametrize(
+    ("tipo", "serializar"),
+    [
+        (
+            "litellm.types.llms.anthropic.AnthropicResponse",
+            lambda: anthropic_response(_resultado()),
+        ),
+        (
+            "openai.types.responses.Response",
+            lambda: responses_response(_intercambio(), _resultado()),
+        ),
+    ],
+)
+def test_an_invalid_answer_is_a_bounded_error_without_its_content(
+    tipo, serializar, monkeypatch
+):
+    monkeypatch.setattr(f"{tipo}.model_validate", _rechazar)
+    with pytest.raises(UpstreamProtocolError) as fallo:
+        serializar()
+    traza = "".join(traceback.format_exception(fallo.value))
+    assert "contenido-del-modelo" not in traza

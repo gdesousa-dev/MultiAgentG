@@ -13,22 +13,29 @@ affinity -- never persisted, logged or echoed.
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from multiagentg.application.brain_routing.router import BrainRouter
-from multiagentg.application.brain_routing.transport import Completion, TextChunk
+from multiagentg.application.brain_routing.transport import (
+    Completion,
+    RequestOptions,
+    TextChunk,
+)
 from multiagentg.domain.clave_api import RESTRINGIDO
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     LiteLLMTransport,
 )
-from tests.multiagentg.servidor_falso import ServidorFalso
+from tests.multiagentg.servidor_falso import Respuesta, ServidorFalso, ok
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 _TURNO = {"messages": [{"role": "user", "content": "hi"}]}
@@ -381,8 +388,14 @@ def test_an_invalid_session_is_400_before_any_brain_call(tmp_path, monkeypatch):
         assert servidor.chats() == []
 
 
-def test_the_session_is_not_echoed_nor_persisted(tmp_path, monkeypatch):
+def test_the_session_is_not_echoed_persisted_nor_logged(
+    tmp_path, monkeypatch, caplog, capfd
+):
     sesion = "sesion-efimera-123"
+    # The product's default level, and everything our own loggers say. A DEBUG
+    # root level is out of this proof: the library then dumps whole requests.
+    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG, logger="multiagentg")
     with ServidorFalso() as servidor:
         _write_toml(tmp_path, _un_perfil_toml(servidor.url))
         cliente = _client(_app(tmp_path, monkeypatch))
@@ -391,7 +404,14 @@ def test_the_session_is_not_echoed_nor_persisted(tmp_path, monkeypatch):
             headers={**HEADERS, "x-opencode-session": sesion},
             json=_TURNO,
         )
+        (peticion,) = servidor.chats()
     assert respuesta.status_code == 200
+    # It reached the brain: what follows is not true of a session that was lost.
+    assert peticion.cabeceras["x-litellm-session-id"] == sesion
+    salida = capfd.readouterr()
+    assert sesion not in salida.out + salida.err
+    assert all(sesion not in repr(vars(registro)) for registro in caplog.records)
+    assert sesion not in caplog.text
     assert sesion not in respuesta.text
     assert sesion not in json.dumps(dict(respuesta.headers))
     for fichero in tmp_path.rglob("*"):
@@ -867,50 +887,244 @@ from fastapi.testclient import TestClient
 from multiagentg.infrastructure.agent_server import agent_server as a
 
 datos = Path(sys.argv[1])
+token = "t" * 32
 app = a.create_app(
-    auth_token="t",
+    auth_token=token,
     conversations_path=datos / "conversations",
     workspace_path=datos / "workspace",
 )
+sesion = {"X-Session-API-Key": token}
 # El contexto arranca el ciclo de vida del vendor: sin él, su puerta dormida
-# contesta 503 y no se llega a ver la validación de la ruta.
-with TestClient(app, client=("127.0.0.1", 50000)) as cliente:
-    # Un cuerpo vacío: si la petición llega al vendor, contesta su 422 de
-    # validación; si una ruta nuestra la hubiera tapado, sería un 400/401 nuestro.
+# contesta 503.
+with TestClient(
+    app,
+    base_url="http://127.0.0.1",
+    client=("127.0.0.1", 50000),
+    raise_server_exceptions=False,
+) as cliente:
+    perfil = cliente.post(
+        "/api/profiles/modelo",
+        headers=sesion,
+        json={
+            "llm": {
+                "model": "openai/falso",
+                "base_url": sys.argv[2],
+                "api_key": "x",
+                "usage_id": "agent",
+            },
+            "include_secrets": True,
+        },
+    )
     respuesta = cliente.post(
         "/v1/responses",
-        headers={"Authorization": "Bearer t", "host": "127.0.0.1"},
-        json={},
+        headers={"Authorization": "Bearer " + token},
+        json={"model": "openhands_modelo", "input": "pregunta-al-agente"},
     )
-print(json.dumps({"vendor": a.VENDOR_AVAILABLE, "estado": respuesta.status_code}))
+    ident = respuesta.headers.get("x-openhands-serverconversation-id")
+    conversacion = cliente.get(f"/api/conversations/{ident}", headers=sesion)
+    print(
+        "SONDA "
+        + json.dumps(
+            {
+                "vendor": a.VENDOR_AVAILABLE,
+                "perfil": perfil.status_code,
+                "estado": respuesta.status_code,
+                "cuerpo": respuesta.json(),
+                "conversacion": conversacion.status_code,
+                "llamadas_propias": app.state.uso_v1.totales()["llamadas"],
+            }
+        )
+    )
 """
 
 
-def test_the_vendor_responses_route_is_not_shadowed(tmp_path):
+def test_the_vendor_responses_route_still_runs_its_agent_conversation(tmp_path):
     """R1: /brain/v1/responses is ours; /v1/responses keeps being the vendor's.
 
     It runs in a separate process with vendor/ on the path (the suite has no
-    vendor), like the existing /v1 precedence test. The vendor answers its own
-    validation error for an empty body, which is what proves the request
-    reached it instead of one of our routes.
+    vendor). The model behind the vendored agent is the false part: a loopback
+    server. The request must create a vendor conversation, be answered by its
+    agent and never enter our pipeline.
     """
     _write_toml(tmp_path, _two_profiles_toml())
     raiz = Path(__file__).resolve().parents[2]
     entorno = dict(os.environ)
     entorno["PYTHONPATH"] = os.pathsep.join([str(raiz / "src"), str(raiz / "vendor")])
     entorno["MULTIAGENTG_HOME"] = str(tmp_path)
-    resultado = subprocess.run(
-        [sys.executable, "-c", _SONDA_RESPUESTAS, str(tmp_path)],
-        cwd=tmp_path,
-        env=entorno,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=300,
-    )
-    salida = resultado.stdout.strip().splitlines()
-    assert salida, resultado.stderr
-    datos = json.loads(salida[-1])
+    entorno["OH_PERSISTENCE_DIR"] = str(tmp_path / "persistencia")
+    with ServidorFalso(responder=lambda prompt: ok("respuesta-del-agente")) as servidor:
+        resultado = subprocess.run(
+            [sys.executable, "-c", _SONDA_RESPUESTAS, str(tmp_path), servidor.url],
+            cwd=tmp_path,
+            env=entorno,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+        chats = servidor.chats()
+    lineas = [s for s in resultado.stdout.splitlines() if s.startswith("SONDA ")]
+    assert lineas, resultado.stderr[-4000:]
+    datos = json.loads(lineas[-1].removeprefix("SONDA "))
     assert datos["vendor"] is True
-    assert datos["estado"] == 422
+    assert datos["perfil"] == 201
+    assert datos["estado"] == 200, datos["cuerpo"]
+    assert datos["conversacion"] == 200
+    assert "respuesta-del-agente" in json.dumps(datos["cuerpo"])
+    assert any("pregunta-al-agente" in json.dumps(c.cuerpo) for c in chats)
+    assert datos["llamadas_propias"] == 0
+
+
+# --- audit round 2 ------------------------------------------------------------
+
+
+def test_a_tool_call_of_one_key_never_reaches_another(tmp_path, monkeypatch):
+    clave_a = _clave_de_harness(tmp_path, "a")
+    clave_b = _clave_de_harness(tmp_path, "b")
+    llamada: dict[str, object] = {
+        "id": "call-de-a",
+        "type": "function",
+        "function": {
+            "name": "herramienta_de_a",
+            "arguments": '{"dato": "secreto-de-a"}',
+        },
+    }
+
+    def responder(prompt):
+        return Respuesta(tool_calls=(llamada,)) if prompt == "de-a" else ok("hola")
+
+    salida = {
+        "type": "function_call_output",
+        "call_id": "call-de-a",
+        "output": "ok",
+    }
+    with ServidorFalso(responder=responder) as servidor:
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+
+        def pedir(clave, entrada):
+            return cliente.post(
+                "/brain/v1/responses",
+                headers={**HEADERS, "Authorization": f"Bearer {clave}"},
+                json={**_CODEX, "input": entrada},
+            )
+
+        de_a = pedir(clave_a, "de-a")
+        assert de_a.status_code == 200, de_a.text
+        assert "secreto-de-a" in de_a.text
+        # B knows the call id and nothing else: refused, no brain call.
+        assert pedir(clave_b, [salida]).status_code == 400
+        assert len(servidor.chats()) == 1
+        # B replays its own call under the same id: only its own travels.
+        propia = {
+            "type": "function_call",
+            "call_id": "call-de-a",
+            "name": "herramienta_de_b",
+            "arguments": "{}",
+        }
+        historial = _CODEX["input"]
+        assert isinstance(historial, list)
+        de_b = pedir(clave_b, [*historial, propia, salida])
+        assert de_b.status_code == 200, de_b.text
+        enviado = json.dumps(servidor.chats()[-1].cuerpo)
+    assert "herramienta_de_b" in enviado
+    assert "herramienta_de_a" not in enviado
+    assert "secreto-de-a" not in enviado
+
+
+def test_the_anthropic_hints_never_reach_the_brain(tmp_path, monkeypatch):
+    vistas = []
+    original = LiteLLMTransport.complete
+
+    def anotar(self, profile, messages, api_key, *, tools=None, options=None):
+        vistas.append(options)
+        return original(self, profile, messages, api_key, tools=tools, options=options)
+
+    monkeypatch.setattr(LiteLLMTransport, "complete", anotar)
+    con_pistas = {
+        **_ANTHROPIC,
+        "metadata": {"user_id": "usuario-marca"},
+        "output_config": {"effort": "xhigh"},
+    }
+    with ServidorFalso() as servidor:
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        cliente = _client(_app(tmp_path, monkeypatch))
+        for cuerpo in (con_pistas, _ANTHROPIC):
+            respuesta = cliente.post("/brain/v1/messages", headers=HEADERS, json=cuerpo)
+            assert respuesta.status_code == 200, respuesta.text
+        con, sin = servidor.chats()
+    assert con.cuerpo == sin.cuerpo
+    assert "usuario-marca" not in json.dumps(con.cuerpo) + json.dumps(con.cabeceras)
+    assert vistas == [RequestOptions(max_tokens=32)] * 2
+
+
+_ENORME = "z" * 100_000
+
+
+@pytest.mark.parametrize(
+    ("ruta", "peticion"),
+    [
+        ("messages", {**_ANTHROPIC, _ENORME: 1}),
+        ("messages", {**_ANTHROPIC, **{f"campo{n}": 1 for n in range(2000)}}),
+        (
+            "messages",
+            {
+                **_ANTHROPIC,
+                "messages": [{"role": "user", "content": [{"type": _ENORME}]}],
+            },
+        ),
+        ("messages", {**_ANTHROPIC, "model": _ENORME}),
+        ("responses", {**_CODEX, _ENORME: 1}),
+        ("responses", {**_CODEX, "input": [{"type": _ENORME}]}),
+        ("responses", {**_CODEX, "client_metadata": {_ENORME: 1}}),
+        ("responses", {**_CODEX, "model": _ENORME}),
+        ("chat/completions", {**_TURNO, "model": _ENORME}),
+        ("chat/completions", {"messages": _ENORME}),
+        ("chat/completions", {**_TURNO, "temperature": _ENORME}),
+    ],
+)
+def test_no_refusal_repeats_an_unbounded_caller_value(
+    tmp_path, monkeypatch, ruta, peticion
+):
+    _write_toml(tmp_path, _two_profiles_toml())
+    respuesta = _client(_app(tmp_path, monkeypatch)).post(
+        f"/brain/v1/{ruta}", headers=HEADERS, json=peticion
+    )
+    assert respuesta.status_code in (400, 404, 422)
+    assert len(respuesta.content) < 8000
+
+
+class _OtroTipo(BaseModel):
+    campo: int
+
+
+def _rechazar(*args, **kwargs):
+    _OtroTipo.model_validate({"campo": "contenido-del-modelo"})
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("ruta", "peticion", "tipo"),
+    [
+        (
+            "messages",
+            _ANTHROPIC,
+            "litellm.types.llms.anthropic.AnthropicResponse",
+        ),
+        ("responses", _CODEX, "openai.types.responses.Response"),
+    ],
+)
+def test_an_invalid_answer_is_a_safe_502(
+    tmp_path, monkeypatch, ruta, peticion, tipo, stream
+):
+    monkeypatch.setattr(f"{tipo}.model_validate", _rechazar)
+    with ServidorFalso() as servidor:
+        _write_toml(tmp_path, _un_perfil_toml(servidor.url))
+        respuesta = _client(_app(tmp_path, monkeypatch)).post(
+            f"/brain/v1/{ruta}",
+            headers=HEADERS,
+            json={**peticion, "stream": stream},
+        )
+    assert respuesta.status_code == 502, respuesta.text
+    assert "contenido-del-modelo" not in respuesta.text

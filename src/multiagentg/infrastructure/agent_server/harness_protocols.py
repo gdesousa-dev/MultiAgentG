@@ -22,7 +22,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from multiagentg.application.brain_routing.router import RouterResult
 from multiagentg.application.brain_routing.transport import RequestOptions
@@ -84,6 +91,16 @@ class UpstreamProtocolError(Exception):
     and what cannot be done is inventing the field the protocol requires (a
     zero usage, an `end_turn` that the provider never said).
     """
+
+
+#: An answer its own wire type rejects. The validation error that says why
+#: carries the answer's content, so it is never chained to this one.
+_INVALID_ANSWER = "la respuesta del proveedor no cumple el tipo del protocolo pedido"
+
+
+def bounded(texto: str, maximo: int = 64) -> str:
+    """Caller text, or a message quoting it, cut short for a refusal."""
+    return texto if len(texto) <= maximo else texto[:maximo] + "..."
 
 
 # --- the Anthropic Messages subset (R2) ---------------------------------------
@@ -318,7 +335,10 @@ def _history(mensaje: AnthropicMessage) -> list[dict[str, object]]:
             llamadas.append(llamada)
         else:
             partes.append(_parte(bloque))
-    salida: list[dict[str, object]] = []
+    # Tool results go first: each one has to follow the assistant turn that
+    # asked for it, so the text of the same turn cannot come in between (a
+    # strict OpenAI backend answers 400).
+    salida: list[dict[str, object]] = [*resultados]
     if partes or llamadas:
         contestado: dict[str, object] = {
             "role": mensaje.role,
@@ -327,7 +347,6 @@ def _history(mensaje: AnthropicMessage) -> list[dict[str, object]]:
         if llamadas:
             contestado["tool_calls"] = llamadas
         salida.append(contestado)
-    salida.extend(resultados)
     return salida
 
 
@@ -425,7 +444,10 @@ def anthropic_response(result: RouterResult) -> dict[str, object]:
         "stop_sequence": None,
         "usage": _anthropic_usage(result),
     }
-    AnthropicResponse.model_validate(cuerpo)
+    try:
+        AnthropicResponse.model_validate(cuerpo)
+    except ValidationError:
+        raise UpstreamProtocolError(_INVALID_ANSWER) from None
     return cuerpo
 
 
@@ -671,6 +693,36 @@ class ResponsesStreamOptions(BaseModel):
 #: replaying them would either drop the context or pretend to have it.
 _OPAQUE_ITEM_TYPES = ("compaction", "compaction_summary", "context_compaction")
 
+#: The keys each replayable input item may carry (R3). The ones the bridge does
+#: not read are what a harness sends back from an earlier answer: accepted and
+#: ignored. The lists are closed because the bridge copies some other keys
+#: (cache marks, provider fields) into the brain request.
+_ITEM_KEYS = {
+    "message": frozenset({"type", "role", "content", "id", "status", "phase"}),
+    "function_call": frozenset(
+        {"type", "call_id", "name", "arguments", "id", "status"}
+        | {"namespace", "caller"}
+    ),
+    "function_call_output": frozenset(
+        {"type", "call_id", "output", "id", "status", "name", "namespace", "caller"}
+    ),
+    "reasoning": frozenset(
+        {"type", "id", "summary", "content", "encrypted_content", "status"}
+    ),
+}
+_PART_KEYS = {
+    "input_text": frozenset({"type", "text"}),
+    "output_text": frozenset({"type", "text", "annotations", "logprobs"}),
+    "input_image": frozenset({"type", "image_url", "detail", "file_id"}),
+}
+_REASONING_PART_KEYS = frozenset({"type", "text"})
+#: Keys that are only accepted as null: a value would name something outside the
+#: subset (a namespaced or hosted call, an uploaded file).
+_NULL_ONLY_KEYS = ("namespace", "caller", "file_id")
+#: The one image form of the subset, as on the Anthropic side: inline base64. A
+#: URL would make the brain fetch a network resource on the caller's word.
+_INLINE_IMAGE = re.compile(r"data:image/(?:jpeg|png|gif|webp);base64,.")
+
 #: The request fields the locked bridge receives. Everything else the route
 #: accepts is a hint or a refusal, and none of it reaches the bridge: the
 #: client/cache hints are not forwarded (R3).
@@ -721,8 +773,20 @@ class ResponsesBody(BaseModel):
     def _history_stays_in_the_subset(cls, value):
         if isinstance(value, str):
             return value
+        llamadas: set[object] = set()
         for item in value:
             _refuse_item(item)
+            if item["type"] == "function_call":
+                llamadas.add(item["call_id"])
+            elif item["type"] == "function_call_output" and (
+                item["call_id"] not in llamadas
+            ):
+                # Without its call here the bridge fills it from a cache shared
+                # by the whole process, keyed only by the id: another key's call.
+                raise ValueError(
+                    "un 'function_call_output' necesita antes, en este mismo "
+                    "input, la 'function_call' de su call_id"
+                )
         return value
 
     @field_validator("include")
@@ -768,27 +832,48 @@ class ResponsesBody(BaseModel):
 def _refuse_item(item: object) -> None:
     """One input item: only the replayable subset passes (R3).
 
-    The message never repeats content: the item type is enough to fix a
-    request, and a refusal is not a place to echo a payload.
+    A refusal is not a place to echo a payload: what it names of the request is
+    cut short.
     """
     if not isinstance(item, dict):
         raise ValueError("cada elemento de input debe ser un objeto")
     tipo = item.get("type")
+    if not isinstance(tipo, str):
+        raise ValueError("cada elemento de input lleva un 'type' de texto")
     if tipo in _OPAQUE_ITEM_TYPES:
         raise ValueError(
             f"el elemento {tipo!r} de input es opaco y no se reproduce en r1"
         )
+    claves = _ITEM_KEYS.get(tipo)
+    if claves is None:
+        raise ValueError(
+            f"el elemento {bounded(repr(tipo))} de input no está en el subconjunto "
+            "de r1"
+        )
+    _refuse_keys(item, claves, f"el elemento {tipo!r}")
     if tipo == "message":
         _refuse_message(item)
     elif tipo == "function_call":
         _require_text(item, "call_id", "name", "arguments")
+        _require_call_id(item)
     elif tipo == "function_call_output":
         _require_text(item, "call_id", "output")
-    elif tipo == "reasoning":
-        _refuse_reasoning(item)
+        _require_call_id(item)
     else:
+        _refuse_reasoning(item)
+
+
+def _refuse_keys(
+    objeto: dict[str, object], claves: frozenset[str], nombre: str
+) -> None:
+    sobran = [
+        clave
+        for clave, valor in objeto.items()
+        if clave not in claves or (clave in _NULL_ONLY_KEYS and valor is not None)
+    ]
+    if sobran:
         raise ValueError(
-            f"el elemento {tipo!r} de input no está en el subconjunto de r1"
+            f"{nombre} trae claves fuera del subconjunto de r1: {bounded(repr(sobran))}"
         )
 
 
@@ -804,7 +889,8 @@ def _refuse_message(item: dict[str, object]) -> None:
         permitidos = ("input_text",)
     else:
         raise ValueError(
-            f"el rol {rol!r} de un mensaje de input no está en el subconjunto de r1"
+            f"el rol {bounded(repr(rol))} de un mensaje de input no está en el "
+            "subconjunto de r1"
         )
     contenido = item.get("content")
     if isinstance(contenido, str):
@@ -814,18 +900,31 @@ def _refuse_message(item: dict[str, object]) -> None:
     for parte in contenido:
         tipo = parte.get("type") if isinstance(parte, dict) else None
         if tipo not in permitidos:
-            raise ValueError(f"el bloque {tipo!r} no va en un mensaje {rol!r} de r1")
+            raise ValueError(
+                f"el bloque {bounded(repr(tipo))} no va en un mensaje {rol!r} de r1"
+            )
+        _refuse_keys(parte, _PART_KEYS[tipo], f"el bloque {tipo!r}")
         if tipo in ("input_text", "output_text"):
             if not isinstance(parte.get("text"), str):
                 raise ValueError(f"el bloque {tipo!r} no trae su texto")
-        elif not isinstance(parte.get("image_url"), str):
-            raise ValueError("el bloque 'input_image' solo admite image_url")
+            continue
+        url = parte.get("image_url")
+        if not isinstance(url, str) or not _INLINE_IMAGE.match(url):
+            raise ValueError(
+                "el bloque 'input_image' solo admite una image_url 'data:' en "
+                "base64 (jpeg, png, gif o webp)"
+            )
 
 
 def _require_text(item: dict[str, object], *campos: str) -> None:
     for campo in campos:
         if not isinstance(item.get(campo), str):
             raise ValueError(f"el elemento {item.get('type')!r} no trae {campo!r}")
+
+
+def _require_call_id(item: dict[str, object]) -> None:
+    if not item["call_id"]:
+        raise ValueError(f"el elemento {item['type']!r} trae un call_id vacío")
 
 
 def _refuse_reasoning(item: dict[str, object]) -> None:
@@ -835,6 +934,16 @@ def _refuse_reasoning(item: dict[str, object]) -> None:
     blocks: anything else (an opaque `encrypted_content` included) is refused,
     because silently dropping it would change the conversation.
     """
+    for campo in ("summary", "content"):
+        bloques = item.get(campo)
+        if bloques is None:
+            continue
+        if not isinstance(bloques, list):
+            raise ValueError(f"el {campo!r} de un 'reasoning' debe ser una lista")
+        for bloque in bloques:
+            if not isinstance(bloque, dict):
+                raise ValueError(f"cada bloque de {campo!r} debe ser un objeto")
+            _refuse_keys(bloque, _REASONING_PART_KEYS, f"un bloque de {campo!r}")
     if _readable(item.get("summary")) or _readable(item.get("content")):
         return
     from litellm.responses.litellm_completion_transformation.reasoning_items import (
@@ -1055,30 +1164,52 @@ def responses_response(
     null), and the actual model. The final object is validated with the
     installed OpenAI SDK `Response` type before it is returned.
     """
+    from openai.types.responses import Response as OpenAIResponse
+
+    estado, detalles = _responses_status(result.finish_reason)
+    try:
+        cuerpo = _bridged_answer(exchange, result)
+        cuerpo["status"] = estado
+        cuerpo["incomplete_details"] = detalles
+        cuerpo["usage"] = _responses_usage(result.usage)
+        cuerpo["model"] = result.responded_model
+        OpenAIResponse.model_validate(cuerpo)
+    except ValidationError:
+        raise UpstreamProtocolError(_INVALID_ANSWER) from None
+    return cuerpo
+
+
+def _bridged_answer(
+    exchange: ResponsesExchange, result: RouterResult
+) -> dict[str, object]:
+    """The bridge's items for this answer, leaving none of them behind.
+
+    The bridge keeps every call it renders in a process-wide cache keyed only by
+    the call id, and reads it back into a later request that names that id,
+    whoever sends it. Nothing awaits between the write and the removal.
+    """
     from litellm.responses.litellm_completion_transformation.transformation import (
+        TOOL_CALLS_CACHE,
         LiteLLMCompletionResponsesConfig,
     )
     from litellm.types.llms.openai import (
         ResponseInputParam,
         ResponsesAPIOptionalRequestParams,
     )
-    from openai.types.responses import Response as OpenAIResponse
 
-    estado, detalles = _responses_status(result.finish_reason)
-    final = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
-        request_input=cast(ResponseInputParam, exchange.request_input),
-        responses_api_request=cast(
-            ResponsesAPIOptionalRequestParams, exchange.responses_api_request
-        ),
-        chat_completion_response=_chat_response(result),
-    )
-    cuerpo = final.model_dump() if hasattr(final, "model_dump") else dict(final)
-    cuerpo["status"] = estado
-    cuerpo["incomplete_details"] = detalles
-    cuerpo["usage"] = _responses_usage(result.usage)
-    cuerpo["model"] = result.responded_model
-    OpenAIResponse.model_validate(cuerpo)
-    return cuerpo
+    chat = _chat_response(result)
+    try:
+        final = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+            request_input=cast(ResponseInputParam, exchange.request_input),
+            responses_api_request=cast(
+                ResponsesAPIOptionalRequestParams, exchange.responses_api_request
+            ),
+            chat_completion_response=chat,
+        )
+    finally:
+        for llamada in result.tool_calls:
+            TOOL_CALLS_CACHE.delete_cache(llamada.id)
+    return final.model_dump() if hasattr(final, "model_dump") else dict(final)
 
 
 def responses_sse(exchange: ResponsesExchange, result: RouterResult) -> str:

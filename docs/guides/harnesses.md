@@ -50,10 +50,11 @@ insensitively, in this order:
 
 `x-client-request-id` is not a separate identity. The selected value must be
 8-128 ASCII letters, digits, `_` or `-`; an invalid selected value is a 400
-before any brain call. A valid one travels only as request-scoped LiteLLM
-session metadata (HTTP) or the `x-litellm-session-id` handshake header
+before any brain call. A valid one travels only to the configured brain, in the
+`x-litellm-session-id` header of that request (HTTP) or of the handshake
 (WebSocket): it is never persisted, logged, echoed, used as a credential, and
-none is invented when the header is absent.
+none is invented when the header is absent. A DEBUG log level is the exception:
+LiteLLM then writes whole requests to the log.
 
 Usage is copied field by field, never computed: `prompt_tokens` becomes
 `input_tokens`, `completion_tokens` becomes `output_tokens`, and the cache
@@ -113,7 +114,9 @@ request minimal; the `multi_agent` and `goals` namespaces were turned off for
 the capture with `--disable multi_agent --disable goals` and are not part of
 the subset. A Codex session that has reached opaque compaction is outside r1:
 the gateway refuses `compaction`, `compaction_summary` and `context_compaction`
-items instead of dropping them.
+items instead of dropping them. It also refuses a `function_call_output` whose
+`function_call` is not earlier in the same input, an image that is not an inline
+base64 `data:` URL, and unknown keys inside an input item.
 
 ### Captured Codex request
 

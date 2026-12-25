@@ -65,6 +65,8 @@ class Peticion:
     ruta: str
     autorizacion: str
     cuerpo: dict[str, object] = field(default_factory=dict)
+    #: Las cabeceras de un chat, con sus nombres en minúsculas.
+    cabeceras: dict[str, str] = field(default_factory=dict)
 
 
 def ok(texto: str) -> Respuesta:
@@ -208,6 +210,7 @@ class ServidorFalso:
                         self.path,
                         self.headers.get("Authorization", ""),
                         cuerpo,
+                        {k.lower(): v for k, v in self.headers.items()},
                     )
                 )
                 if self.path != "/v1/chat/completions":

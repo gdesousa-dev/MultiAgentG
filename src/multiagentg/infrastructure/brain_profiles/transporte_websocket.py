@@ -169,8 +169,8 @@ def _cabeceras(api_key, session_id=None):
     Sin clave no se manda `Authorization` inventada: el centinela del camino
     HTTP (`ollama`) es una convención de litellm para sus clientes, no algo
     que se le pueda mandar a un servidor en una cabecera. La sesión (spec 039)
-    viaja como `x-litellm-session-id`, el mismo metadato que el camino HTTP
-    manda dentro de la petición, y solo cuando la petición la trae.
+    viaja como `x-litellm-session-id`, la misma cabecera que manda el camino
+    HTTP, y solo cuando la petición la trae.
     """
     cabeceras = []
     if api_key:
