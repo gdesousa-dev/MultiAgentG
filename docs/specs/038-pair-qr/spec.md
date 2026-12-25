@@ -47,4 +47,13 @@ None directly: P-124 remains the aggregate parity tracker. `PROBLEMS.md`, N-4 an
 
 ## Final validation
 
-Pending. Record the Python qrcode audit, the additional full Canvas npm audit including devDependencies, the exact-head Python/Canvas gate totals with zero skips, and both CLI forms' independent decode/fallback receipts.
+Partly recorded, measured on 2026-12-25 on the content of `39dfbce8` (release 6.2.221).
+
+- **Python audit (R5).** `pip-audit` 2.10.1 over the 194 packages exported from `uv.lock` with all extras: `qrcode` 8.2 has no advisory. Three advisories on other packages (`dnspython` CVE-2026-128089, `opentelemetry-api` CVE-2026-126360, `pillow` CVE-2026-137940) are all accepted in `scripts/auditoria_excepciones.toml`; none is pending.
+- **Canvas audit with devDependencies (R5).** `npm audit --json`, without `--omit=dev`: exit 1, 29 packages flagged (2 critical, 5 high, 22 moderate). `jsqr` 1.4.0 (dev-only, no dependencies) is not among them, so it needs no exception.
+- **Canvas production audit.** `npm audit --omit=dev --json`: exit 1, one package, `axios` 1.20.0 (GHSA-6746-99mh-37fc, GHSA-26pv-57r2-4g6r), not accepted by any exception. It predates this branch, which adds only `jsqr`; the dependency gate stays red here until the `axios` update (`fix/axios-canvas-advisory`, `9e70ff81`) reaches this branch.
+- **Independent decode (R1, R3).** `mag pair` and `mag server --pair` each hand exactly the issued URL to the production drawing (`test_both_forms_draw_the_qr_of_the_issued_link`, both cases passed). The production matrix of the fixed URL equals the committed fixture (Python), and `jsQR` decodes that fixture to the same URL (`npx vitest run src/fixtures/pair-qr/pair-qr.test.ts`: 2 passed).
+- **Fallback (R4).** Through the real start with `mag pair`, whose pairing output `server --pair` shares: a broken encoder, a cp1252 console and a stream that dies for good (from the header, and mid-row on a terminal) all start the server; redemption answered 200 for the broken encoder and both dead streams.
+- **Local tests.** The pairing, QR, mount, vendor manifest, version, API CLI, release manifest and origin test files: 158 passed, 0 skipped.
+
+Still pending: the exact-head Python and Canvas gate totals with zero skips. No CI run exists yet for this branch.
