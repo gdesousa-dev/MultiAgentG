@@ -79,15 +79,22 @@ def test_la_proteccion_de_la_rama_lista_el_job_en_la_cabecera():
     assert "canvas" in cabecera
 
 
-def test_el_grupo_de_concurrencia_es_por_ref_y_no_cancela_main():
+def test_el_grupo_de_concurrencia_no_pierde_ninguna_ci_de_main():
     """Hosted runners run in parallel (there is no single machine to serialize,
-    so the whole-workflow group of P-102 no longer applies): the group is per
-    ref, and a push cancels the same ref's in-flight run except on main, whose
-    post-merge CI of an earlier merge must finish."""
-    texto = TESTS_YML.read_text(encoding="utf-8")
-    bloque = texto.split("concurrency:", 1)[1].split("jobs:", 1)[0]
-    assert "group: ${{ github.workflow }}-${{ github.ref }}" in bloque
-    assert "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in bloque
+    so the whole-workflow group of P-102 no longer applies): off main the group
+    is per ref and a push cancels the same ref's in-flight run. On main the group
+    is per commit: by default a group holds one pending run and a newer one
+    replaces it whatever `cancel-in-progress` says, so a group shared by the
+    merges would lose the post-merge CI of an earlier one. No job declares a
+    group of its own, which would bring that loss back."""
+    flujo = yaml.safe_load(TESTS_YML.read_text(encoding="utf-8"))
+    assert flujo["concurrency"] == {
+        "group": "${{ github.workflow }}-"
+        "${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}",
+        "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}",
+    }
+    for nombre, job in flujo["jobs"].items():
+        assert "concurrency" not in job, nombre
 
 
 def _doc(nombre: str) -> str:

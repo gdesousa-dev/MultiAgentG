@@ -28,13 +28,15 @@ on:
 # Sin permisos por defecto: cada job pide solo lo que usa.
 permissions: {}
 
-# Hosted runners run in parallel, so the group is per ref and not the whole
-# workflow (the old whole-workflow group was the single-slot rule of the
-# self-hosted machine, P-102). On every ref but main, a push cancels the same
-# ref's in-flight run; main is excluded so a new push does not cancel the
-# post-merge CI of an earlier merge, which the workflow asks to check.
+# Hosted runners run in parallel, so the group is not the whole workflow (that
+# was the single-slot rule of the self-hosted machine, P-102). On every ref but
+# main the group is per ref and a push cancels the same ref's in-flight run.
+# On main the group is per commit: by default a group holds one pending run and
+# a newer one replaces it even with cancel-in-progress false, which would lose
+# the post-merge CI of an earlier merge, which the workflow asks to check.
+# (`queue: max` is not an option: it cannot go with cancel-in-progress true.)
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -71,8 +73,8 @@ jobs:
     # The ceiling is per JOB, and a matrix include entry cannot override it: the
     # previous attempt put 60 on the pytest include and the job still stopped at
     # 30m39s (the matrix's value won). Three CI runs came back cancelled with
-    # every other gate green for exactly this. The suite is ~8.2k tests and no
-    # longer fits in 60 minutes on this machine (runs 49030082095 and
+    # every other gate green for exactly this. The suite is ~8.2k tests and did
+    # not fit in 60 minutes on the self-hosted machine (runs 49030082095 and
     # 50440511317 reached 89% and 70% when the ceiling cancelled them, the
     # latter while sharing the host with a local suite). The ceiling is 120 so
     # the job finishes instead of being cancelled; the other matrix entries
@@ -260,10 +262,8 @@ jobs:
         run: uv run --locked python scripts/auditar_dependencias.py
 
       # El árbol Rust de la app de escritorio no se compila en este job, así que
-      # aquí no hay `cargo` ni `cargo audit`: los prerrequisitos del runner son
-      # git, pwsh y `sh` (docs/guides/runner.md, "Installation";
-      # scripts/instalar-runner.ps1 avisa solo de esos tres), y `uv` y Python los
-      # instala el propio workflow. En su lugar el lock se lee y se audita contra
+      # aquí no se usa `cargo` ni `cargo audit`. En su lugar el lock se lee y se
+      # audita contra
       # los avisos que OSV sirve de la base de RustSec, por HTTP y sin construir
       # nada: `desktop-tauri/Cargo.lock` lo genera Cargo, es determinista y cada
       # entrada es una caja de registro con su checksum. `querybatch` solo

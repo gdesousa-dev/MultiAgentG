@@ -27,15 +27,18 @@ preinstalled, but it does need network access to download it. No telemetry to th
 (`NEXT_TELEMETRY_DISABLED`, `DO_NOT_TRACK`, `npm_config_fund`, `npm_config_audit`,
 `npm_config_update_notifier`).
 
-The `CI` jobs do not run on PRs that come from a fork
-(`head.repo.full_name == github.repository`): a PR's code runs with the
-permissions of the runner's user.
+The `CI` jobs skip PRs that come from a fork
+(`head.repo.full_name == github.repository`), and they run on GitHub-hosted
+runners, not as a user of this machine. That `if:` does not protect the
+self-hosted runner: a `pull_request` run uses the PR's own workflow file, so a
+fork can delete it and set `runs-on` to the runner's labels (see "Trust
+boundary" below).
 
 ## Installation
 
 1. **Dedicated user.** Create a local user without administrator rights (for example
    `mag-ci`) or use a VM. Do not use the profile where your working tree lives:
-   there are `.env` and credentials there that a PR's code could read.
+   there are `.env` and credentials there that a job's code could read.
 2. **Requirements for that user:** `git`, PowerShell 7 (`pwsh`) and `sh` (Git for
    Windows) on `PATH`. Without `sh` and `pwsh`, part of `tests/scripts` is skipped.
    `uv` and Python are installed by the workflow itself (`setup-uv` with the version
@@ -65,7 +68,7 @@ permissions of the runner's user.
    workflows repeat it in their `env:`, so a runner installed by hand
    without that `.env` does not send it during a job either.
 5. **Repo settings** (owner only): *Settings → Actions → General → Fork
-   pull request workflows*: **Require approval for all outside collaborators**, and
+   pull request workflows*: **Require approval for all external contributors**, and
    protection of `main` requiring the checks of `tests.yml`.
 
 ## Current installation (owner's workstation, 2026-10-01)
@@ -93,15 +96,18 @@ dedicated user of step 1. The dedicated user stays as the stricter alternative.
   variables, so a `PATH=` line would replace the whole `PATH`. That is why
   `C:\Program Files\Git\bin` is prepended in the task itself and the user's
   global `PATH` is not touched.
-- **Trust boundary:** the runner runs the code of the repo's own PRs
-  with the owner's user, who has access to their `.env`, to
-  `MultiAgentG.gitcredentials` and to the `gh` session. Write permission on
-  the repo amounts to running code as the owner on that PC. Today four things
-  bound it: the repo is private, there are no other collaborators,
-  `run_workflows_from_fork_pull_requests` is `false` (API
-  `actions/permissions/fork-pr-workflows-private-repos`, checked on
-  2026-10-01) and there is the `if:` of `tests.yml`. **If the repo goes public or
-  a collaborator joins, the runner is unregistered first.**
+- **Trust boundary:** since 2026-12-22 this repo's `CI` does not run here; the
+  workflow it sends to this runner is `loop-post-pr`, dispatched by hand. A job
+  here runs with the owner's user, who has access to their `.env`, to
+  `MultiAgentG.gitcredentials` and to the `gh` session, and any workflow file
+  that names the runner's labels can send one, a file changed on a branch or in
+  a PR included. So write permission on the repo amounts to running code as the
+  owner on that PC. Today three things bound it: the repo is private, there are
+  no other collaborators and `run_workflows_from_fork_pull_requests` is `false`
+  (API `actions/permissions/fork-pr-workflows-private-repos`, checked on
+  2026-10-01). The `if:` of `tests.yml` is not one of them: a PR can delete it.
+  **If the repo goes public or a collaborator joins, the runner is unregistered
+  first.**
 - **Unregistering:** `Unregister-ScheduledTask mag-runner`, stop the
   `Runner.Listener`/`Runner.Worker` of `D:\ci\runners\mag` (`.\scripts\runner-listeners.ps1` lists which
   Listeners are this installation's, by path: P-107), ask for the removal
@@ -119,12 +125,15 @@ dedicated user of step 1. The dedicated user stays as the stricter alternative.
 
 ## Checking that it works
 
+The self-hosted runner is checked with a post-PR round (next section); `CI`
+runs on GitHub-hosted runners and says nothing about this machine.
+
 ```powershell
 gh workflow run CI
 gh run watch
 ```
 
-A healthy run has the four jobs of the matrix with steps that advance. A job with
+A healthy `CI` run has the four jobs of the matrix with steps that advance. A job with
 0 steps that fails within seconds means GitHub did not start it (billing), not
 that the workflow is wrong: read it in the check-run annotations.
 
@@ -161,17 +170,19 @@ This PC hosts the self-hosted GitHub Actions runners of several of the owner's r
 
 The rule: **only one CI runs on this machine at a time**. A job that finds the machine busy waits for the running one's turn (it queues behind it), it does not run in parallel. The CI of another-project (the repo of this machine's agent tooling, runner claude) runs on this PC too and it was added to the rule on 2026-10-27.
 
-How it works: a job that runs on this machine takes its single CI slot at its first step and releases it at its last, with a lock file at `%LOCALAPPDATA%\ci-one-at-a-time.lock`. The steps were the anchors `*ci-slot-lock` and `*ci-slot-release` of `.github/workflows/tests.yml`; since 2026-12-22 that workflow runs on GitHub-hosted runners and carries no ci-slot step, so those anchors no longer exist there. **Every repo of this PC that runs work here must use the same file path and the same protocol.** A lock left behind by a killed job is taken over after 90 minutes, and a job that cannot get the slot in 60 minutes fails instead of piling up.
+How it works: a job that takes part in the rule takes this machine's single CI slot at its first step (`pwsh scripts/ci-slot.ps1 -Action wait`) and releases it at its last (`-Action release`), with a lock file at `%LOCALAPPDATA%\ci-one-at-a-time.lock`. **Every repo of this PC that takes the slot must use the same file path and the same protocol.** A lock left behind by a killed job is taken over after 90 minutes, and a job that cannot get the slot in 60 minutes fails instead of piling up.
+
+In this repo nothing takes the slot since 2026-12-22: `tests.yml` runs on GitHub-hosted runners, and `loop-post-pr`, which does run on this machine, has no ci-slot step, so neither it nor local work waits for the slot or holds it. `scripts/ci-slot.ps1` has no caller here. Before dispatching the loop or starting a heavy local run, run the check of the next section.
 
 To apply it to another repo of this machine, add the two steps to each job of its workflow (first step: take the slot; last step: release it, with `if: always()`), and record the repo in this section's list.
 
-Repos with the rule in force: MultiAgentG (this file's repo). Since 2026-12-22 the main CI of this repo runs on GitHub-hosted runners and no longer takes the slot; the rule still governs the work that runs on this machine (the post-PR loop and local runs). another-project runs its CI on this PC as well and must obey the same rule; the platform (another-project, another-project, another-project, 	rading_bot, another-project) and another-project still run without it until the same two steps are added to their workflows.
+Repos with the rule: another-project, which runs its CI on this PC and must obey it; MultiAgentG no longer takes the slot (see above). The platform (another-project, another-project, another-project, another-project, another-project) and another-project still run without it until the same two steps are added to their workflows.
 ## Before starting a CI on this machine (owner, 2026-10-27)
 
 The lock above only binds the repos that use it. Before triggering or launching anything that loads the machine the same way a CI does — a push that starts a CI, a workflow_dispatch, a full suite, the canvas gate — check that no CI is already running on this PC, for ANY repo:
 
 1. Get-Process Runner.Worker — one such process means a job is executing RIGHT NOW. If it exists, wait: a second CI on this machine doubles the load and both fail, the timing-sensitive tests (	est_automat_servicio / P-102 family) fail first and unpredictably.
-2. Test-Path (Join-Path C:\Users\user\AppData\Local 'ci-one-at-a-time.lock') — the slot of this repo's rule, and of any repo that has adopted it.
+2. Test-Path (Join-Path C:\Users\user\AppData\Local 'ci-one-at-a-time.lock') — the slot of the rule above, held by the repos that take part in it.
 3. gh run list -R <each repo of this PC> --limit 2 filtered by in_progress and queued — a queued run is already waiting for the machine and does not need company.
 
 If none of the three shows anything, the machine is free and the CI may start. If something is running, the new work waits (or is launched as a queued run after it). This check is part of the same rule, not an optional courtesy: the failure it prevents looks like a bug in the code and is not.

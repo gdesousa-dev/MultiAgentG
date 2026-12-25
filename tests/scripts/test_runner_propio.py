@@ -214,3 +214,16 @@ def test_la_documentacion_del_runner_nombra_el_script_y_la_etiqueta():
     assert "scripts\\instalar-runner.ps1" in doc
     assert "mag-ci" in doc
     assert "MAG_RUNNER_TOKEN" in doc
+
+
+def test_el_adr_pone_las_condiciones_previas_a_publicar_el_repo():
+    """A `pull_request` run takes the workflow file from the PR itself, so the
+    fork guard of `tests.yml` does not protect the self-hosted runner: a fork
+    can delete it and ask for the runner's labels. The ADR has to say what is
+    done before the repository goes public."""
+    adr = RAIZ / "docs" / "adr" / "0014-self-hosted-github-actions-runner.md"
+    texto = " ".join(adr.read_text(encoding="utf-8").split())
+    assert "no fork code reaches either runner" not in texto
+    assert "Before the repository goes public" in texto
+    assert "the self-hosted runner is unregistered" in texto
+    assert "Require approval for all external contributors" in texto
