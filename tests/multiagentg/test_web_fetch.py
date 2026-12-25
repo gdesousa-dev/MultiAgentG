@@ -225,6 +225,17 @@ def test_only_http_and_https(connections):
         "https://169.254.169.254/",
         "http://[fe80::1]/",
         "http://[::ffff:169.254.169.254]/",
+        # Spelled so that only the client that connects reads the address.
+        "http://%31%32%37.0.0.1/",
+        "http://127.0.0.1%3A8080/",
+        "http://127.0.0.1:+80/",
+        "http://127.0.0.1:8_0/",
+        "http://%5B127.0.0.1%5D/",
+        "http://%31%36%39.254.169.254/latest/meta-data",
+        "http://127.0.0.1:80%20/",
+        # "This host": on Linux and macOS a connection to it reaches this machine.
+        "http://0.0.0.0:8080/",
+        "http://[::]:8080/",
     ],
 )
 def test_loopback_and_link_local_are_refused_without_a_connection(url, connections):
@@ -284,6 +295,8 @@ def test_the_brain_probe_still_goes_to_the_loopback():
 
     assert motivo_de_bloqueo("http://127.0.0.1:11434/v1") == ""
     assert motivo_de_bloqueo("http://169.254.169.254/v1") != ""
+    assert motivo_de_bloqueo("http://%31%36%39.254.169.254/v1") != ""
+    assert motivo_de_bloqueo("http://169.254.169.254:+80/v1") != ""
 
 
 # --- The name of the tool ------------------------------------------------------

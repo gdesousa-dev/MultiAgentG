@@ -24,6 +24,7 @@ distintas sobre la misma dirección.
 import ipaddress
 import socket
 import urllib.parse
+import urllib.request
 
 Direccion = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -46,8 +47,15 @@ _LOOPBACK = (
     ipaddress.ip_network("::1/128"),
 )
 
+# The "unspecified" addresses: on Linux and macOS a connection to them reaches
+# this machine, so for the web they are the loopback.
+_SIN_ESPECIFICAR = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("::/128"),
+)
+
 # Lo que no alcanza la herramienta web del agente (P-117).
-_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK)
+_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK, *_SIN_ESPECIFICAR)
 
 
 def _resolver(host: str, puerto: int) -> list[str]:
@@ -61,6 +69,21 @@ def _resolver(host: str, puerto: int) -> list[str]:
     ]
 
 
+def _anfitrion(netloc: str) -> str:
+    """The host `urllib` connects to, worked out the way it works it out.
+
+    `netloc` is `Request.host`, already percent-decoded, and the port is split off
+    as `http.client` does it. `urlsplit(url).hostname` is not that host: it keeps
+    the percent escapes, and its `port` refuses one such as `+80` that
+    `http.client` reads. Read that way, the gate saw a name that resolves to
+    nothing, let it through, and the request reached this machine.
+    """
+    anfitrion = netloc.rpartition("@")[2]
+    if anfitrion.rfind(":") > anfitrion.rfind("]"):
+        anfitrion = anfitrion[: anfitrion.rfind(":")]
+    return anfitrion.removeprefix("[").removesuffix("]")
+
+
 def direcciones(url: str) -> list[Direccion]:
     """Las direcciones a las que apunta el host de `url` ([] si no resuelve).
 
@@ -70,12 +93,13 @@ def direcciones(url: str) -> list[Direccion]:
     IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4.
     """
     try:
-        partes = urllib.parse.urlsplit(url)
-        host = partes.hostname
+        peticion = urllib.request.Request(url)
+        host = _anfitrion(peticion.host or "")
         if not host:
             return []
-        puerto = partes.port or (443 if partes.scheme == "https" else 80)
-        crudas = _resolver(host, puerto)
+        # The port of the address changes nothing in which addresses a host has,
+        # and one that is written oddly must not stop the host from being resolved.
+        crudas = _resolver(host, 443 if peticion.type == "https" else 80)
     except OSError, ValueError, UnicodeError:
         return []
     encontradas: list[Direccion] = []
@@ -92,7 +116,7 @@ def direcciones(url: str) -> list[Direccion]:
 
 def _frase(ip: Direccion) -> str:
     """El porqué de una dirección vetada, con su dirección."""
-    if any(ip in red for red in _LOOPBACK):
+    if any(ip in red for red in (*_LOOPBACK, *_SIN_ESPECIFICAR)):
         return (
             f"{ip} es una dirección de esta máquina (loopback): la herramienta web "
             "del agente no sale a servicios locales, solo a direcciones públicas"
