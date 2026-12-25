@@ -11,9 +11,11 @@ One of the owner's decisions of the cloud session of 2026-09-30. Problem P-039: 
 
 The remote public skills are disabled.
 
+Amended 2026-12-22 (owner approval in session, parity rule: only paid-service features stay out): they stay off by default and load only on explicit opt-in from user-supplied URLs, not from a public registry, through the execution gate and with the same provenance checks as any remote content; local and project skills keep loading.
+
 ## Consequences
 
-Only the user's local skills and the project's skills are loaded.
+Only the user's local skills and the project's skills are loaded by default; a remote skill loads only on explicit opt-in from a user-supplied URL.
 
 ## Alternatives discarded
 
