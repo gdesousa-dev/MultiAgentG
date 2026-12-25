@@ -56,19 +56,21 @@ with a hand-made launcher (P-075).
 The link is drawn as a terminal QR before the text: `qrcode` 8.2 (pinned in
 `pyproject.toml` and `uv.lock`) with automatic fit, its default medium error
 correction and a four-module quiet zone. The payload is exactly the issued URL
-and nothing else: the code in it is public and what is one-time is the link, so
-no session or approval token enters the drawing.
+and nothing else. The pairing code in it is a one-time secret, so share the
+drawing no more than you would share the link; no session or approval token
+enters it.
 
 - On a plain stream (a pipe, a file, CI output) the text uses half blocks
   (U+2580, U+2584, U+2588) and the quiet zone is U+00A0; it carries no ANSI
   escape.
 - On an interactive terminal the library's inverted TTY form is used instead.
 - A stream that cannot encode those characters (a legacy console code page)
-  falls back: the CLI writes exactly `Aviso: QR no disponible; se conserva el
-  enlace textual.` and then the textual URL with the open instruction. Encoder
-  and stream failures are contained there, so the server still starts and the
-  link can still be redeemed; a stream where every write fails simply receives
-  nothing more.
+  falls back: the CLI closes the row the drawing left half written (resetting
+  the colours first on a terminal), writes exactly `Aviso: QR no disponible; se
+  conserva el enlace textual.` and then the textual URL with the open
+  instruction. Encoder and stream failures are contained there, so the server
+  still starts and the link can still be redeemed; a stream where every write
+  fails simply receives nothing more.
 
 The drawing is proven independently: `tests/fixtures/pair-qr/matrix.json` is
 the only matrix artifact, the Python test regenerates it through the production

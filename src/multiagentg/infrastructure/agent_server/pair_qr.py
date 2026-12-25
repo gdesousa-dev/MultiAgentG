@@ -1,8 +1,9 @@
 """Terminal QR of the one-time pairing link.
 
-The pairing URL is the whole payload: the code inside it is public and what is
-one-time is the link itself (`emparejamiento.py`), so the drawing encodes
-exactly the text the launcher already prints and carries no token.
+The pairing URL is the whole payload: the drawing encodes exactly the text the
+launcher already prints. The pairing code inside it is a secret that works once
+(`emparejamiento.py`), so the drawing deserves the same care as the link. It
+carries no session or approval token.
 
 Rendering is the library's own: automatic fit, its default medium correction
 and the standard's four-module quiet zone; half blocks on a plain stream and

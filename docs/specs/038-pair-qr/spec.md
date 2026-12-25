@@ -43,6 +43,7 @@ None directly: P-124 remains the aggregate parity tracker. `PROBLEMS.md`, N-4 an
 
 - Remote tunnel/public exposure, remote `--yes`, another pairing credential or token payload.
 - A handwritten QR encoder, physical-camera-only acceptance, a new Pillow dependency or unrelated media changes.
+- The start banner and the other `_run_server` writes (`presentation/cli.py`) just before the pairing output. They predate this spec and are not contained, so they are out of scope of R4: R4 starts at the pairing output, and a stream that already fails before it stops the start as it did before this spec.
 
 ## Final validation
 

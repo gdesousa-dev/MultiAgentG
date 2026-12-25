@@ -405,6 +405,115 @@ def test_a_stream_that_always_fails_swallows_every_write() -> None:
     assert flujo.intentos > 1
 
 
+class _FlujoMuertoDesde(_FlujoDoble):
+    """Works until the first write that carries `aguja`; from then on, never."""
+
+    def __init__(self, aguja: str, *, tty: bool = False) -> None:
+        super().__init__()
+        self._aguja = aguja
+        self._tty = tty
+        self.muerto = False
+
+    def write(self, texto: str) -> int:
+        self.muerto = self.muerto or self._aguja in texto
+        if self.muerto:
+            self.intentos += 1
+            raise RuntimeError(f"{SENTINELA} {TOKEN}")
+        return super().write(texto)
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+@pytest.mark.parametrize(
+    ("aguja", "tty"),
+    [("enlace de emparejamiento", False), ("\u2588", True)],
+    ids=["from-the-header", "terminal-mid-row"],
+)
+def test_a_stream_that_dies_for_good_still_starts_the_server_and_redeems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aguja: str, tty: bool
+) -> None:
+    flujo = _FlujoMuertoDesde(aguja, tty=tty)
+    monkeypatch.setattr(sys, "stdout", flujo)
+    codigo, vistos = _arrancar(
+        tmp_path, monkeypatch, ["pair", "--data-dir", str(tmp_path)]
+    )
+    assert codigo == 0
+    # It did die, and after the start banner: nothing of the link got out.
+    assert flujo.muerto
+    assert "MultiAgentG server en" in flujo.escrito
+    assert "/pair/" not in flujo.escrito
+    assert SENTINELA not in flujo.escrito
+    app = vistos["app"]
+    enlace = app.state.emparejamiento.enlace()
+    assert enlace is not None
+    with _cliente_de_esta_maquina(app) as cliente:
+        canje = cliente.get(emp.RUTA + "/" + enlace.codigo)
+    assert canje.status_code == 200
+
+
+class _TerminalQueCortaUnaFila(_FlujoDoble):
+    """A terminal whose write fails once, in the middle of a row of the drawing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._bloques = 0
+
+    def write(self, texto: str) -> int:
+        if texto in ("\u00a0", "\u2580", "\u2584", "\u2588"):
+            self._bloques += 1
+            if self._bloques == 10:
+                raise RuntimeError(f"{SENTINELA} {TOKEN}")
+        return super().write(texto)
+
+    def isatty(self) -> bool:
+        return True
+
+
+def test_a_terminal_row_cut_short_is_closed_before_the_warning() -> None:
+    flujo = _TerminalQueCortaUnaFila()
+    _imprimir(flujo)
+    # The colours of the drawing are reset and the warning gets its own line.
+    assert "\x1b[38;5;255m" in flujo.escrito
+    assert "\x1b[0m\n" + AVISO_SIN_QR in flujo.escrito
+    assert "    abre el enlace en esta máquina.\n" in flujo.escrito
+    assert SENTINELA not in flujo.escrito
+
+
+def test_a_plain_row_cut_short_is_closed_without_escapes() -> None:
+    # A redirected legacy code page takes the first rows and fails mid-row.
+    flujo = _FlujoDoble("cp1252")
+    _imprimir(flujo)
+    assert "\n" + AVISO_SIN_QR in flujo.escrito
+    assert "\x1b" not in flujo.escrito
+
+
+def test_a_stream_that_cannot_say_if_it_is_a_terminal_keeps_the_text_link() -> None:
+    class SinRespuesta(_FlujoDoble):
+        def isatty(self) -> bool:
+            raise ValueError(SENTINELA)
+
+    flujo = SinRespuesta()
+    _imprimir(flujo)  # nothing escapes
+    assert AVISO_SIN_QR in flujo.escrito
+    assert "/pair/" in flujo.escrito
+    assert SENTINELA not in flujo.escrito
+
+
+def test_a_missing_encoder_keeps_the_text_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from multiagentg.infrastructure import agent_server
+
+    monkeypatch.delitem(sys.modules, f"{agent_server.__name__}.pair_qr", raising=False)
+    monkeypatch.delattr(agent_server, "pair_qr", raising=False)
+    monkeypatch.setitem(sys.modules, "qrcode", None)  # the import itself fails
+    flujo = _FlujoDoble()
+    _imprimir(flujo)  # nothing escapes
+    assert AVISO_SIN_QR in flujo.escrito
+    assert "/pair/" in flujo.escrito
+
+
 @pytest.mark.parametrize(
     "aguja", ["enlace de emparejamiento", "/pair/", "escanea el QR"]
 )

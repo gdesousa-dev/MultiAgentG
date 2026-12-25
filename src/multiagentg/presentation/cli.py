@@ -1528,19 +1528,18 @@ def _credenciales_del_canal(
 def _imprimir_enlace_de_emparejamiento(
     args: argparse.Namespace, app, mount, stream
 ) -> None:
-    """El enlace de un solo uso de `mag pair`, en la terminal que arrancó el servidor.
+    """The one-time link of `mag pair`, on the terminal that started the server.
 
-    Lo emite el registro que vive en el estado de la app (`emparejamiento.py`),
-    con el puerto por el que este servidor se sirve de verdad: el código no lo
-    inventa la CLI ni viaja por ningún sitio que no sea la memoria del proceso.
-    Un solo uso, cinco minutos, y solo desde esta máquina.
+    The registry in the app's state issues it (`emparejamiento.py`), with the
+    port this server is really served on: the CLI does not make up the code, and
+    the code travels nowhere but through the memory of the process. One use,
+    five minutes, and only from this machine.
 
-    El QR es lo primero y lo prescindible (`pair_qr.py`): si el codificador o la
-    terminal no pueden con él, queda el enlace textual con su aviso, y el
-    servidor arranca igual. Por eso nada de lo que se escribe aquí puede
-    escapar: el arranque no depende de que una terminal sepa dibujar.
+    The QR comes first and is dispensable (`pair_qr.py`): if the encoder or the
+    terminal cannot cope with it, the text link stays with its warning and the
+    server starts all the same. So nothing written here may escape: starting
+    does not depend on a terminal knowing how to draw.
     """
-    from multiagentg.infrastructure.agent_server import pair_qr
     from multiagentg.infrastructure.agent_server.emparejamiento import (
         Emparejamiento,
         lineas_del_enlace,
@@ -1555,9 +1554,12 @@ def _imprimir_enlace_de_emparejamiento(
         )
         return
     enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
-    # La cabecera, una sola vez: el respaldo la repite solo si su escritura falló.
+    # The header once: the fallback repeats it only if writing it failed.
     cabecera = False
     try:
+        # Imported here: a missing encoder is one more way of having no QR.
+        from multiagentg.infrastructure.agent_server import pair_qr
+
         stream.write(_CABECERA_ENLACE)
         cabecera = True
         pair_qr.escribir(enlace.url, stream)
@@ -1565,8 +1567,9 @@ def _imprimir_enlace_de_emparejamiento(
             stream.write(f"    {linea}\n")
         stream.write(_INSTRUCCION_QR)
     except Exception:
-        # El aviso es constante y no lleva el error: ni su texto, ni la URL
-        # fuera del enlace de siempre, ni el código, ni un rastro de pila.
+        # The warning is constant and never carries the error: not its text, not
+        # the URL outside the usual link, not the code, not a stack trace.
+        _cerrar_fila(stream)
         _escribir_sin_fallar(stream, AVISO_SIN_QR)
         if not cabecera:
             _escribir_sin_fallar(stream, _CABECERA_ENLACE)
@@ -1583,9 +1586,18 @@ _INSTRUCCION_TEXTO = "    abre el enlace en esta máquina.\n"
 
 
 def _escribir_sin_fallar(stream, texto: str) -> None:
-    """Mejor esfuerzo: una terminal que no escribe no impide arrancar."""
+    """Best effort: a terminal that cannot be written to does not stop the start."""
     with contextlib.suppress(Exception):
         stream.write(texto)
+
+
+def _cerrar_fila(stream) -> None:
+    """Close what a failed drawing left half written, best effort: a terminal's
+    colours first, then the line, so that the warning starts on its own."""
+    with contextlib.suppress(Exception):
+        if stream.isatty():
+            stream.write("\x1b[0m")
+    _escribir_sin_fallar(stream, "\n")
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:

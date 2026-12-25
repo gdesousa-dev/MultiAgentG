@@ -1,7 +1,8 @@
 """The terminal QR of the pairing link: the library's code, nothing drawn by hand.
 
-The pairing URL is the only payload (the code in it is public, the link is
-what is one-time), so the helper is checked on what makes it trustworthy:
+The pairing URL is the only payload. A real pairing code is a one-time secret
+and no session or approval token goes with it; the only public code here is the
+fixed one of the fixture. The helper is checked on what makes it trustworthy:
 
 - the code is the library's own: automatic fit, the default medium
   correction and the four-module quiet zone the standard asks for;
