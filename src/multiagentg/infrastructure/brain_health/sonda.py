@@ -32,6 +32,7 @@ import http.client
 import json
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -60,12 +61,12 @@ class _Plazo:
     """El plazo de pared de una sonda: lo que lo pasa se corta, no se espera.
 
     `SondaHttp.probar` corre la petición en un hilo aparte y espera como mucho
-    `segundos`. Al vencer, `cortar` apaga los sockets que el hilo tenga abiertos
+    `segundos`. Al vencer, `cortar` corta los sockets que el hilo tenga abiertos
     para que no siga leyendo a un servidor que gotea: sin eso el hilo abandonado
-    seguiría colgado de él. El socket se anota antes de conectar y antes del
-    apretón TLS, y cada dirección del nombre se intenta con el tiempo que QUEDA y
-    no con el plazo entero (P-088): con N direcciones mudas, el hilo acababa N
-    plazos después.
+    seguiría colgado de él. El socket se anota en cuanto conecta, y el de TLS
+    antes de su apretón, porque se queda con el descriptor del primero. Cada
+    dirección del nombre se intenta con el tiempo que QUEDA y no con el plazo
+    entero (P-088): con N direcciones mudas, el hilo acababa N plazos después.
     """
 
     def __init__(self, segundos: float) -> None:
@@ -102,13 +103,25 @@ class _Plazo:
 
 
 def _apagar(sock: socket.socket) -> None:
-    """Corta el socket en ambos sentidos: la lectura bloqueada en otro hilo acaba.
+    """Cut the socket so that a read blocked on it in another thread ends.
 
-    Se llama al `shutdown` de la clase base y no al del socket: en un socket TLS
-    el suyo deja de entender lo que hay por debajo mientras otro hilo lo lee.
+    The shutdown does it on Linux. Windows also needs the handle closed, and
+    `close` is not enough: while a `makefile` is open (urllib holds one from the
+    headers on) it only marks the socket, so the handle is detached and closed.
+    Not on Linux, where the close wakes nothing and the number would be free for
+    another socket while the reader may still use it.
+
+    Both calls are the base class's: on a TLS socket its own `shutdown` and
+    `detach` drop the TLS object under the thread that is reading it.
     """
     with contextlib.suppress(OSError):
         socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    if sys.platform == "win32":
+        # -1 once closed or handed over to TLS: there is nothing left to close.
+        handle = socket.socket.detach(sock)
+        if handle != -1:
+            with contextlib.suppress(OSError):
+                socket.close(handle)
 
 
 def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
@@ -169,7 +182,15 @@ def _abridor(
             self._create_connection = crear
             super().connect()
 
+    class Tls(ssl.SSLSocket):
+        # `wrap_socket` moves the handle out of the socket `_conectar` registered:
+        # without this one the cut would reach nothing over https.
+        def do_handshake(self, block: bool = False) -> None:
+            plazo.registrar(self)
+            super().do_handshake(block)
+
     contexto = ssl.create_default_context()
+    contexto.sslsocket_class = Tls
 
     class ManejadorHttp(urllib.request.HTTPHandler):
         def http_open(self, req):
