@@ -183,6 +183,7 @@ def pedir_autorizacion(pedido) -> str:
 
 class _Respuesta:
     status = 200
+    headers = None
 
     def __init__(self, cuerpo):
         self._cuerpo = cuerpo
