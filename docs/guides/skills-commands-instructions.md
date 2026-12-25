@@ -152,7 +152,8 @@ nota     = "guidelines of the dependency"
   proxy resolves the name, so only the check made before the request applies.
   Only http(s) is read, a declared address that carries a credential is refused (a
   signed address a server redirects to is followed), no credential of the user is
-  sent, the answer is cut at 2 MiB and a page that cannot be read is said in the
+  sent (nor the proxy's password past the proxy), the answer is cut at 2 MiB, each
+  address has 20 seconds in all and a page that cannot be read is said in the
   header instead of silently disappearing.
 - **A file that is too large** (over 256 KiB) is not read: the header goes into the
   prompt, so its size is a decision.

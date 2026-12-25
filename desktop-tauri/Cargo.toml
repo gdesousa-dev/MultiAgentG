@@ -1,6 +1,6 @@
 [package]
 name = "multiagentg-desktop"
-version = "6.2.227"
+version = "6.2.228"
 edition = "2021"
 
 [build-dependencies]

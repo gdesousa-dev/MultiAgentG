@@ -9,33 +9,111 @@ addresses, for the first request and for every redirect.
 Through a proxy of the environment the connection is the proxy's and the proxy
 resolves the name: there only the gate of before the request applies.
 
+It is also the wall deadline of a whole read (`run_within`): the resolution of a
+name, the handshake, the headers and the body.
+
 Layer: infrastructure.
 """
 
+import contextlib
 import http.client
 import socket
 import ssl
+import sys
+import threading
 import urllib.request
+from collections.abc import Callable
 
 from multiagentg.infrastructure.brain_health import destinos, sonda
+
+#: How long a cut read is given to end. With its sockets cut it ends at once; one
+#: still resolving a name is left behind rather than waited for.
+_GRACE_S = 1.0
 
 
 class RefusedDestination(OSError):
     """The address a connection was about to reach is one the agent does not go to."""
 
 
+class DeadlineReached(TimeoutError):
+    """The whole read did not end in its time."""
+
+
+class Deadline(sonda._Plazo):
+    """The wall deadline of one read: what passes it is cut, not waited for.
+
+    The cut is the probe's shutdown and, on Windows, also the close of the handle:
+    a shutdown does not wake a read blocked there. `close` is not enough, because
+    while a `makefile` is open (urllib holds one from the headers on) it only
+    marks the socket, so the handle is detached and closed. Not on Linux, where
+    the close wakes nothing and the number would be free for another socket while
+    the reader may still use it.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(seconds)
+        self._noted: list[socket.socket] = []
+
+    def registrar(self, sock: socket.socket | None) -> None:
+        if sock is not None:
+            self._noted.append(sock)
+        super().registrar(sock)
+
+    def cortar(self) -> None:
+        super().cortar()
+        if sys.platform == "win32":
+            for sock in tuple(self._noted):
+                # The base class's: a TLS socket's own `detach` drops the TLS
+                # object under the thread that is reading it. -1 once closed or
+                # handed over to TLS.
+                handle = socket.socket.detach(sock)
+                if handle != -1:
+                    with contextlib.suppress(OSError):
+                        socket.close(handle)
+
+
+def run_within[T](seconds: float, work: Callable[[Deadline], T], *, name: str) -> T:
+    """What `work` returns, or `DeadlineReached` once `seconds` have passed.
+
+    It runs in a thread the deadline can abandon, and its sockets are cut when it
+    does: the resolution of a name has no timeout of its own, and a server that
+    drips never trips a socket's.
+    """
+    deadline = Deadline(seconds)
+    outcome: list[T] = []
+    failure: list[Exception] = []
+
+    def target() -> None:
+        try:
+            outcome.append(work(deadline))
+        except Exception as exc:
+            failure.append(exc)
+
+    thread = threading.Thread(target=target, name=name, daemon=True)
+    thread.start()
+    thread.join(seconds + sonda._TIMEOUT_MINIMO_S)
+    if thread.is_alive():
+        deadline.cortar()
+        thread.join(_GRACE_S)
+        raise DeadlineReached
+    if failure:
+        raise failure[0]
+    if not outcome:
+        raise OSError("the read ended without anything")
+    return outcome[0]
+
+
 def _connect(
     address: tuple[str, int],
-    timeout: float | None,
-    deadline: sonda._Plazo | None,
+    deadline: Deadline,
     *,
     judged: bool,
 ) -> socket.socket:
     """The TCP connection to `address`, each of its addresses in turn.
 
-    With `judged`, one refused answer refuses them all, as in the gate. With a
-    `deadline`, each attempt gets the time that is left and the socket is noted so
-    the deadline can cut it.
+    With `judged`, one refused answer refuses them all, as in the gate. Each
+    attempt gets the time that is left and the socket is noted so the deadline
+    can cut it.
     """
     host, port = address
     answers = destinos._resolver(host, port)
@@ -48,27 +126,27 @@ def _connect(
         # A name here would be resolved once more, past the judgement.
         if not destinos.direcciones_de([answer]):
             continue
-        if deadline is not None:
-            deadline.comprobar()
-            timeout = max(deadline.restante(), sonda._TIMEOUT_MINIMO_S)
+        deadline.comprobar()
         try:
-            sock = socket.create_connection((answer, port), timeout=timeout)
+            sock = socket.create_connection(
+                (answer, port),
+                timeout=max(deadline.restante(), sonda._TIMEOUT_MINIMO_S),
+            )
         except OSError as exc:
             last = exc
             continue
-        if deadline is not None:
-            try:
-                deadline.registrar(sock)
-            except TimeoutError:
-                sock.close()
-                raise
+        try:
+            deadline.registrar(sock)
+        except TimeoutError:
+            sock.close()
+            raise
         return sock
     raise last
 
 
 def opener(
     *handlers: type[urllib.request.BaseHandler],
-    deadline: sonda._Plazo | None = None,
+    deadline: Deadline,
 ) -> urllib.request.OpenerDirector:
     """`urllib`'s opener, proxies of the environment included, whose connections
     to a destination only reach an address the gate accepts.
@@ -85,7 +163,7 @@ def opener(
             super().connect()
 
         def _create(self, address, timeout=None, source_address=None):
-            return _connect(address, timeout, deadline, judged=self.judged)
+            return _connect(address, deadline, judged=self.judged)
 
     class Secure(Plain, http.client.HTTPSConnection):
         pass
@@ -101,7 +179,15 @@ def opener(
 
         return build
 
+    class Tls(ssl.SSLSocket):
+        # `wrap_socket` moves the handle out of the socket `_connect` noted:
+        # without this one the cut would reach nothing over https.
+        def do_handshake(self, block: bool = False) -> None:
+            deadline.registrar(self)
+            super().do_handshake(block)
+
     context = ssl.create_default_context()
+    context.sslsocket_class = Tls
 
     class Http(urllib.request.HTTPHandler):
         def http_open(self, req):

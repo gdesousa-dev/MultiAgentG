@@ -55,6 +55,8 @@ from multiagentg.domain.instrucciones import (
     declaraciones,
 )
 from multiagentg.domain.secretos import hallazgos
+from multiagentg.infrastructure.brain_health import sonda
+from multiagentg.infrastructure.web import guarded
 
 #: How much a single file read for an instruction may be. The header goes into the
 #: prompt, so one instruction cannot carry a whole repository.
@@ -210,7 +212,12 @@ class _PuertaEnCadaSalto(urllib.request.HTTPRedirectHandler):
         if motivo:
             fp.close()
             raise InstruccionesError(f"it redirects to a refused address: {motivo}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        nueva = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nueva is not None:
+            # urllib copies it from the request before, and this hop may not go
+            # through that proxy. The proxy handler adds it again when it does.
+            nueva.remove_header("Proxy-authorization")
+        return nueva
 
 
 def _no_leida(url: str, motivo: object) -> str:
@@ -219,6 +226,21 @@ def _no_leida(url: str, motivo: object) -> str:
 
 def _texto_de_url(url: str) -> str:
     """The answer of an address, or the reason it could not be read.
+
+    The whole read, resolutions and redirects included, has `TIMEOUT_S` seconds
+    (`web.guarded.run_within`): a server that drips does not park the start of a
+    conversation.
+    """
+    try:
+        return guarded.run_within(
+            TIMEOUT_S, lambda plazo: _leer_url(url, plazo), name="instruccion"
+        )
+    except guarded.DeadlineReached:
+        return _no_leida(url, f"deadline reached ({TIMEOUT_S:g} s)")
+
+
+def _leer_url(url: str, plazo: guarded.Deadline) -> str:
+    """One read of an address inside its deadline.
 
     No request is made to an address `motivo_de_url` refuses, to one it redirects
     to that the gate refuses, or to a refused address the name resolves to when
@@ -229,13 +251,12 @@ def _texto_de_url(url: str) -> str:
     motivo = motivo_de_url(url)
     if motivo:
         return _no_leida(url, motivo)
-    from multiagentg.infrastructure.web import guarded
-
     peticion = urllib.request.Request(url, headers={"Accept": "text/plain, */*"})
     try:
-        abridor = guarded.opener(_PuertaEnCadaSalto)
-        with abridor.open(peticion, timeout=TIMEOUT_S) as respuesta:
-            crudo = respuesta.read(TOPE_RESPUESTA + 1)
+        abridor = guarded.opener(_PuertaEnCadaSalto, deadline=plazo)
+        restante = max(plazo.restante(), sonda._TIMEOUT_MINIMO_S)
+        with abridor.open(peticion, timeout=restante) as respuesta:
+            crudo = sonda._leer_acotado(respuesta, TOPE_RESPUESTA, plazo)
     except urllib.error.HTTPError as e:
         e.close()  # it holds the response of the server open
         return _no_leida(url, e)

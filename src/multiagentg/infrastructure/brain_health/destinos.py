@@ -105,21 +105,35 @@ def direcciones(url: str) -> list[Direccion]:
     return direcciones_de(crudas)
 
 
-#: The well-known NAT64 prefix: its last 32 bits are the IPv4 address it reaches.
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+#: Prefixes whose last 32 bits are the IPv4 address reached: NAT64 (the well-known
+#: one and the local-use block) and the IPv4-translated form.
+_CON_IPV4_AL_FINAL = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+)
+#: What precedes the IPv4 address in an ISATAP interface identifier, whatever the
+#: prefix of the address is.
+_ISATAP = (0x00005EFE, 0x02005EFE)
 
 
-def _ipv4_dentro(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """The IPv4 address this IPv6 one carries: mapped, 6to4, NAT64 or compatible."""
+def _como_se_juzga(ip: ipaddress.IPv6Address) -> list[Direccion]:
+    """What the gate judges of an IPv6 address: the IPv4 address it carries in its
+    place, or the address itself when it carries none."""
     if ip.ipv4_mapped is not None:
-        return ip.ipv4_mapped
-    if ip.sixtofour is not None:
-        return ip.sixtofour
+        return [ip.ipv4_mapped]
     valor = int(ip)
+    final = ipaddress.IPv4Address(valor & 0xFFFFFFFF)
+    juzgadas: list[Direccion] = []
+    if ip.sixtofour is not None:
+        juzgadas.append(ip.sixtofour)
     # The compatible form is `::a.b.c.d`; `::` and `::1` are addresses of their own.
-    if ip in _NAT64 or 1 < valor < 2**32:
-        return ipaddress.IPv4Address(valor & 0xFFFFFFFF)
-    return None
+    elif any(ip in red for red in _CON_IPV4_AL_FINAL) or 1 < valor < 2**32:
+        juzgadas.append(final)
+    if (valor >> 32) & 0xFFFFFFFF in _ISATAP:
+        # An ISATAP address also is where its prefix says: `fe80::` is link-local.
+        juzgadas += [ip, final]
+    return juzgadas or [ip]
 
 
 def direcciones_de(crudas: list[str]) -> list[Direccion]:
@@ -133,8 +147,9 @@ def direcciones_de(crudas: list[str]) -> list[Direccion]:
         except ValueError:
             continue
         if isinstance(ip, ipaddress.IPv6Address):
-            ip = _ipv4_dentro(ip) or ip
-        encontradas.append(ip)
+            encontradas += _como_se_juzga(ip)
+        else:
+            encontradas.append(ip)
     return encontradas
 
 

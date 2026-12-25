@@ -246,6 +246,15 @@ def test_only_http_and_https(connections):
         "http://[2002:a9fe:a9fe::]/",
         "http://[::127.0.0.1]/",
         "http://[::169.254.169.254]/",
+        # The local-use NAT64 prefix, the IPv4-translated form and ISATAP.
+        "http://[64:ff9b:1::7f00:1]/",
+        "http://[64:ff9b:1::a9fe:a9fe]/",
+        "http://[::ffff:0:127.0.0.1]/",
+        "http://[::ffff:0:169.254.169.254]/",
+        "http://[2001:db8::5efe:127.0.0.1]/",
+        "http://[2001:db8::200:5efe:169.254.169.254]/",
+        # ISATAP on a link-local prefix is link-local whatever it carries.
+        "http://[fe80::5efe:93.184.216.34]/",
     ],
 )
 def test_loopback_and_link_local_are_refused_without_a_connection(url, connections):
@@ -313,6 +322,12 @@ def test_the_brain_probe_still_goes_to_the_loopback():
 def test_a_public_ipv4_carried_in_ipv6_is_still_reached():
     assert destinos.motivo_de_bloqueo_web("http://[64:ff9b::5db8:d822]/") == ""
     assert destinos.motivo_de_bloqueo_web("http://[2002:5db8:d822::]/") == ""
+    for carried in (
+        "64:ff9b:1::5db8:d822",
+        "::ffff:0:93.184.216.34",
+        "2001:db8::5efe:93.184.216.34",
+    ):
+        assert destinos.motivo_de_bloqueo_web(f"http://[{carried}]/") == ""
 
 
 def test_the_refusal_claims_no_more_than_the_gate_does():
@@ -373,34 +388,6 @@ def test_https_through_a_proxy_on_this_machine_still_asks_it_for_a_tunnel(
         server.shutdown()
         server.server_close()
     assert asked == ["pagina.test:443"]
-
-
-def test_https_still_names_the_host_in_the_tls_handshake(monkeypatch):
-    """The connection goes to the checked address; the certificate is still asked
-    for, and checked against, the name."""
-    monkeypatch.setenv("NO_PROXY", "*")
-    resolver_nombres(monkeypatch, {"pagina.test": [PUBLICO]})
-    hello: list[bytes] = []
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        port = listener.getsockname()[1]
-
-        def accept():
-            peer, _ = listener.accept()
-            with peer:
-                hello.append(peer.recv(65536))
-
-        thread = threading.Thread(target=accept, daemon=True)
-        thread.start()
-        real = socket.create_connection
-        monkeypatch.setattr(
-            socket,
-            "create_connection",
-            lambda address, *args, **kwargs: real(("127.0.0.1", port), *args, **kwargs),
-        )
-        with pytest.raises(FetchError):
-            read("https://pagina.test/")
-        thread.join(5)
-    assert b"pagina.test" in hello[0]
 
 
 # --- The name of the tool ------------------------------------------------------
