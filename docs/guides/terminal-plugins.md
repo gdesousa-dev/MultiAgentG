@@ -71,8 +71,10 @@ mechanism and not an approximation of it.
   rechazado: falso-de-b3 — ningún plugin descubierto se nombra así (...)
   ```
 
-  It reads the `--state-dir` given and writes nothing: the manifest is written
-  by hand, like `plugins.toml` and the rest of the state.
+  It reads the `--state-dir` given and writes nothing: `plugins_terminal.toml`
+  is written by hand. The separate `plugins.toml` manifest may be written by
+  hand or changed with `mag plugin add` and `mag plugin remove`; see
+  `docs/guides/plugins.md`.
 - **`mag tui`** paints the same list in its own panel, from the same
   directory, before asking the server anything: a server that does not answer
   leaves the list exactly where it was declared.

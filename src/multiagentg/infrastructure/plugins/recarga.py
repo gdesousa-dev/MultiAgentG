@@ -84,6 +84,24 @@ class Vigente:
     recargado: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Inspeccion:
+    """What a non-mutating read of one plugin says, without saving anything.
+
+    `base` is `known` when the registry already held an entry for the folder and
+    `unknown` when it held none: a fresh CLI has no baseline, and saying
+    `unchanged` about a source it never read would be a claim it cannot make.
+    `estado` is `sin-cambio` (the fingerprint matched and nothing was read
+    again), `cargado` (the source was trial-loaded) or `fallo` (the trial load
+    refused it, with `motivo`).
+    """
+
+    cargado: PluginCargado | None = None
+    motivo: str = ""
+    estado: str = "fallo"
+    base: str = "unknown"
+
+
 def huella_de(ruta: Path) -> tuple[Sello, ...]:
     """The fingerprint of the declaration on disk: path, mtime and size.
 
@@ -199,6 +217,35 @@ class Registro:
         else:  # pragma: no cover — a loader that reads a folder that is not there
             self._entradas.pop(clave, None)
         return Vigente(cargado=plugin, recargado=True)
+
+    def entrada(self, ruta: Path) -> Entrada | None:
+        """The cached entry for `ruta`, if any. A read: the registry is not touched."""
+        return self._entradas.get(str(ruta.resolve()))
+
+    def inspeccionar(
+        self, ruta: Path, cargar: Callable[[Path], PluginCargado]
+    ) -> Inspeccion:
+        """What `ruta` is right now, without saving or removing any entry.
+
+        It is the read `check` needs and `cargar` is not: a matching fingerprint
+        is answered from the cache without touching the disk again, and a
+        changed or unknown source is trial-loaded, with the answer thrown away.
+        The registry keeps exactly what it had, whatever the trial says: a
+        check that saved its result would be an update in disguise, and one
+        that dropped a folder it could not read would lose the last good
+        declaration the server is still running.
+        """
+        clave = str(ruta.resolve())
+        huella = huella_de(ruta)
+        entrada = self._entradas.get(clave)
+        base = "known" if entrada is not None else "unknown"
+        if entrada is not None and huella and entrada.huella == huella:
+            return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
+        try:
+            plugin = cargar(ruta)
+        except PluginNoCargable as exc:
+            return Inspeccion(motivo=str(exc), estado="fallo", base=base)
+        return Inspeccion(cargado=plugin, estado="cargado", base=base)
 
     def _guardar(self, clave: str, entrada: Entrada) -> None:
         """One entry in, and the oldest one out when the bound is reached."""
