@@ -10,8 +10,8 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Implement local lifecycle commands, strict atomic writer, selected loads, non-mutating checks, registry-lifetime tests and guides | `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/plugins/lifecycle.py`, `registro.py`, `recarga.py`, `manifiesto.py`; `tests/multiagentg/test_plugins_lifecycle.py`, `test_plugins_terminal.py`; `docs/guides/plugins.md`, `docs/guides/terminal-plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1–R10 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
+| T1 | Implement local lifecycle commands, strict atomic writer, selected loads, non-mutating checks, registry-lifetime tests and guides | `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/plugins/lifecycle.py`, `registro.py`, `recarga.py`, `manifiesto.py`; `tests/multiagentg/test_plugins_lifecycle.py`, `test_plugins_terminal.py`; `docs/guides/plugins.md`, `docs/guides/terminal-plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1–R10 | test-driven-development, work-unit-commits | done | `80f60e43`, `0f54e5b3`, `d8f84616` |
+| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | in progress | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
 
@@ -86,3 +86,5 @@ None yet.
 ## Log
 
 - 2026-12-05 · Owner chose local lifecycle; review-r1's 6 blocks and 6 important findings are applied and the spec is approved autonomously under ADR-0078.
+- 2026-12-22 · T1 delivered in `80f60e43`; audit 1 PASS on that commit, its five minor observations closed in `0f54e5b3`. Round-1 CI run 51007498093 failed one census test, fixed in `d8f84616`.
+- 2026-12-26 · `origin/main` (`6d320c4a`) merged in `a2d80b63`; version 6.2.230.
