@@ -1794,6 +1794,9 @@ def create_app(
     from multiagentg.infrastructure.agent_server.pregunta_tool import (
         install as install_pregunta,
     )
+    from multiagentg.infrastructure.agent_server.subagent_tool import (
+        install as install_subagent,
+    )
     from multiagentg.infrastructure.agent_server.webfetch_tool import (
         install as install_webfetch,
     )
@@ -1832,6 +1835,9 @@ def create_app(
     # removes it from a profile. Its catalog, its `fetch` and its accounting are
     # wired below, where the app state and the live session already exist.
     install_execute()
+    # The `subagent` tool, in the same registry. Who may be called, and with what,
+    # is the gate's and `subagentes`' to say on every call.
+    install_subagent()
     instalar_tolerancia_de_herramientas()
     # The caps of `tool_output` (B-42), installed after the tolerance so they
     # are the outermost hook: the cap reads the observation the caps of

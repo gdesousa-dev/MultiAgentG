@@ -95,6 +95,11 @@ def invocation_context(
         _CWD.reset(cwd_token)
 
 
+def context_of(parent) -> contextlib.AbstractContextManager[None]:
+    """The context of a call this conversation makes."""
+    return invocation_context(_working_dir(parent), getattr(parent, _BOUND, None))
+
+
 def current_invocation() -> tuple[str, tuple[int, str] | str]:
     """The directory and destination in force, or a refusal without them."""
     cwd, destination = _CWD.get(), _DESTINATION.get()
@@ -267,7 +272,7 @@ def _task_description() -> str:
 # --- What the parent may call ----------------------------------------------------
 
 
-def _check_parent_rules(parent, agent_id) -> None:
+def check_parent_rules(parent, agent_id) -> None:
     """Refuse a call its parent's own agent may not make, before any factory."""
     decision = gate_ejecucion.decide_subagent_call(
         getattr(getattr(parent, "state", None), "tags", None),
@@ -281,32 +286,42 @@ def _check_parent_rules(parent, agent_id) -> None:
 # --- Follow-ups ---------------------------------------------------------------
 
 
-def _check_resume(manager, conversation_id, agent_id: str) -> None:
-    """A follow-up goes to its own parent's child, under the same agent.
-
-    The identity is the one persisted with the child, read before any factory,
-    LLM or conversation exists, and it is never rewritten.
-    """
+def persisted_tags(manager, conversation_id) -> object:
+    """The tags stored with a child, or None when it has no record to read."""
     from openhands.sdk.conversation.persistence_const import BASE_STATE
 
     record = Path(manager._persistence_dir) / conversation_id.hex / BASE_STATE
     try:
-        identity = child_identity(
-            json.loads(record.read_text(encoding="utf-8")).get("tags")
-        )
+        return json.loads(record.read_text(encoding="utf-8")).get("tags")
+    except OSError, ValueError, AttributeError:
+        return None
+
+
+def check_identity(tags: object, parent, agent_id: str) -> None:
+    """Refuse a follow-up to a child that is not this parent's, or not this agent."""
+    try:
+        identity = child_identity(tags)
     except AgentDefinitionError as exc:
         raise SubagentRefused(f"{exc}: it cannot be resumed") from None
-    except OSError, ValueError, AttributeError:
-        identity = None
     if identity is None:
         raise SubagentRefused("the task has no subagent record: it cannot be resumed")
-    if identity.parent_id != str(manager.parent_conversation.state.id):
+    if identity.parent_id != str(parent.state.id):
         raise SubagentRefused("the task belongs to another conversation")
     if agent_id != identity.agent_id:
         raise SubagentRefused(
             f"the task runs agent {identity.agent_id!r}: a follow-up names that "
             f"agent, not {agent_id!r}"
         )
+
+
+def _check_resume(manager, conversation_id, agent_id: str) -> None:
+    """A follow-up goes to its own parent's child, under the same agent.
+
+    The identity is the one persisted with the child, read before any factory,
+    LLM or conversation exists, and it is never rewritten.
+    """
+    tags = persisted_tags(manager, conversation_id)
+    check_identity(tags, manager.parent_conversation, agent_id)
     cwd, _ = current_invocation()
     subagent_definition(agent_id, cwd)
 
@@ -351,8 +366,8 @@ def _wrap_manager() -> None:
         conversation=None,
     ):
         parent = self._parent_conversation or conversation
-        _check_parent_rules(parent, subagent_type)
-        with invocation_context(_working_dir(parent), getattr(parent, _BOUND, None)):
+        check_parent_rules(parent, subagent_type)
+        with context_of(parent):
             return start(self, prompt, subagent_type, resume, description, conversation)
 
     def _get_conversation(self, *args, **kwargs):
@@ -373,7 +388,13 @@ def _wrap_manager() -> None:
         task = self._tasks.get(resume)
         if task is not None:
             _check_resume(self, task.conversation_id, subagent_type)
-        return resume_task(self, resume, subagent_type)
+        resumed = resume_task(self, resume, subagent_type)
+        # The vendor opens it again without the limits of a run, so a child that
+        # is continued would lose the ones it was created with.
+        parent = self.parent_conversation
+        resumed.conversation.max_iteration_per_run = parent.max_iteration_per_run
+        resumed.conversation.max_budget_per_run = parent.max_budget_per_run
+        return resumed
 
     task_manager.start_task = start_task
     task_manager._get_conversation = _get_conversation

@@ -1542,7 +1542,7 @@ def _recurso_de_skill(accion) -> tuple[str, str] | None:
 
 
 #: The tools that call a subagent, with the field that names it.
-_SUBAGENT_TOOLS = {"task": "subagent_type"}
+_SUBAGENT_TOOLS = {"task": "subagent_type", "subagent": "agent"}
 #: The name the permission rules give to calling a subagent.
 SUBAGENT_ACTION = "subagent"
 

@@ -146,6 +146,9 @@ The `task` tool (the `task_tool_set` tool of a conversation) launches the declar
 declared with that name. `general` and `explore` are the agents described above, never the tool
 library's.
 
+The `subagent` tool launches the same agents without holding the conversation, and is told in
+[subagents in the background](subagents.md). What follows holds for both.
+
 Each child takes from its own declaration, read again on every call:
 
 | From the declaration | What the child gets |

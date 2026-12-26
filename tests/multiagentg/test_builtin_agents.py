@@ -600,6 +600,28 @@ def test_general_and_explore_call_no_subagent(state, project):
     assert planning.accion is Accion.DENEGAR
 
 
+@pytest.mark.parametrize("tool", ["subagent", "task"])
+def test_the_gate_decides_the_call_by_the_agent_it_names(state, project, tool):
+    def call(name):
+        field = "agent" if tool == "subagent" else "subagent_type"
+        return _action(tool, **{field: name})
+
+    assert _decide(_context(project, "build"), project, call("explore")) is (
+        Accion.CONFIRMAR
+    )
+    _permissions(
+        state,
+        ("subagent", "*", "deny"),
+        ("subagent", "explore", "allow"),
+    )
+    context = _context(project, "build")
+    assert _decide(context, project, call("explore")) is Accion.PERMITIR
+    assert _decide(context, project, call("general")) is Accion.DENEGAR
+    _prefs(state, mode="plan", permission="bypass")
+    planning = gate_ejecucion.leer_contexto(str(project))
+    assert _decide(planning, project, call("explore")) is Accion.DENEGAR
+
+
 # --- What the user denies stays denied ------------------------------------------------
 
 _DENIED = (
