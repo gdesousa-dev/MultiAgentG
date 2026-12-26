@@ -103,7 +103,7 @@ None related: P-124 is the aggregate parity tracker and this revision does not d
   carries its own name (`glob`, `grep`) and its pattern.
 - The catalog declares the `tools` of `explore` (terminal, file editor, glob, grep, webfetch and
   websearch). The spec does not mention them, and with the ordinary set it could not search.
-- `/state/plan` is created when the instruction is composed: the file tool does not create the folder
+- `<state>/plan` is created when the instruction is composed: the file tool does not create the folder
   of a file, and the profile may write nowhere else.
 - A `*` deny reaches a tool with no resource by its name, so a rule can now name such a tool
   (`task_tracker * deny`), which before matched nothing.
