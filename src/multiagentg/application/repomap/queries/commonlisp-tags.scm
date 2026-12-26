@@ -13,9 +13,9 @@
     "quote" "setq" "setf" "loop" "flet" "labels"))
 
 ; A parameter list calls nothing.
-(defun_header lambda_list: (list_lit . value: (sym_lit) @ignore))
+(defun_header lambda_list: (list_lit . value: (sym_lit) @name.unused))
 (defun_header
-  lambda_list: (list_lit value: (list_lit . value: (sym_lit) @ignore)))
+  lambda_list: (list_lit value: (list_lit . value: (sym_lit) @name.unused)))
 
 (list_lit
   . value: (sym_lit) @_head

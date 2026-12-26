@@ -172,7 +172,7 @@ Callers: `repomap/__init__.py`, `infrastructure/repomap/cache.py` (imports `Tag`
 
 **C2 · Tags.** The language comes from the file name (`grep_ast.filename_to_lang`), the text from `io.read_text`, the captures from the query of the language. A capture named `name.definition.*` gives kind `def`, `name.reference.*` gives `ref`, any other name gives nothing; `line` counts from 0. If there are definitions and no references, every name token of the Pygments lexer for the file is added as a `ref` on line `-1`. Unknown language, no grammar, no query, or empty or unreadable text gives no tags.
 
-**C3 · Tag cache.** Key: the absolute file name. Value: `{"mtime": <float>, "data": [Tag, …]}`. An entry is good while the modification time is the same. A file that does not exist gives `[]` and one warning naming it. On `TagCacheError`, from any cache operation: `recreate()` once and go on with what it returns; if that also fails, warn and go on with a dictionary. The map comes out in every case.
+**C3 · Tag cache.** Key: the absolute file name. Value: `{"mtime": <float>, "data": [Tag, …]}`. An entry is good while the modification time is the same. A file that does not exist gives `[]` and one warning naming it, also when it goes away while the map is made. On `TagCacheError`, from any cache operation: `recreate()` once and go on with what it returns; if that also fails, warn and go on with a dictionary. The map comes out in every case.
 
 **C4 · No map.** `get_repo_map` returns `None` with a budget of zero or less, without `other_files`, or when nothing results. A `RecursionError` gives one `tool_error` and turns the map off for that object.
 
@@ -214,7 +214,7 @@ The map does not need `important.py`: files without symbols already appear after
 
 Thirty-one files named `<language>-tags.scm`. They must compile with the pinned `tree-sitter-language-pack==0.13.0`. The author learns the node names from the grammar itself: parse a sample with `grep_ast.tsl.get_parser(language)` and read the tree, or read the grammar's `node-types.json`.
 
-**E1.** Only two capture families count: `name.definition.<kind>` and `name.reference.<kind>`, on the node whose text is the name. `<kind>` is free. A helper capture may have any other name. No documentation-comment handling is needed.
+**E1.** Only two capture families count: `name.definition.<kind>` and `name.reference.<kind>`, on the node whose text is the name. `<kind>` is free. `name.unused` marks a name that another pattern takes for a use and is not one: the engine drops that reference. Any other capture is a helper of its query and starts with `_`. No documentation-comment handling is needed.
 
 **E2.** `tests/multiagentg/test_contract_tag_queries.py` has one source per language with its exact definitions and its required references. More references are allowed when they are uses of a name; keywords of the language are not.
 
