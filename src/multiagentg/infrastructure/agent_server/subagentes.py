@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Final
 
+from multiagentg.application.command_gate import Accion
 from multiagentg.domain.agent_def import (
     TAG_AGENT,
     TAG_INVOCATION,
@@ -37,7 +38,11 @@ from multiagentg.domain.agent_def import (
 )
 from multiagentg.domain.agent_profiles import PURPOSE
 from multiagentg.domain.risk.modes import PermissionMode
-from multiagentg.infrastructure.agent_server import mag_api, presupuesto
+from multiagentg.infrastructure.agent_server import (
+    gate_ejecucion,
+    mag_api,
+    presupuesto,
+)
 from multiagentg.infrastructure.agent_server.headless import TOOLS
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 
@@ -252,6 +257,20 @@ def _task_description() -> str:
     )
 
 
+# --- What the parent may call ----------------------------------------------------
+
+
+def _check_parent_rules(parent, agent_id) -> None:
+    """Refuse a call its parent's own agent may not make, before any factory."""
+    decision = gate_ejecucion.decide_subagent_call(
+        getattr(getattr(parent, "state", None), "tags", None),
+        _working_dir(parent),
+        str(agent_id or ""),
+    )
+    if decision.accion is Accion.DENEGAR:
+        raise SubagentRefused(decision.motivo)
+
+
 # --- Follow-ups ---------------------------------------------------------------
 
 
@@ -325,6 +344,7 @@ def _wrap_manager() -> None:
         conversation=None,
     ):
         parent = self._parent_conversation or conversation
+        _check_parent_rules(parent, subagent_type)
         with invocation_context(_working_dir(parent), getattr(parent, _BOUND, None)):
             return start(self, prompt, subagent_type, resume, description, conversation)
 

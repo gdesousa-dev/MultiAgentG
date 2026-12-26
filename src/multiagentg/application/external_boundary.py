@@ -39,7 +39,12 @@ disco y no sabe qué hay en cada ruta.
 """
 
 from multiagentg.application.gate_rutas import Variables, es_incierta, forma_canonica
-from multiagentg.domain.risk.reglas import VEREDICTOS, Regla, regla_ganadora
+from multiagentg.domain.risk.reglas import (
+    VEREDICTOS,
+    Regla,
+    names_tool,
+    regla_ganadora,
+)
 
 __all__ = [
     "HERRAMIENTA_EXTERNA",
@@ -136,7 +141,7 @@ def _reglas_externas(
     """
     expandidas = []
     for regla in reglas:
-        if regla.herramienta.lower() != HERRAMIENTA_EXTERNA:
+        if not names_tool(regla, HERRAMIENTA_EXTERNA):
             continue
         if regla.veredicto not in VEREDICTOS:
             continue

@@ -104,7 +104,9 @@ from multiagentg.application.command_gate import (
     Decision,
     decidir_comando,
     decidir_entrada,
+    decidir_herramienta,
     decidir_recursos,
+    refused_by_name,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.application.hooks import (
@@ -120,7 +122,11 @@ from multiagentg.domain.agent_def import (
     can_be_invoked,
     child_identity,
 )
-from multiagentg.domain.agent_profiles import is_builtin
+from multiagentg.domain.agent_profiles import (
+    ENVIRONMENT_ASKS,
+    PLAN_EXEMPT,
+    is_builtin,
+)
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
@@ -249,7 +255,8 @@ def leer_contexto(
     Without `agent.definition` the profile the product ships for the global
     execution governs (`build` or `plan`, `mag_api.implicit_agent`), with the
     global permission mode. The rules of a shipped profile, chosen or implicit,
-    are added after the rules in force instead of taking their place. With no
+    are added after the rules in force instead of taking their place, and a
+    `deny` that a file declares stays final over them. With no
     brain registry there are no profiles, and the global modes and rules decide.
 
     `invocation` is the kind of call being decided, `primary` or `subagent`,
@@ -319,18 +326,26 @@ def _contexto_de_las_capas(
     protegidas, variables = _rutas_y_variables()
     steps = None
     perfil = None
+    declaradas = ()
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and its `deny` rules
-        # come last, where the matching rule wins.
+        # come last, where the matching rule wins. Over a shipped profile the
+        # system's whole list is one of the declared ones, whose `deny` is final.
         sistema = mag_api.agente_de_sistema()
         negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
         agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
         permiso = _mas_estricto(defn.permission, sistema.get("permission"))
-        perfil = defn.name if is_builtin(defn.name) else None
-        propias = (*reglas, *defn.reglas) if perfil else defn.reglas
-        reglas = (*propias, *negadas)
         steps = defn.steps
+        if is_builtin(defn.name):
+            perfil = defn.name
+            reglas = (*reglas, *defn.reglas)
+            declaradas = tuple(
+                tuple(Regla(**fila) for fila in lista)
+                for lista in mag_api.declared_rule_lists(cwd)
+            )
+        else:
+            reglas = (*defn.reglas, *negadas)
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -340,6 +355,9 @@ def _contexto_de_las_capas(
         variables=variables,
         steps_maximo=steps,
         builtin_profile=perfil,
+        declared_lists=declaradas,
+        confirming_rules=ENVIRONMENT_ASKS if perfil else (),
+        plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
     )
 
 
@@ -1518,6 +1536,59 @@ def _recurso_de_skill(accion) -> tuple[str, str] | None:
     return _skill_como_recurso(getattr(accion.action, "name", None))
 
 
+#: The tools that call a subagent, with the field that names it.
+_SUBAGENT_TOOLS = {"task": "subagent_type"}
+#: The name the permission rules give to calling a subagent.
+SUBAGENT_ACTION = "subagent"
+
+
+def _subagent_resource(accion) -> tuple[str, str] | None:
+    """`(subagent, agent id)` of an action that calls a subagent, for the rules."""
+    field_name = _SUBAGENT_TOOLS.get(getattr(accion, "tool_name", ""))
+    if field_name is None:
+        return None
+    called = getattr(accion.action, field_name, None)
+    return (SUBAGENT_ACTION, called) if isinstance(called, str) and called else None
+
+
+def decide_subagent_call(tags: object, cwd: str | None, agent_id: str) -> Decision:
+    """The parent's side of a subagent call, decided before the child exists.
+
+    `tags` are the parent's. What the mode would ask for was asked by the gate on
+    the action itself; this is the half that denies, for the call that reaches
+    the subagents by any other way.
+    """
+    return decidir_herramienta(
+        solo_lectura=False,
+        riesgo=SecurityRisk.MEDIUM,
+        contexto=leer_contexto_de(tags, cwd),
+        recurso=(SUBAGENT_ACTION, agent_id),
+        cwd=cwd,
+    )
+
+
+def _search_resource(accion) -> tuple[str, str] | None:
+    """`(glob|grep, pattern)` of a search that names no folder, for the rules.
+
+    One that names a folder is decided as reading it. Without one there would be
+    nothing for a rule to match, and an `allow` of the search would waive nothing.
+    """
+    if accion.tool_name not in _BUSQUEDAS or getattr(accion.action, "path", None):
+        return None
+    return (accion.tool_name, str(getattr(accion.action, "pattern", "") or ""))
+
+
+def _refused_name(nombre: str, recursos, contexto) -> Decision | None:
+    """The denial of the tool by its name, where no resource carries it.
+
+    A search is asked by name too: its resource may be the folder it reads. `finish`
+    and `think` do nothing outside the turn, and no rule takes them away.
+    """
+    if nombre in _SIN_CONFIRMAR or (recursos and nombre not in _BUSQUEDAS):
+        return None
+    return refused_by_name(nombre, contexto)
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -1533,14 +1604,19 @@ def decidir_accion(
     P-117) with its URL and the vendored `invoke_skill` (B-30) with the name of
     the skill it loads. Code Mode (`execute`, B-24) brings `*`: it has no single
     operand —what a script does is the catalog it calls— so denying `execute *`
-    removes it from a profile in every mode. The rest depend only on the modes,
-    on the hook and on whether they declare themselves read-only.
+    removes it from a profile in every mode. Calling a subagent brings its id
+    (`subagent`). The rest depend only on the modes, on the hook and on whether
+    they declare themselves read-only, unless a `deny` rule takes the tool away by
+    its name, or every tool with `*`.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
         entrada = getattr(accion.action, "is_input", False) is True
         if entrada and es_tecla(comando):
-            return decidir_entrada(contexto)
+            tecla = decidir_entrada(contexto)
+            if tecla.accion is Accion.DENEGAR:
+                return tecla
+            return refused_by_name("bash", contexto) or tecla
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
@@ -1561,6 +1637,12 @@ def decidir_accion(
     recurso_skill = _recurso_de_skill(accion)
     if recurso_skill is not None:
         recursos = (*recursos, recurso_skill)
+    busqueda = _search_resource(accion)
+    if busqueda is not None:
+        recursos = (*recursos, busqueda)
+    recurso_subagente = _subagent_resource(accion)
+    if recurso_subagente is not None:
+        recursos = (*recursos, recurso_subagente)
     recurso_ejecuta = _recurso_de_ejecuta(accion)
     if recurso_ejecuta is not None:
         recursos = (*recursos, recurso_ejecuta)
@@ -1570,13 +1652,16 @@ def decidir_accion(
         or (bool(recursos) and all(tipo == "read" for tipo, _ in recursos))
         or accion.tool_name in _HERRAMIENTAS_DE_PLAN
     )
-    return decidir_recursos(
+    decision = decidir_recursos(
         solo_lectura=solo_lectura,
         riesgo=_riesgo_declarado(accion),
         contexto=contexto,
         recursos=recursos,
         cwd=cwd,
     )
+    if decision.accion is Accion.DENEGAR:
+        return decision
+    return _refused_name(accion.tool_name, recursos, contexto) or decision
 
 
 def _directorio_de_trabajo(state) -> str | None:

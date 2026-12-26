@@ -31,6 +31,7 @@ __all__ = [
     "es_incierta",
     "forma_canonica",
     "formas_para_reglas",
+    "governing_rule_among",
     "regla_que_deniega",
     "ruta_protegida_tocada",
 ]
@@ -320,4 +321,28 @@ def regla_que_deniega(
             hijo = regla_ganadora(reglas, herramienta, forma.rstrip("/") + "/_")
             if hijo is not None and hijo.veredicto == "deny":
                 return forma, hijo
+    return None
+
+
+def governing_rule_among(
+    herramienta: str,
+    texto: str,
+    reglas: tuple[Regla, ...],
+    buscadas: tuple[Regla, ...],
+    variables: Variables,
+    cwd: str | None,
+    desde: tuple[str, ...] = (),
+) -> tuple[str, Regla] | None:
+    """`(path, rule)` when the rule that governs `texto` is one of `buscadas`.
+
+    The same forms of the path as `regla_que_deniega`, so a file is recognized
+    however the operand writes it.
+    """
+    for fragmento in _fragmentos(texto):
+        if fragmento == texto and texto.startswith("-"):
+            continue
+        for forma in formas_para_reglas(fragmento, variables, cwd, desde):
+            ganadora = regla_ganadora(reglas, herramienta, forma)
+            if ganadora is not None and ganadora in buscadas:
+                return forma, ganadora
     return None

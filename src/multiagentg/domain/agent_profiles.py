@@ -11,12 +11,18 @@ declaration with the same id is merged over it like any other override:
 | `general` | subagent | build |
 | `explore` | subagent | plan |
 
+The policies are written with the action labels the published documentation uses
+and emitted with the names the permission rules of this product use (`IDENTITY`).
+They are added after the rules in force; what the gate does beyond matching them
+(`confirming_rules`, `PLAN_EXEMPT`) is said here too, next to the rules it is for.
+
 A profile names no model and no brain of its own: whoever seeds it passes the
 default brain in force, so changing the default changes them all.
 """
 
 from multiagentg.domain.agent_def import AgentInvocation
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.risk.reglas import ANY_TOOL, Regla
 
 BUILD = "build"
 PLAN = "plan"
@@ -34,6 +40,56 @@ _AXES: dict[str, tuple[AgentInvocation, AgentMode]] = {
 PURPOSE = {
     GENERAL: "A subagent for a task of several steps that may change files",
     EXPLORE: "A read-only subagent that searches and reads the code and the web",
+}
+
+#: The published action labels that this product's rules call something else.
+IDENTITY = {
+    "question": "pregunta",
+    "shell": "bash",
+    "external-directory": "external_directory",
+    "websearch": "websearch.use",
+}
+
+
+def _rule(action: str, pattern: str, verdict: str) -> Regla:
+    return Regla(IDENTITY.get(action, action), pattern, verdict)
+
+
+#: Reading an environment file asks, unless it is the example one.
+ENVIRONMENT_ASKS = (_rule("read", "*.env", "ask"), _rule("read", "*.env.*", "ask"))
+_ENVIRONMENT = (*ENVIRONMENT_ASKS, _rule("read", "*.env.example", "allow"))
+
+#: What `explore` may use, in the published labels.
+EXPLORE_ACTIONS = (
+    "shell",
+    "read",
+    "glob",
+    "grep",
+    "webfetch",
+    "websearch",
+    "external-directory",
+)
+
+_RULES: dict[str, tuple[Regla, ...]] = {
+    BUILD: (_rule("question", "*", "allow"), *_ENVIRONMENT),
+    PLAN: (),
+    GENERAL: (_rule("question", "*", "deny"), _rule("subagent", "*", "deny")),
+    EXPLORE: (
+        _rule(ANY_TOOL, "*", "deny"),
+        *(_rule(action, "*", "allow") for action in EXPLORE_ACTIONS),
+        *_ENVIRONMENT,
+    ),
+}
+
+#: The tools of `explore`: those its rules let it use. The others take the
+#: ordinary set.
+_TOOLS: dict[str, tuple[str, ...]] = {
+    EXPLORE: ("terminal", "file_editor", "glob", "grep", "webfetch", "websearch"),
+}
+
+#: What each profile may do in the `plan` execution although it is not a read.
+PLAN_EXEMPT: dict[str, frozenset[str]] = {
+    EXPLORE: frozenset({IDENTITY["websearch"]}),
 }
 
 #: The ids of the profiles, in the order they are seeded and listed.
@@ -57,6 +113,15 @@ def definiciones(default_brain: str) -> list[dict]:
             "mode": mode.value,
             "execution": execution.value,
             "permission": PermissionMode.PREGUNTAR.value,
+            "reglas": [
+                {
+                    "herramienta": rule.herramienta,
+                    "patron": rule.patron,
+                    "veredicto": rule.veredicto,
+                }
+                for rule in _RULES[name]
+            ],
+            "tools": list(_TOOLS.get(name, ())),
         }
         for name, (mode, execution) in _AXES.items()
     ]

@@ -17,11 +17,13 @@ from multiagentg.application.command_gate import (
 from multiagentg.domain import agent_profiles
 from multiagentg.domain.agent_def import AgentInvocation, definicion
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.risk.reglas import regla_ganadora
 from multiagentg.infrastructure.agent_server import (
     agent_server,
     gate_ejecucion,
     headless,
     mag_api,
+    websearch_body,
 )
 
 _PROFILE = """
@@ -332,3 +334,371 @@ def test_a_run_takes_what_the_user_declared_over_the_profile(
     assert run["permiso"] == run["context"].permiso.value == "bypass"
     assert run["herramientas"] == ("terminal",)
     assert run["llm"]["model"].endswith("first-small")
+
+
+# --- The policies -------------------------------------------------------------------
+
+#: The tools of the vendor and of the product that declare they change nothing.
+_READERS = ("glob", "grep", "webfetch", "pregunta", "think", "finish")
+_TOOLS = {
+    name: SimpleNamespace(annotations=SimpleNamespace(readOnlyHint=True))
+    for name in _READERS
+}
+
+
+def _action(tool, risk="LOW", **fields):
+    return SimpleNamespace(
+        id=tool, tool_name=tool, action=SimpleNamespace(**fields), security_risk=risk
+    )
+
+
+def _context(project, name, permission=None, state=None):
+    """The gate's context for a shipped profile, called the way it may be."""
+    kind = "subagent" if name in ("general", "explore") else "primary"
+    if permission is not None and state is not None:
+        _declare(state, name, permission=permission)
+    return gate_ejecucion.leer_contexto(str(project), name, kind)
+
+
+def _decide(context, project, action):
+    return gate_ejecucion.decidir_accion(_TOOLS, action, context, str(project)).accion
+
+
+def _view(path):
+    return _action("file_editor", command="view", path=str(path))
+
+
+def _edit(path):
+    return _action("file_editor", command="create", path=str(path))
+
+
+def _shell(command):
+    return _action("terminal", command=command)
+
+
+def test_the_policies_use_the_names_the_rules_of_the_product_use():
+    assert agent_profiles.IDENTITY == {
+        "question": "pregunta",
+        "shell": "bash",
+        "external-directory": "external_directory",
+        "websearch": "websearch.use",
+    }
+    tables = {t["name"]: t for t in agent_profiles.definiciones("first")}
+    rules = {
+        name: [(r["herramienta"], r["patron"], r["veredicto"]) for r in t["reglas"]]
+        for name, t in tables.items()
+    }
+    environment = [
+        ("read", "*.env", "ask"),
+        ("read", "*.env.*", "ask"),
+        ("read", "*.env.example", "allow"),
+    ]
+    assert rules["build"] == [("pregunta", "*", "allow"), *environment]
+    assert rules["general"] == [("pregunta", "*", "deny"), ("subagent", "*", "deny")]
+    assert rules["explore"] == [
+        ("*", "*", "deny"),
+        *(
+            (name, "*", "allow")
+            for name in (
+                "bash",
+                "read",
+                "glob",
+                "grep",
+                "webfetch",
+                "websearch.use",
+                "external_directory",
+            )
+        ),
+        *environment,
+    ]
+
+
+def test_the_rules_are_the_base_then_the_profile_then_the_user(state, project):
+    _declare(state, "build", ("bash", "make *", "deny"))
+    base = tuple(gate_ejecucion.Regla(**row) for row in mag_api.leer_permisos())
+    shipped = agent_profiles._RULES["build"]
+    mine = gate_ejecucion.Regla("bash", "make *", "deny")
+    assert _context(project, "build").reglas == (*base, *shipped, mine)
+
+
+@pytest.mark.parametrize("name", ["build", "explore"])
+@pytest.mark.parametrize("permission", list(PermissionMode))
+def test_reading_an_environment_file_asks_except_in_bypass(
+    state, project, name, permission
+):
+    context = _context(project, name, permission.value, state)
+    asked = Accion.PERMITIR if permission is PermissionMode.BYPASS else Accion.CONFIRMAR
+    for action in (
+        _view(project / ".env"),
+        _view(project / ".env.local"),
+        _view(project / ".env" / "."),
+        _shell("cat .env"),
+        _shell("cat config/.env.local"),
+    ):
+        assert _decide(context, project, action) is asked, action
+    if name == "build" and permission is not PermissionMode.BYPASS:
+        assert "read *.env" in decidir_comando("cat < .env", context).motivo
+    assert _decide(context, project, _view(project / ".env.example")) is (
+        Accion.PERMITIR
+    )
+    assert _decide(context, project, _view(project / "README.md")) is Accion.PERMITIR
+
+
+def test_an_example_file_is_read_by_the_shell_without_the_environment_asking(
+    state, project
+):
+    context = _context(project, "explore")
+    assert _decide(context, project, _shell("cat .env.example")) is Accion.PERMITIR
+
+
+@pytest.mark.parametrize("name", ["build", "plan", "general", "explore"])
+@pytest.mark.parametrize("permission", list(PermissionMode))
+def test_the_environment_of_the_state_is_denied_in_every_mode(
+    state, project, name, permission
+):
+    context = _context(project, name, permission.value, state)
+    secret = state / ".env"
+    for action in (_view(secret), _shell(f'cat "{secret.as_posix()}"')):
+        assert _decide(context, project, action) is Accion.DENEGAR
+
+
+def test_the_profiles_without_the_environment_rules_keep_the_default_denial(
+    state, project
+):
+    for name in ("plan", "general"):
+        context = _context(project, name, "bypass", state)
+        assert _decide(context, project, _view(project / ".env")) is Accion.DENEGAR
+
+
+def test_only_the_question_policy_of_each_profile_decides_a_question(state, project):
+    question = _action("pregunta", pregunta="which one?")
+    decided = {
+        name: _decide(_context(project, name), project, question)
+        for name in ("build", "general", "explore")
+    }
+    assert decided == {
+        "build": Accion.PERMITIR,
+        "general": Accion.DENEGAR,
+        "explore": Accion.DENEGAR,
+    }
+
+
+def test_explore_uses_its_closed_set_and_nothing_else(state, project):
+    context = _context(project, "explore")
+    allowed = (
+        _shell("ls"),
+        _view(project / "README.md"),
+        _view(project.parent / "elsewhere.txt"),
+        _action("glob", pattern="*.py"),
+        _action("grep", pattern="x"),
+        _action("grep", pattern="x", path=str(project)),
+        _action("webfetch", url="https://example.com/"),
+        _action("websearch", query="python", risk="UNKNOWN"),
+    )
+    for action in allowed:
+        assert _decide(context, project, action) is Accion.PERMITIR, action
+    for action in (_action("think", thought="x"), _action("finish", message="x")):
+        assert _decide(context, project, action) is not Accion.DENEGAR, action
+    denied = (
+        _shell("touch x"),
+        _shell("echo x > y"),
+        _shell("rm x"),
+        _edit(project / "x.py"),
+        _action("apply_patch", patch="*** Add File: x.py\n"),
+        _action("task", subagent_type="general"),
+        _action("task_tracker", command="view"),
+        _action("planning_file_editor", command="create", path="PLAN.md"),
+        _action("invoke_skill", name="deploy"),
+        _action("execute", code="1"),
+        _action("image_gen", prompt="x", output_path="x.png"),
+        _action("server_tool_nobody_knows", data={"a": 1}),
+    )
+    for action in denied:
+        assert _decide(context, project, action) is Accion.DENEGAR, action
+
+
+def test_a_key_sent_to_a_process_is_denied_where_the_shell_is(state, project):
+    key = _action("terminal", command="C-c", is_input=True)
+    assert _decide(_context(project, "explore"), project, key) is Accion.PERMITIR
+    _declare(state, "explore", ("bash", "*", "deny"))
+    assert _decide(_context(project, "explore"), project, key) is Accion.DENEGAR
+
+
+def test_only_explore_searches_in_the_plan_execution(state, project):
+    search = _action("websearch", query="python", risk="UNKNOWN")
+    _declare(
+        state,
+        "reader",
+        ("websearch.use", "*", "allow"),
+        brain="first",
+        mode="subagent",
+        execution="plan",
+        permission="bypass",
+    )
+    reader = gate_ejecucion.leer_contexto(str(project), "reader", "subagent")
+    assert _decide(reader, project, search) is Accion.DENEGAR
+    plan = _context(project, "plan", "bypass", state)
+    assert _decide(plan, project, search) is Accion.DENEGAR
+    fetch = _action("webfetch", url="https://example.com/")
+    for context in (reader, plan):
+        assert _decide(context, project, fetch) is Accion.PERMITIR
+    # A hook in `deny` still comes first, and a rule of the user still counts.
+    (state / "hooks.toml").write_text('pre_tool = "deny"\n', encoding="utf-8")
+    assert _decide(_context(project, "explore"), project, search) is Accion.DENEGAR
+    (state / "hooks.toml").unlink()
+    _declare(state, "explore", ("websearch.use", "*", "deny"))
+    assert _decide(_context(project, "explore"), project, search) is Accion.DENEGAR
+
+
+def test_the_search_body_decides_with_the_child_that_calls_it(state, project):
+    def body(agent_id):
+        tags = {
+            "maginvocation": "subagent",
+            "magagentid": agent_id,
+            "magparentid": "parent",
+        }
+        with gate_ejecucion.on_behalf_of(tags):
+            return websearch_body._decidir("python", str(project)).accion
+
+    assert body("explore") is Accion.PERMITIR
+    _declare(
+        state,
+        "reader",
+        brain="first",
+        mode="subagent",
+        execution="plan",
+        permission="bypass",
+    )
+    assert body("reader") is Accion.DENEGAR
+
+
+def test_general_and_explore_call_no_subagent(state, project):
+    for name in ("general", "explore"):
+        tags = {
+            "maginvocation": "subagent",
+            "magagentid": name,
+            "magparentid": "parent",
+        }
+        refused = gate_ejecucion.decide_subagent_call(tags, str(project), "explore")
+        assert refused.accion is Accion.DENEGAR
+        nested = _action("task", subagent_type="explore")
+        assert _decide(_context(project, name), project, nested) is Accion.DENEGAR
+    primary = gate_ejecucion.decide_subagent_call({}, str(project), "explore")
+    assert primary.accion is not Accion.DENEGAR
+    _prefs(state, mode="plan")
+    planning = gate_ejecucion.decide_subagent_call({}, str(project), "explore")
+    assert planning.accion is Accion.DENEGAR
+
+
+# --- What the user denies stays denied ------------------------------------------------
+
+_DENIED = (
+    ("read", "*.env", "deny"),
+    ("read", "secret/*", "deny"),
+    ("edit", "prod/*", "deny"),
+    ("bash", "git log*", "deny"),
+    ("websearch.use", "*", "deny"),
+)
+
+
+def _permissions(folder, *rules):
+    (folder / "permisos.toml").write_text(
+        _rows(rules).replace("{table}", "reglas"), encoding="utf-8"
+    )
+
+
+def _forbidden(project, outside):
+    return (
+        _view(project / ".env"),
+        _shell("cat .env"),
+        _view(project / "secret" / "x"),
+        _shell("cat secret/x"),
+        _edit(project / "prod" / "x"),
+        _shell("git log -1"),
+        _view(outside / "x"),
+        _shell(f'cat "{(outside / "x").as_posix()}"'),
+        _action("websearch", query="python"),
+    )
+
+
+@pytest.mark.parametrize("where", ["state", "project", "same_id"])
+@pytest.mark.parametrize("name", ["build", "plan", "general", "explore"])
+@pytest.mark.parametrize("permission", list(PermissionMode))
+def test_a_declared_deny_is_final_under_every_profile(
+    state, project, where, name, permission
+):
+    outside = project.parent / "outside"
+    rules = (*_DENIED, ("external_directory", f"{outside.as_posix()}/*", "deny"))
+    if where == "same_id":
+        # A rule of an agent is compared with the path as the tool gives it.
+        rules = (*rules, ("read", "*secret*", "deny"), ("edit", "*prod*", "deny"))
+        _declare(state, name, *rules, permission=permission.value)
+    else:
+        _permissions(state if where == "state" else project / ".mag", *rules)
+        _declare(state, name, permission=permission.value)
+    if where == "state":
+        # The project's list takes the place of the state's, not of its denials.
+        _permissions(project / ".mag", ("bash", "npm *", "allow"))
+    context = _context(project, name)
+    for action in _forbidden(project, outside):
+        assert _decide(context, project, action) is Accion.DENEGAR, action
+
+
+@pytest.mark.parametrize("permission", list(PermissionMode))
+@pytest.mark.parametrize("execution", list(AgentMode))
+def test_a_declared_deny_is_final_when_the_profile_is_implicit(
+    state, project, execution, permission
+):
+    _prefs(state, mode=execution.value, permission=permission.value)
+    outside = project.parent / "outside"
+    _permissions(
+        state, *_DENIED, ("external_directory", f"{outside.as_posix()}/*", "deny")
+    )
+    blocked = {}
+    conversation = SimpleNamespace(
+        id="c",
+        tags={},
+        workspace=SimpleNamespace(working_dir=str(project)),
+        block_action=lambda key, reason: blocked.__setitem__(key, reason),
+        execution_status="running",
+    )
+    # The gate runs for a conversation of any confirmation policy.
+    actions = _forbidden(project, outside)
+    for number, action in enumerate(actions):
+        action.id = str(number)
+    gate_ejecucion.pasar_por_la_puerta(_TOOLS, conversation, actions, "waiting")
+    assert sorted(blocked, key=int) == [str(n) for n in range(len(actions))]
+
+
+def test_declared_rules_that_say_nothing_of_the_environment_leave_the_profile_ask(
+    state, project
+):
+    _permissions(state, ("bash", "npm *", "allow"))
+    context = _context(project, "build", "automatico", state)
+    assert _decide(context, project, _view(project / ".env")) is Accion.CONFIRMAR
+
+
+def test_a_list_of_the_system_keeps_its_own_order(state, project, monkeypatch):
+    rows = [
+        {"herramienta": "bash", "patron": "*", "veredicto": "deny"},
+        {"herramienta": "bash", "patron": "git status*", "veredicto": "allow"},
+        {"herramienta": "read", "patron": "*.env", "veredicto": "deny"},
+    ]
+    monkeypatch.setattr(mag_api, "_reglas_de_sistema", lambda: rows)
+    context = _context(project, "build")
+    assert _decide(context, project, _shell("git status")) is Accion.PERMITIR
+    assert _decide(context, project, _shell("git log")) is Accion.DENEGAR
+    assert _decide(context, project, _view(project / ".env")) is Accion.DENEGAR
+
+
+# --- The `*` of a deny rule ------------------------------------------------------------
+
+
+def test_a_star_names_every_tool_in_a_deny_rule_only():
+    star = tuple(gate_ejecucion.Regla("*", "*", v) for v in ("allow", "ask"))
+    assert regla_ganadora(star, "bash", "ls") is None
+    deny = gate_ejecucion.Regla("*", "*", "deny")
+    assert regla_ganadora((*star, deny), "mcp:files:read", "{}") == deny
+    allow = gate_ejecucion.Regla("bash", "*", "allow")
+    assert regla_ganadora((deny, allow), "bash", "ls") == allow
+    assert regla_ganadora((deny, allow), "external_directory", "/x") == deny

@@ -1053,6 +1053,22 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
     return _reglas_de(crudas)
 
 
+def declared_rule_lists(cwd: str | None = None) -> list[list[dict[str, str]]]:
+    """The lists of rules that files declare, each one apart.
+
+    The state's and the project's, where `leer_permisos` gives only the one that
+    governs, and never the default rules, which nobody declared. A list of the
+    system replaces both here too.
+    """
+    sistema = _reglas_de_sistema()
+    if sistema is not None:
+        return [sistema]
+    crudas = _leer_toml(_base() / "permisos.toml", {}).get("reglas", None)
+    listas = [] if crudas is None else [_reglas_de(crudas)]
+    capa = _capa_de_permisos(cwd)
+    return listas if capa is None else [*listas, capa]
+
+
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
     import tomlkit
 

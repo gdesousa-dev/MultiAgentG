@@ -84,11 +84,42 @@ name = "build"
 permission = "automatico"   # also when `build` governs without being selected
 ```
 
+What their rules add, in the names a rule of `permisos.toml` uses:
+
+| Agent | Rules it adds |
+|---|---|
+| `build` | `pregunta` allowed; reading `*.env` and `*.env.*` asks, `*.env.example` is allowed |
+| `general` | `pregunta` and `subagent` denied |
+| `explore` | everything denied except `bash`, `read`, `glob`, `grep`, `webfetch`, `websearch.use` and `external_directory`; the environment files as in `build` |
+
+- **What you deny stays denied.** A `deny` of the state's `permisos.toml`, of the project's
+  `.mag/permisos.toml` or of your own entry for the agent wins over these rules in every permission
+  mode, `bypass` included. Each file is checked on its own, so a project list that leaves out a
+  `deny` of the state does not remove it.
+- **Environment files.** The default denial of `*.env` applies until one of these agents governs:
+  `build` and `explore` ask instead, in `preguntar` and in `automatico`, for the file tools and for
+  what a shell command reads, and `bypass` reads them. To keep them closed, declare
+  `read *.env deny`. The `.env` of the state directory is denied always.
+- **`explore` only reads.** Its shell runs what the `plan` execution lets through, and it is the only
+  agent in that execution that may search the web.
+- **`general` and `explore` have nobody to confirm with**, so with their own `preguntar` whatever
+  would ask is refused; `permission = "automatico"` in an override lets `general` edit files.
+- Neither of them can call another subagent.
+
 - The brain cannot be changed. An override may repeat the default brain, and one that names another
   is refused, also when it named the default and the default has changed since.
 - An override that does not hold, or that disables the agent in charge, makes the gate deny
   everything with the reason. A mistake in some other agent does not.
 - Without a `brains.toml` that loads there are no such agents, and the global modes and rules decide.
+
+## Rules that name a tool, and `*`
+
+A rule names a tool as in `permisos.toml`. Two forms are worth knowing:
+
+- `herramienta = "*"` in a `deny` rule is every tool, those without a path or an argument included.
+  In an `allow` or an `ask` it matches nothing. `finish` and `think` cannot be denied.
+- `herramienta = "subagent"` is calling a subagent, with its name as the pattern:
+  `subagent explore allow` calls `explore` without asking.
 
 ## Subagent conversations at the gate
 
