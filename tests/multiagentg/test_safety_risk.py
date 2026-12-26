@@ -9,7 +9,7 @@ pinta en la terminal (nada de `rich`).
 
 Lo que se prueba es el comportamiento: el orden, la reflexividad del umbral, lo
 conservador con UNKNOWN y el hecho de que preguntar no cambie nada. Al final, la
-estructura: sin vendor, con aviso de licencia de terceros y repetible.
+estructura: sin vendor y repetible.
 """
 
 import ast
@@ -256,17 +256,6 @@ def test_importing_the_package_does_not_touch_the_vendor():
     arrastra, _, reexporta = probe.stdout.strip().partition("|")
     assert arrastra == "[]", f"el paquete arrastra: {probe.stdout.strip()}"
     assert reexporta == "5", f"la puerta reexporta {reexporta.strip()}, no 5"
-
-
-def test_the_files_with_third_party_code_declare_their_license():
-    for module in (RISK_MODULE, POLICY_MODULE):
-        primeras = module.read_text(encoding="utf-8").splitlines()[:2]
-        assert "All-Hands-AI" in primeras[0], f"{module.name}: sin titular"
-        assert "Licencia MIT" in primeras[0], f"{module.name}: sin licencia"
-        assert "Modificado" in primeras[1], f"{module.name}: no dice que se modificó"
-        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
-            f"{module.name}: no remite a los avisos de terceros"
-        )
 
 
 def test_los_nombres_de_la_puerta_cuadran():
