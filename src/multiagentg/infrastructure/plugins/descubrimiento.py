@@ -41,6 +41,13 @@ ENLACE_FUERA = (
 )
 
 
+#: Why a folder that became a link after it was found is not read.
+CAMBIADA = (
+    "ha pasado a ser un enlace mientras se leían los plugins: no se sigue hasta "
+    "la próxima lectura"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Raiz:
     """One discovery folder. `ruta` is None when a link takes it out of its project."""
@@ -196,15 +203,19 @@ def _hallazgo(raiz: Path, ruta: Path) -> Hallazgo | None:
 
 
 def impedimento(carpeta: Path, raiz: Path) -> str:
-    """Why what is under `carpeta` must not be read, or ''.
+    """Why `carpeta` must not be read, or ''.
 
-    Either some link leaves `raiz`, or there is more than can be checked.
+    Either some link leaves `raiz`, or there is more than can be checked, or
+    `carpeta` is no longer the real folder that was found: it was resolved when
+    the read began, and the plugins before it took their time to load.
 
     The loader opens the files of a plugin by name and follows what it finds, so
     a `skills/` that is a link reads whatever it points at. What a link inside
     the root reaches is walked too: it may hold the link that leaves. Each real
     folder is walked once, however many links lead to it.
     """
+    if destino_dentro(carpeta, raiz) != carpeta:
+        return CAMBIADA
     vistas = {carpeta}
     pendientes = [carpeta]
     contadas = 0

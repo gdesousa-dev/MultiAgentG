@@ -520,6 +520,32 @@ def test_an_absolute_link_inside_the_root_is_followed(tmp_path, monkeypatch):
     assert descubrimiento.destino_dentro(raiz / "a", raiz) == raiz / "b"
 
 
+@pytest.mark.parametrize("fuera", [True, False])
+def test_a_folder_swapped_for_a_link_during_the_read_is_not_loaded(
+    fuera, estado, tmp_path, monkeypatch
+):
+    """The folder is looked at again right before its own load."""
+    raiz = estado / "plugins"
+    _plugin(raiz, "a-uno")
+    dos = _plugin(raiz, "b-dos")
+    objetivo = _plugin(tmp_path / "fuera" if fuera else raiz / "a-uno", "otro")
+    leidas: list[str] = []
+
+    def _cargar(ruta: Path) -> PluginCargado:
+        leidas.append(ruta.name)
+        if ruta.name == "a-uno":
+            dos.rename(tmp_path / "apartado")
+            _enlazar(dos, objetivo)
+        return PluginCargado(name=ruta.name, version="", path=str(ruta))
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+    resultado = cargar_declarados()
+    assert leidas == ["a-uno"]
+    ((nombre, motivo),) = resultado.rechazados
+    assert nombre == "b-dos"
+    assert "enlace" in motivo
+
+
 # --- Precedence, aliases and the cap (R3) -----------------------------------------
 
 
