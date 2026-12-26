@@ -6,6 +6,7 @@ folder of the test, and the path rules are tested as pure functions of a
 platform and an environment, so every platform branch runs on every platform.
 """
 
+import importlib
 import logging
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -22,13 +23,11 @@ from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
     headless,
     imagegen_body,
-    imagegen_tool,
     mag_api,
     media_limits,
     presupuesto,
     runtime_settings,
     websearch_route,
-    websearch_tool,
 )
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.presentation import cli, tui
@@ -637,6 +636,17 @@ def test_both_readers_honor_one_system_document(layers):
     assert mag_api.leer_prefs(layers.cwd)["media"]["image"] == {"max_width": 111}
 
 
+def _install_tool(name: str) -> None:
+    """Register a tool module, which imports the vendor as soon as it loads."""
+    headless._vendor_on_path()
+    # The agent first, as the server does: entered through `sdk.tool`, the
+    # vendor's imports are circular.
+    importlib.import_module("openhands.sdk.agent")
+    importlib.import_module(
+        f"multiagentg.infrastructure.agent_server.{name}"
+    ).install()
+
+
 CONSUMERS = {
     "budget": lambda: presupuesto.budget_in_force(),
     "websearch": lambda: websearch_route.politica_de_busqueda(),
@@ -647,8 +657,8 @@ CONSUMERS = {
     "server": lambda: entorno_servidor.leer(),
     "server env": lambda: entorno_servidor.entorno_del_servidor(),
     "cors": lambda: entorno_servidor.origenes_cors(),
-    "websearch registration": lambda: websearch_tool.install(),
-    "imagegen registration": lambda: imagegen_tool.install(),
+    "websearch registration": lambda: _install_tool("websearch_tool"),
+    "imagegen registration": lambda: _install_tool("imagegen_tool"),
     "budget scope": lambda: presupuesto.scopes(),
     "headless permission": lambda: headless._stored_permission(),
     "tui": lambda: tui.config_de_tui(""),
