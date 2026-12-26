@@ -181,9 +181,9 @@ def _job():
     return flujo["jobs"]["dependencias"]
 
 
-def test_la_ci_tiene_el_job_de_auditoria_en_el_runner_propio():
+def test_la_ci_tiene_el_job_de_auditoria():
     job = _job()
-    assert job["runs-on"] == ["self-hosted", "windows", "x64", "mag-ci"]
+    assert job["runs-on"] == "windows-latest"
     assert "head.repo.full_name == github.repository" in job["if"]
     assert job["permissions"] == {"contents": "read"}
     pasos = job["steps"]

@@ -916,9 +916,11 @@ def build_parser() -> argparse.ArgumentParser:
             "`plugins_terminal.toml` de la carpeta de estado, no "
             "`plugins.toml`. La lista es la de esta terminal: se lee de la "
             "carpeta de estado que se nombre y nunca del servidor, así que un "
-            "servidor que corre con otra carpeta de estado no se la lleva. No "
-            "escribe nada: el manifiesto se escribe a mano, como `plugins.toml` "
-            "y el resto del estado."
+            "servidor que corre con otra carpeta de estado no se la lleva. "
+            "La lista no escribe nada: `plugins_terminal.toml` se escribe a "
+            "mano. El manifiesto aparte `plugins.toml` puede escribirse a mano "
+            "o cambiarse con `mag plugin add` y `mag plugin remove`; consulta "
+            "`docs/guides/plugins.md`."
         ),
     )
     plugins_terminal_parser.add_argument(
@@ -933,7 +935,67 @@ def build_parser() -> argparse.ArgumentParser:
     plugins_terminal_sub.add_parser(
         "list",
         help="Los plugins en uso, en el orden del manifiesto, con sus opciones.",
+        description=(
+            "Los plugins en uso, en el orden del manifiesto, con sus opciones. "
+            "La lista no escribe nada: `plugins_terminal.toml` se escribe a "
+            "mano. El manifiesto aparte `plugins.toml` puede escribirse a mano "
+            "o cambiarse con `mag plugin add` y `mag plugin remove`; consulta "
+            "`docs/guides/plugins.md`."
+        ),
     )
+
+    plugin_parser = subparsers.add_parser(
+        "plugin",
+        help="Plugins locales de `plugins.toml`: añadir, listar, comprobar, "
+        "actualizar y quitar (P-122).",
+        description=(
+            "Gestiona los plugins locales que declara `plugins.toml` de la "
+            "carpeta de estado: añade una carpeta que ya está dentro de la "
+            "carpeta de plugins, lista lo declarado con su carga, comprueba o "
+            "actualiza su carga y quita una declaración. No copia ni borra "
+            "código, no descarga nada, no ejecuta hooks y no toca "
+            "`plugins_terminal.toml`, que se escribe a mano."
+        ),
+    )
+    plugin_sub = plugin_parser.add_subparsers(dest="plugin_cmd", required=True)
+    anadir_plugin = plugin_sub.add_parser(
+        "add", help="Declara NAME con la carpeta PATH, que debe existir dentro."
+    )
+    anadir_plugin.add_argument("nombre", help="Nombre del plugin (a-z, 0-9, _ o -).")
+    anadir_plugin.add_argument(
+        "ruta", help="Carpeta del plugin: relativa al directorio actual o absoluta."
+    )
+    listar_plugin = plugin_sub.add_parser(
+        "list", help="Lo declarado, con sus hooks y su estado de carga."
+    )
+    listar_plugin.add_argument(
+        "--builtin",
+        action="store_true",
+        help="Incluye el inventario de plugins integrados, que está vacío.",
+    )
+    comprobar_plugin = plugin_sub.add_parser(
+        "check",
+        help="Comprueba sin guardar nada: no cambia el registro ni las fuentes.",
+    )
+    comprobar_plugin.add_argument(
+        "nombre",
+        nargs="?",
+        default=None,
+        help="Un plugin declarado (por defecto, todos).",
+    )
+    actualizar_plugin = plugin_sub.add_parser(
+        "update", help="Recarga en el registro de esta ejecución lo declarado."
+    )
+    actualizar_plugin.add_argument(
+        "nombre",
+        nargs="?",
+        default=None,
+        help="Un plugin declarado (por defecto, todos).",
+    )
+    quitar_plugin = plugin_sub.add_parser(
+        "remove", help="Quita la declaración NAME; su carpeta no se toca."
+    )
+    quitar_plugin.add_argument("nombre")
 
     conversacion_parser = subparsers.add_parser(
         "conversacion",
@@ -3553,8 +3615,10 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
 
     The list is the terminal's own: it is read from the state directory this
     command names and never from the server, so a server that runs with
-    another state directory does not take it away. It writes nothing: the
-    manifest is written by hand, like `plugins.toml` and the rest of the state.
+    another state directory does not take it away. It writes nothing:
+    `plugins_terminal.toml` is written by hand. The separate `plugins.toml`
+    manifest may be written by hand or changed with `mag plugin add` and
+    `mag plugin remove` (`docs/guides/plugins.md`).
     """
     from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.plugins import terminal
@@ -3586,6 +3650,43 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
     for entrada, motivo in resultado.rechazados:
         stream.write(f"rechazado: {entrada} — {motivo}\n")
     return 0
+
+
+def _run_plugin(args: argparse.Namespace, stream) -> int:
+    """`mag plugin`: the local lifecycle of `plugins.toml`, printed as it comes.
+
+    The grammar, the output and the exit codes live here; what each command
+    means (strict reads, atomic writes, registry lifetime) lives in
+    `infrastructure.plugins.lifecycle`, which answers lines and a code.
+    `add` and `remove` never load a source, not even with the switch off.
+    """
+    from multiagentg.infrastructure.plugins import lifecycle
+
+    if args.plugin_cmd == "add":
+        try:
+            fuente = lifecycle.anadir(args.nombre, args.ruta)
+        except lifecycle.PluginLifecycleError as exc:
+            stream.write(f"Error: {exc}\n")
+            return 1
+        stream.write(f"plugin {args.nombre.strip()} añadido: {fuente}\n")
+        return 0
+    if args.plugin_cmd == "remove":
+        try:
+            lifecycle.quitar(args.nombre)
+        except lifecycle.PluginLifecycleError as exc:
+            stream.write(f"Error: {exc}\n")
+            return 1
+        stream.write(f"plugin {args.nombre.strip()} quitado\n")
+        return 0
+    if args.plugin_cmd == "list":
+        salida = lifecycle.listar(con_builtin=args.builtin)
+    elif args.plugin_cmd == "check":
+        salida = lifecycle.comprobar(args.nombre)
+    else:
+        salida = lifecycle.actualizar(args.nombre)
+    for linea in salida.lineas:
+        stream.write(linea + "\n")
+    return salida.codigo
 
 
 def _secreto_de_stdin(autorizacion: str) -> str:
@@ -4715,6 +4816,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_mcp(args, sys.stdout)
     if args.command == "plugins-terminal":
         return _run_plugins_terminal(args, sys.stdout)
+    if args.command == "plugin":
+        return _run_plugin(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
     if args.command == "logs":

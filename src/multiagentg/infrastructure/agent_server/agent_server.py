@@ -1117,6 +1117,19 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         sse += "data: [DONE]\n\n"
         return Response(content=sse, media_type="text/event-stream", headers=routed_via)
 
+    # B-43: System One, the structured-decision route of TypeSafe. It goes at
+    # the end of this function on purpose: `uso_v1` and `_require_bearer`
+    # already exist, and `_registrar_rutas_propias` has not taken its `propias`
+    # snapshot yet, so the middleware that authenticates before the body covers
+    # it too. The handler receives this very `_require_bearer` --never
+    # `autenticar_peticion` nor the vendored session fallback-- and this very
+    # `UsoV1`, the app's only accumulator.
+    from multiagentg.infrastructure.agent_server.systemone_route import (
+        registrar_ruta as _registrar_ruta_systemone,
+    )
+
+    _registrar_ruta_systemone(app, token, uso, _require_bearer)
+
 
 def _register_brains_routes(app, token):
     """Gestión de cerebros para la UI: lista, catálogo, connect, toggle, use.

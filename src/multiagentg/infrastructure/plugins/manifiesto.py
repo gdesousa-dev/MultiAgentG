@@ -21,6 +21,24 @@ from multiagentg.application.hooks import HOOKS, MODOS
 #: Keys a `[[plugins]]` entry accepts. Anything else is unknown and is refused.
 CAMPOS = frozenset({"name", "source", "hooks"})
 
+#: The closed, case-sensitive prefixes that name a remote source. Matching is
+#: exact on the prefix: `GitHub:` is not one of them and is read as a path.
+#: A bare package name is not one either: it is only a filesystem path, and
+#: existence and containment decide it.
+PREFIJOS_REMOTOS = (
+    "github:",
+    "git@",
+    "git://",
+    "ssh://",
+    "git+ssh://",
+    "git+http://",
+    "git+https://",
+    "http://",
+    "https://",
+    "file://",
+    "npm:",
+)
+
 #: The name of a plugin: the same shape as a profile or an agent name, so the
 #: manifest, the tray and the logs all read it the same way.
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
@@ -96,6 +114,21 @@ def _hooks(crudas: object) -> tuple[tuple[str, str], ...]:
     return tuple(filas)
 
 
+def validar_nombre(valor: str) -> str:
+    """The name of a plugin, validated by the manifest's rule, stripped.
+
+    It is the same rule `declarado` applies to a `[[plugins]]` entry, exposed
+    on its own because the lifecycle writer validates a NAME before there is
+    any entry to validate.
+    """
+    nombre = valor.strip()
+    if not nombre:
+        raise PluginNoDeclarado("el plugin necesita 'name' como texto no vacío")
+    if _NOMBRE.fullmatch(nombre) is None:
+        raise PluginNoDeclarado(f"name {nombre!r} no válido (a-z, 0-9, _ o -, máx 32)")
+    return nombre
+
+
 def declarado(datos: object) -> PluginDeclarado:
     """Validate a raw `[[plugins]]` table and return its `PluginDeclarado`."""
     if not isinstance(datos, dict):
@@ -106,9 +139,7 @@ def declarado(datos: object) -> PluginDeclarado:
             "campo desconocido en el plugin: "
             + ", ".join(repr(c) for c in desconocidas)
         )
-    name = _texto_no_vacio(datos, "name")
-    if _NOMBRE.fullmatch(name) is None:
-        raise PluginNoDeclarado(f"name {name!r} no válido (a-z, 0-9, _ o -, máx 32)")
+    name = validar_nombre(_texto_no_vacio(datos, "name"))
     source = _texto_no_vacio(datos, "source")
     return PluginDeclarado(name=name, source=source, hooks=_hooks(datos.get("hooks")))
 
@@ -120,11 +151,11 @@ def es_fuente_local(source: str) -> bool:
     with `github:owner/repo`, a git URL or an installed-plugin registry. None of
     that is admitted here: this product loads plugins from the folder the owner
     put them in, and a remote source is refused with its reason before anything
-    is downloaded.
+    is downloaded. The matrix of prefixes is closed and case-sensitive
+    (`PREFIJOS_REMOTOS`); everything else is a path, and a path still has to
+    exist inside the plugins folder before it is used.
     """
     texto = source.strip()
     if not texto:
         return False
-    return not texto.startswith(
-        ("github:", "git@", "git://", "https://", "http://", "file://")
-    )
+    return not texto.startswith(PREFIJOS_REMOTOS)

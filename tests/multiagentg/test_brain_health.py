@@ -27,6 +27,7 @@ from multiagentg.infrastructure.store.salud_sqlite import SaludSqlite
 from tests.multiagentg.destinos_falsos import (
     PUBLICO,
     resolver_nombres,
+    resolver_por_turnos,
     servidor_que_anota,
     sin_salida,
 )
@@ -260,6 +261,40 @@ def test_la_sonda_no_sale_a_un_nombre_que_resuelve_a_enlace_local(monkeypatch) -
     resolver_nombres(monkeypatch, {"doble.test": [PUBLICO, "169.254.169.254"]})
     resultado = SondaHttp().probar("http://doble.test/v1", None, 2.0)
     assert conexiones == [] and resultado.destino_bloqueado
+
+
+@pytest.mark.parametrize(
+    ("esquema", "puerto", "respuestas"),
+    [
+        ("http", 80, ([PUBLICO], ["169.254.169.254"])),
+        ("https", 443, ([PUBLICO], ["169.254.169.254"])),
+        ("http", 80, ([PUBLICO], ["64:ff9b::a9fe:a9fe"])),
+        # A name of the own network that turns public: the key would go in clear.
+        ("http", 80, (["192.168.1.50"], [PUBLICO])),
+    ],
+    ids=["metadata-http", "metadata-https", "metadata-nat64", "lan-to-public"],
+)
+def test_the_probe_connects_to_the_address_it_judged(
+    esquema, puerto, respuestas, monkeypatch
+) -> None:
+    """A name that answers differently the second time (DNS rebinding) reaches
+    nothing: the connection goes to what was judged."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    conexiones = sin_salida(monkeypatch)
+    resolver_por_turnos(monkeypatch, *respuestas)
+    SondaHttp().probar(f"{esquema}://cambiante.test/v1", "secreta", 2.0)
+    assert conexiones == [(respuestas[0][0], puerto)]
+
+
+def test_a_name_that_did_not_resolve_is_not_looked_up_again(monkeypatch) -> None:
+    """Nothing was judged, so there is nowhere to go."""
+    monkeypatch.setenv("NO_PROXY", "*")
+    conexiones = sin_salida(monkeypatch)
+    resolver_por_turnos(monkeypatch, None, ["169.254.169.254"])
+    resultado = SondaHttp().probar("http://cambiante.test/v1", "secreta", 2.0)
+    assert conexiones == []
+    assert not resultado.alcanzable
+    assert resultado.error == "el nombre no resuelve"
 
 
 def test_la_sonda_retiene_la_clave_por_http_a_un_host_publico(monkeypatch) -> None:

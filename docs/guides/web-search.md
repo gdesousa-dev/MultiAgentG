@@ -11,13 +11,34 @@ Four knobs, one section of the product's own configuration:
 | Knob | Default | What it does |
 |---|---|---|
 | `enabled` | `true` | The off switch. With `false` nobody is asked: no request is built, no socket is opened and nothing is counted. |
-| `provider` | `tavily` | Which provider answers a query. `tavily` is the one the product already speaks; an unknown name is refused with the valid ones. |
+| `provider` | `tavily` | Which provider answers a query. Five names exist; the section below is each one. An unknown name is refused with the valid ones. |
 | `max_per_minute` | `10` | How many queries may go out inside one minute. The same sliding window the search route has always used. |
 | `cost_per_query` | *(absent)* | What ONE query of that provider costs. Absent means "no price declared": queries are counted without money, exactly as a brain profile without a declared price counts its tokens and says so. |
 
 `cost_per_query` is written by you because this repo holds no price table and a
 provider's name says nothing about what it charges today. A number nobody wrote
 is never shown as if it had been measured.
+
+## The providers and their keys
+
+Five providers can answer a search, each with its own address and its own key,
+read from the environment (or from the protected store, which `mag server`
+loads into it):
+
+| `provider` | Key | Notes |
+|---|---|---|
+| `tavily` | `TAVILY_API_KEY` | The default, and the one the legacy route already speaks. |
+| `exa` | `EXA_API_KEY` | Highlights, not full pages. |
+| `firecrawl` | `FIRECRAWL_API_KEY` | Its v2 search endpoint; a query is limited to 500 characters. |
+| `parallel` | `PARALLEL_API_KEY` | Excerpts are joined into the summary. |
+| `tinyfish` | `TINYFISH_API_KEY` | The key is **optional**: with none the request goes without its header and the provider decides. Queries are limited to 2000 characters. |
+
+A key counts as absent only when it is exactly the empty string, and it is never
+trimmed: a whitespace-only value is a key and travels as written. The four
+direct providers are spoken to by the product itself over standard-library
+HTTP (no SDK); a *hosted* connector (an account of a search service that runs
+the search for us) is a different thing, is not in this list, and would need
+its own spec before it could be named here.
 
 ## Where they live
 
@@ -81,8 +102,8 @@ behind:
    provider is not called. What the mode refused is not spent either: a rejected
    query neither lowers the quota nor lengthens the wait.
 6. **the query** — through the client the product already has for that provider
-   (`investigar` for Tavily), with the key from the protected store. No key
-   travels in the answer.
+   (`investigar` for Tavily, `providers_http` for the four direct ones), with the
+   key from the protected store. No key travels in the answer.
 7. **the cost** — one call per answered query in the only accounting
    (`UsoV1`, the one `/api/uso/v1` reads), with `cost_per_query` or with none.
 
