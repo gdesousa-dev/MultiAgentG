@@ -91,6 +91,7 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
 
+from multiagentg.domain import secretos
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.infrastructure.mcp import configuracion
 from multiagentg.infrastructure.plugins import terminal
@@ -134,9 +135,10 @@ class _Visto:
     #: The entry of the tray that was chosen, if one was.
     entrada: Mapping[str, Any] | None = None
     hay_bandeja: bool = False
+    bandeja_leida: bool = False
     #: The open conversation when it was waiting, and for which actions.
     conversacion: str = ""
-    acciones: tuple[str, ...] = ()
+    acciones: tuple[tui_client.AccionPendiente, ...] = ()
 
 
 def _sin_retener_la_salida[T](
@@ -190,6 +192,41 @@ def _linea_de_terminal(plugin: PluginTerminal) -> str:
         )
         return f"{plugin.nombre} [{situacion}] {opciones}"
     return f"{plugin.nombre} [{situacion}]"
+
+
+#: How much of one argument of an action is shown, the command aside: a file to
+#: be written may be any size. What is left out is said, and the end is shown.
+TOPE_ARGUMENTO = 2000
+
+
+def _visible(texto: str) -> str:
+    """`texto` with nothing that could move, erase or reorder what is read."""
+    return "".join(
+        caracter
+        if caracter.isprintable() or caracter == "\n"
+        else caracter.encode("unicode_escape").decode("ascii")
+        for caracter in texto
+    )
+
+
+def _linea_de_accion(accion: tui_client.AccionPendiente) -> str:
+    """An action as it is read before it is allowed: the tool and every one of
+    its arguments, with the credentials covered."""
+    lineas = [f"  {_visible(accion.herramienta)}"]
+    for nombre, valor in accion.argumentos:
+        # Covered together with its name, which says what the value is.
+        tapado = secretos.enmascarar_para_mostrar(f"{nombre}={valor}")
+        texto = _visible(tapado.removeprefix(f"{nombre}="))
+        if nombre != "command" and len(texto) > TOPE_ARGUMENTO:
+            cola = TOPE_ARGUMENTO // 4
+            texto = (
+                f"{texto[: TOPE_ARGUMENTO - cola]} … "
+                f"[{len(texto) - TOPE_ARGUMENTO} caracteres sin mostrar] … "
+                f"{texto[-cola:]}"
+            )
+        # Indented, so that no line of an argument passes for one of the screen.
+        lineas.append(f"    {_visible(nombre)}: " + texto.replace("\n", "\n      "))
+    return "\n".join(lineas)
 
 
 def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
@@ -585,11 +622,14 @@ class TuiApp(App):
         # read for the screen; the answers on their way, by tray id or by
         # conversation; and the conversations that take no other answer until
         # read again, with how many answers each has had and what was answered.
-        self._acciones: tuple[str, ...] = ()
+        self._acciones: tuple[tui_client.AccionPendiente, ...] = ()
         self._en_vuelo: set[str] = set()
         self._releer: set[str] = set()
         self._generacion: dict[str, int] = {}
-        self._contestado: dict[str, tuple[str, ...]] = {}
+        self._contestado: dict[str, tuple[tui_client.AccionPendiente, ...]] = {}
+        #: Whether the last read of the tray succeeded: until one does, no key
+        #: answers anything.
+        self._bandeja_leida = False
         self._escritos: list[Callable[[], Coroutine[Any, Any, None]]] = []
         self._pedidos: set[asyncio.Future[list[None]]] = set()
         #: The messages the server has not confirmed yet: `run` says them when
@@ -823,6 +863,8 @@ class TuiApp(App):
             # redraw it whole instead of leaving half of another one there.
             transcripcion.clear()
             self._mensajes_en_pantalla = 0
+            # What was said to be waiting went with it.
+            self._acciones = ()
         for mensaje in mensajes[self._mensajes_en_pantalla :]:
             quien = "tú" if mensaje["role"] == "user" else "agente"
             transcripcion.write(f"{quien}: {mensaje['text']}")
@@ -841,7 +883,7 @@ class TuiApp(App):
             self._estado_de_abierta = ""
             return
         generacion = self._generacion.get(conversacion, 0)
-        acciones: tuple[str, ...] = ()
+        acciones: tuple[tui_client.AccionPendiente, ...] = ()
         try:
             info = await _sin_retener_la_salida(self.cliente.conversacion, conversacion)
             leido = str(info.get("execution_status") or "")
@@ -870,6 +912,15 @@ class TuiApp(App):
             return
         self._releer.discard(conversacion)
         self._contestado.pop(conversacion, None)
+        if leido == ESPERA_RESPUESTA and not acciones:
+            # Nothing to show, so nothing a key may answer.
+            self._estado_de_abierta = ""
+            estado.update(
+                f"conversación {conversacion[:8]} · {leido}: sin acciones que mostrar"
+            )
+            return
+        if leido == ESPERA_RESPUESTA and acciones != self._acciones:
+            self._anunciar(conversacion, acciones)
         self._estado_de_abierta = leido
         self._acciones = acciones
         texto = f"conversación {conversacion[:8]} · {leido}"
@@ -877,15 +928,30 @@ class TuiApp(App):
             texto += " · esperando tu respuesta: ctrl+a aceptar, ctrl+d rechazar"
         estado.update(texto)
 
+    def _anunciar(
+        self, conversacion: str, acciones: Sequence[tui_client.AccionPendiente]
+    ) -> None:
+        """Say what a key would allow before any key may allow it."""
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        transcripcion.write(
+            f"(la conversación {conversacion[:8]} espera tu respuesta para:)"
+        )
+        for accion in acciones:
+            transcripcion.write(_linea_de_accion(accion))
+
     async def _ver_bandeja(self) -> None:
         """The single tray, with each pending one and its seconds left."""
         try:
             pendientes = await _sin_retener_la_salida(self.cliente.bandeja)
         except tui_client.ErrorTui as e:
-            pendientes = []
+            # What waits there is not known: the last read stays on screen, and
+            # no key answers anything until one succeeds.
+            self._bandeja_leida = False
             self.query_one("#transcripcion", RichLog).write(
                 f"(no se pudo leer la bandeja: {e.detalle})"
             )
+            return
+        self._bandeja_leida = True
         # Cleared only once there is something to put: a key pressed while it
         # was read acts on what is still on screen.
         bandeja = self.query_one("#bandeja", OptionList)
@@ -1205,6 +1271,7 @@ class TuiApp(App):
                 else None
             ),
             hay_bandeja=bool(self.pendientes),
+            bandeja_leida=self._bandeja_leida,
             conversacion=self.abierta if espera else "",
             acciones=self._acciones,
         )
@@ -1243,6 +1310,9 @@ class TuiApp(App):
         buttons. Both are the gate's machinery: one list, one id, one use.
         """
         transcripcion = self.query_one("#transcripcion", RichLog)
+        if not visto.bandeja_leida:
+            transcripcion.write("(nada que resolver: la bandeja no se pudo leer)")
+            return
         entrada = visto.entrada
         if entrada is not None:
             clave = str(entrada.get("id") or "")
@@ -1285,7 +1355,10 @@ class TuiApp(App):
         )
 
     async def _contestar(
-        self, conversacion: str, acciones: tuple[str, ...], aceptar: bool
+        self,
+        conversacion: str,
+        acciones: tuple[tui_client.AccionPendiente, ...],
+        aceptar: bool,
     ) -> None:
         """Answer what `conversacion` waited for when the key was pressed.
 
@@ -1303,12 +1376,14 @@ class TuiApp(App):
         self._en_vuelo.add(conversacion)
         self._generacion[conversacion] = self._generacion.get(conversacion, 0) + 1
         if conversacion == self.abierta:
+            # Said again when read again: what was shown is being answered.
             self._estado_de_abierta = ""
+            self._acciones = ()
         try:
             ahora = await _sin_retener_la_salida(
                 self.cliente.acciones_pendientes, conversacion
             )
-            if ahora != acciones:
+            if not acciones or ahora != acciones:
                 dicho = (
                     "(lo que esperaba tu respuesta ha cambiado: no se ha enviado nada)"
                 )
@@ -1343,6 +1418,9 @@ class TuiApp(App):
         agent that asked reads afterwards.
         """
         transcripcion = self.query_one("#transcripcion", RichLog)
+        if not visto.bandeja_leida:
+            transcripcion.write("(nada que responder: la bandeja no se pudo leer)")
+            return
         pendiente = visto.entrada
         if pendiente is None:
             transcripcion.write(

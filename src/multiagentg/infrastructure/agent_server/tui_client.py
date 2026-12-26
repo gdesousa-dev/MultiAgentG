@@ -38,8 +38,10 @@ Three decisions, all taken from what the product already does:
   P-044).
 """
 
+import json
 import os
 from collections.abc import Iterable, Mapping, MutableMapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -71,6 +73,17 @@ class ErrorTui(RuntimeError):
 
 class SinToken(RuntimeError):
     """There is no session key to authenticate with, and the message says how."""
+
+
+@dataclass(frozen=True)
+class AccionPendiente:
+    """An action of the agent that nothing has answered: what a confirmation is
+    about."""
+
+    id: str
+    herramienta: str
+    #: Each argument of the action as text, in the order the agent gave them.
+    argumentos: tuple[tuple[str, str], ...]
 
 
 def asegurar_loopback(url: str) -> str:
@@ -145,6 +158,38 @@ def _texto_de_mensaje(mensaje: Mapping[str, Any]) -> str:
     ).strip()
 
 
+def _accion_de(evento: Mapping[str, Any]) -> AccionPendiente:
+    """A pending `ActionEvent` as the terminal shows and compares it."""
+    identificador = evento.get("id")
+    herramienta = evento.get("tool_name")
+    accion = evento.get("action")
+    if not (
+        isinstance(identificador, str)
+        and identificador
+        and isinstance(herramienta, str)
+        and isinstance(accion, Mapping)
+    ):
+        raise ErrorTui(0, "acción pendiente no válida en el historial")
+    return AccionPendiente(
+        identificador,
+        herramienta,
+        tuple(
+            (
+                str(nombre),
+                valor
+                if isinstance(valor, str)
+                else json.dumps(valor, ensure_ascii=False),
+            )
+            for nombre, valor in accion.items()
+            # `kind` is the class of the action; what is unset says nothing.
+            if nombre != "kind"
+            and valor is not None
+            and valor is not False
+            and valor != ""
+        ),
+    )
+
+
 def mensajes_de_eventos(
     eventos: Iterable[Mapping[str, Any]],
 ) -> list[dict[str, str]]:
@@ -189,6 +234,8 @@ class ClienteTui:
         self.base = asegurar_loopback(base_url)
         self._token = token.strip()
         self._plazo_s = timeout_s
+        #: The events already read of each conversation (`eventos`).
+        self._leidos: dict[str, list[dict[str, Any]]] = {}
         if not self._token:
             raise SinToken("la clave de sesión no puede ir vacía")
         self._cliente = httpx.Client(
@@ -268,21 +315,64 @@ class ClienteTui:
         datos = self._get(f"/api/conversations/{conversacion}")
         return datos if isinstance(datos, dict) else {}
 
-    def eventos(self, conversacion: str, limit: int = 100) -> list[dict[str, Any]]:
-        """The transcript of a conversation, in order.
+    def _paginas_de_eventos(
+        self, conversacion: str, orden: str, desde: str = ""
+    ) -> list[dict[str, Any]]:
+        """Every page of the events route from the event `desde` on, in `orden`.
 
-        The route is the same one the headless run reads when it is over
-        (`/api/conversations/{id}/events/search`): the vendor's own list, so
-        what the terminal shows is what the canvas shows. Its `limit` admits
-        at most 100 per page (`le=100` of the route): the default is that
-        ceiling, because a larger one answers 422, not a longer page.
+        The route answers at most 100 a page (`le=100`) and says at which event
+        the next one starts. A page that is not what the route answers is an
+        error: read as empty, it would hide what there is.
         """
-        pagina = self._get(
-            f"/api/conversations/{conversacion}/events/search",
-            params={"limit": limit, "sort_order": "TIMESTAMP"},
-        )
-        items = pagina.get("items") if isinstance(pagina, Mapping) else None
-        return [item for item in items or [] if isinstance(item, Mapping)]
+        ruta = f"/api/conversations/{conversacion}/events/search"
+        leidos: list[dict[str, Any]] = []
+        pedidas: set[str] = set()
+        pagina = desde
+        while True:
+            params: dict[str, Any] = {"limit": 100, "sort_order": orden}
+            if pagina:
+                params["page_id"] = pagina
+            datos = self._get(ruta, params=params)
+            items = datos.get("items") if isinstance(datos, Mapping) else None
+            siguiente = (
+                datos.get("next_page_id") if isinstance(datos, Mapping) else None
+            )
+            if (
+                not isinstance(items, list)
+                or not all(isinstance(item, Mapping) for item in items)
+                or not isinstance(siguiente, str | None)
+            ):
+                raise ErrorTui(0, f"GET {ruta}: página de eventos no válida")
+            leidos.extend(items)
+            if not siguiente:
+                return leidos
+            if siguiente in pedidas:
+                raise ErrorTui(0, f"GET {ruta}: la página de eventos se repite")
+            pedidas.add(siguiente)
+            pagina = siguiente
+
+    def eventos(self, conversacion: str) -> list[dict[str, Any]]:
+        """Every event of a conversation, in order, reading only what is new.
+
+        The route is the same one the headless run reads when it is over, the
+        vendor's own list, oldest first. What was read is kept and the next read
+        starts at its last event: the history only grows, and if that event is
+        not what comes back first it is read whole again.
+        """
+        leidos = self._leidos.get(conversacion, [])
+        ultimo = str(leidos[-1].get("id") or "") if leidos else ""
+        nuevos = self._paginas_de_eventos(conversacion, "TIMESTAMP", ultimo)
+        if ultimo:
+            if nuevos and nuevos[0].get("id") == ultimo:
+                nuevos = nuevos[1:]
+            else:
+                leidos, nuevos = (
+                    [],
+                    self._paginas_de_eventos(conversacion, "TIMESTAMP"),
+                )
+        leidos = [*leidos, *nuevos]
+        self._leidos[conversacion] = leidos
+        return list(leidos)
 
     def transcripcion(self, conversacion: str) -> list[dict[str, str]]:
         """The messages of a conversation, role and text, in order.
@@ -293,25 +383,18 @@ class ClienteTui:
         """
         return mensajes_de_eventos(self.eventos(conversacion))
 
-    def acciones_pendientes(self, conversacion: str) -> tuple[str, ...]:
-        """The ids of the actions of the agent that nothing has answered yet.
+    def acciones_pendientes(self, conversacion: str) -> tuple[AccionPendiente, ...]:
+        """The actions of the agent that nothing has answered yet, in order.
 
         They are what a conversation waiting for confirmation waits about. The
-        route that answers it takes no id of its own, so the terminal compares
-        these before sending. Newest first: the pending ones are at the end of
-        the history, past the first page of a long one.
+        route that answers it takes no id of its own, so the terminal shows
+        these and compares them again before sending. Read newest first: the
+        answer to an action is then seen before the action.
         """
-        pagina = self._get(
-            f"/api/conversations/{conversacion}/events/search",
-            params={"limit": 100, "sort_order": "TIMESTAMP_DESC"},
-        )
-        items = pagina.get("items") if isinstance(pagina, Mapping) else None
         contestadas: set[object] = set()
         llamadas: set[object] = set()
-        pendientes: list[str] = []
-        for evento in items or []:
-            if not isinstance(evento, Mapping):
-                continue
+        pendientes: list[AccionPendiente] = []
+        for evento in self._paginas_de_eventos(conversacion, "TIMESTAMP_DESC"):
             tipo = evento.get("kind")
             if tipo in ("ObservationEvent", "UserRejectObservation"):
                 contestadas.add(evento.get("action_id"))
@@ -323,8 +406,8 @@ class ClienteTui:
                 and evento.get("id") not in contestadas
                 and evento.get("tool_call_id") not in llamadas
             ):
-                pendientes.append(str(evento.get("id")))
-        return tuple(pendientes)
+                pendientes.append(_accion_de(evento))
+        return tuple(reversed(pendientes))
 
     def sesion_viva(self) -> dict[str, Any]:
         """`GET /api/sesion`: where the server left the user (P-118)."""
@@ -436,7 +519,12 @@ class ClienteTui:
         """
         datos = self._get("/api/confirmaciones")
         pendientes = datos.get("pendientes") if isinstance(datos, Mapping) else None
-        return [p for p in pendientes or [] if isinstance(p, Mapping)]
+        if not isinstance(pendientes, list) or not all(
+            isinstance(p, Mapping) for p in pendientes
+        ):
+            # A tray that cannot be read is not an empty one.
+            raise ErrorTui(0, "GET /api/confirmaciones: respuesta no válida")
+        return pendientes
 
     def aprobar(self, clave: str) -> None:
         """Approve a pending one: the request that got the 409 goes, once."""

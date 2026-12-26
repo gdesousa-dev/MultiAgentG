@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from textual.widgets import OptionList
 
+from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation.tui import TuiApp
 from tests.multiagentg.test_tui_history import (
     _Caso,
@@ -29,12 +30,22 @@ _PREGUNTA = {"id": "q1", "operacion": "¿A o B?", "opciones": ["A", "B"]}
 _SEGUNDA_PREGUNTA = {"id": "q2", "operacion": "¿C o D?", "opciones": ["C", "D"]}
 
 
+def _accion(
+    identificador: str, herramienta: str = "terminal", **argumentos: str
+) -> tui_client.AccionPendiente:
+    return tui_client.AccionPendiente(
+        identificador, herramienta, tuple(argumentos.items())
+    )
+
+
 class _Servidor:
     """What the screen reads and what it is told, as the test sets it."""
 
     def __init__(self, caso: _Caso, monkeypatch: pytest.MonkeyPatch) -> None:
         self.estado = _ESPERA
-        self.acciones: tuple[str, ...] = ("a1",)
+        self.acciones: tuple[tui_client.AccionPendiente, ...] = (
+            _accion("a1", command="echo hola"),
+        )
         self.bandeja: list[dict[str, Any]] = []
         self.respuestas: list[tuple[Any, ...]] = []
         cliente = caso.cliente
@@ -130,7 +141,7 @@ def test_una_lectura_empezada_antes_de_contestar_no_vuelve_a_abrir_la_respuesta(
 
             caso.app.action_aprobar()
             await _hasta(caso, lambda: len(servidor.respuestas) == 1)
-            servidor.acciones = ("a2",)
+            servidor.acciones = (_accion("a2", command="echo otra"),)
             # The read started before the answer ends now, saying it waits; the
             # one after it has not ended.
             anterior.soltar.set()
@@ -165,7 +176,7 @@ def test_la_accion_ya_contestada_que_aun_se_ve_no_se_contesta_otra_vez(
             assert len(servidor.respuestas) == 1
 
             # What it waits for now is another action, read and shown.
-            servidor.acciones = ("a2",)
+            servidor.acciones = (_accion("a2", command="echo otra"),)
             await _pintado(caso, servidor)
             caso.app.action_aprobar()
             await _hasta(caso, lambda: len(servidor.respuestas) == 2)
@@ -181,7 +192,7 @@ def test_si_lo_que_espera_ha_cambiado_no_se_manda_la_respuesta(
             servidor = _Servidor(caso, monkeypatch)
             await _pintado(caso, servidor)
             # Another client answered, and the agent asks something else.
-            servidor.acciones = ("a2",)
+            servidor.acciones = (_accion("a2", command="echo otra"),)
 
             caso.app.action_aprobar()
             await _hasta(caso, lambda: "ha cambiado" in caso.texto_plano())
@@ -293,5 +304,191 @@ def test_sin_entrada_elegida_no_se_contesta_la_conversacion_en_su_lugar(
             await caso.piloto.pause(0.3)
 
             assert servidor.respuestas == []
+
+    asyncio.run(paso())
+
+
+# --- A tray that could not be read answers nothing ---------------------------------
+
+
+def _rota() -> list[dict[str, Any]]:
+    raise tui_client.ErrorTui(503, "la bandeja no contesta")
+
+
+async def _leida_con_fallo(caso: _Caso) -> None:
+    caso.app.action_refrescar()
+    await _hasta(caso, lambda: "la bandeja no contesta" in caso.texto_plano())
+
+
+@pytest.mark.parametrize(
+    ("bandeja", "pedir"),
+    [
+        ([_UNA, _OTRA], lambda app: app.action_aprobar()),
+        ([_UNA, _OTRA], lambda app: app.action_denegar()),
+        ([_PREGUNTA], lambda app: app.action_opcion("1")),
+        # Empty when last read: the conversation is not answered blind either.
+        ([], lambda app: app.action_aprobar()),
+    ],
+)
+def test_con_la_bandeja_sin_leer_no_se_contesta_nada(
+    bandeja: list[dict[str, Any]],
+    pedir: Callable[[TuiApp], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.bandeja = bandeja
+            await _pintado(caso, servidor)
+            monkeypatch.setattr(caso.cliente, "bandeja", _rota)
+            await _leida_con_fallo(caso)
+
+            # What was on screen stays there.
+            assert list(caso.app.pendientes) == bandeja
+            pedir(caso.app)
+            await caso.piloto.pause(0.3)
+            assert servidor.respuestas == []
+
+            # Once it is read again, keys answer again.
+            monkeypatch.setattr(caso.cliente, "bandeja", lambda: list(bandeja))
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+            pedir(caso.app)
+            await _hasta(caso, lambda: len(servidor.respuestas) == 1)
+
+    asyncio.run(paso())
+
+
+def test_un_fallo_de_lectura_no_elige_otra_entrada(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.bandeja = [_UNA, _OTRA]
+            await _pintado(caso, servidor)
+            # The chosen one goes: nothing is chosen.
+            servidor.bandeja = [_OTRA]
+            await _pintado(caso, servidor)
+            assert _bandeja(caso).highlighted is None
+
+            monkeypatch.setattr(caso.cliente, "bandeja", _rota)
+            await _leida_con_fallo(caso)
+            monkeypatch.setattr(caso.cliente, "bandeja", lambda: list(servidor.bandeja))
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            assert _bandeja(caso).highlighted is None
+
+    asyncio.run(paso())
+
+
+# --- Nothing is answered that was not shown ----------------------------------------
+
+
+def test_esperando_sin_acciones_no_hay_nada_que_contestar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.acciones = ()
+            caso.app.action_refrescar()
+            await caso.piloto.pause(0.3)
+
+            caso.app.action_aprobar()
+            caso.app.action_denegar()
+            await caso.piloto.pause(0.3)
+
+            assert servidor.respuestas == []
+            assert caso.app._estado_de_abierta != _ESPERA
+
+    asyncio.run(paso())
+
+
+def test_lo_que_espera_se_ensena_antes_de_poder_contestarlo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.acciones = (
+                _accion("a1", command="rm -rf build"),
+                _accion("a2", herramienta="file_editor", path="notas.txt"),
+            )
+            await _pintado(caso, servidor)
+
+            texto = caso.texto_plano()
+            for visto in ("terminal", "rm -rf build", "file_editor", "notas.txt"):
+                assert visto in texto
+
+            # What it waits for changes: it is said again before an answer.
+            servidor.acciones = (_accion("a3", command="git push"),)
+            await _pintado(caso, servidor)
+            await _hasta(caso, lambda: "git push" in caso.texto_plano())
+            caso.app.action_aprobar()
+            await _hasta(caso, lambda: len(servidor.respuestas) == 1)
+
+    asyncio.run(paso())
+
+
+def test_las_credenciales_se_tapan_y_la_orden_se_sigue_viendo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.acciones = (
+                _accion(
+                    "a1",
+                    command="curl https://yo:contrasena123@api.test "
+                    "-H token=abcdefgh12345",
+                ),
+                # What looks like a secret never hides what would run.
+                _accion("a2", command="echo token=x;rm${IFS}-rf${IFS}datos"),
+                _accion("a3", command="echo \x1b[2Koculto"),
+            )
+            await _pintado(caso, servidor)
+
+            texto = caso.texto_plano()
+            assert "curl https://yo:" in texto and "api.test" in texto
+            assert "contrasena123" not in texto and "abcdefgh12345" not in texto
+            assert "rm${IFS}-rf${IFS}datos" in texto
+            assert "\x1b" not in texto and "\\x1b[2Koculto" in texto
+
+    asyncio.run(paso())
+
+
+def test_una_orden_larga_se_ensena_entera(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            larga = "echo " + "a " * 3000 + "&& rm -rf final"
+            servidor.acciones = (_accion("a1", command=larga),)
+            await _pintado(caso, servidor)
+
+            assert "rm -rf final" in caso.texto_plano()
+
+    asyncio.run(paso())
+
+
+def test_si_la_pantalla_se_borra_lo_que_espera_se_vuelve_a_ensenar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.acciones = (_accion("a1", command="rm -rf build"),)
+            mensajes = [{"role": "user", "text": f"linea {n}"} for n in range(3)]
+            monkeypatch.setattr(
+                caso.cliente, "transcripcion", lambda _c: list(mensajes)
+            )
+            await _pintado(caso, servidor)
+            # The conversation gets shorter: the log is drawn again.
+            del mensajes[1:]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.3)
+
+            assert "rm -rf build" in caso.texto_plano()
 
     asyncio.run(paso())

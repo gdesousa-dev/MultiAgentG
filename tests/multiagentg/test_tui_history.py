@@ -114,9 +114,11 @@ class ClienteFalso(tui_client.ClienteTui):
         self.lecturas += 1
         return {}
 
-    def acciones_pendientes(self, conversacion: str) -> tuple[str, ...]:
+    def acciones_pendientes(
+        self, conversacion: str
+    ) -> tuple[tui_client.AccionPendiente, ...]:
         self.lecturas += 1
-        return ()
+        return (tui_client.AccionPendiente("a1", "terminal", ()),)
 
     def bandeja(self) -> list[dict[str, Any]]:
         self.lecturas += 1
