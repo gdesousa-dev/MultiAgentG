@@ -294,6 +294,31 @@ async def test_a_search_looks_in_title_and_folder_ignoring_case(store):
     assert page.sessions == (titled, placed)
 
 
+async def test_a_search_is_paged_with_its_cursor(store):
+    newest, middle, oldest = [
+        await store.create(_session(title=f"match {moment}", updated_at=moment))
+        for moment in (3, 2, 1)
+    ]
+    await store.create(_session(title="other", updated_at=2))
+    pages, cursor = [], None
+    for _ in range(3):
+        page = await store.list_sessions(cursor, 1, "match")
+        pages.append(page.sessions)
+        cursor = page.next_cursor
+    assert pages == [(newest,), (middle,), (oldest,)]
+    assert cursor is None
+
+
+@pytest.mark.parametrize(
+    ("query", "found"), [("%", "100%"), ("_", "a_b"), ("0%", "100%"), ("a_b", "a_b")]
+)
+async def test_a_search_takes_wildcard_signs_as_text(store, query: str, found: str):
+    for title in ("100%", "100x", "a_b", "axb"):
+        await store.create(_session(title=title))
+    page = await store.list_sessions(None, 10, query)
+    assert [session.title for session in page.sessions] == [found]
+
+
 async def test_settings_change_only_the_settings(store):
     session = await store.create(_session(updated_at=1))
     asked = session.model_copy(
