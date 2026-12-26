@@ -351,7 +351,8 @@ def test_las_reglas_del_proyecto_deciden_lo_que_el_estado_denegaria(
     assert error.value.status_code == 403
 
 
-# A repository file never weakens what the user declared
+# A valid repository file wins over the user's, looser or not (the tests above);
+# one that cannot be read never does
 
 #: The sections other modules model: a project may declare them.
 OTHER_SECTIONS = (

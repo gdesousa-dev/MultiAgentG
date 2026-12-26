@@ -81,14 +81,17 @@ None yet.
 
 Readings taken while developing, for the audit to accept or refuse:
 
-1. **A declared agent does not loosen the system.** With `agent.definition` in force the gate uses the definition's rules and modes, not `permisos.toml`, so a project could define an agent that lifts a system deny (R4, R2). The system's `deny` rules are appended to the definition's, and the system's `agent.mode = "plan"` and `agent.permission` cap the definition's (the stricter of the two). The system's `allow` and `ask` rules are not appended.
+1. **A declared agent does not loosen the system.** With `agent.definition` in force the gate uses the definition's rules and modes, not `permisos.toml`, so a project could define an agent that lifts a system deny (R4, R2). The system's `agent.mode = "plan"` and `agent.permission` cap the definition's, and the system's rules are evaluated next to the definition's, the stricter verdict winning (A023-02; first delivered with only the `deny` rules, appended). An `ask` rule of the system is confirmed also in the definition's `automatico` and `bypass`; without a definition it leaves the decision to the mode, as before. A rule that the system's own `agents.toml` gives an agent is part of the definition: it does not lift the system's `permisos.toml`.
 2. **A lower layer that cannot be read keeps the system's values.** The existing degradation to defaults would also drop what the system declares; the fallbacks now use the defaults with the system layer over them (`prefs_de_reserva`), and a section model that refuses the merged values keeps the system's keys. Without a system file the behaviour is the previous one.
 3. **The managed-configuration error is not a `MagApiError` nor a `ValueError`**, so no existing fallback can catch it; the routes answer it with `500` and the command line with exit 1.
 4. **Server-section writers** (`mag server set`/`unset`) start from the state file only. They also read the folder they are given, which `entorno_servidor.leer` ignored before.
 5. **The published schema already names `managed`**, as the design asks; r2 is what reads it. Until then `mag doctor` on macOS says it is not read by this version.
 6. **Files beyond the table's list:** `application/command_gate.py` (the deny-everything mark of the context), `presentation/cli.py` in T2 (the refusal at the command line), a comment in `infrastructure/cerebros/claves_api.py`.
 7. **Versions** are 6.2.240 to 6.2.243 (assigned at the start of the work), not the next patch after 6.2.209; the branch is cut from `0f034288`.
-8. **The gate no longer degrades** (orchestrator, 2026-12-26; replaces "existing state/project degradation" of R3 for the gate): a `prefs.toml`, `permisos.toml` or `hooks.toml` of any layer that cannot be read denies everything. A project's external sections are skipped by `leer_prefs` instead of refused, and `PUT /api/prefs`/`/api/modos` answer the values in force. Point 2 still holds for the readers that are not the gate. Not changed: a valid project layer still overrides the state per key (P-120).
+8. **The gate no longer degrades** (orchestrator, 2026-12-26; replaces "existing state/project degradation" of R3 for the gate): a `prefs.toml`, `permisos.toml` or `hooks.toml` of any layer that cannot be read denies everything. A project's external sections are skipped by `leer_prefs` instead of refused, and `PUT /api/prefs`/`/api/modos` answer the values in force. Point 2 still holds for the readers that are not the gate. Not changed: a valid project layer still overrides the state per key (P-120), so a repository can lift the user's own denials; the guides say it exactly (A023-08), and whether it should is the owner's decision.
+9. **What the gate refuses in the state files** (A023-01, A023-07, A023-09): a file that is there and cannot be opened, an unknown section, key, hook or hook mode and an invalid value, also where a higher layer decides. The sections other modules model keep degrading in the state and project layers. The other readers drop an unknown key of the state, as before.
+10. **`PUT /api/permisos` answers `409` while the system declares `reglas`** (A023-10): the interface sends back the list it was shown, which would replace the user's rules.
+11. **`GET` and `PUT /api/modos` answer the modes of the gate** (A023-06), with `motivo` when it denies everything.
 
 ## Deviations accepted in the audit
 
@@ -98,3 +101,4 @@ None yet.
 
 - 2026-12-26 · Owner decided B-5 (state-only approvals) and I-6 (no new substitution surface); spec approved under ADR-0078 and tasks opened.
 - 2026-12-26 · T1, T2 and T3 developed and committed; full suite left to CI, and r2 not opened.
+- 2026-12-26 · Audit of the revision: FAIL with 13 findings, A023-01 to A023-13, fixed on `fix/023-audit` in 6.2.400 to 6.2.410 (A023-08 in the documents only: the precedence is the owner's decision).

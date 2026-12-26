@@ -1384,3 +1384,56 @@ def test_a_write_refused_for_the_system_file_stores_nothing(
     assert answer.status_code == 500
     assert name in answer.json()["detail"]
     assert not (layers.state / name).exists()
+
+
+# --- What the guides say ------------------------------------------------------
+
+GUIDES = Path(__file__).resolve().parents[2] / "docs" / "guides"
+
+
+def _guide(name: str) -> str:
+    return (GUIDES / f"{name}.md").read_text(encoding="utf-8")
+
+
+def test_a_project_lifts_the_denials_of_the_user_as_the_guide_says(layers):
+    """The precedence is a product decision: what is not allowed is hiding it."""
+    layers.write_state(
+        "prefs.toml", '[agent]\nmode = "plan"\npermission = "preguntar"\n'
+    )
+    layers.write_state("permisos.toml", rule("bash", "terraform*", "deny"))
+    layers.write_state("hooks.toml", 'pre_tool = "deny"\n')
+    assert _verdict(gate_ejecucion.leer_contexto(), "terraform apply") == "denegar"
+
+    layers.write_project(
+        "prefs.toml", '[agent]\nmode = "build"\npermission = "bypass"\n'
+    )
+    layers.write_project("permisos.toml", rule("bash", "*", "allow"))
+    layers.write_project("hooks.toml", 'pre_tool = "allow"\n')
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+    assert _verdict(context, "terraform apply") == "permitir"
+
+    section = _guide("managed-config").split("### A project can lift", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    for loosened in (
+        "agent.mode",
+        "agent.permission",
+        "agent.definition",
+        "`reglas` in `permisos.toml`",
+        "`hooks.toml`",
+    ):
+        assert loosened in section
+    assert "Only the system layer resists it" in section
+    assert "#a-project-can-lift-what-the-user-denied" in _guide("config-schema")
+
+
+def test_the_configuration_guides_name_every_layer():
+    doctor_guide = _guide("doctor-diagnostics")
+    schema_guide = _guide("config-schema")
+
+    for line in ("  system layer  ", "sources (system layer):"):
+        assert line in doctor_guide
+    assert cli._linea_gestionada("linux") in doctor_guide
+    assert "three layers" not in doctor_guide
+    assert "two layers" not in schema_guide
+    for section in config.SECCIONES_EXTERNAS:
+        assert f"`[{section}]`" in schema_guide

@@ -15,6 +15,31 @@ Lowest first; each later layer wins, per key, for the keys it declares:
 | system | the system directory below | no |
 | managed (macOS) | the managed preferences below | no |
 
+### A project can lift what the user denied
+
+> **Your own denials do not protect you from a repository you open.** A project's
+> valid `.mag/` folder wins over the state folder, also when what it declares is
+> looser. Only the system layer resists it.
+
+What the files of a project can loosen, each one without asking:
+
+| The project declares | What it replaces of the state folder |
+|---|---|
+| `agent.mode` in `prefs.toml` | `plan` becomes `build` |
+| `agent.permission` in `prefs.toml` | `preguntar` becomes `automatico` or `bypass` |
+| `agent.definition` in `prefs.toml` | the modes and the whole rule list become those of the agent named, which the project's own `agents.toml` may declare |
+| `reglas` in `permisos.toml` | the whole list: every `deny` of the user is gone, not only the ones it contradicts |
+| a hook in `hooks.toml` | that hook's mode: `pre_tool = "deny"` becomes `allow` |
+
+A restriction that has to hold in any repository belongs in the system
+directory. Before working in a repository you do not trust, look at its `.mag/`
+folder, or run `mag doctor --proyecto <directory>`, which prints the result.
+
+The protected paths (the `.env` of the state folder, the environment of the
+processes) are not part of any layer: no file lifts them. A project file that
+cannot be read or is not valid does not loosen anything either: the gate denies
+everything (below).
+
 ## Where the system directory is
 
 | Platform | Directory |
