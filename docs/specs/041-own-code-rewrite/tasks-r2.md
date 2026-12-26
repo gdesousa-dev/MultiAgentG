@@ -3,7 +3,7 @@
 - **Spec:** [`spec.md`](spec.md), section "Revision 2". This file is complete on its own: the author needs no other part of the spec
   except "The clean-room rule", section J4 (the runner's output) and section K (the store). Where K names the states "of H2", they are those of D1.
 - **Branch:** the orchestrator's choice, cut from `migration/public` **after** `fix/041-audit` is merged into it.
-- **Status:** not opened.
+- **Status:** R1 to R5 developed on `feat/041-rewrite-r2`; the audit is pending.
 - **Measured on:** `8bc415a5` (version 6.2.300), Windows 11, PowerShell 7 and 5.1, `sh` of Git for Windows.
 
 Contents: [who may read what](#who-may-read-what) · [S. scripts](#s-the-two-local-check-scripts) · [T. script tests](#t-the-three-test-files) ·
@@ -21,6 +21,12 @@ The clean-room rule of `spec.md` applies, with this list instead of its first on
 
 `git rm` comes before writing, without opening the file. The two domain modules are the exception: they stay, unopened, until task R5, because the
 callers move one at a time.
+
+**Incident, 2026-12-26.** While reading for R5, the author of R1 to R5 ran a search for licence words over `src/` that was too wide, and it
+printed four lines of `domain/harness.py`: only parameters of four methods, none of them quoted here. Nothing was seen of the other files of
+this list. `dialogue.py`, `driving.py` and `dialogue_service.py` were already written and pushed at `abeca530`, and the store and the runner
+were already changed. By decision of the orchestrator the three modules are frozen for that author: any later change to them is another
+author's.
 
 ---
 
@@ -534,6 +540,10 @@ Steps of every task:
 - [ ] The version, on every surface its test checks, and `uv.lock`, in the same commit. The orchestrator assigns the number.
 - [ ] One commit per task, without any AI signature; neither message nor comment says where code comes from (ADR-0013).
 - [ ] The report lists what was read, states that the clean-room rule was kept, and gives any requirement that had to be asked for. The answer is added here.
+
+**Also in R5, by decision (2026-12-26).** `LICENSE` carries the standard MIT text with `Copyright (c) 2026 gdesousa-dev`.
+`.github/workflows/tests.yml` is new, written from `CLAUDE.md` section 5, the guides and the tests that read it, without opening the one it
+replaces. `pyproject.toml` keeps every fact (names, versions, dependencies and tool options) and has its own order and comments.
 
 At the end of R5 these find nothing in `src/` or `tests/`:
 

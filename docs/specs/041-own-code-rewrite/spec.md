@@ -1,6 +1,6 @@
 # Spec 041 · Own code for the modules that carry a third-party notice
 
-- **Status:** draft, written from the behaviour measured on `0849624e` (version 6.2.233)
+- **Status:** r1 merged into the migration branch and audited; r2 developed (2026-12-27), pending its audit. Written from the behaviour measured on `0849624e` (version 6.2.233)
 - **Approval:** pending (orchestrator, under ADR-0078)
 - **Topic:** new implementations of sixteen modules and of the tag queries, so that their notices can go.
 - **Decisions:** the owner, 2026-12-26: «la idea es que termine siendo todo codigo propio», «se escribe parte por parte». Uses ADR-0001, ADR-0002, ADR-0008, ADR-0009, ADR-0013 and ADR-0026. Creates none.
@@ -11,8 +11,8 @@
 
 | Rev | Date | What it delivers | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-26 | The modules and queries below, and the notices removed | `tasks-r1.md` | not opened |
-| r2 | 2026-12-26 | The two check scripts, three test files, and a new design of the domain records and ports (section "Revision 2") | `tasks-r2.md` | not opened |
+| r1 | 2026-12-26 | The modules and queries below, and the notices removed | `tasks-r1.md` | developed and audited (`fix/041-audit`, `43503b64`) |
+| r2 | 2026-12-26 | The two check scripts, three test files, and a new design of the domain records and ports (section "Revision 2") | `tasks-r2.md` | developed, pending its audit |
 
 ## The clean-room rule
 

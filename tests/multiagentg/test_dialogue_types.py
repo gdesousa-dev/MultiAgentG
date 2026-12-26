@@ -11,6 +11,7 @@ from typing import get_args, is_protocol
 import pytest
 from pydantic import ValidationError
 
+from multiagentg import domain
 from multiagentg.domain import dialogue, dialogue_service, driving
 from multiagentg.domain.dialogue import (
     AccessLevel,
@@ -367,6 +368,16 @@ def test_no_value_is_missing_from_the_table():
         if isinstance(found, type) and issubclass(found, Value)
     }
     assert defined - {Value} == set(SHAPES)
+
+
+def test_the_facade_publishes_every_type_and_port():
+    """All but the functions, the base and the errors, which belong to their module."""
+    enums = {AccessLevel, DialogueState, TurnState, QuestionState, FailureKind}
+    types = {*SHAPES, *PORTS, *enums, DialogueMark, EntryMark, Feed}
+    names = {type_.__name__ for type_ in types} | {"Body", "Listener", "JsonObject"}
+    assert set(domain.__all__) == names
+    assert len(domain.__all__) == len(names)
+    assert all(hasattr(domain, name) for name in names)
 
 
 def test_the_named_tuples():

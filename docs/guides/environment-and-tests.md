@@ -129,9 +129,8 @@ figure.
 8. **Actions minutes exhausted = jobs with 0 steps in 3-7 s** (P-012): it looks
    like a workflow bug and it is not. Before "fixing" CI: read the ANNOTATIONS
    of the check-run (`gh api repos/<o>/<r>/check-runs/<id>/annotations`) and
-   compare the history of the same code. Do not add workflows with hosted
-   runners: they spend the cap (`tests/scripts/test_runner_propio.py` watches
-   it).
+   compare the history of the same code. While the repository is private the
+   hosted runners spend the plan's quota.
 9. **The CLI tests run the module** (`test_cli.py` runs `python -m
    multiagentg.presentation.cli` and requires non-empty output).
 10. **tree-sitter grammars pin = `tree-sitter-language-pack==0.13.0`**: it
