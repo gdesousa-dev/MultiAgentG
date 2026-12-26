@@ -1,174 +1,197 @@
 # MultiAgentG
 
-A **local code-execution** agent, directed by a remote brain.
+MultiAgentG is a coding agent that runs on your machine and is directed by a language model you choose,
+remote or local. The model proposes actions; the local program decides whether each one runs, asks
+you, or is refused.
 
-It is not a chat. It opens a folder on your machine, starts a coding agent,
-streams what it does in real time and **asks for your permission before acting**.
+## In one minute
 
----
+- **Local execution, configurable model.** Commands and file edits happen on your computer. The model
+  is any OpenAI-compatible endpoint, or a local one such as Ollama.
+- **A permission gate.** The agent's actions go through one policy before they run. Deny rules win in
+  every mode, including the one that asks nothing.
+- **An architecture that is checked, not drawn.** Four layers and six rules, verified on the syntax
+  tree by a command of the project itself.
+- **Tested.** 10,077 Python tests passed and none was skipped in the CI run this page was written from.
 
-## Installation
+It is written in Python 3.14, with a desktop window in Rust (Tauri) and a web interface in TypeScript
+(React).
 
-Requires **Python 3.14** and `uv`.
+**What is third-party.** The agent server in `vendor/openhands/` (agent loop, tools, conversations)
+and the web canvas in `vendor/agent-canvas/` come from a third-party MIT project, with local changes.
+The holders and licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The product's own
+code is in `src/multiagentg/`, and its desktop window in `desktop-tauri/`.
+
+## What it does
+
+| Part | What there is |
+|---|---|
+| Interfaces | Desktop window, web canvas, terminal interface (`mag tui`), headless run (`mag run`), editor integration over ACP (`mag acp`) |
+| Models | Several profiles, health checks, failover between models of the same band |
+| Permission gate | Three modes, rules per tool and pattern, single-use confirmations that expire in five minutes |
+| Plugins | Local folders declared in a manifest; hooks before and after tools and messages. Nothing is downloaded |
+| Web search | Five providers, off switch, rate limit and optional cost per query |
+| Memory | Optional. Connects to an Engram server over MCP; the memory store itself is not part of this project |
+| API | OpenAI-compatible `/v1/*` and the product's own `/api/*`, on `127.0.0.1` by default |
+
+Guides: [agents](docs/guides/agents.md), [plugins](docs/guides/plugins.md),
+[web search](docs/guides/web-search.md), [terminal interface](docs/guides/tui.md),
+[editor integration](docs/guides/acp-server.md), [configuration](docs/guides/config-schema.md).
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph product["src/multiagentg"]
+        P["<b>presentation</b><br/>command line, terminal interface, UI location"]
+        I["<b>infrastructure</b><br/>API, processes, network, git, storage"]
+        A["<b>application</b><br/>use cases: gate decision, model routing, patching"]
+        D["<b>domain</b><br/>models, contracts, pure rules"]
+        T["tooling<br/>layer checker"]
+    end
+    W["desktop-tauri<br/>desktop window"]
+    V["vendor<br/>third-party agent server"]
+    U["vendor<br/>third-party web canvas"]
+    M["Language model<br/>remote or local"]
+
+    P --> I
+    P --> A
+    P --> D
+    P -.-> T
+    I --> A
+    I --> D
+    A --> D
+
+    W ==>|starts| P
+    W ==>|shows| U
+    I ==>|mounts behind the gate| V
+    I ==>|HTTP| M
+```
+
+Thin arrows are allowed imports. Thick arrows are what happens at run time.
+
+An import never goes up a layer. `domain` and `application` import no process, network or database
+module: they declare ports, and `infrastructure` implements them. The component graph has no cycles.
+`mag capas --check` verifies this on the syntax tree and exits with 1 on a violation.
+
+More: [layers](docs/architecture/layers.md), [orchestration](docs/architecture/orchestration.md) and
+the [decision records](docs/adr/README.md).
+
+### Security choices
+
+- The server listens on `127.0.0.1` by default and always requires a token.
+- The desktop window hands its token to the server through a pipe, not through a file, the
+  environment or the command line.
+- Provider keys are stored with DPAPI on Windows. On other systems they are files readable only by
+  their owner, and are not encrypted.
+- The project sends no telemetry. It talks to the model and to the services you configure. The
+  Preferences screen also asks GitHub whether there is a newer release.
+- The gate is not a sandbox. The agent runs with your user's permissions, and a script can do things
+  that a command-line policy cannot see.
+
+## Install and run
+
+### Windows installer script
+
+It installs what is missing (Git, uv, Python, Node and, if you choose a local model, Ollama) and asks
+which model to use. See what it would do first:
+
+```powershell
+git clone https://github.com/gdesousa-dev/MultiAgentG.git
+cd MultiAgentG
+powershell -ExecutionPolicy Bypass -File scripts\install-mag.ps1 -DryRun
+powershell -ExecutionPolicy Bypass -File scripts\install-mag.ps1
+```
+
+### From source
+
+You need Git and [uv](https://docs.astral.sh/uv/) 0.12.13 or later. uv installs Python 3.14.
 
 ```bash
 git clone https://github.com/gdesousa-dev/MultiAgentG.git
 cd MultiAgentG
-uv sync
-```
-
-## Usage
-
-```bash
-uv run mag version --verbose
+uv sync --locked
 uv run mag doctor
-uv run mag capas               # layered architecture: map and dependency rule
-uv run mag reset               # back to the ladder's start: purge the failure register
 ```
 
-## Layer structure
-
-The code is in four layers, and dependencies **only point downwards**:
-`domain` (models and pure rules) → `application` (use cases) →
-`infrastructure` (disk, processes, network) → `presentation` (CLI and interface).
-
-```
-src/multiagentg/
-├── domain/          models · harness · failures · json_types
-├── application/     bench · ladder
-├── infrastructure/  api · store · runner · git · installer · doctor
-├── presentation/    cli · ui
-└── tooling/         layers   (development tool, outside the order)
-```
-
-Six rules, and they are checked, not drawn (R1 declared layer · R2 nothing goes up a
-layer · R3 only presentation imports the tooling · **R4 the core does not touch the edge**
-· R5 the component graph has no cycles · R6 the declared ports have an
-adapter). R4 is the hexagon's rule in short: `domain` and `application` do not
-import `subprocess`, `socket`, `sqlite3`, `httpx`, `fastapi` or `uvicorn`; what
-touches the system lives in `infrastructure`.
+Connect a model. This example uses a local Ollama that already has `qwen3:8b`:
 
 ```bash
-uv run mag capas              # map, violations and the reason why
-uv run mag capas --grafo      # the horizontal graph: components and their crossings
-uv run mag capas --puertos    # declared ports and who implements them
-uv run mag capas --check      # exit 1 if any rule breaks (R1..R6)
-uv run pytest tests/multiagentg/test_capas.py -q
+uv run mag brain connect ollama --kind local --base-url http://127.0.0.1:11434/v1
+uv run mag brain use ollama qwen3:8b
+uv run mag health
 ```
 
-Detail and decisions: [`docs/architecture/layers.md`](docs/architecture/layers.md).
-What runs in each environment and why some tests are skipped or cannot
-run here: [`docs/guides/environment-and-tests.md`](docs/guides/environment-and-tests.md).
+Give Ollama a context of at least 16,384 tokens (`OLLAMA_CONTEXT_LENGTH=16384`). The agent's prompt
+does not fit in 4,096. For a remote provider, `uv run mag brain providers` lists the known ones.
 
-`mag doctor` checks the environment and **modifies nothing**:
-
-```
-[ ok ] python       Python 3.14.7
-[ ok ] puerto       127.0.0.1:8082 libre
-[ ok ] estado       /home/user/.multiagentg
-[ ok ] instancia    lock disponible
-[warn] agentes      ningún agente de código en PATH
-[skip] ollama       no hay nada en 127.0.0.1:11434
-```
-
-Exit code 1 if something blocks. Warnings do not fail: a clean installation without
-an agent is a normal state.
-
-### Post-PR round
-
-`mag loop-post-pr` looks at what the PR changed with a real `git diff` and activates the
-corners it touches (manifests, migrations, server...):
+Give the agent a task in a folder:
 
 ```bash
-uv run mag loop-post-pr --base main                 # current branch against main (main...HEAD)
-uv run mag loop-post-pr --base main --head feat/x   # any two refs
-uv run mag loop-post-pr                             # no refs: only what is uncommitted
+uv run mag run --repo path/to/your/project "List the files of this folder"
 ```
 
-With a ref that does not exist it exits with code 2 and says which one. `--head` without `--base`
-is an error too. The report shows the scope (`alcance: N ficheros`) and the
-active corners.
+A headless run has nobody to ask, so whatever would need a confirmation is refused.
 
-### Coding agents
+### Desktop window from source
 
-`mag doctor` says which ones are on the PATH and `mag install-agent` really installs one
-with the manager it belongs to (`npm` or `uv tool`). Before running anything it
-shows the exact command and asks for confirmation; it uses no shell and, when it finishes,
-checks that the executable is on the PATH and answers `--version`:
+You also need Node 24 or later and Rust. Build the interface once, then start the window:
 
-```bash
-uv run mag install-agent claude --dry-run   # only shows the command
-uv run mag install-agent claude             # asks [s/N] and installs it
-uv run mag install-agent claude --yes       # without asking (CI, scripts)
+```powershell
+cd vendor\agent-canvas
+npm ci
+npm run build
+cd ..\..
+$env:MAG_TAURI_PYTHON = "$PWD\.venv\Scripts\python.exe"
+$env:MAG_TAURI_REPO = "$PWD"
+cargo run --release --locked --manifest-path desktop-tauri\Cargo.toml
 ```
 
-`mag uninstall <agent>` does the opposite with the same manager, with the same
-confirmation, and checks that the executable is no longer on the PATH. Without an agent
-name it cleans MultiAgentG's local state (`MULTIAGENTG_HOME`, by default
-`~/.multiagentg`): without `--purge` only what startup regenerates (lock and logs);
-with `--purge`, everything, sessions, settings and secrets included. It shows the list
-before deleting, refuses while an instance is running and never touches the
-root, your home folder or a git repository:
+The first start can take more than a minute.
 
-```bash
-uv run mag uninstall claude                 # asks [s/N] and removes it
-uv run mag uninstall                        # cleans lock and logs
-uv run mag uninstall --purge --dry-run      # shows everything it would delete
-uv run mag uninstall --purge --yes          # deletes the whole state without asking
-```
+If something fails, start with [troubleshooting](docs/guides/troubleshooting.md).
 
-The agents and how they are installed are in `src/multiagentg/domain/agents.py`: it is the
-only list, and the doctor and the installer read it. Integrity: the manager's (npm
-checks the `integrity` the registry publishes); MultiAgentG adds no signature or
-checksums of its own. If the agent is already on the PATH it is not touched.
+## Quality
 
-## Development
+Every pull request from this repository and every push to `main` runs seven gates on GitHub-hosted
+Windows runners:
 
-```bash
-uv run pytest          # multiagentg and scripts suites
-uv run ruff check .
-uv run ty check src
-```
+| Gate | What it checks |
+|---|---|
+| Suppressions | No comment that silences the type checker |
+| `ruff-format` | Formatting |
+| `ruff-check` | Lint |
+| `ty` | Types |
+| `pytest` | The Python test suite, warnings treated as errors |
+| `canvas` | Types, tests and lint of the web interface |
+| `dependencias` | Known vulnerabilities in the Python, npm and Rust locks |
 
----
+Measured in CI on 2026-12-26, version 6.2.300: 10,077 Python tests passed, 0 failed, 0 skipped; 927
+web interface tests passed. The desktop window has 22 Rust tests, run locally on Windows; they are
+not a CI gate.
 
-## Design
+Skipping a test is not accepted as a way to pass. The few skip guards left cover a tool or a system
+that is not present; in CI none of them fires.
 
-Industry-standard layered architecture:
+## Status
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                   Presentation Layer                        │
-│  (UI Web Canvas + Tauri Desktop + CLI)                            │
-├─────────────────────────────────────────────────────────────┤
-│                    Application Layer                         │
-│  (Business Logic, Session Management, Task Orchestration)   │
-├─────────────────────────────────────────────────────────────┤
-│                      Domain Layer                            │
-│  (Core Models, Contracts, Failures, Harness Protocols)     │
-├─────────────────────────────────────────────────────────────┤
-│                 Infrastructure Layer                           │
-│  (API Server, Security, Storage, Process Management)        │
-└─────────────────────────────────────────────────────────────┘
-```
+In development. What to know before trying it:
 
-**Three decisions that define the project:**
+- **Windows is the platform in use.** CI runs only there, and the setup program is unsigned.
+- **A clean Windows is not yet proven.** The installer has run on a development machine. Install,
+  update and uninstall on a fresh system are still to be tested.
+- **Linux is not verified for the desktop window.** The code has a branch for it, but there is no
+  package and no recorded run.
+- **A small local model is slow.** On a laptop with a 6 GB GPU, `qwen3:8b` took almost eight minutes
+  to list a folder and answer. The agent also depends on the model calling tools correctly.
+- **The command-line help is in Spanish**, and so are many identifiers and comments. The documents
+  are in English.
 
-**1. It executes, it does not converse.** The core is 4 concepts: session (a folder),
-turn (a request), event (what the agent emits) and question (when it asks for
-permission).
+## Contributing
 
-**2. Secure by default.** The server listens on `127.0.0.1` with
-authentication always on.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**3. Intelligence is measured, not opined on.** The fallback order between models
-will come from `mag bench`, not from a list typed by hand.
+## Licence
 
-## License
-
-MIT. See [`LICENSE`](LICENSE).
-
-Third-party code notices: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-
-"Claude" and "Claude Code" are trademarks of Anthropic. This project is not
-affiliated with or endorsed by Anthropic.
+MIT. [LICENSE](LICENSE) names the copyright holders. Third-party code keeps its own licences, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
