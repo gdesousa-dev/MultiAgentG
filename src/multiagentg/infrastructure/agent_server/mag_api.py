@@ -1240,6 +1240,12 @@ def _almacen_de_cerebros(base):
         raise MagApiError(f"brains.toml no da un cerebro utilizable: {exc}") from exc
 
 
+def plan_directory(base=None) -> str:
+    """Where the `plan` profile keeps its files: `<state>/plan`, with the state
+    folder resolved, so the prompt, the rules and the gate name one directory."""
+    return f"{Path(os.path.realpath(base or _base())).as_posix().rstrip('/')}/plan"
+
+
 def _builtin_tables(base, permission: PermissionMode | None = None) -> list[dict]:
     """The profiles the product ships, on the default brain in force.
 
@@ -1252,7 +1258,7 @@ def _builtin_tables(base, permission: PermissionMode | None = None) -> list[dict
         almacen = _almacen_de_cerebros(base)
     except MagApiError:
         return []
-    tables = agent_profiles.definiciones(almacen.default_profile)
+    tables = agent_profiles.definiciones(almacen.default_profile, plan_directory(base))
     if permission is not None:
         for table in tables:
             table["permission"] = permission.value

@@ -89,6 +89,7 @@ What their rules add, in the names a rule of `permisos.toml` uses:
 | Agent | Rules it adds |
 |---|---|
 | `build` | `pregunta` allowed; reading `*.env` and `*.env.*` asks, `*.env.example` is allowed |
+| `plan` | `pregunta` allowed; `edit` denied except inside `<state>/plan/` |
 | `general` | `pregunta` and `subagent` denied |
 | `explore` | everything denied except `bash`, `read`, `glob`, `grep`, `webfetch`, `websearch.use` and `external_directory`; the environment files as in `build` |
 
@@ -100,6 +101,11 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   `build` and `explore` ask instead, in `preguntar` and in `automatico`, for the file tools and for
   what a shell command reads, and `bypass` reads them. To keep them closed, declare
   `read *.env deny`. The `.env` of the state directory is denied always.
+- **`plan` writes its own files and no other.** The file tools may create and change files strictly
+  inside `<state>/plan/` (the state directory with links resolved); a shell command may not, nor may
+  any other agent whose execution is `plan`. Its system prompt gains one instruction: to write a
+  plan file only when the user asks for a plan, and to send whoever wants it done to `build`. A
+  `deny` of yours, the `pre_tool` hook and the protected paths still come first.
 - **`explore` only reads.** Its shell runs what the `plan` execution lets through, and it is the only
   agent in that execution that may search the web.
 - **`general` and `explore` have nobody to confirm with**, so with their own `preguntar` whatever

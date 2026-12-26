@@ -6,6 +6,9 @@ it. No model is ever called.
 """
 
 import json
+import os
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -97,7 +100,7 @@ def _prefs(folder, **agent):
 def test_the_catalog_ships_four_profiles_and_nothing_else():
     shipped = {
         table["name"]: definicion(table)
-        for table in agent_profiles.definiciones("first")
+        for table in agent_profiles.definiciones("first", "/state/plan")
     }
     assert {
         name: (defn.mode, defn.execution, defn.permission, defn.brain, defn.model)
@@ -114,8 +117,8 @@ def test_the_catalog_ships_four_profiles_and_nothing_else():
 
 
 def test_each_call_gives_tables_of_its_own():
-    agent_profiles.definiciones("first")[0]["brain"] = "changed"
-    assert agent_profiles.definiciones("first")[0]["brain"] == "first"
+    agent_profiles.definiciones("first", "/state/plan")[0]["brain"] = "changed"
+    assert agent_profiles.definiciones("first", "/state/plan")[0]["brain"] == "first"
 
 
 def test_the_profiles_follow_the_default_brain(state):
@@ -383,7 +386,7 @@ def test_the_policies_use_the_names_the_rules_of_the_product_use():
         "external-directory": "external_directory",
         "websearch": "websearch.use",
     }
-    tables = {t["name"]: t for t in agent_profiles.definiciones("first")}
+    tables = {t["name"]: t for t in agent_profiles.definiciones("first", "/state/plan")}
     rules = {
         name: [(r["herramienta"], r["patron"], r["veredicto"]) for r in t["reglas"]]
         for name, t in tables.items()
@@ -394,6 +397,12 @@ def test_the_policies_use_the_names_the_rules_of_the_product_use():
         ("read", "*.env.example", "allow"),
     ]
     assert rules["build"] == [("pregunta", "*", "allow"), *environment]
+    assert rules["plan"] == [
+        ("pregunta", "*", "allow"),
+        ("edit", "*", "deny"),
+        ("edit", "/state/plan/*", "allow"),
+        ("external_directory", "/state/plan/*", "allow"),
+    ]
     assert rules["general"] == [("pregunta", "*", "deny"), ("subagent", "*", "deny")]
     assert rules["explore"] == [
         ("*", "*", "deny"),
@@ -474,10 +483,11 @@ def test_only_the_question_policy_of_each_profile_decides_a_question(state, proj
     question = _action("pregunta", pregunta="which one?")
     decided = {
         name: _decide(_context(project, name), project, question)
-        for name in ("build", "general", "explore")
+        for name in ("build", "plan", "general", "explore")
     }
     assert decided == {
         "build": Accion.PERMITIR,
+        "plan": Accion.PERMITIR,
         "general": Accion.DENEGAR,
         "explore": Accion.DENEGAR,
     }
@@ -702,3 +712,156 @@ def test_a_star_names_every_tool_in_a_deny_rule_only():
     allow = gate_ejecucion.Regla("bash", "*", "allow")
     assert regla_ganadora((deny, allow), "bash", "ls") == allow
     assert regla_ganadora((deny, allow), "external_directory", "/x") == deny
+
+
+# --- The files of the plan profile ---------------------------------------------------
+
+
+def _link(link, target):
+    """A symbolic link, or the junction Windows makes without a privilege."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+
+
+@pytest.mark.parametrize("permission", list(PermissionMode))
+def test_plan_writes_its_own_files_and_no_other(state, project, permission):
+    context = _context(project, "plan", permission.value, state)
+    plans = Path(mag_api.plan_directory())
+    for path in (plans / "next.md", plans / "deep" / "next.md"):
+        assert _decide(context, project, _edit(path)) is Accion.PERMITIR, path
+        assert _decide(context, project, _edit(path.as_posix())) is Accion.PERMITIR
+    patch = f"*** Add File: {(plans / 'p.md').as_posix()}\n"
+    assert _decide(context, project, _action("apply_patch", patch=patch)) is (
+        Accion.PERMITIR
+    )
+    mixed = _action("apply_patch", patch=f"{patch}*** Add File: x.py\n")
+    refused = (
+        mixed,
+        _edit(project / "x.py"),
+        _edit(project / "plan" / "x.md"),
+        _edit(plans),
+        _edit(plans.parent / "brains.toml"),
+        _edit(plans.parent / "planner" / "x.md"),
+        _edit(plans.parent / "plan.md"),
+        _edit(f"{plans.as_posix()}/../brains.toml"),
+        _edit(plans.parent / ".env"),
+        _shell(f'echo x > "{(plans / "x.md").as_posix()}"'),
+        _shell(f'touch "{(plans / "x.md").as_posix()}"'),
+        _action("task", subagent_type="explore"),
+        _action("image_gen", prompt="x", output_path=str(plans / "x.png")),
+    )
+    for action in refused:
+        assert _decide(context, project, action) is Accion.DENEGAR, action
+
+
+def test_the_refusal_says_where_the_plans_go(state, project):
+    context = _context(project, "plan")
+    plans = mag_api.plan_directory()
+    assert plans == f"{Path(os.path.realpath(state)).as_posix()}/plan"
+    edit = gate_ejecucion.decidir_accion(
+        _TOOLS, _edit(project / "x.py"), context, str(project)
+    )
+    assert plans in edit.motivo
+    assert plans in decidir_comando("touch x", context, str(project)).motivo
+
+
+def test_a_path_the_file_tools_do_not_expand_is_not_a_plan_file(state, project):
+    context = _context(project, "plan", "bypass", state)
+    patch = "*** Add File: $MULTIAGENTG_HOME/plan/x.md\n"
+    action = _action("apply_patch", patch=patch)
+    assert _decide(context, project, action) is Accion.DENEGAR
+
+
+def test_a_link_inside_the_plan_directory_opens_nothing(state, project):
+    plans = Path(mag_api.plan_directory())
+    plans.mkdir()
+    _link(plans / "out", project)
+    context = _context(project, "plan", "bypass", state)
+    assert _decide(context, project, _edit(plans / "out" / "x.py")) is Accion.DENEGAR
+    assert _decide(context, project, _edit(plans / "x.md")) is Accion.PERMITIR
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        ("edit", "*.md", "deny"),
+        ("edit", "*/plan/*", "deny"),
+        ("external_directory", "*", "deny"),
+        ("*", "*", "deny"),
+    ],
+)
+@pytest.mark.parametrize("where", ["same_id", "state", "project"])
+def test_what_the_user_denies_closes_the_plan_files_too(state, project, rule, where):
+    if where == "same_id":
+        _declare(state, "plan", rule, permission="bypass")
+    else:
+        _permissions(state if where == "state" else project / ".mag", rule)
+        _declare(state, "plan", permission="bypass")
+    plan = Path(mag_api.plan_directory()) / "next.md"
+    context = _context(project, "plan")
+    assert _decide(context, project, _edit(plan)) is Accion.DENEGAR
+
+
+def test_a_rule_of_the_user_may_name_a_plan_file_from_the_project(state):
+    _declare(state, "plan", ("edit", "plan/secret*", "deny"))
+    context = _context(state, "plan")
+    plans = Path(mag_api.plan_directory())
+    assert _decide(context, state, _edit(plans / "secret.md")) is Accion.DENEGAR
+    assert _decide(context, state, _edit(plans / "next.md")) is Accion.PERMITIR
+
+
+def test_a_hook_comes_before_the_plan_files(state, project):
+    (state / "hooks.toml").write_text('pre_tool = "deny"\n', encoding="utf-8")
+    plan = Path(mag_api.plan_directory()) / "next.md"
+    assert _decide(_context(project, "plan"), project, _edit(plan)) is Accion.DENEGAR
+    (state / "hooks.toml").write_text('pre_tool = "ask"\n', encoding="utf-8")
+    assert _decide(_context(project, "plan"), project, _edit(plan)) is Accion.CONFIRMAR
+
+
+def test_no_other_agent_writes_the_plan_files(state, project):
+    plan = Path(mag_api.plan_directory()) / "next.md"
+    _declare(
+        state,
+        "drafter",
+        ("edit", "*", "allow"),
+        ("external_directory", "*", "allow"),
+        brain="first",
+        execution="plan",
+        permission="bypass",
+    )
+    drafter = gate_ejecucion.leer_contexto(str(project), "drafter")
+    explore = _context(project, "explore", "bypass", state)
+    for context in (drafter, explore):
+        assert context.plan_directory is None
+        assert _decide(context, project, _edit(plan)) is Accion.DENEGAR
+
+
+def test_a_bracket_in_the_state_folder_opens_no_other_folder():
+    rules = [
+        gate_ejecucion.Regla(**row)
+        for table in agent_profiles.definiciones("first", "/home/x[ab]/plan")
+        if table["name"] == "plan"
+        for row in table["reglas"]
+    ]
+    for tool in ("edit", "external_directory"):
+        inside = regla_ganadora(tuple(rules), tool, "/home/x[ab]/plan/a.md")
+        other = regla_ganadora(tuple(rules), tool, "/home/xa/plan/a.md")
+        assert inside is not None and inside.veredicto == "allow"
+        assert other is None or other.veredicto == "deny"
+
+
+def test_the_instruction_names_the_directory_of_the_gate(state, project):
+    directory = _context(project, "plan").plan_directory
+    assert directory == mag_api.plan_directory()
+    assert gate_ejecucion.plan_context(directory) == (
+        f"Create or update a plan file under the {directory} directory only when "
+        "the user explicitly asks for a plan. For implementation, tell the user to "
+        "switch to the build agent."
+    )
+    assert Path(directory).is_dir()

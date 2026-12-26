@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.341"
+version = "6.2.342"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -339,6 +339,7 @@ allowed-unresolved-imports = [
     "openhands.sdk.subagent.schema",
     "openhands.sdk.context.condenser",
     "openhands.sdk.conversation.persistence_const",
+    "openhands.sdk.conversation.request",
     "openhands.tools.task",
     "openhands.sdk.mcp.client",
     "openhands.sdk.mcp.definition",

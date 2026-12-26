@@ -36,7 +36,7 @@ from multiagentg.domain.agent_def import (
     AgentInvocation,
     child_identity,
 )
-from multiagentg.domain.agent_profiles import PURPOSE
+from multiagentg.domain.agent_profiles import PLAN, PURPOSE
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
@@ -153,13 +153,20 @@ def _builder(agent_id: str):
         )
         if destination != DIRECT:
             _charge_to(fields, agent_id)
-        from openhands.sdk import LLM, Agent, Tool
+        from openhands.sdk import LLM, Agent, AgentContext, Tool
         from openhands.sdk.context.condenser import default_condenser
 
         llm = LLM(usage_id=f"subagent:{agent_id}", **fields)
         summarizer = llm.model_copy(update={"usage_id": "condenser"})
         summarizer.reset_metrics()
+        context = None
+        if defn.name == PLAN:
+            instruction = gate_ejecucion.plan_context(mag_api.plan_directory())
+            context = AgentContext(
+                system_message_suffix=instruction, current_datetime=None
+            )
         return Agent(
+            agent_context=context,
             llm=llm,
             tools=[Tool(name=name) for name in defn.tools or TOOLS],
             condenser=default_condenser(summarizer),

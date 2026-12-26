@@ -70,6 +70,7 @@ class Brain(BaseHTTPRequestHandler):
         tools = body.get("tools", [])
         asked.append(
             {
+                "system": text_of(messages[0]),
                 "model": model,
                 "agent": self.headers.get("X-Agent"),
                 "project": self.headers.get("X-Project"),
@@ -510,6 +511,14 @@ def delegate(agent_id, target, resume=None):
     return "DELEGATE " + json.dumps(arguments)
 
 
+declare(home, *STATE, {"name": "plan", "mode": "all"})
+context = build("plan", here)[1].agent_context
+out["plan_child"] = context.system_message_suffix
+out["plan_others"] = [
+    build(name, here)[1].agent_context for name in ("explore", "aide")
+]
+out["plan_directory"] = mag_api.plan_directory()
+declare(home, *STATE)
 work = here
 asked.clear()
 with TestClient(server, base_url="http://127.0.0.1") as client:
@@ -550,7 +559,31 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
         json.loads(path.read_text(encoding="utf-8"))["tags"]
         for path in sorted(children.glob("*/base_state.json"))
     ]
-out["asked"] = asked
+    out["asked"] = list(asked)
+    (home / "prefs.toml").write_text('[agent]\nmode = "plan"\n', encoding="utf-8")
+    asked.clear()
+    planning = client.post(
+        "/api/conversations",
+        headers=SESSION,
+        json={
+            "agent": {
+                "llm": {
+                    "model": "openai/planner",
+                    "base_url": URL,
+                    "api_key": "k",
+                    "usage_id": "agent",
+                },
+                "tools": [{"name": "file_editor"}],
+                "agent_context": {"system_message_suffix": "KEEP THIS"},
+            },
+            "workspace": {"working_dir": str(work)},
+            "autotitle": False,
+            "agent_launch_additions": {"system_message_suffix_append": "AND THIS"},
+        },
+    )
+    assert planning.status_code == 201, planning.text
+    run(client, planning.json()["id"], "hello")
+    out["plan_server"] = [a["system"] for a in asked]
 out["files"] = sorted(p.name for p in work.glob("by-*.txt"))
 
 # --- The monthly budget of a routed child -------------------------------------
@@ -761,6 +794,17 @@ def test_a_delegated_child_runs_under_its_own_definition(result):
     assert "confirm" in result["run_asker"]
     assert "boss" in result["run_boss"] and "subagent" in result["run_boss"]
     assert result["files"] == ["by-writer.txt"]
+
+
+def test_plan_is_told_where_its_files_go_and_keeps_its_prompt(result):
+    told = f"a plan file under the {result['plan_directory']} directory"
+
+    assert told in result["plan_child"]
+    assert result["plan_others"] == [None, None]
+    system = result["plan_server"][0]
+    assert system.count(told) == 1
+    assert "KEEP THIS" in system and "AND THIS" in system
+    assert not any("Create or update a plan" in a["system"] for a in result["asked"])
 
 
 def test_a_delegated_child_calls_its_own_brain(result):

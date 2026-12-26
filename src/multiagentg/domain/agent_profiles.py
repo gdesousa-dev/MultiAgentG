@@ -20,6 +20,8 @@ A profile names no model and no brain of its own: whoever seeds it passes the
 default brain in force, so changing the default changes them all.
 """
 
+import re
+
 from multiagentg.domain.agent_def import AgentInvocation
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import ANY_TOOL, Regla
@@ -59,6 +61,9 @@ def _rule(action: str, pattern: str, verdict: str) -> Regla:
 ENVIRONMENT_ASKS = (_rule("read", "*.env", "ask"), _rule("read", "*.env.*", "ask"))
 _ENVIRONMENT = (*ENVIRONMENT_ASKS, _rule("read", "*.env.example", "allow"))
 
+#: `plan` edits nothing, except its own files (`_plan_files`).
+EDIT_NOTHING = _rule("edit", "*", "deny")
+
 #: What `explore` may use, in the published labels.
 EXPLORE_ACTIONS = (
     "shell",
@@ -72,7 +77,7 @@ EXPLORE_ACTIONS = (
 
 _RULES: dict[str, tuple[Regla, ...]] = {
     BUILD: (_rule("question", "*", "allow"), *_ENVIRONMENT),
-    PLAN: (),
+    PLAN: (_rule("question", "*", "allow"), EDIT_NOTHING),
     GENERAL: (_rule("question", "*", "deny"), _rule("subagent", "*", "deny")),
     EXPLORE: (
         _rule(ANY_TOOL, "*", "deny"),
@@ -104,8 +109,39 @@ def is_builtin(agent_id: str) -> bool:
     return agent_id in _AXES
 
 
-def definiciones(default_brain: str) -> list[dict]:
-    """The raw tables of every profile, fresh ones, for this default brain."""
+def _plan_files(directory: str) -> tuple[Regla, ...]:
+    """The rules that open to `plan` what is inside its directory, and no more.
+
+    The directory is a path, not a pattern: what a pattern would read in it is
+    escaped, so a state folder with a bracket in its name opens no other.
+    """
+    inside = re.sub(r"([*?[])", r"[\1]", directory) + "/*"
+    return (
+        _rule("edit", inside, "allow"),
+        _rule("external-directory", inside, "allow"),
+    )
+
+
+def plan_instruction(directory: str) -> str:
+    """What the system context of `plan` says about its files."""
+    return (
+        f"Create or update a plan file under the {directory} directory only when "
+        "the user explicitly asks for a plan. For implementation, tell the user to "
+        "switch to the build agent."
+    )
+
+
+def _rules_of(name: str, plan_directory: str) -> tuple[Regla, ...]:
+    if name == PLAN:
+        return (*_RULES[PLAN], *_plan_files(plan_directory))
+    return _RULES[name]
+
+
+def definiciones(default_brain: str, plan_directory: str) -> list[dict]:
+    """The raw tables of every profile, fresh ones, for this default brain.
+
+    `plan_directory` is where `plan` keeps its files, absolute and with `/`.
+    """
     return [
         {
             "name": name,
@@ -119,7 +155,7 @@ def definiciones(default_brain: str) -> list[dict]:
                     "patron": rule.patron,
                     "veredicto": rule.veredicto,
                 }
-                for rule in _RULES[name]
+                for rule in _rules_of(name, plan_directory)
             ],
             "tools": list(_TOOLS.get(name, ())),
         }

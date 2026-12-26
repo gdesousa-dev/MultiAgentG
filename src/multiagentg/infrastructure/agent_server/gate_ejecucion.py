@@ -87,12 +87,13 @@ vuelve a preguntar.
 import contextlib
 import functools
 import json
+import os
 import re
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -106,9 +107,10 @@ from multiagentg.application.command_gate import (
     decidir_entrada,
     decidir_herramienta,
     decidir_recursos,
+    is_plan_file,
     refused_by_name,
 )
-from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
+from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO, forma_canonica
 from multiagentg.application.hooks import (
     HOOKS_ANTERIORES,
     MemoriaDeAprobaciones,
@@ -124,8 +126,10 @@ from multiagentg.domain.agent_def import (
 )
 from multiagentg.domain.agent_profiles import (
     ENVIRONMENT_ASKS,
+    PLAN,
     PLAN_EXEMPT,
     is_builtin,
+    plan_instruction,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
@@ -358,6 +362,7 @@ def _contexto_de_las_capas(
         declared_lists=declaradas,
         confirming_rules=ENVIRONMENT_ASKS if perfil else (),
         plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
+        plan_directory=mag_api.plan_directory() if perfil == PLAN else None,
     )
 
 
@@ -1567,6 +1572,65 @@ def decide_subagent_call(tags: object, cwd: str | None, agent_id: str) -> Decisi
     )
 
 
+def _without_linked_plan_files(
+    recursos, contexto: ContextoDePuerta, cwd: str | None
+) -> ContextoDePuerta:
+    """The context without the plan directory when an edit really lands outside it.
+
+    The rules compare the path as a shell reads it. A link inside the directory
+    would take the write elsewhere, and so would a `~` the file tools do not
+    expand, so the path is also followed on the disk here.
+    """
+    if contexto.plan_directory is None:
+        return contexto
+    for tipo, ruta in recursos:
+        read_as = forma_canonica(ruta, contexto.variables, cwd)
+        lands_in = os.path.realpath(os.path.join(cwd or "", ruta))
+        if (
+            tipo == "edit"
+            and is_plan_file(read_as, contexto.plan_directory)
+            and not is_plan_file(lands_in, contexto.plan_directory)
+        ):
+            return replace(contexto, plan_directory=None)
+    return contexto
+
+
+def plan_context(directory: str) -> str:
+    """The instruction of the `plan` profile, with its directory made to exist.
+
+    The file tool does not create the folder of a file, and the profile has no
+    other way to. A folder that cannot be made is an error the tool will report.
+    """
+    with contextlib.suppress(OSError):
+        Path(directory).mkdir(parents=True, exist_ok=True)
+    return plan_instruction(directory)
+
+
+def _with_plan_instruction(request, contexto: ContextoDePuerta):
+    """The request with the instruction of `plan` added to its system context.
+
+    It travels with what the server adds after resolving the agent, so an agent
+    that comes from a saved profile gets it too and no prompt is replaced.
+    """
+    if contexto.plan_directory is None or not hasattr(
+        request, "agent_launch_additions"
+    ):
+        return request
+    from openhands.sdk.conversation.request import AgentLaunchAdditions
+
+    additions = request.agent_launch_additions
+    before = ((additions and additions.system_message_suffix_append) or "").strip()
+    added = plan_context(contexto.plan_directory)
+    text = f"{before}\n\n{added}" if before else added
+    return request.model_copy(
+        update={
+            "agent_launch_additions": AgentLaunchAdditions(
+                system_message_suffix_append=text
+            )
+        }
+    )
+
+
 def _search_resource(accion) -> tuple[str, str] | None:
     """`(glob|grep, pattern)` of a search that names no folder, for the rules.
 
@@ -1619,6 +1683,7 @@ def decidir_accion(
             return refused_by_name("bash", contexto) or tecla
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
+    contexto = _without_linked_plan_files(recursos, contexto, cwd)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
     negativa = _negativa_de_memoria(recurso_mcp)
     if negativa is not None:
@@ -2060,9 +2125,10 @@ def _envolver_conversaciones(servicio) -> None:
                 # no está en la lista cerrada (`acp_permitidos`) pasa por esta
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
+                contexto = leer_contexto(str(carpeta) if carpeta else None)
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
-                    leer_contexto(str(carpeta) if carpeta else None),
+                    contexto,
                     _herramientas_del_agente(request),
                     sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
                 )
@@ -2071,6 +2137,7 @@ def _envolver_conversaciones(servicio) -> None:
                         update={"confirmation_policy": politica}
                     )
                 request = _aplicar_superposicion_al_llm(request, carpeta)
+                request = _with_plan_instruction(request, contexto)
                 info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")

@@ -93,10 +93,12 @@ from multiagentg.application.gate_rutas import (
     Variables,
     es_incierta,
     forma_canonica,
+    formas_para_reglas,
     governing_rule_among,
     regla_que_deniega,
     ruta_protegida_tocada,
 )
+from multiagentg.domain.agent_profiles import EDIT_NOTHING
 from multiagentg.domain.commands import (
     classify_command,
     iter_commands,
@@ -140,6 +142,7 @@ __all__ = [
     "decidir_recursos",
     "decidir_shell",
     "directorio_de_trabajo",
+    "is_plan_file",
     "refused_by_name",
 ]
 
@@ -213,6 +216,10 @@ class ContextoDePuerta:
     #: What the `plan` execution lets through although it is not a read, by the
     #: name its permission rules use. The rules still decide it.
     plan_exempt: frozenset[str] = frozenset()
+    #: Where the shipped `plan` profile keeps its files, absolute, with links
+    #: resolved and `/`, or None when it does not govern. Editing a file inside is
+    #: the one write that profile has; the rules still decide it.
+    plan_directory: str | None = None
     #: Why the configuration in force cannot be read, or None. With it NOTHING is
     #: allowed, ahead of every other reason: a default standing in for what the
     #: user or the administrator declared could allow what they forbade.
@@ -729,11 +736,7 @@ def decidir_comando(
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
     if contexto.agente == AgentMode.PLAN and riesgo != SecurityRisk.LOW:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
-        )
+        return Decision(Accion.DENEGAR, riesgo, _plan_refusal(contexto))
     analisis = _analizar(comando)
     guion = analisis.guion
     protegida = _ruta_protegida(guion, contexto, cwd)
@@ -845,6 +848,58 @@ def _declared_denial(
     return None
 
 
+def is_plan_file(ruta: str, directorio: str) -> bool:
+    """Whether an absolute path is strictly inside the plan directory.
+
+    Only a Windows path is compared without case: elsewhere `PLAN` is a sibling.
+    """
+    ruta, raiz = ruta.replace("\\", "/"), directorio.rstrip("/") + "/"
+    if raiz[1:3] == ":/":
+        ruta, raiz = ruta.casefold(), raiz.casefold()
+    return ruta.startswith(raiz) and len(ruta) > len(raiz)
+
+
+def _edits_the_plan(
+    recurso: tuple[str, str] | None, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """The canonical path of a plan file an action edits, or None."""
+    if not recurso or recurso[0] != "edit" or contexto.plan_directory is None:
+        return None
+    canonica = forma_canonica(recurso[1], contexto.variables, cwd)
+    if es_incierta(canonica) or not is_plan_file(canonica, contexto.plan_directory):
+        return None
+    return canonica
+
+
+def _rule_of_the_plan_file(
+    canonica: str, contexto: ContextoDePuerta, cwd: str | None
+) -> Regla | None:
+    """The rule that decides a plan file: the last for its path, or a denial.
+
+    The path is compared as the profile's rules write it, absolute and with `/`.
+    A rule of the user may name it from the project, and its `deny` counts too;
+    the one that is not counted there is the profile's own `edit *`, which the
+    absolute path has already answered.
+    """
+    regla = regla_ganadora(contexto.reglas, "edit", canonica)
+    if regla is not None and regla.veredicto == "deny":
+        return regla
+    for forma in formas_para_reglas(canonica, contexto.variables, cwd):
+        otra = regla_ganadora(contexto.reglas, "edit", forma)
+        if otra is None or otra.veredicto != "deny" or otra == EDIT_NOTHING:
+            continue
+        return otra
+    return regla
+
+
+def _plan_refusal(contexto: ContextoDePuerta) -> str:
+    """Why the `plan` execution runs nothing that is not a read."""
+    motivo = "modo plan: propone, no ejecuta (solo se permite lo de lectura)"
+    if contexto.plan_directory is None:
+        return motivo
+    return f"{motivo}; the plan files go in {contexto.plan_directory}"
+
+
 def refused_by_name(nombre: str, contexto: ContextoDePuerta) -> Decision | None:
     """The denial of a tool by its name alone, or None.
 
@@ -894,13 +949,12 @@ def decidir_herramienta(
         return negativa
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
-    exenta = recurso is not None and recurso[0] in contexto.plan_exempt
+    plan_file = _edits_the_plan(recurso, contexto, cwd)
+    exenta = plan_file is not None or (
+        recurso is not None and recurso[0] in contexto.plan_exempt
+    )
     if contexto.agente == AgentMode.PLAN and not solo_lectura and not exenta:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
-        )
+        return Decision(Accion.DENEGAR, riesgo, _plan_refusal(contexto))
     protegida = (
         ruta_protegida_tocada(
             recurso[1], contexto.rutas_protegidas, contexto.variables, cwd
@@ -921,7 +975,10 @@ def decidir_herramienta(
     frontera = _frontera_de_herramienta(recurso, contexto, cwd)
     if frontera is not None and frontera[0] == "deny":
         return Decision(Accion.DENEGAR, riesgo, frontera[1])
-    regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
+    if plan_file is not None:
+        regla = _rule_of_the_plan_file(plan_file, contexto, cwd)
+    else:
+        regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
     if regla is not None and regla.veredicto == "deny" and recurso:
         return Decision(
             Accion.DENEGAR,
