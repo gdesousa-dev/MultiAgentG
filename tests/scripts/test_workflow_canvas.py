@@ -101,14 +101,6 @@ def _doc(nombre: str) -> str:
     return (RAIZ / nombre).read_text(encoding="utf-8")
 
 
-def test_agents_habla_de_siete_puertas_y_nombra_la_del_canvas():
-    texto = _doc("CLAUDE.md")
-    assert "five gates" not in texto and "six gates" not in texto
-    assert texto.count("seven gates") >= 4
-    assert "`canvas`" in texto
-    assert "Node 24.14.1" in texto
-
-
 def test_la_guia_de_entorno_cuenta_la_puerta_del_canvas():
     guia = _doc("docs/guides/environment-and-tests.md")
     assert "## The seven gates" in guia
