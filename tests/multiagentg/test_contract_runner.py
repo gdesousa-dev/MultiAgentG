@@ -359,3 +359,49 @@ def test_a_foreign_hold_on_an_empty_file_keeps_us_out(tmp_path: Path):
             holder.kill()
     assert lock.acquire(wait=True, timeout=10) is True
     lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        ({"text": "", "content": "body"}, "body"),
+        ({"text": None, "content": "body"}, "body"),
+        ({"text": "body", "content": "other"}, "body"),
+        ({"text": 0, "content": "other"}, "0"),
+        ({"text": "", "content": ""}, None),
+        ({"text": "", "type": "x"}, None),
+        ({"content": []}, None),
+    ],
+)
+async def test_an_empty_text_does_not_hide_the_rest(
+    tmp_path: Path, payload: dict, text: str | None
+):
+    (event,) = await _events(tmp_path, f"print({json.dumps(payload)!r})", 1)
+    assert event.item is not None
+    # `None`: the object itself, because nothing in it says more.
+    assert event.item.text == (json.dumps(payload) if text is None else text)
+
+
+@pytest.mark.asyncio
+async def test_a_line_of_blanks_is_a_notice(tmp_path: Path):
+    (event,) = await _events(tmp_path, "print('   ')", 1)
+    assert (event.kind, event.message) == ("notice", "   ")
+
+
+def test_an_empty_base_environment_is_taken_as_it_is():
+    assert set(build_managed_env({})) == {
+        "TERM",
+        "PYTHONIOENCODING",
+        "PYTHONUNBUFFERED",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+        "DISABLE_AUTOUPDATER",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_child_has_an_empty_standard_input(tmp_path: Path):
+    source = "import sys; print('read', repr(sys.stdin.read()))"
+    (event,) = await _events(tmp_path, source, 1)
+    assert event.message == "read ''"

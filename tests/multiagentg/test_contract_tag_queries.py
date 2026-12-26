@@ -6,6 +6,7 @@ the ones that must be there; a query may yield more. A reference on line -1 come
 from the lexer, which fills them in when a query yields definitions only.
 """
 
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -848,6 +849,48 @@ def test_every_supported_language_has_a_case():
     directory = python.parent
     shipped = {p.name.removesuffix("-tags.scm") for p in directory.glob("*-tags.scm")}
     assert shipped == {case.language for case in CASES}
+
+
+def test_the_queries_use_only_the_captures_that_the_readme_explains():
+    python = get_scm_fname("python")
+    assert python is not None
+    strange = {
+        (query.name, capture)
+        for query in python.parent.glob("*-tags.scm")
+        for line in query.read_text("utf-8").splitlines()
+        if not line.startswith(";")
+        for capture in re.findall(r"@([\w.]+)", line)
+        if not re.fullmatch(
+            r"name\.(definition|reference)\.\w+|name\.unused|_\w+", capture
+        )
+    }
+    assert strange == set()
+
+
+def test_an_elixir_attribute_is_not_a_call(tmp_path: Path):
+    source = (
+        'defmodule A do\n  @moduledoc "x"\n  @limit compute(5)\n'
+        "  @spec go(a) :: b\n  def go(a), do: limit(a)\nend\n"
+    )
+    tags = _tags(tmp_path, "a.ex", source)
+    used = {t.name for t in tags if t.kind == "ref"}
+    assert {"compute", "limit"} <= used
+    assert not used & {"moduledoc", "spec"}
+    assert (2, "limit") not in {(t.line, t.name) for t in tags}
+
+
+def test_a_lua_function_is_known_by_its_last_part_in_every_form(tmp_path: Path):
+    source = (
+        "function a.b.one() end\nfunction a.b:two() end\n"
+        "a.b.three = function() end\nfour = function() end\n"
+        "local five <const> = function() end\nsix = { seven = function() end }\n"
+        'a.b.eight("x") a.b:nine { 1 } ten "y"\n'
+        "local other = 1\na.plain = other\n"
+    )
+    tags = _tags(tmp_path, "a.lua", source)
+    defined = {t.name for t in tags if t.kind == "def"}
+    assert defined == {"one", "two", "three", "four", "five", "seven"}
+    assert {t.name for t in tags if t.kind == "ref"} == {"eight", "nine", "ten"}
 
 
 def test_a_javascript_require_is_not_a_call(tmp_path: Path):

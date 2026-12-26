@@ -86,13 +86,17 @@ from enum import StrEnum
 
 from multiagentg.application.external_boundary import (
     forma_fuera,
+    fuera_del_proyecto,
     regla_externa,
     veredicto_externo,
 )
 from multiagentg.application.gate_rutas import (
     Variables,
+    dispositivo_de_windows,
     es_incierta,
     forma_canonica,
+    formas_canonicas,
+    regla_de_ruta,
     regla_que_deniega,
     ruta_protegida_tocada,
 )
@@ -444,19 +448,23 @@ def _frontera_de_herramienta(
     """
     if not recurso or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
         return None
-    canonica, fuera = forma_fuera(recurso[1], contexto.variables, cwd, cwd)
-    if not fuera:
-        return None
-    veredicto = veredicto_externo(contexto.reglas, canonica, contexto.variables)
-    if veredicto == "allow":
-        return None
-    if veredicto == "deny":
+    fuera = {
+        veredicto_externo(contexto.reglas, canonica, contexto.variables): canonica
+        for canonica in formas_canonicas(
+            recurso[1], contexto.variables, cwd, literal=True
+        )
+        if fuera_del_proyecto(canonica, cwd)
+    }
+    if "deny" in fuera:
+        canonica = fuera["deny"]
         regla = regla_externa(contexto.reglas, canonica, contexto.variables)
         return (
             "deny",
             f"una regla de permisos deniega «{recurso[1]}» fuera del proyecto "
             f"(external_directory {regla.patron if regla else '*'})",
         )
+    if "ask" not in fuera:
+        return None
     return (
         "ask",
         f"«{recurso[1]}» cae fuera del proyecto y ninguna regla "
@@ -773,9 +781,14 @@ def decidir_herramienta(
             riesgo,
             "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
         )
+    de_ruta = recurso is not None and recurso[0] in _HERRAMIENTAS_DE_RUTA
     protegida = (
         ruta_protegida_tocada(
-            recurso[1], contexto.rutas_protegidas, contexto.variables, cwd
+            recurso[1],
+            contexto.rutas_protegidas,
+            contexto.variables,
+            cwd,
+            literal=de_ruta,
         )
         if recurso
         else None
@@ -787,10 +800,28 @@ def decidir_herramienta(
             f"«{recurso[1]}» es una ruta protegida ({protegida}): "
             "ninguna herramienta la toca",
         )
+    if (
+        recurso
+        and recurso[0] == "edit"
+        and any(
+            map(
+                dispositivo_de_windows,
+                formas_canonicas(recurso[1], contexto.variables, cwd, literal=True),
+            )
+        )
+    ):
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"«{recurso[1]}» nombra un dispositivo de Windows, no un fichero",
+        )
     frontera = _frontera_de_herramienta(recurso, contexto, cwd)
     if frontera is not None and frontera[0] == "deny":
         return Decision(Accion.DENEGAR, riesgo, frontera[1])
-    regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
+    if recurso and de_ruta:
+        regla = regla_de_ruta(*recurso, contexto.reglas, contexto.variables, cwd)
+    else:
+        regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
     if regla is not None and regla.veredicto == "deny" and recurso:
         return Decision(
             Accion.DENEGAR,

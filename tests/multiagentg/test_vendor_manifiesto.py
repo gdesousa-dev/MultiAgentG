@@ -75,6 +75,9 @@ PARCHEADOS = frozenset(
         # manglados, el main.py empaquetado deja de ser el del producto y su
         # corrida se rechaza. Su prueba es test_automat_vendor.py.
         "automation/preset_router.py",
+        # The migrations dispose of their engine: each start of the server left one
+        # SQLite connection open. Its test is test_automat_vendor.py.
+        "automation/migrations/env.py",
         # El estado persistido de la conversacion se lee como UTF-8 explicito
         # (P-103): con la codificacion por defecto de la plataforma, un estado
         # que lleva sus propios caracteres no se puede leer en Windows

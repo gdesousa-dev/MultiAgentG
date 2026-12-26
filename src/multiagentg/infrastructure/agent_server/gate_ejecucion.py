@@ -113,6 +113,7 @@ from multiagentg.application.hooks import (
     Recordada,
     huella_de_operacion,
 )
+from multiagentg.application.patching import patch_paths
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     AgentDefinitionError,
@@ -1234,11 +1235,6 @@ _PARCHE = "apply_patch"
 #: The question tool of the agent (P-123): the name its rule of `permisos.toml`
 #: names it by, the same way `webfetch` names the web tool.
 _PREGUNTA = "pregunta"
-#: Las rutas que nombra un parche: lo que crea, cambia, borra o mueve.
-_RUTAS_DEL_PARCHE = re.compile(
-    r"^\*\*\* (?:Update File|Add File|Delete File|Move to): (.+?)[ \t]*$",
-    re.MULTILINE,
-)
 #: Las teclas con nombre que la herramienta terminal manda a un proceso en marcha
 #: (`C-c`, `C-d`, `UP`, `ENTER`…): no son texto que un shell pueda ejecutar.
 _TECLAS = frozenset(
@@ -1271,7 +1267,9 @@ def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
 
     El editor de ficheros lee o edita la suya; `grep` y `glob`, si traen ruta, la
     leen; `apply_patch` edita cada fichero del parche (incluidos los destinos de
-    un `Move to`). El resto de las herramientas no tienen ruta.
+    un `Move to`), leído por el propio motor (`patch_paths`): un segundo lector
+    podría juzgar una ruta y dejar que el motor escribiera otra. El resto de las
+    herramientas no tienen ruta.
     """
     datos = accion.action
     if accion.tool_name == _EDITOR:
@@ -1287,7 +1285,7 @@ def _recursos_de(accion) -> tuple[tuple[str, str], ...]:
         parche = getattr(datos, "patch", None)
         if not isinstance(parche, str):
             return ()
-        return tuple(("edit", ruta) for ruta in _RUTAS_DEL_PARCHE.findall(parche))
+        return tuple(("edit", ruta) for ruta in patch_paths(parche))
     return ()
 
 

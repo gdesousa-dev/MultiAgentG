@@ -8,10 +8,12 @@ import pytest
 
 from multiagentg.application.repomap import (
     RepoMap,
+    Tag,
     TagCacheError,
     filter_important_files,
     is_important,
 )
+from multiagentg.infrastructure.repomap import DiskTagCache
 
 
 class Tokens:
@@ -155,6 +157,41 @@ def test_a_missing_file_has_no_tags_and_is_warned_about(tmp_path: Path):
     io = RecordingIO()
     assert _repo_map(tmp_path, io).get_tags(str(tmp_path / "gone.py"), "gone.py") == []
     assert len(io.warnings) == 1 and "gone.py" in io.warnings[0]
+
+
+@pytest.mark.parametrize("last_time_seen", [1, 2])
+def test_a_file_deleted_while_the_map_is_made_does_not_stop_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last_time_seen: int
+):
+    io = RecordingIO()
+    files = _write(tmp_path, {**SMALL, "gone.py": "def gone():\n    pass\n"})
+    genuine, asked = os.path.isfile, []
+
+    def vanishing(path: str) -> bool:
+        """The file is there when it is asked for, and not a moment later."""
+        found = genuine(path)
+        if found and os.path.basename(path) == "gone.py":
+            asked.append(path)
+            if len(asked) == last_time_seen:
+                os.unlink(path)
+        return found
+
+    monkeypatch.setattr(os.path, "isfile", vanishing)
+    text = _repo_map(tmp_path, io).get_repo_map([], files)
+    assert text is not None and "lib.py:" in text
+    if not os.path.exists(tmp_path / "gone.py"):
+        assert len([w for w in io.warnings if "gone.py" in w]) == 1
+
+
+def test_the_tags_of_an_older_version_are_not_served(tmp_path: Path):
+    (path,) = _write(tmp_path, {"a.py": "LIMIT = 1\n"})
+    old = Tag("a.py", path, 0, "stale", "def")
+    entry = {"mtime": os.path.getmtime(path), "data": [old]}
+    with DiskTagCache(tmp_path, tmp_path / ".multiagentg.repomap.v2") as cache:
+        cache[path] = entry
+    with DiskTagCache(tmp_path) as cache:
+        tags = _repo_map(tmp_path, tags_cache=cache).get_tags(path, "a.py")
+    assert "LIMIT" in {tag.name for tag in tags}
 
 
 def test_tags_are_parsed_again_only_when_the_file_changes(tmp_path: Path):

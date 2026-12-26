@@ -170,15 +170,15 @@ def _json_object(line: str) -> JsonObject | None:
 
 
 def _item_of(payload: JsonObject) -> ItemUpdate:
-    body = payload.get("text")
-    if body is None:
-        body = payload.get("content")
+    # An empty text says nothing, so what the object does say is shown instead.
+    bodies = (payload.get("text"), payload.get("content"))
+    body = next((each for each in bodies if each not in (None, "", [], {})), payload)
     return ItemUpdate(
         turn_id=_as_text(payload.get("turn_id")) or "turn-0",
         item_id=_as_text(payload.get("item_id")) or new_id(),
         kind=_as_text(payload.get("type")) or "item",
         title=_as_text(payload.get("title")),
-        text=_as_text(payload if body is None else body),
+        text=_as_text(body),
         raw=payload,
     )
 

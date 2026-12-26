@@ -26,9 +26,11 @@ from multiagentg.application.repomap.sources import TagCacheError
 LOGGER = logging.getLogger(__name__)
 
 #: Versión del formato de la caché: cambia cuando cambia lo que se guarda, para
-#: que una caché vieja no se lea como nueva. La 2 es JSON en sqlite; la 1 era
-#: `diskcache` con pickle y no se vuelve a abrir.
-CACHE_VERSION = 2
+#: que una caché vieja no se lea como nueva, y también cuando cambian las consultas
+#: de etiquetas, porque una entrada vale mientras no cambie el fichero. La 3 tiene
+#: las etiquetas de las consultas propias; la 2 era JSON en sqlite con las de
+#: antes; la 1 era `diskcache` con pickle y no se vuelve a abrir.
+CACHE_VERSION = 3
 
 #: El directorio de la caché, dentro del repo que se mapea.
 CACHE_DIR = f".multiagentg.repomap.v{CACHE_VERSION}"
