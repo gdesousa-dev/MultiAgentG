@@ -242,7 +242,7 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
                 agente_no_declarado=definicion,
             )
         return ContextoDePuerta(
-            agente=defn.mode,
+            agente=defn.execution,
             permiso=defn.permission,
             reglas=tuple(defn.reglas),
             pre_tool=pre_tool,

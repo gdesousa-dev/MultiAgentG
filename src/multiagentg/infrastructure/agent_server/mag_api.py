@@ -22,6 +22,7 @@ from multiagentg.domain.agent_def import (
     AgentDefinitionError,
     definicion,
     fusionar,
+    legacy_mode_alias,
 )
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
@@ -925,6 +926,28 @@ def _tablas_de(doc, donde: str) -> list:
     return list(crudas)
 
 
+def _warn_legacy_modes(tables, source: Path) -> None:
+    """Say once per process that a declaration still uses a legacy `mode`.
+
+    It is called per layer, on the raw tables and before they are merged, so
+    that each file is named for what it declares itself. The line is keyed by
+    file, agent and value: a manifest is read on every decision of the gate.
+    No file is touched.
+    """
+    for table in tables:
+        legacy = legacy_mode_alias(table)
+        if legacy is None:
+            continue
+        marca = (
+            f"{source}: agent {_nombre_de(table)!r} declares the legacy mode = "
+            f"{legacy!r}; write mode = 'primary' and execution = {legacy!r}"
+        )
+        if marca in _AVISADOS:
+            continue
+        _AVISADOS.add(marca)
+        _REGISTRO.warning("%s", marca)
+
+
 def _capa_de_agentes(cwd: str | None, base) -> list:
     """The `[[agents]]` tables a project declares in `<cwd>/.mag/agents.toml`.
 
@@ -942,7 +965,9 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
         return []
     donde = f"{CARPETA_MAG}/{ruta.name}"
     _rechazar_secretos(doc, donde)
-    return _tablas_de(doc, donde)
+    tablas = _tablas_de(doc, donde)
+    _warn_legacy_modes(tablas, ruta)
+    return tablas
 
 
 def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
@@ -964,9 +989,9 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     happens". With no `[[agents]]` the manifest is simply empty: nobody has
     authored an agent yet.
     """
-    crudas = _tablas_de(
-        _leer_toml((base or _base()) / "agents.toml", {}), "agents.toml"
-    )
+    manifiesto = (base or _base()) / "agents.toml"
+    crudas = _tablas_de(_leer_toml(manifiesto, {}), "agents.toml")
+    _warn_legacy_modes(crudas, manifiesto)
     crudas = [*crudas, *_capa_de_agentes(cwd, base)]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
@@ -1013,6 +1038,7 @@ def _agente_como_diccionario(defn: AgentDefinition) -> dict:
         "brain": defn.brain,
         "model": defn.model,
         "mode": defn.mode.value,
+        "execution": defn.execution.value,
         "permission": defn.permission.value,
         "tools": list(defn.tools),
         "reglas": [
@@ -1054,6 +1080,7 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
         if defn.model is not None:
             fila["model"] = defn.model
         fila["mode"] = defn.mode.value
+        fila["execution"] = defn.execution.value
         fila["permission"] = defn.permission.value
         if defn.tools:
             fila["tools"] = list(defn.tools)
