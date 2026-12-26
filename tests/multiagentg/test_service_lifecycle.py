@@ -513,6 +513,93 @@ def test_an_invalid_record_stops_every_command(
     assert worker.launches == []
 
 
+# --- The restart by relay ----------------------------------------------------
+
+
+def _managed(tmp_path: Path, system: FakeSystem) -> None:
+    """A running worker, as its record and its relay record declare it."""
+    _with_record(tmp_path, system, OURS)
+    relevo.escribir(tmp_path, 8082, "127.0.0.1", RECORD.instance)
+
+
+def _knob(service: Service, monkeypatch: pytest.MonkeyPatch, ask: Callable) -> int:
+    """`mag server set env`, with `ask` in the place of the running server."""
+    monkeypatch.setattr(lifecycle, "Service", lambda _folder: service)
+    monkeypatch.setattr(relevo, "solicitar_reinicio", ask)
+    return cli.main(["server", "set", "env", "MAG_PROBE", uuid.uuid4().hex])
+
+
+def test_a_relay_ends_when_the_replacement_is_recorded(
+    service: Service,
+    tmp_path: Path,
+    system: FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _managed(tmp_path, system)
+    busy: list[bool] = []
+
+    def ask(carpeta: Path | None) -> relevo.Reinicio:
+        # Nobody else may classify the service while it has no worker.
+        with (
+            pytest.raises(state.StateError, match="in progress"),
+            state.operation(tmp_path, timeout_s=0.0),
+        ):
+            pytest.fail("the relay does not hold the operation lock")
+        busy.append(True)
+        return relevo.Reinicio("reiniciado")
+
+    def recorded_at_five(time: float) -> None:
+        if time >= 5:
+            system.now = dataclasses.replace(OURS, start="start:2")
+            state.write_record(
+                tmp_path, dataclasses.replace(RECORD, start_identity="start:2")
+            )
+
+    system.on_sleep = recorded_at_five
+    assert _knob(service, monkeypatch, ask) == 0
+    assert busy == [True]
+    assert system.time >= 5
+    assert system.signals == []
+    assert _words(service) == ["running"]
+
+
+@pytest.mark.parametrize("how", ["refused", "never-recorded"])
+def test_a_failed_relay_is_an_error_and_signals_nobody(
+    service: Service,
+    tmp_path: Path,
+    system: FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    _managed(tmp_path, system)
+
+    def ask(carpeta: Path | None) -> relevo.Reinicio:
+        # The predecessor is gone and its pid is of the replacement, unrecorded.
+        system.now = dataclasses.replace(OURS, start="start:2")
+        if how == "refused":
+            raise relevo.RelevoError("the server did not answer again")
+        return relevo.Reinicio("reiniciado")
+
+    assert _knob(service, monkeypatch, ask) == 1
+    assert "el cambio está guardado, pero" in capsys.readouterr().out
+    assert state.read_record(tmp_path) == RECORD
+    with pytest.raises(state.ServiceError, match="untouched"):
+        service.stop()
+    assert system.signals == []
+
+
+def test_a_service_that_is_stopped_has_nothing_to_relay(
+    service: Service,
+    tmp_path: Path,
+    system: FakeSystem,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _managed(tmp_path, system)
+    code = _knob(service, monkeypatch, lambda carpeta: relevo.Reinicio("sin-servidor"))
+    assert (code, system.time) == (0, 0.0)
+
+
 # --- The command line --------------------------------------------------------
 
 
@@ -982,6 +1069,38 @@ seen["leaks"] = [
 """
 
 
+RELAY = """
+def note(name):
+    found = record()
+    seen[name] = {
+        **found,
+        "alive": alive(found),
+        "leads": WINDOWS or os.getpgid(found["pid"]) == found["pid"],
+        "info": json.loads(get("/api/server_info")[1]),
+        "status": mag("service", "status"),
+        "token": get("/api/sesion", first[0])[0],
+    }
+
+
+seen["start"] = mag("service", "start")
+first = credentials(seen["start"][1])
+note("original")
+seen["set"] = mag("server", "set", "env", "MAG_PROBE", "a-value-nobody-prints")
+note("after_set")
+seen["original_alive"] = alive(seen["original"])
+seen["unset"] = mag("server", "unset", "env", "MAG_PROBE")
+note("after_unset")
+seen["restart"] = mag("service", "restart")
+seen["restarted"] = record()
+seen["relayed_alive"] = alive(seen["after_unset"])
+seen["set_again"] = mag("server", "set", "env", "MAG_PROBE", "a-value-nobody-prints")
+seen["last"] = record()
+seen["stop"] = mag("service", "stop")
+seen["last_alive"] = alive(seen["last"])
+seen["after"] = mag("service", "status")
+"""
+
+
 def run_scenario(base: Path, scenario: str) -> dict:
     """Run one scenario in a process of its own, with a state of its own."""
     folder, script = base / "state", base / "scenario.py"
@@ -1078,6 +1197,49 @@ def test_the_real_worker_writes_its_log(seen: dict) -> None:
     # Only POSIX has a request that a process without a window can answer.
     graceful = "Application shutdown complete" in seen["log"]
     assert graceful is (sys.platform != "win32")
+
+
+@pytest.fixture(scope="module")
+def relayed(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    return run_scenario(tmp_path_factory.mktemp("relay"), RELAY)
+
+
+def test_the_real_relay_keeps_the_service_and_changes_the_process(
+    relayed: dict,
+) -> None:
+    original = relayed["original"]
+    assert relayed["original_alive"] is False
+    for command, name in (("set", "after_set"), ("unset", "after_unset")):
+        assert relayed[command][0] == 0, relayed[command]
+        assert "servidor reiniciado" in relayed[command][1]
+        now = relayed[name]
+        assert now["instance"] == original["instance"] == now["info"]["daemon_instance"]
+        assert now["created_at"] == original["created_at"]
+        assert now["started_at"] > original["started_at"]
+        assert now["start_identity"] != original["start_identity"]
+        assert now["info"]["arranque"] != original["info"]["arranque"]
+        assert now["alive"] is True
+        assert now["leads"] is True
+        assert now["status"] == [0, "running\n", ""]
+        # The credentials of `start` are still the ones of the service.
+        assert now["token"] == 200
+
+
+def test_the_real_relayed_worker_can_be_restarted_and_stopped(relayed: dict) -> None:
+    assert relayed["restart"][0] == 0, relayed["restart"]
+    assert relayed["relayed_alive"] is False
+    assert relayed["restarted"]["instance"] != relayed["original"]["instance"]
+    assert relayed["set_again"][0] == 0, relayed["set_again"]
+    assert relayed["last"]["instance"] == relayed["restarted"]["instance"]
+    assert relayed["stop"] == [0, "stopped\n", ""]
+    assert relayed["last_alive"] is False
+    assert relayed["after"] == [0, "stopped\n", ""]
+
+
+def test_the_real_relay_prints_no_value_and_keeps_one_log(relayed: dict) -> None:
+    everything = json.dumps(relayed)
+    assert "a-value-nobody-prints" not in everything
+    assert relayed["log"].count("MultiAgentG server en http://127.0.0.1:") == 5
 
 
 def test_the_waits_of_the_product_are_the_ones_of_the_spec() -> None:

@@ -29,10 +29,6 @@ REASON_LIMIT = 300
 _TAIL_BYTES = 16_384
 
 
-def path_in(state: Path) -> Path:
-    return state / "logs" / "service.log"
-
-
 def redacted(line: str, secrets: Iterable[str]) -> str:
     """`line` without the given values, and without anything shaped as a credential."""
     for secret in secrets:

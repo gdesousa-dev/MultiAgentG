@@ -56,6 +56,8 @@ from urllib.error import URLError
 from urllib.request import Request as PedidoHTTP
 from urllib.request import urlopen
 
+from multiagentg.infrastructure.logs import bitacora
+
 #: The name of the boot record, in the state folder next to `prefs.toml`.
 NOMBRE_DEL_FICHERO = "motor.json"
 
@@ -264,8 +266,12 @@ def _orden_del_relevo(registro: Registro) -> list[str]:
     the run being replaced. `--data-dir` is deliberately absent: the replacement
     inherits the environment, and `OH_PERSISTENCE_DIR` already points at the
     folder this run used (P-027), so a handover cannot move the store.
+
+    The worker of the per-user service (spec 028) is the exception: its folder
+    and its instance are how `mag service` recognises it, so the replacement
+    carries the same two.
     """
-    return [
+    orden = [
         sys.executable,
         "-m",
         "multiagentg.presentation.cli",
@@ -275,6 +281,10 @@ def _orden_del_relevo(registro: Registro) -> list[str]:
         "--host",
         registro.host,
     ]
+    if registro.instancia:
+        orden += ["--data-dir", registro.carpeta]
+        orden += ["--daemon-instance", registro.instancia]
+    return orden
 
 
 @contextlib.contextmanager
@@ -315,20 +325,24 @@ def lanzar_relevo(
 
     base = dict(os.environ if entorno is None else entorno)
     base[MARCA] = str(registro.port)
-    banderas = 0
-    if sys.platform == "win32":
+    opciones: dict[str, Any] = {"env": base}
+    if registro.instancia:
+        # Launched as `mag service start` launches it, so that stopping it later
+        # reaches it the same way, and with the same log.
+        opciones = detached_launch(base)
+        salida_a = salida_a or bitacora.del_servicio(registro.carpeta)
+    elif sys.platform == "win32":
         # CREATE_NO_WINDOW: the replacement has no window of its own, whatever
         # the console of the process that died was doing (the window of the
         # product spawns the server the same way, `motor.rs`).
-        banderas = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        opciones["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with _destino_de_la_salida(salida_a) as destino:
         hijo = subprocess.Popen(
             _orden_del_relevo(registro),
             stdin=subprocess.PIPE,
             stdout=destino,
             stderr=subprocess.STDOUT,
-            env=base,
-            creationflags=banderas,
+            **opciones,
         )
         # `stdin=PIPE` hands a buffered writer; the parameter of the frame's
         # writer asks for `BinaryIO`, which the stubs type as a union with None.

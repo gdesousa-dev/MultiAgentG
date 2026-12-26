@@ -26,6 +26,15 @@ def iniciar(base, max_bytes: int = 5 * 1024 * 1024, max_dias: int = 7) -> Path:
     return run
 
 
+def del_servicio(base) -> Path:
+    """The log of the per-user service: one file, next to the runs (spec 028).
+
+    Named here because two packages that do not import each other open it: the
+    service that launches the worker and the relay that replaces it.
+    """
+    return Path(base) / "logs" / "service.log"
+
+
 def limites() -> tuple[int, int]:
     """Retention as `iniciar` declares it: bytes per scope file, days per run.
 

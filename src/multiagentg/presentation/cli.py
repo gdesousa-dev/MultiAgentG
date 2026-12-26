@@ -1761,6 +1761,7 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     instancia = getattr(args, "daemon_instance", "")
     registro_del_servicio = None
     if instancia:
+        from multiagentg.infrastructure.logs import bitacora
         from multiagentg.infrastructure.service import log, process, state
 
         if not state.is_instance(instancia):
@@ -1768,7 +1769,9 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             return 1
         args.data_dir = Path(args.data_dir or doctor.default_state_dir()).resolve()
         process.give_children_a_hidden_console()
-        registro_del_servicio = log.redirect_output(log.path_in(args.data_dir))
+        registro_del_servicio = log.redirect_output(
+            bitacora.del_servicio(args.data_dir)
+        )
         stream = sys.stdout
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
@@ -3028,12 +3031,26 @@ def _reinicio_del_servidor(args: argparse.Namespace, stream) -> int:
     restarts nor announces (B-15). The answer is the one measured by
     `relevo.solicitar_reinicio`, never an assumption: the process that served
     the port stopped answering and a different run answers it now.
+
+    When that server is the per-user service (spec 028), the restart is one more
+    lifecycle command: it takes its turn, and it ends when the replacement is the
+    one `mag service` knows.
     """
     from multiagentg.infrastructure.agent_server import relevo
+    from multiagentg.infrastructure.service.lifecycle import Service
+    from multiagentg.infrastructure.service.state import ServiceError
 
+    carpeta = _carpeta_de_los_knobs(args)
+    registro = relevo.leer(carpeta)
     try:
-        resultado = relevo.solicitar_reinicio(carpeta=_carpeta_de_los_knobs(args))
-    except relevo.RelevoError as e:
+        if registro is not None and registro.instancia:
+            with Service(Path(registro.carpeta)).handoff() as reemplazado:
+                resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+                if resultado.estado == "reiniciado":
+                    reemplazado()
+        else:
+            resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+    except (relevo.RelevoError, ServiceError) as e:
         stream.write(f"Aviso: el cambio está guardado, pero {e}\n")
         return 1
     if resultado.estado == "sin-servidor":

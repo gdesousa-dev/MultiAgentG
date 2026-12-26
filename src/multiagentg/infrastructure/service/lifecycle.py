@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from multiagentg.infrastructure import canal_token, doctor
+from multiagentg.infrastructure.logs import bitacora
 from multiagentg.infrastructure.service import log, process, state
 from multiagentg.infrastructure.service.process import Identity, StopError, System
 from multiagentg.infrastructure.service.state import ServiceError, ServiceRecord
@@ -142,6 +143,35 @@ class Service:
             self._stop()
             return self._start()
 
+    @contextlib.contextmanager
+    def handoff(self) -> Iterator[Callable[[], None]]:
+        """The block replaces the worker by relay, with no other command at work.
+
+        The running worker launches its own replacement (`relevo`), so nothing
+        is signalled here, whatever happens. What the block receives waits until
+        the replacement has put itself in the record.
+        """
+        with state.operation(self.folder):
+            previous = state.read_record(self.folder)
+            yield lambda: self._wait_replaced(previous)
+
+    def _wait_replaced(self, previous: ServiceRecord | None) -> None:
+        deadline = self._system.clock() + self._timing.ready_s
+        while True:
+            # The replacement may be writing the file at this very moment.
+            with contextlib.suppress(state.StateError):
+                record = state.read_record(self.folder)
+                if (
+                    record
+                    and record != previous
+                    and (previous is None or record.instance == previous.instance)
+                    and self._identify(record) is Identity.MATCH
+                ):
+                    return
+            if self._system.clock() >= deadline:
+                raise ServiceError("the replacement of the service was not recorded")
+            self._system.sleep(self._timing.poll_s)
+
     # --- What they are made of -----------------------------------------------
 
     def _identify(self, record: ServiceRecord | None) -> Identity:
@@ -196,7 +226,7 @@ class Service:
         host, options = _launch_options()
         instance = str(uuid.uuid4())
         token, approval = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        log_path = log.path_in(self.folder)
+        log_path = bitacora.del_servicio(self.folder)
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log.rotate(log_path)

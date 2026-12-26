@@ -27,12 +27,14 @@ the session token and the approval credential-- reach the replacement over the
 same private channel the launcher used, never over the route that asks.
 """
 
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -415,6 +417,94 @@ def test_la_info_publica_la_identidad_de_esta_corrida(tmp_path):
 
 
 # --- El comando, sin servidor de por medio -----------------------------------
+
+
+# --- The relay of the per-user service (spec 028) -----------------------------
+
+INSTANCIA = "0e4e2f8e-5a0f-4a53-9b5e-3f1f6d1f0a11"
+
+
+def _lanzado(monkeypatch: pytest.MonkeyPatch, registro: relevo.Registro):
+    """The command and the options the relay of `registro` is launched with."""
+    visto: list = []
+
+    class Hijo:
+        pid = 1
+
+        def __init__(self, orden, **opciones) -> None:
+            self.stdin = io.BytesIO()
+            visto.extend([orden, opciones])
+
+    monkeypatch.setattr(relevo.subprocess, "Popen", Hijo)
+    relevo.lanzar_relevo(registro, "un-token", "una-aprobacion", entorno={"A": "1"})
+    return visto
+
+
+def test_el_registro_del_servicio_nombra_su_instancia_y_su_carpeta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    registro = relevo.escribir("relativa", 8123, "127.0.0.1", INSTANCIA)
+    assert registro.instancia == INSTANCIA
+    assert registro.carpeta == str((tmp_path / "relativa").resolve())
+    assert relevo.leer("relativa") == registro
+
+
+def test_el_relevo_del_servicio_conserva_su_instancia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registro = relevo.escribir(tmp_path, 8123, "127.0.0.1", INSTANCIA)
+    orden, opciones = _lanzado(monkeypatch, registro)
+    assert orden[-4:] == [
+        "--data-dir",
+        str(tmp_path.resolve()),
+        "--daemon-instance",
+        INSTANCIA,
+    ]
+    esperadas = relevo.detached_launch({"A": "1", relevo.MARCA: "8123"})
+    assert {clave: opciones[clave] for clave in esperadas} == esperadas
+    assert Path(opciones["stdout"].name) == tmp_path.resolve() / "logs" / "service.log"
+    assert "un-token" not in str(orden) + str(opciones)
+
+
+def test_el_relevo_de_un_servidor_en_primer_plano_no_cambia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registro = relevo.escribir(tmp_path, 8123, "127.0.0.1")
+    assert set(json.loads((tmp_path / "motor.json").read_text(encoding="utf-8"))) == {
+        "version",
+        "pid",
+        "port",
+        "host",
+        "nonce",
+        "arranque",
+    }
+    orden, opciones = _lanzado(monkeypatch, registro)
+    assert orden[3:] == ["server", "--port", "8123", "--host", "127.0.0.1"]
+    assert opciones["env"] == {"A": "1", relevo.MARCA: "8123"}
+    assert opciones["stdout"] is subprocess.DEVNULL
+    assert opciones.get("creationflags", 0) == getattr(
+        subprocess, "CREATE_NO_WINDOW", 0
+    )
+    assert "start_new_session" not in opciones
+
+
+def test_quien_se_va_no_espera_mas_que_su_reemplazo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The replacement needs the lock of its predecessor: an open stream must not
+    keep it longer than the replacement waits."""
+
+    class Servidor:
+        should_exit = False
+        config = SimpleNamespace(timeout_graceful_shutdown=None)
+
+    servidor = Servidor()
+    monkeypatch.setattr(relevo, "_SERVIDOR", [servidor])
+    relevo.solicitar_salida()
+    assert servidor.should_exit is True
+    assert servidor.config.timeout_graceful_shutdown == relevo.DRENAJE_S
+    assert relevo.DRENAJE_S < relevo.ESPERA_S
 
 
 @pytest.fixture

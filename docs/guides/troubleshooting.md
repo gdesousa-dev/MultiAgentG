@@ -204,6 +204,12 @@ forces it:
 - on Windows the request is `taskkill` without `/F`. Windows refuses it for a process without a
   window, so expect `stop` and `restart` to take the 60 seconds there and to end by force.
 
+`mag server set` and `mag server unset` also reach the service: the running worker is replaced
+by a new process and the command ends when that one is serving. The service is the same one, so
+the credentials of the last `start` or `restart` are still good. If the replacement does not come
+up, the command says so and exits with `1`; nothing is killed, and `mag service status` tells
+what is left.
+
 What the service writes is in `logs/service.log` inside the state folder, without credentials;
 at 5 MB the previous part stays as `service.log.1`. If a command answers that `daemon.json` is
 not a valid service record, or that a process cannot be queried, nothing was touched: check that
