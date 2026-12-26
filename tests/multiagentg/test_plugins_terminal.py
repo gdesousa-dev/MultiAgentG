@@ -605,6 +605,57 @@ def test_the_plugin_cli_prints_the_validated_name(tmp_path, monkeypatch, capsys)
     assert "plugin uno quitado" in capsys.readouterr().out
 
 
+def test_the_plugin_cli_discovers_the_project_it_runs_in(tmp_path, monkeypatch, capsys):
+    """`list`, `check` and `update` read the current project; `add` loads nothing."""
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "declarado")
+    _plugin(estado / "plugins" / "global")
+    _declarar_plugins(estado, '[[plugins]]\nname = "declarado"\nsource = "declarado"\n')
+    proyecto = tmp_path / "proyecto"
+    _plugin(proyecto / ".opencode" / "plugins" / "propio")
+    ajeno = tmp_path / "ajeno"
+    ajeno.mkdir()
+    leidas: list[str] = []
+
+    def _cargar(ruta: Path) -> PluginCargado:
+        leidas.append(ruta.name)
+        return _cargar_falso(ruta)
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+
+    def _campos(*argv: str) -> list[list[str]]:
+        assert cli.main(["plugin", *argv]) == 0
+        return [linea.split("\t") for linea in _lineas(capsys)]
+
+    monkeypatch.chdir(proyecto)
+    assert [(c[0], c[-1]) for c in _campos("list")] == [
+        ("declarado", "origin=manifest"),
+        ("propio", "origin=project-discovery"),
+        ("global", "origin=global-discovery"),
+    ]
+    for orden in ("check", "update"):
+        assert [c[0] for c in _campos(orden)] == ["declarado", "propio", "global"]
+        leidas.clear()
+        ((nombre, *resto),) = _campos(orden, "propio")
+        assert nombre == "propio"
+        assert not any(campo.startswith("origin=") for campo in resto)
+        assert leidas == ["propio"]
+
+    monkeypatch.chdir(ajeno)
+    assert [c[0] for c in _campos("list")] == ["declarado", "global"]
+    for orden in ("check", "update"):
+        assert [c[0] for c in _campos(orden)] == ["declarado", "global"]
+        assert cli.main(["plugin", orden, "propio"]) == 1
+        assert "no está declarado" in capsys.readouterr().out
+
+    leidas.clear()
+    assert cli.main(["plugin", "add", "global", str(estado / "plugins/global")]) == 0
+    assert cli.main(["plugin", "remove", "global"]) == 0
+    assert leidas == []
+
+
 # --- The guides, and the two terminal descriptions (R10) ----------------------
 
 
@@ -648,3 +699,13 @@ def test_the_plugin_guides_document_the_lifecycle_and_cross_link():
     assert "plugins.md" in terminal
     assert "plugins_terminal.toml" in terminal
     assert "written by hand" in terminal
+
+
+def test_the_guides_say_that_discovery_authorizes_no_hook():
+    guias = Path(__file__).resolve().parents[2] / "docs" / "guides"
+    plugins = (guias / "plugins.md").read_text(encoding="utf-8")
+    terminal = (guias / "terminal-plugins.md").read_text(encoding="utf-8")
+    assert "Discovery never authorizes a hook" in " ".join(plugins.split())
+    assert ".opencode/plugins/" in plugins
+    assert "origin" in plugins
+    assert "not discovered for the turn" in " ".join(terminal.split())

@@ -112,12 +112,17 @@ class Resultado:
     declaration changed on disk and cannot be read keeps running with the last
     good one (K-7), and this is where that is said. It is apart from
     `rechazados` because it is not one: nothing of that plugin stopped running.
+
+    `candidatos` is everything the read considered, in order, whatever became
+    of it: a refused plugin has its declaration and its origin only there. It is
+    empty when the manifest could not be read or a selected name is unknown.
     """
 
     cargados: tuple[Cargado, ...] = ()
     rechazados: tuple[tuple[str, str], ...] = ()
     avisos: tuple[tuple[str, str], ...] = ()
     encendido: bool = True
+    candidatos: tuple[Candidato, ...] = ()
 
 
 def validar_documento(
@@ -472,4 +477,5 @@ def cargar_declarados(
         rechazados=tuple(rechazados),
         avisos=tuple(avisos),
         encendido=True,
+        candidatos=lista,
     )

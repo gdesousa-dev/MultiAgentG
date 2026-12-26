@@ -67,6 +67,17 @@ def test_marcar_guarda_la_conversacion_viva(tmp_path):
     assert payload["conversation"]["workspace"].endswith("trabajo")
 
 
+def test_the_workspace_is_the_one_of_the_live_conversation_or_none(tmp_path):
+    sesion = abrir(tmp_path / "conversations")
+    assert sesion.espacio() is None
+    sesion.marcar_conversacion(CID)
+    assert sesion.espacio() is None
+    sesion.marcar_conversacion(CID, str(tmp_path / "trabajo"))
+    assert sesion.espacio() == str(tmp_path / "trabajo")
+    sesion.olvidar_conversacion()
+    assert sesion.espacio() is None
+
+
 def test_el_id_con_guiones_se_guarda_sin_ellos(tmp_path):
     """The interface opens `/conversations/<id>` and the vendor names the folder
     without dashes: the record keeps the second form so both agree."""

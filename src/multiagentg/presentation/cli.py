@@ -952,7 +952,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Gestiona los plugins locales que declara `plugins.toml` de la "
             "carpeta de estado: añade una carpeta que ya está dentro de la "
             "carpeta de plugins, lista lo declarado con su carga, comprueba o "
-            "actualiza su carga y quita una declaración. No copia ni borra "
+            "actualiza su carga y quita una declaración. `list`, `check` y "
+            "`update` ven también los plugins descubiertos en la carpeta de "
+            "plugins y en `.opencode/plugins/` del directorio actual, sin "
+            "autorizar ninguno de sus hooks. No copia ni borra "
             "código, no descarga nada, no ejecuta hooks y no toca "
             "`plugins_terminal.toml`, que se escribe a mano."
         ),
@@ -966,7 +969,8 @@ def build_parser() -> argparse.ArgumentParser:
         "ruta", help="Carpeta del plugin: relativa al directorio actual o absoluta."
     )
     listar_plugin = plugin_sub.add_parser(
-        "list", help="Lo declarado, con sus hooks y su estado de carga."
+        "list",
+        help="Lo declarado y lo descubierto, con sus hooks, su carga y su origen.",
     )
     listar_plugin.add_argument(
         "--builtin",
@@ -981,16 +985,17 @@ def build_parser() -> argparse.ArgumentParser:
         "nombre",
         nargs="?",
         default=None,
-        help="Un plugin declarado (por defecto, todos).",
+        help="Un plugin declarado o descubierto (por defecto, todos).",
     )
     actualizar_plugin = plugin_sub.add_parser(
-        "update", help="Recarga en el registro de esta ejecución lo declarado."
+        "update",
+        help="Recarga en el registro de esta ejecución lo declarado y lo descubierto.",
     )
     actualizar_plugin.add_argument(
         "nombre",
         nargs="?",
         default=None,
-        help="Un plugin declarado (por defecto, todos).",
+        help="Un plugin declarado o descubierto (por defecto, todos).",
     )
     quitar_plugin = plugin_sub.add_parser(
         "remove", help="Quita la declaración NAME; su carpeta no se toca."
@@ -3732,7 +3737,8 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
     The grammar, the output and the exit codes live here; what each command
     means (strict reads, atomic writes, registry lifetime) lives in
     `infrastructure.plugins.lifecycle`, which answers lines and a code.
-    `add` and `remove` never load a source, not even with the switch off.
+    `add` and `remove` never load a source, not even with the switch off. The
+    other three discover the plugins of the project the command runs in.
     """
     from multiagentg.infrastructure.plugins import lifecycle
 
@@ -3753,11 +3759,11 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
         stream.write(f"plugin {args.nombre.strip()} quitado\n")
         return 0
     if args.plugin_cmd == "list":
-        salida = lifecycle.listar(con_builtin=args.builtin)
+        salida = lifecycle.listar(con_builtin=args.builtin, cwd=Path.cwd())
     elif args.plugin_cmd == "check":
-        salida = lifecycle.comprobar(args.nombre)
+        salida = lifecycle.comprobar(args.nombre, cwd=Path.cwd())
     else:
-        salida = lifecycle.actualizar(args.nombre)
+        salida = lifecycle.actualizar(args.nombre, cwd=Path.cwd())
     for linea in salida.lineas:
         stream.write(linea + "\n")
     return salida.codigo

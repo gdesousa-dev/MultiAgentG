@@ -246,6 +246,8 @@ def test_a_folder_nobody_declares_is_discovered_and_runs_nothing(sonda):
         "marco": False,
     }
     plugins = {p["name"]: p for p in sonda["cuerpo"]["plugins"]}
+    assert plugins["sueltito"]["origin"] == "global-discovery"
+    assert plugins["falso-de-la-prueba-p122"]["origin"] == "manifest"
     hooks = plugins["sueltito"]["hooks"]
     assert [h["veredicto"] for h in hooks] == ["rechazado", "rechazado"]
     assert all("no está declarado en plugins.toml" in h["motivo"] for h in hooks)

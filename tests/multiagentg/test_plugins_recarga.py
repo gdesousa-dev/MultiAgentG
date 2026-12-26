@@ -19,9 +19,12 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server.agent_server import create_app
+from multiagentg.infrastructure.agent_server.sesion_viva import abrir
 from multiagentg.infrastructure.plugins.cargador import (
     EVENTOS,
     HookCargado,
@@ -32,7 +35,10 @@ from multiagentg.infrastructure.plugins.cargador import (
 from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
 from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
-from multiagentg.infrastructure.plugins.superficie import estado_de_plugins
+from multiagentg.infrastructure.plugins.superficie import (
+    estado_de_plugins,
+    registrar_rutas,
+)
 
 CABECERAS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 
@@ -406,6 +412,93 @@ def test_the_route_follows_the_declaration_without_a_restart(
     assert decision["punto"] == "pre_tool"
     assert decision["veredicto"] == "admitido"
     assert decision["efecto"] == "permitir"
+    assert segundo["plugins"][0] == {
+        "name": "falso",
+        "version": "2.0.0",
+        "source": "falso",
+        "hooks": [decision],
+        "origin": "manifest",
+    }
+
+    # Out of the manifest, the same folder is discovered and keeps no hook.
+    (estado / "plugins.toml").write_text("", encoding="utf-8")
+    (suelto,) = cliente.get("/api/plugins", headers=CABECERAS).json()["plugins"]
+    assert (suelto["name"], suelto["origin"]) == ("falso", "global-discovery")
+    assert [h["veredicto"] for h in suelto["hooks"]] == ["rechazado"]
+
+
+# --- The project of the route is the live session's (spec 024) ----------------
+
+
+class _Sesion:
+    def __init__(self, espacio: str | None) -> None:
+        self._espacio = espacio
+
+    def espacio(self) -> str | None:
+        return self._espacio
+
+
+def _con_proyecto(tmp_path: Path, monkeypatch) -> Path:
+    """A global plugin, and a project with its own that is also the process cwd."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin_en_disco(estado, "comun")
+    proyecto = tmp_path / "proyecto"
+    _plugin_en_disco(proyecto / ".opencode", "propio")
+    _con_cargador_falso(monkeypatch)
+    _registro_de_la_prueba(monkeypatch, Registro())
+    monkeypatch.chdir(proyecto)
+    return proyecto
+
+
+def _origenes(cliente: TestClient, **parametros: str) -> dict[str, str]:
+    respuesta = cliente.get("/api/plugins", headers=CABECERAS, params=parametros)
+    assert respuesta.status_code == 200
+    return {p["name"]: p["origin"] for p in respuesta.json()["plugins"]}
+
+
+@pytest.mark.parametrize("caso", ["viva", "vacia", "sin-sesion"])
+def test_the_route_discovers_the_live_workspace_and_nothing_else(
+    caso, tmp_path: Path, monkeypatch
+):
+    proyecto = _con_proyecto(tmp_path, monkeypatch)
+    sesion = {
+        "viva": _Sesion(str(proyecto)),
+        "vacia": _Sesion(None),
+        "sin-sesion": None,
+    }[caso]
+    app = FastAPI()
+    registrar_rutas(app, "t", lambda _peticion, _token: None, sesion)
+    esperado = {"comun": "global-discovery"}
+    if caso == "viva":
+        esperado["propio"] = "project-discovery"
+    cliente = TestClient(app)
+    assert _origenes(cliente) == esperado
+    otro = tmp_path / "otro"
+    _plugin_en_disco(otro / ".opencode", "ajeno")
+    for clave in ("cwd", "workspace", "path", "espacio"):
+        assert _origenes(cliente, **{clave: str(otro)}) == esperado
+
+
+def test_the_mounted_route_reads_the_workspace_of_the_server_session(
+    tmp_path: Path, monkeypatch
+):
+    """The app the product mounts gives the route its own live session."""
+    proyecto = _con_proyecto(tmp_path, monkeypatch)
+    conversaciones = tmp_path / "datos" / "conversations"
+    identificador = "09d0d259b56f411e8649aef30813e4c3"
+    (conversaciones / identificador).mkdir(parents=True)
+    sesion = abrir(conversaciones)
+
+    def _cliente() -> TestClient:
+        app = create_app(auth_token="t", conversations_path=conversaciones)
+        return TestClient(app, client=("127.0.0.1", 50000))
+
+    assert _origenes(_cliente()) == {"comun": "global-discovery"}
+    sesion.marcar_conversacion(identificador, str(proyecto))
+    assert _origenes(_cliente()) == {
+        "propio": "project-discovery",
+        "comun": "global-discovery",
+    }
 
 
 # --- The fingerprint itself --------------------------------------------------

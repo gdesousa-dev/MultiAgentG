@@ -1,17 +1,17 @@
 # Tasks r1 · Spec 024 · Local plugin discovery
 
-- **Status:** pending base; becomes open when spec 018 merges (the correction branch is already on `main`)
+- **Status:** open; development done, rounds pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; T2 publishes the discovery that T1 builds, so the tasks are sequential
-- **Branch:** `feat/024-local-plugin-discovery`, explicit base `origin/main` after spec 018 merges, worktree `.claude/worktrees/local-plugin-discovery`
+- **Branch:** `feat/024-plugin-discovery`, base `migration/public` at `0340f056` (it already contains spec 018), worktree `.claude/worktrees/plugin-discovery`
 - **Audit after this revision:** final
 
 ## Tasks
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Discover global and project plugin directories as zero-hook candidates with name precedence, later-alias refusal, containment, terminal-only exclusion and `Cargado.origin` | `src/multiagentg/infrastructure/plugins/registro.py`, `terminal.py`; `tests/multiagentg/test_plugins_discovery.py`, `test_plugins.py`, `test_plugins_recarga.py`, `test_plugins_terminal.py`, `test_vendor_plugins.py`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1–R6 (loader side) | test-driven-development, work-unit-commits | pending | — |
-| T2 | Carry the live workspace and the invocation cwd to the reads, add `origin` to `/api/plugins` and `mag plugin list`, make list/check/update see discovered candidates, and write the guides | `src/multiagentg/infrastructure/agent_server/sesion_viva.py`, `agent_server.py`; `src/multiagentg/infrastructure/plugins/superficie.py`, `lifecycle.py`; `src/multiagentg/presentation/cli.py`; `tests/multiagentg/test_sesion_viva.py`, `test_plugins_lifecycle.py`, `test_vendor_plugins.py`, `test_plugins_recarga.py`; `docs/guides/plugins.md`, `docs/guides/terminal-plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R4, R6, R7 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Discover global and project plugin directories as zero-hook candidates with name precedence, later-alias refusal, containment, terminal-only exclusion and `Cargado.origin` | `src/multiagentg/infrastructure/plugins/registro.py`, `terminal.py`; `tests/multiagentg/test_plugins_discovery.py`, `test_plugins.py`, `test_plugins_recarga.py`, `test_plugins_terminal.py`, `test_vendor_plugins.py`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1–R6 (loader side) | test-driven-development, work-unit-commits | done | `e919c9f6` (6.2.320) |
+| T2 | Carry the live workspace and the invocation cwd to the reads, add `origin` to `/api/plugins` and `mag plugin list`, make list/check/update see discovered candidates, and write the guides | `src/multiagentg/infrastructure/agent_server/sesion_viva.py`, `agent_server.py`; `src/multiagentg/infrastructure/plugins/superficie.py`, `lifecycle.py`; `src/multiagentg/presentation/cli.py`; `tests/multiagentg/test_sesion_viva.py`, `test_plugins_lifecycle.py`, `test_vendor_plugins.py`, `test_plugins_recarga.py`; `docs/guides/plugins.md`, `docs/guides/terminal-plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R4, R6, R7 | test-driven-development, work-unit-commits | done | 6.2.321 |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -96,7 +96,8 @@ None related: `PROBLEMS.md` was checked on 2026-12-26. P-124 is the aggregate pa
 
 ## Spec problems
 
-None yet.
+- The spec contained the folder of a plugin but not the links inside it, which the vendored loader follows, nor `.opencode/plugins` being a link itself. Both are refused when they leave; the design says so now.
+- An explicit source shared by two declarations used to load twice. R3 makes the later one an alias refusal, for `plugins.toml` entries too.
 
 ## Deviations accepted in the audit
 
@@ -105,3 +106,4 @@ None yet.
 ## Log
 
 - 2026-12-26 · Owner decided B-1 (later aliases are refusals). Spec 024 approved under ADR-0078 and r1 tasks drafted pending the integrated base.
+- 2026-12-26 · T1 and T2 developed on `migration/public`. The discovery on disk is a module of its own, `infrastructure/plugins/descubrimiento.py`.

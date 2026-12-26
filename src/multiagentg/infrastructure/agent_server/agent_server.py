@@ -641,7 +641,8 @@ def _registrar_rutas_propias(
     # Bearer-antes-del-cuerpo tampoco debe rechazar a quien llama con la clave
     # de sesión del vendor. No cuelgan de una conversación: viven en el
     # directorio de estado, así que no hace falta saber dónde están las
-    # conversaciones. La credencial se le pasa desde aquí porque el paquete de
+    # conversaciones. The session is passed for the workspace in use, whose
+    # `.opencode/plugins/` is discovered too. La credencial se le pasa desde aquí porque el paquete de
     # plugins cuelga de este componente: importarla al revés cerraría un ciclo
     # entre componentes (R5 de `mag capas`).
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
@@ -651,7 +652,7 @@ def _registrar_rutas_propias(
         registrar_rutas as _registrar_plugins,
     )
 
-    _registrar_plugins(app, token, autenticar_peticion)
+    _registrar_plugins(app, token, autenticar_peticion, sesion)
     # P-103: la superficie propia de las automatizaciones. El mismo sitio y la
     # misma credencial que la exportación, las referencias y los plugins: se
     # autentica sola (clave de sesión o Bearer, más loopback), así que el
