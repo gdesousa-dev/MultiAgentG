@@ -73,7 +73,9 @@ def estado_publicado(eventos, estados):
 # The probe of the first run: a real conversation against a fake model, left in
 # the state it would be in if the user walked away —the agent waiting for the
 # confirmation of a command— plus one bash command waiting in the tray.
-PRIMERA = r"""
+PRIMERA = (
+    f"PLAZO_PROCESO_S = {PLAZO_PROCESO_S!r}\n"
+    + r"""
 import json
 import sys
 import threading
@@ -167,9 +169,10 @@ app = a.create_app(
 )
 
 
-def esperar(cliente, cid, estados, segundos=90):
+def esperar(cliente, cid, estados):
     info = {}
-    for _ in range(segundos * 4):
+    limite = time.monotonic() + PLAZO_PROCESO_S
+    while time.monotonic() < limite:
         time.sleep(0.25)
         info = cliente.get(f"/api/conversations/{cid}", headers=SESION).json()
         if info.get("execution_status") in estados:
@@ -216,7 +219,8 @@ with TestClient(
     # process can only read what this one saved.
     aguja = "EJECUTA: echo hola > vivo.txt"
     info = c.get(f"/api/conversations/{salida['cid']}", headers=SESION).json()
-    for _ in range(360):
+    limite = time.monotonic() + PLAZO_PROCESO_S
+    while time.monotonic() < limite:
         if aguja in (info.get("title") or ""):
             break
         time.sleep(0.25)
@@ -232,6 +236,7 @@ with TestClient(
 
 print("RESULTADO " + json.dumps(salida))
 """
+)
 
 # The probe of the second run: a NEW process, the same data dir, nothing in
 # memory. It reports what the server knows about the previous session, whether
@@ -271,9 +276,10 @@ app = a.create_app(
 )
 
 
-def esperar(cliente, cid, estados, segundos=90):
+def esperar(cliente, cid, estados):
     info = {}
-    for _ in range(segundos * 4):
+    limite = time.monotonic() + PLAZO_PROCESO_S
+    while time.monotonic() < limite:
         time.sleep(0.25)
         info = cliente.get(f"/api/conversations/{cid}", headers=SESION).json()
         if info.get("execution_status") in estados:
@@ -313,7 +319,8 @@ with TestClient(
     # contenido, nunca un tiempo fijo (la leccion de P-129).
     aguja = "EJECUTA: echo hola > vivo.txt"
     info = c.get(f"/api/conversations/{cid}", headers=SESION).json()
-    for _ in range(360):
+    limite = time.monotonic() + PLAZO_PROCESO_S
+    while time.monotonic() < limite:
         if aguja in (info.get("title") or ""):
             break
         time.sleep(0.25)

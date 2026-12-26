@@ -24,15 +24,16 @@ Everything else here is pure.
 
 import json
 import threading
-import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar
 from urllib.parse import parse_qsl, urlsplit
 
+import httpx
 import pytest
 
 from multiagentg.infrastructure.agent_server import tui_client
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S
 
 # --- Only loopback ---------------------------------------------------------------
 
@@ -587,10 +588,13 @@ def test_crear_y_enviar_esperan_a_que_el_servidor_monte_el_agente() -> None:
 
     On Windows that is git and a PowerShell session, which on a loaded machine
     takes longer than the time of the ordinary routes: the terminal said the
-    conversation could not be created while the server was creating it.
+    conversation could not be created while the server was creating it. What is
+    measured is the time each request is given, not how long one takes.
     """
-    plazo_ordinario_s = 0.2
-    montaje_s = plazo_ordinario_s * 5
+    plazos_dados: list[tuple[str, float]] = []
+
+    def anotar(peticion: httpx.Request) -> None:
+        plazos_dados.append((peticion.method, peticion.extensions["timeout"]["read"]))
 
     class Lento(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
@@ -609,7 +613,6 @@ def test_crear_y_enviar_esperan_a_que_el_servidor_monte_el_agente() -> None:
 
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            time.sleep(montaje_s)
             self._contestar({"id": "conv-1"})
 
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), Lento)
@@ -619,13 +622,21 @@ def test_crear_y_enviar_esperan_a_que_el_servidor_monte_el_agente() -> None:
     try:
         base = f"http://127.0.0.1:{servidor.server_address[1]}"
         with tui_client.ClienteTui(
-            base, "clave-de-la-prueba", timeout_s=plazo_ordinario_s
+            base, "clave-de-la-prueba", timeout_s=PLAZO_HOLGADO_S
         ) as cliente:
+            cliente._cliente.event_hooks = {"request": [anotar]}
             assert cliente.crear("repo") == "conv-1"
             cliente.enviar("conv-1", "hola")
     finally:
         servidor.shutdown()
         servidor.server_close()
+    montaje = tui_client.PLAZO_MONTAJE_S
+    assert montaje > PLAZO_HOLGADO_S
+    assert plazos_dados == [
+        ("GET", PLAZO_HOLGADO_S),
+        ("POST", montaje),
+        ("POST", montaje),
+    ]
 
 
 def test_las_acciones_pendientes_son_las_que_nada_ha_contestado() -> None:
@@ -693,7 +704,9 @@ def test_las_acciones_pendientes_son_las_que_nada_ha_contestado() -> None:
     hilo.start()
     try:
         base = f"http://127.0.0.1:{servidor.server_address[1]}"
-        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+        with tui_client.ClienteTui(
+            base, "clave-de-la-prueba", timeout_s=PLAZO_HOLGADO_S
+        ) as cliente:
             [pendiente] = cliente.acciones_pendientes("conv-1")
             assert (pendiente.id, pendiente.herramienta) == ("a4", "terminal")
     finally:
@@ -743,7 +756,9 @@ def _historial_paginado(eventos: list[dict[str, Any]], respuesta: Any = None):
     hilo.start()
     try:
         base = f"http://127.0.0.1:{servidor.server_address[1]}"
-        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+        with tui_client.ClienteTui(
+            base, "clave-de-la-prueba", timeout_s=PLAZO_HOLGADO_S
+        ) as cliente:
             yield cliente, pedidas
     finally:
         servidor.shutdown()

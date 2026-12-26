@@ -40,6 +40,7 @@ from fastapi.testclient import TestClient
 from multiagentg.infrastructure.agent_server import create_app, entorno_servidor, relevo
 from multiagentg.presentation import cli
 from tests.multiagentg.permisos_fichero import solo_del_dueno
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S, PLAZO_PROCESO_S
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -56,7 +57,10 @@ TOKEN = "tok-de-la-sonda-b15"
 #: private channel, and measures the handover. It answers one line, `RESULTADO
 #: <json>`, with everything it saw -- stdout, stderr and the server's log
 #: included, which is where "the value is never printed" is measured.
-SONDA = r'''
+SONDA = (
+    f"PLAZO_PROCESO_S = {PLAZO_PROCESO_S!r}\n"
+    f"PLAZO_HOLGADO_S = {PLAZO_HOLGADO_S!r}\n"
+    + r'''
 import io, json, os, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
@@ -176,7 +180,7 @@ proceso.stdin.close()
 try:
     # A server that never answers is one that is still starting or one that
     # left: its exit code and the end of its log say which.
-    assert esperar_arranque(300), "el servidor no arranco: codigo %s\n%s" % (
+    assert esperar_arranque(PLAZO_PROCESO_S), "el servidor no arranco: codigo %s\n%s" % (
         proceso.poll(),
         registro.read_text(encoding="utf-8", errors="replace")[-3000:],
     )
@@ -188,11 +192,11 @@ try:
     medido["set_env"] = knob(
         "server", "set", "env", VARIABLE, OTRO, "--state-dir", str(estado)
     )
-    medido["segunda"] = esperar_otro_arranque(primera.get("arranque"), 300)
+    medido["segunda"] = esperar_otro_arranque(primera.get("arranque"), PLAZO_PROCESO_S)
     # Uvicorn closes the listener before finishing its graceful lifespan
     # shutdown: a new run id can answer while the old process is still exiting.
     # Wait for the actual death, with a bound; do not accept a survivor.
-    medido["anterior_muerto"] = esperar_muerte(proceso, 60)
+    medido["anterior_muerto"] = esperar_muerte(proceso, PLAZO_HOLGADO_S)
     registro_2 = json.loads((estado / "motor.json").read_text(encoding="utf-8"))
     medido["pid_nuevo"] = registro_2["pid"]
     medido["arranque_nuevo"] = registro_2["arranque"]
@@ -202,7 +206,7 @@ try:
         "server", "unset", "env", VARIABLE, "--state-dir", str(estado)
     )
     medido["tercera"] = esperar_otro_arranque(
-        medido["segunda"].get("arranque"), 300
+        medido["segunda"].get("arranque"), PLAZO_PROCESO_S
     )
     medido["fichero_sin_variable"] = (
         "MAG_SONDA_B15" not in (estado / "prefs.toml").read_text(encoding="utf-8")
@@ -212,20 +216,20 @@ try:
     medido["set_hostname"] = knob(
         "server", "set", "hostname", "localhost", "--state-dir", str(estado)
     )
-    medido["cuarta"] = esperar_otro_arranque(medido["tercera"].get("arranque"), 300)
+    medido["cuarta"] = esperar_otro_arranque(medido["tercera"].get("arranque"), PLAZO_PROCESO_S)
     medido["get_hostname"] = knob("server", "get", "--state-dir", str(estado))
 
     # --- El CORS: el knob extra llega a la politica del servidor vivo -------
     medido["set_cors"] = knob(
         "server", "set", "cors", ORIGEN, "--state-dir", str(estado)
     )
-    medido["quinta"] = esperar_otro_arranque(medido["cuarta"].get("arranque"), 300)
+    medido["quinta"] = esperar_otro_arranque(medido["cuarta"].get("arranque"), PLAZO_PROCESO_S)
     peticion = urllib.request.Request(
         "http://127.0.0.1:%d/api/server_info" % puerto,
         headers={"Origin": ORIGEN, "Host": "127.0.0.1:%d" % puerto},
     )
     try:
-        with urllib.request.urlopen(peticion, timeout=10) as r:
+        with urllib.request.urlopen(peticion, timeout=PLAZO_HOLGADO_S) as r:
             medido["cors_permitido"] = r.headers.get("access-control-allow-origin")
     except urllib.error.HTTPError as e:
         medido["cors_permitido"] = e.headers.get("access-control-allow-origin")
@@ -245,11 +249,12 @@ finally:
     salida.close()
     if proceso.poll() is None:
         proceso.kill()
-        proceso.wait(timeout=60)
+        proceso.wait(timeout=PLAZO_HOLGADO_S)
 
 medido["registro_del_servidor"] = registro.read_text(encoding="utf-8", errors="replace")
 print("RESULTADO " + json.dumps(medido, default=str))
 '''
+)
 
 
 @pytest.fixture(scope="module")
