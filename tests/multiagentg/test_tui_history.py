@@ -740,3 +740,49 @@ def test_lo_escrito_a_una_conversacion_que_no_se_creo_no_va_a_otra(
             assert caso.cliente.enviados == []
 
     asyncio.run(paso())
+
+
+@pytest.mark.parametrize(
+    ("teclas", "enviados", "historial"),
+    [
+        (("uno", "dos"), [("conv-A", "uno"), ("conv-A", "dos")], []),
+        (("/undo", "uno"), [("conv-A", "uno")], [("deshacer", "conv-A")]),
+        (("ctrl+n", "uno"), [("conv-nueva", "uno")], []),
+        (
+            ("uno", "ctrl+n", "dos"),
+            [("conv-A", "uno"), ("conv-nueva", "dos")],
+            [],
+        ),
+    ],
+)
+def test_nada_de_lo_pedido_antes_del_primer_turno_se_pierde(
+    teclas: tuple[str, ...],
+    enviados: list[tuple[str, str]],
+    historial: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keys that pile up are handled one after another, before any worker of
+    theirs has had a turn: a newer line cancels the worker of the one before."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            monkeypatch.setattr(caso.cliente, "crear", lambda _d: "conv-nueva")
+
+            for tecla in teclas:
+                if tecla == "ctrl+n":
+                    caso.app.action_nueva()
+                else:
+                    _escribir(caso, tecla)
+
+            await _hasta(
+                caso,
+                lambda: (
+                    len(caso.cliente.enviados) == len(enviados)
+                    and len(caso.cliente.historial) == len(historial)
+                ),
+            )
+            assert caso.cliente.enviados == enviados
+            assert caso.cliente.historial == historial
+
+    asyncio.run(paso())

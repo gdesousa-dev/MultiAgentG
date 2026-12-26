@@ -75,9 +75,11 @@ re-keys them only when the schema publishes them, which today it does not.
 """
 
 import asyncio
+import contextlib
 import os
-from collections.abc import Coroutine, Mapping, Sequence
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from shlex import split as separar
@@ -112,6 +114,42 @@ PLACEHOLDER_MCP = (
 #: each one asks the backend for. Matching is exact and case-sensitive after
 #: trimming: anything else, `/undo anything` included, is still a message.
 COMANDOS_DE_HISTORIAL = {"/undo": "deshacer", "/redo": "rehacer"}
+
+
+@dataclass
+class _Nueva:
+    """A conversation the person asked for: its id once the server answers."""
+
+    contestada: asyncio.Event = field(default_factory=asyncio.Event)
+    conversacion: str = ""
+
+
+def _sin_retener_la_salida[T](
+    llamada: Callable[..., T], *argumentos: object
+) -> asyncio.Future[T]:
+    """`llamada` in a thread that nobody waits for when the terminal is closed.
+
+    The loop's own pool is joined on the way out, so leaving would wait for a
+    server that may take minutes to answer.
+    """
+    bucle = asyncio.get_running_loop()
+    futuro: asyncio.Future[T] = bucle.create_future()
+
+    def entregar(dar: Callable[[], None]) -> None:
+        if not futuro.done():
+            dar()
+
+    def correr() -> None:
+        try:
+            dar = partial(futuro.set_result, llamada(*argumentos))
+        except Exception as e:
+            dar = partial(futuro.set_exception, e)
+        # A closed loop is a closed terminal: there is nobody left to tell.
+        with contextlib.suppress(RuntimeError):
+            bucle.call_soon_threadsafe(entregar, dar)
+
+    threading.Thread(target=correr, daemon=True).start()
+    return futuro
 
 
 def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
@@ -521,11 +559,15 @@ class TuiApp(App):
         self._mensajes_en_pantalla = 0
         # The requests that take long leave the loop, so the screen keeps
         # drawing and reading keys. Messages and history keep their order by
-        # taking turns; `_creacion` holds the id of the conversation on its way
-        # while the person has not chosen another one.
+        # taking turns; `_creacion` is the conversation on its way while the
+        # person has not chosen another one.
         self._turno = asyncio.Lock()
-        self._creacion: asyncio.Future[str] | None = None
-        self._pedidos: set[asyncio.Task[None]] = set()
+        self._creacion: _Nueva | None = None
+        self._escritos: list[Callable[[], Coroutine[Any, Any, None]]] = []
+        self._pedidos: set[asyncio.Future[list[None]]] = set()
+        #: The messages the server has not confirmed yet: `run` says them when
+        #: the terminal is closed with some left.
+        self.sin_confirmar: list[str] = []
 
     # --- The screen -------------------------------------------------------------
 
@@ -1005,9 +1047,29 @@ class TuiApp(App):
 
     def action_nueva(self) -> None:
         """A new conversation in `--repo`, over the brain the server has."""
-        self.run_worker(self._crear, name="crear", group="crear", exclusive=True)
+        # Noted here and not when the worker starts: a line written right after
+        # the key belongs to this conversation. Not exclusive, so that every
+        # one asked for is answered and nothing waits on it for ever.
+        self._creacion = _Nueva()
+        self.run_worker(
+            partial(self._crear, self._creacion), name="crear", group="crear"
+        )
 
-    async def _crear(self) -> None:
+    async def _crear(self, nueva: _Nueva) -> None:
+        # Cancelled only when the terminal is closed: then nothing is said to
+        # those waiting, and their lines stay unconfirmed.
+        nueva.conversacion = await self._pedir_conversacion()
+        nueva.contestada.set()
+        vigente = self._creacion is nueva
+        if vigente:
+            self._creacion = None
+        if vigente and nueva.conversacion not in ("", self.abierta):
+            self.abierta = nueva.conversacion
+            self._mensajes_en_pantalla = 0
+            await self._refrescar()
+
+    async def _pedir_conversacion(self) -> str:
+        """The id of a new conversation, or "" once the screen has said why not."""
         transcripcion = self.query_one("#transcripcion", RichLog)
         directorio = Path(self.directorio).expanduser()
         if not directorio.is_dir():
@@ -1015,43 +1077,16 @@ class TuiApp(App):
                 f"(no se puede crear la conversación: {directorio} no es un "
                 "directorio; arranca `mag tui --repo <carpeta>`)"
             )
-            return
-        nueva: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        self._creacion = nueva
-        await self._hasta_el_final(self._abrir_nueva(directorio.resolve(), nueva))
-
-    async def _abrir_nueva(self, directorio: Path, nueva: asyncio.Future[str]) -> None:
-        transcripcion = self.query_one("#transcripcion", RichLog)
-        conversacion = ""
+            return ""
         try:
-            conversacion = await asyncio.to_thread(self.cliente.crear, str(directorio))
+            conversacion = await _sin_retener_la_salida(
+                self.cliente.crear, str(directorio.resolve())
+            )
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo crear la conversación: {e.detalle})")
-        finally:
-            # Whoever waits for it gets the id, or "" when there is none.
-            nueva.set_result(conversacion)
-            vigente = self._creacion is nueva
-            if vigente:
-                self._creacion = None
-        if not conversacion:
-            return
-        transcripcion.write(f"(conversación nueva en {directorio})")
-        if vigente and conversacion != self.abierta:
-            self.abierta = conversacion
-            self._mensajes_en_pantalla = 0
-            await self._refrescar()
-
-    async def _hasta_el_final(self, pedido: Coroutine[Any, Any, None]) -> None:
-        """Run a request of the person to its end, whatever happens to the worker.
-
-        A newer key of the same group cancels the worker that waits here, not
-        the request: it still goes out, and what the server answers is still
-        said.
-        """
-        tarea = asyncio.create_task(pedido)
-        self._pedidos.add(tarea)
-        tarea.add_done_callback(self._pedidos.discard)
-        await asyncio.shield(tarea)
+            return ""
+        transcripcion.write(f"(conversación nueva en {directorio.resolve()})")
+        return conversacion
 
     def action_aprobar(self) -> None:
         self.run_worker(
@@ -1201,6 +1236,7 @@ class TuiApp(App):
             # The conversation is captured HERE, at submission: a selection
             # change while the worker runs cannot retarget the operation.
             conversacion = self.abierta
+            self._escritos.append(partial(self._mover_historial, sentido, conversacion))
             self.run_worker(
                 partial(self._historial, sentido, conversacion),
                 name="enviar",
@@ -1214,6 +1250,10 @@ class TuiApp(App):
             )
             return
         evento.input.value = ""
+        self.sin_confirmar.append(texto)
+        self._escritos.append(
+            partial(self._entregar, texto, self.abierta, self._creacion)
+        )
         self.run_worker(
             partial(self._enviar, texto), name="enviar", group="enviar", exclusive=True
         )
@@ -1228,14 +1268,28 @@ class TuiApp(App):
         for the person. The whole step is never painted, because its
         snapshots are internal names of the history.
         """
-        await self._hasta_el_final(self._mover_historial(sentido, conversacion))
+        await self._salir(partial(self._mover_historial, sentido, conversacion))
+
+    async def _salir(self, propio: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Run what was written and has not left yet, in the order written.
+
+        The group is exclusive (spec 017): a newer line cancels the worker of
+        the one before, which may not have had its first turn, so the worker
+        that does run takes them all. Once taken they are not given up: the
+        cancellation reaches the wait, not the requests.
+        """
+        pendientes, self._escritos = self._escritos or [propio], []
+        salida = asyncio.gather(*(pedido() for pedido in pendientes))
+        self._pedidos.add(salida)
+        salida.add_done_callback(self._pedidos.discard)
+        await asyncio.shield(salida)
 
     async def _mover_historial(self, sentido: str, conversacion: str) -> None:
         transcripcion = self.query_one("#transcripcion", RichLog)
         mover = self.cliente.deshacer if sentido == "deshacer" else self.cliente.rehacer
         try:
             async with self._turno:
-                respuesta = await asyncio.to_thread(mover, conversacion)
+                respuesta = await _sin_retener_la_salida(mover, conversacion)
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo {sentido}: {e.detalle})")
             return
@@ -1257,16 +1311,22 @@ class TuiApp(App):
         server every second, so the message and its answer are what the
         server says, not what this client hopes it said.
         """
-        # Read now, before any wait: what was open when the line was written, or
-        # the conversation that was being created at that moment.
-        await self._hasta_el_final(self._entregar(texto, self.abierta, self._creacion))
+        await self._salir(partial(self._entregar, texto, self.abierta, self._creacion))
 
     async def _entregar(
-        self, texto: str, abierta: str, creacion: asyncio.Future[str] | None
+        self, texto: str, abierta: str, creacion: _Nueva | None
     ) -> None:
+        """Send one message where it was written to, or say that it did not go.
+
+        `abierta` and `creacion` are what was there when the line was written:
+        the open conversation, or the one being created at that moment.
+        """
         transcripcion = self.query_one("#transcripcion", RichLog)
         async with self._turno:
-            destino = await creacion if creacion else abierta
+            destino = abierta
+            if creacion:
+                await creacion.contestada.wait()
+                destino = creacion.conversacion
             if not destino:
                 # The one it was written to does not exist: the one that was
                 # open is not where the person meant to say it.
@@ -1274,11 +1334,15 @@ class TuiApp(App):
                     "(el mensaje no se pudo enviar, la conversación no se creó: "
                     f"{texto})"
                 )
-                return
-            try:
-                await asyncio.to_thread(self.cliente.enviar, destino, texto)
-            except tui_client.ErrorTui as e:
-                transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
+            else:
+                try:
+                    await _sin_retener_la_salida(self.cliente.enviar, destino, texto)
+                except tui_client.ErrorTui as e:
+                    transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
+        # Said one way or the other. A wait cut by closing the terminal never
+        # gets here, and the line stays to be said on the way out.
+        with contextlib.suppress(ValueError):
+            self.sin_confirmar.remove(texto)
 
 
 def run(base_url: str, token: str, carpeta: str = ".") -> int:
@@ -1289,4 +1353,6 @@ def run(base_url: str, token: str, carpeta: str = ".") -> int:
         app.run()
     finally:
         cliente.close()
+    for texto in app.sin_confirmar:
+        print(f"(mensaje sin confirmar al salir: {texto})")
     return 0
