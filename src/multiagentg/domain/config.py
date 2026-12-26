@@ -1,8 +1,9 @@
 """The published schema of the product's own configuration (`prefs.toml`).
 
 All of the product's configuration lives in ONE TOML file, `prefs.toml`, read
-from the state folder with a project's own layer over it (P-120): there is no
-second configuration file and no second reader. Until B-18 the contract of that
+from the state folder with a project's own layer over it (P-120) and the
+machine administrator's layers over both: there is no second configuration
+format and no second reader. Until B-18 the contract of that
 file was implicit — a default dictionary and a hand-written validation in
 `infrastructure/agent_server/mag_api.py` — so nothing outside that module could
 say what `prefs.toml` accepts without reading its code.
@@ -10,7 +11,7 @@ say what `prefs.toml` accepts without reading its code.
 This module is that contract as DATA the product publishes:
 
 - `esquema()` answers the whole schema as a JSON-ready dictionary: the file it
-  governs, the two layers it is read from with their precedence, the two
+  governs, the layers it is read from with their precedence, the two
   substitution forms, every section with its keys, their types, their allowed
   values and their defaults. The guide `docs/guides/config-schema.md` says the
   same in prose, and a test keeps the two from drifting apart;
@@ -64,11 +65,25 @@ class _SinDefecto:
 #: `defecto` entry, which is how a consumer reads it.
 SIN_DEFECTO = _SinDefecto()
 
-#: The precedence the two layers merge with, published as one sentence so that
-#: the schema, the guide and `mag_api.leer_prefs` cannot each say their own.
+#: The precedence the layers merge with, published as one sentence so that the
+#: schema, the guide and `mag_api.leer_prefs` cannot each say their own.
 PRECEDENCIA = (
-    "the project layer wins, per key, for the keys it declares; a key it does "
-    "not declare keeps the value of the state folder"
+    "state, then project, then system, then managed: each later layer wins, per "
+    "key, for the keys it declares, so the project layer wins over the state "
+    "folder and the administrator's layers win over both; a key a layer does "
+    "not declare keeps the value below it"
+)
+
+#: The sections of `prefs.toml` that other modules read with models of their own
+#: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`).
+#: With `SECCIONES` they are the closed set a system or managed document may
+#: declare: a section outside it is refused there.
+SECCIONES_EXTERNAS = (
+    "presupuesto",
+    "websearch",
+    "code_mode",
+    "image_gen",
+    "server",
 )
 
 #: The two forms a text value may be written with to not carry its value.
@@ -287,7 +302,7 @@ SECCIONES: dict[str, dict[str, Clave]] = {
 def esquema() -> dict[str, Any]:
     """The schema as the product publishes it: JSON-ready, with no user value.
 
-    The answer carries the file the schema governs, the two layers with their
+    The answer carries the file the schema governs, the layers with their
     precedence, the two substitution forms, every section with its keys (type,
     allowed values, default —omitted when the key has none— and whether a
     reference is accepted) and the migration table. It is the contract a
@@ -299,6 +314,12 @@ def esquema() -> dict[str, Any]:
         "capas": (
             {"nombre": "estado", "ruta": "<carpeta de estado>/prefs.toml"},
             {"nombre": "proyecto", "ruta": "<directorio>/.mag/prefs.toml"},
+            {"nombre": "system", "ruta": "<system directory>/prefs.toml"},
+            {
+                "nombre": "managed",
+                "ruta": "/Library/Managed Preferences/dev.multiagentg.app.plist "
+                "(macOS only)",
+            },
         ),
         "precedencia": PRECEDENCIA,
         "sustitucion": [dict(forma) for forma in SUSTITUCION],

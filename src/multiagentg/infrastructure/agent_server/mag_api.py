@@ -13,19 +13,23 @@ import re
 import subprocess
 import time
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
 from multiagentg.domain import config
 from multiagentg.domain.agent_def import (
+    CAMPOS,
     AgentDefinition,
     AgentDefinitionError,
     definicion,
     fusionar,
 )
 from multiagentg.domain.secretos import hallazgos
+from multiagentg.infrastructure import managed_config
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
+from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 HOOKS_CONOCIDOS = ("pre_tool", "post_tool", "pre_message", "post_message")
 MODOS_HOOK = ("allow", "deny", "ask")
@@ -127,22 +131,159 @@ def _leer_toml(ruta: Path, defecto: dict):
     """
     import tomlkit
 
-    from multiagentg.infrastructure.agent_server import config_jsonc
-
     ruta = _ruta_de_lectura(ruta)
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
     except OSError:
         return tomlkit.item(defecto)
-    if config_jsonc.es_jsonc(ruta, texto):
-        try:
-            return config_jsonc.documento_de(texto)
-        except config_jsonc.JsoncInvalido as exc:
-            raise MagApiError(f"{ruta.name} corrupto: {exc}") from exc
     try:
-        return tomlkit.parse(texto)
+        return _analizar(ruta, texto)
     except ValueError as exc:
         raise MagApiError(f"{ruta.name} corrupto: {exc}") from exc
+
+
+def _analizar(ruta: Path, texto: str):
+    """The document of one configuration text; `ValueError` when it is not one."""
+    import tomlkit
+
+    from multiagentg.infrastructure.agent_server import config_jsonc
+
+    if config_jsonc.es_jsonc(ruta, texto):
+        return config_jsonc.documento_de(texto)
+    return tomlkit.parse(texto)
+
+
+# --- The system layer --------------------------------------------------------
+#
+# What the machine's administrator declares wins over the state folder and over
+# a project, per key. It is read from the system directory and never written,
+# and anything in it that cannot be honoured raises `ManagedConfigError`: no
+# lower layer and no default stands in for it.
+
+
+def fuente_de_sistema(nombre: str) -> managed_config.Source:
+    """The system file `nombre` as it is found, without judging its content."""
+    return managed_config.read_source(
+        managed_config.SYSTEM,
+        managed_config.current_system_directory() / nombre,
+        _analizar,
+        jsonc=True,
+    )
+
+
+@contextmanager
+def _gestionada(fuente: managed_config.Source):
+    """A refusal of a system document, told as a refusal of the administrator's."""
+    try:
+        yield
+    except MagApiError as exc:
+        raise ManagedConfigError(f"{fuente.path}: {exc}") from exc
+
+
+def _documento_de_sistema(nombre: str):
+    """`(source, document)` of one system file; the document is None when the
+    file is not there. A file that is there and cannot be read, parsed or that
+    carries a credential raises."""
+    fuente = fuente_de_sistema(nombre)
+    fuente.require()
+    if fuente.data is None:
+        return fuente, None
+    with _gestionada(fuente):
+        _rechazar_secretos(fuente.data, nombre)
+    return fuente, fuente.data
+
+
+def _prefs_de_sistema() -> tuple[dict, dict]:
+    """The system `prefs`: `(projected sections, external sections)`.
+
+    The projected ones come out resolved against the system directory and
+    validated on their own, so an invalid one is told apart from a lower layer's
+    mistake. The external ones are the readers' own and stay as declared. Any
+    other section is refused.
+    """
+    fuente, doc = _documento_de_sistema("prefs.toml")
+    if doc is None:
+        return {}, {}
+    proyectadas: dict = {}
+    externas: dict = {}
+    with _gestionada(fuente):
+        for seccion, valores in doc.items():
+            if seccion in config.SECCIONES_EXTERNAS:
+                if not isinstance(valores, Mapping):
+                    raise MagApiError(f"{seccion} debe ser objeto")
+                externas[seccion] = dict(valores)
+            elif seccion in PREFS_DEFECTO:
+                proyectadas[seccion] = (
+                    dict(valores) if isinstance(valores, Mapping) else valores
+                )
+            else:
+                raise MagApiError(f"sección desconocida: {seccion!r}")
+        _sustituir_en(proyectadas, fuente.folder)
+        import tomlkit
+
+        ensayo = tomlkit.document()
+        _aplicar(ensayo, proyectadas)
+        _validar_prefs(_proyectar(ensayo))
+    return proyectadas, externas
+
+
+def prefs_de_reserva() -> dict:
+    """The defaults with the system layer over them.
+
+    It is what a reader that degrades falls back to when a lower layer cannot be
+    read: without a system file, exactly the defaults.
+    """
+    import tomlkit
+
+    doc = tomlkit.document()
+    proyectadas, _ = _prefs_de_sistema()
+    if proyectadas:
+        _aplicar(doc, proyectadas)
+    return _proyectar(doc)
+
+
+def _hooks_de_sistema() -> dict[str, str]:
+    """The hook modes the system declares."""
+    fuente, doc = _documento_de_sistema("hooks.toml")
+    if doc is None:
+        return {}
+    with _gestionada(fuente):
+        for nombre in doc:
+            _validar_hook(nombre, doc[nombre])
+    return {nombre: str(doc[nombre]) for nombre in doc}
+
+
+def _reglas_de_sistema() -> list[dict[str, str]] | None:
+    """The rule list the system declares, or None when it declares none.
+
+    `reglas` is the only key: remembered approvals belong to the state folder.
+    """
+    fuente, doc = _documento_de_sistema("permisos.toml")
+    if doc is None:
+        return None
+    with _gestionada(fuente):
+        for clave in doc:
+            if clave != "reglas":
+                raise MagApiError(f"clave desconocida: {clave!r}")
+        if "reglas" not in doc:
+            return None
+        return _reglas_de(doc["reglas"])
+
+
+def _agentes_de_sistema() -> tuple[managed_config.Source, list]:
+    """The `[[agents]]` tables of the system, each one named and of known fields."""
+    fuente, doc = _documento_de_sistema("agents.toml")
+    if doc is None:
+        return fuente, []
+    with _gestionada(fuente):
+        tablas = _tablas_de(doc, "agents.toml")
+        for tabla in tablas:
+            if _nombre_de(tabla) is None:
+                raise MagApiError("cada agente debe ser una tabla con nombre")
+            desconocidos = sorted(set(tabla) - CAMPOS)
+            if desconocidos:
+                raise MagApiError(f"campo desconocido: {', '.join(desconocidos)}")
+    return fuente, tablas
 
 
 def _guardar_toml(ruta: Path, doc) -> None:
@@ -326,7 +467,8 @@ def _capa_de_permisos(cwd: str | None) -> list[dict[str, str]] | None:
 
 
 def leer_prefs(cwd: str | None = None) -> dict:
-    """The stored preferences, the project layer merged, defaults where nothing.
+    """The stored preferences, the project and system layers merged, defaults
+    where nothing.
 
     `cwd` is the working directory of the conversation. With one, what
     `<cwd>/.mag/prefs.toml` declares wins for the keys it names and everything
@@ -341,7 +483,11 @@ def leer_prefs(cwd: str | None = None) -> dict:
     in silence— and is refused naming the new one in a project's layer —where
     an unknown key must not configure anything (P-120). Neither touches the
     files: what a file declares is what a write stores.
+
+    What the system directory declares wins over both, and it is read first: its
+    refusal is the administrator's and outranks a mistake of a lower layer.
     """
+    sistema, _ = _prefs_de_sistema()
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _avisar_migracion(doc, "prefs.toml")
     _sustituir_en(doc, _base())
@@ -349,6 +495,8 @@ def leer_prefs(cwd: str | None = None) -> dict:
     if capa and cwd is not None:
         _sustituir_en(capa, Path(cwd))
         _aplicar(doc, capa)
+    if sistema:
+        _aplicar(doc, sistema)
     nuevo = _proyectar(doc)
     if capa:
         _validar_prefs(nuevo)
@@ -480,6 +628,8 @@ def _resolver(pedido: tuple[str, str], donde: str, base: Path) -> str:
         return ruta.read_text(encoding="utf-8").strip()
     except OSError as exc:
         raise MagApiError(f"{donde}: no se puede leer {ruta}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise MagApiError(f"{donde}: {ruta} no es texto UTF-8") from None
 
 
 def _avisar_migracion(doc, nombre: str) -> None:
@@ -508,11 +658,18 @@ def leer_hooks(
     directorio de trabajo de la conversación, que es donde vive la capa. Un
     hook que el proyecto no declara conserva el modo del estado, y uno que
     declara debe ser un hook conocido con un modo conocido.
+
+    A hook the system declares keeps the system's mode, whatever the lower
+    layers say.
     """
+    sistema = _hooks_de_sistema()
     doc = _leer_toml((base or _base()) / "hooks.toml", {})
     capa = _capa_de_hooks(cwd)
     return [
-        {"name": nombre, "mode": capa.get(nombre, doc.get(nombre, "allow"))}
+        {
+            "name": nombre,
+            "mode": sistema.get(nombre, capa.get(nombre, doc.get(nombre, "allow"))),
+        }
         for nombre in HOOKS_CONOCIDOS
     ]
 
@@ -526,6 +683,10 @@ def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
 
 
 def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
+    # A declared system mode does not depend on the lower files being readable.
+    sistema = _hooks_de_sistema()
+    if nombre in sistema:
+        return sistema[nombre]
     for hook in leer_hooks(base, cwd):
         if hook["name"] == nombre:
             return hook["mode"]
@@ -664,7 +825,12 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
     single source for the winning one— and a project that declares nothing
     keeps the state's rules. Both lists are the same rows with the same
     validation.
+
+    A list the system declares replaces both, and the lower files are not read.
     """
+    sistema = _reglas_de_sistema()
+    if sistema is not None:
+        return sistema
     capa = _capa_de_permisos(cwd)
     if capa is not None:
         return capa
@@ -963,11 +1129,17 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     resolve is refused with its reason (`MagApiError`), not accepted "to see what
     happens". With no `[[agents]]` the manifest is simply empty: nobody has
     authored an agent yet.
+
+    The system's manifest is merged last, over both. A table of it that cannot
+    be honoured raises `ManagedConfigError`; a `brain` it contradicts is refused
+    like any other contradiction.
     """
+    fuente, del_sistema = _agentes_de_sistema()
+    gobernados = {_nombre_de(tabla) for tabla in del_sistema}
     crudas = _tablas_de(
         _leer_toml((base or _base()) / "agents.toml", {}), "agents.toml"
     )
-    crudas = [*crudas, *_capa_de_agentes(cwd, base)]
+    crudas = [*crudas, *_capa_de_agentes(cwd, base), *del_sistema]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
     for entrada in crudas:
@@ -981,11 +1153,20 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
                 tablas[nombre] = fusionar(tablas[nombre], entrada)
             except AgentDefinitionError as exc:
                 raise MagApiError(str(exc)) from exc
+            except TypeError as exc:
+                if nombre not in gobernados:
+                    raise
+                raise ManagedConfigError(f"{fuente.path}: {nombre!r}: {exc}") from exc
         else:
             tablas[nombre] = entrada
     agentes: dict[str, AgentDefinition] = {}
     for tabla in [*huerfanas, *tablas.values()]:
-        defn = _definicion_valida(tabla, base)
+        try:
+            defn = _definicion_valida(tabla, base)
+        except (MagApiError, TypeError) as exc:
+            if _nombre_de(tabla) not in gobernados:
+                raise
+            raise ManagedConfigError(f"{fuente.path}: {exc}") from exc
         if defn.name in agentes:
             raise MagApiError(f"agente duplicado: {defn.name!r}")
         agentes[defn.name] = defn
