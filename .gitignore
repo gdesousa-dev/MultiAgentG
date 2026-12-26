@@ -37,8 +37,10 @@ node_modules/
 /desktop-tauri/target/
 /desktop-tauri/gen/
 /installer/Output/
+setup-MultiAgentG-*.exe
 
 # Written by the product, its scripts or PowerShell when run from the checkout
+/.mag-instalado-por-el-setup
 /bench_results.json
 /workspace/
 /Microsoft/
