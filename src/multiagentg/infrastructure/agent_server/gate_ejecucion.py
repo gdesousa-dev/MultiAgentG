@@ -84,12 +84,14 @@ exacta, así que la misma operación con otros argumentos tiene otra huella y
 vuelve a preguntar.
 """
 
+import contextlib
 import functools
 import json
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -110,6 +112,13 @@ from multiagentg.application.hooks import (
     MemoriaDeAprobaciones,
     Recordada,
     huella_de_operacion,
+)
+from multiagentg.domain.agent_def import (
+    CALL_KINDS,
+    AgentDefinitionError,
+    AgentInvocation,
+    can_be_invoked,
+    child_identity,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
@@ -179,9 +188,28 @@ ORIGENES = (
 )
 
 _MARCA = "_mag_puerta_de_ejecucion"
+_MARCA_EJECUCION = "_mag_caller_identity"
 
 
-def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
+def _call_refusal(agent_id: object, invocation: str) -> str | None:
+    """Why a call cannot be decided at all, before anything is read, or None."""
+    if invocation not in CALL_KINDS:
+        return (
+            f"invocation {invocation!r} is not a call: it is 'primary' or 'subagent'; "
+            "nothing runs"
+        )
+    if agent_id is not None and (not isinstance(agent_id, str) or not agent_id.strip()):
+        return "an agent id cannot be empty: nothing runs"
+    if agent_id is None and invocation == AgentInvocation.SUBAGENT:
+        return "a subagent call names its agent: without an id nothing runs"
+    return None
+
+
+def leer_contexto(
+    cwd: str | None = None,
+    agent_id: str | None = None,
+    invocation: str = "primary",
+) -> ContextoDePuerta:
     """La configuración vigente, leída del directorio de estado en cada decisión.
 
     Se lee cada vez para que un cambio en `/api/modos`, `/api/permisos` o
@@ -216,9 +244,19 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     back marked (`configuracion_ilegible`) with its reason. It holds for every
     layer: a broken file of a repository must not put the defaults in the place
     of what the user or the administrator forbade.
+
+    `invocation` is the kind of call being decided, `primary` or `subagent`,
+    and `agent_id` the agent it names. A primary call without one follows
+    `agent.definition`; a subagent call always names its agent. A named agent
+    governs with its own definition or the call is refused: it never falls back
+    to the global one, and every refusal is settled before rules and hooks are
+    read.
     """
+    refusal = _call_refusal(agent_id, invocation)
+    if refusal is not None:
+        return _refused_context(invocation_refusal=refusal)
     try:
-        return _contexto_de_las_capas(cwd)
+        return _contexto_de_las_capas(cwd, agent_id, invocation)
     except (
         ManagedConfigError,
         mag_api.MagApiError,
@@ -227,12 +265,7 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
         TypeError,
         ValueError,
     ) as exc:
-        protegidas, variables = _rutas_y_variables()
-        return ContextoDePuerta(
-            rutas_protegidas=protegidas,
-            variables=variables,
-            configuracion_ilegible=str(exc),
-        )
+        return _refused_context(configuracion_ilegible=str(exc))
 
 
 def _mas_estricto(declarado: PermissionMode, sistema: object) -> PermissionMode:
@@ -243,45 +276,49 @@ def _mas_estricto(declarado: PermissionMode, sistema: object) -> PermissionMode:
     return min(declarado, PermissionMode(sistema), key=orden.index)
 
 
-def _contexto_de_las_capas(cwd: str | None) -> ContextoDePuerta:
+def _contexto_de_las_capas(
+    cwd: str | None, agent_id: str | None, invocation: str
+) -> ContextoDePuerta:
     """`leer_contexto` for a configuration that can be read."""
     agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
     permiso = PermissionMode(agente_y_permiso["permission"])
-    definicion = str(agente_y_permiso.get("definition", "") or "")
+    if agent_id is None:
+        definicion = str(agente_y_permiso.get("definition", "") or "")
+    else:
+        definicion = agent_id
+    defn = None
+    if definicion:
+        try:
+            defn = mag_api.leer_agentes(None, cwd)[definicion]
+        except mag_api.MagApiError, KeyError:
+            return _refused_context(
+                agente=agente, permiso=permiso, agente_no_declarado=definicion
+            )
+        if defn.disabled:
+            return _refused_context(agente_deshabilitado=defn.name)
+        if not can_be_invoked(defn.mode, invocation):
+            return _refused_context(
+                invocation_refusal=mag_api.wrong_invocation(
+                    defn.name, defn.mode, invocation
+                )
+            )
     reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
     # Not `modo_de_hook`: its `ask` for a file it cannot read is less than the
     # `deny` that file may have been declaring.
     pre_tool = str(mag_api.modo_hook("pre_tool", None, cwd))
     protegidas, variables = _rutas_y_variables()
-    if definicion:
-        try:
-            defn = mag_api.leer_agentes(None, cwd)[definicion]
-        except mag_api.MagApiError, KeyError:
-            return ContextoDePuerta(
-                agente=agente,
-                permiso=permiso,
-                reglas=reglas,
-                pre_tool=pre_tool,
-                rutas_protegidas=protegidas,
-                variables=variables,
-                agente_no_declarado=definicion,
-            )
+    steps = None
+    if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and its `deny` rules
         # come last, where the matching rule wins.
         sistema = mag_api.agente_de_sistema()
         negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
-        return ContextoDePuerta(
-            agente=AgentMode.PLAN if sistema.get("mode") == "plan" else defn.mode,
-            permiso=_mas_estricto(defn.permission, sistema.get("permission")),
-            reglas=(*defn.reglas, *negadas),
-            pre_tool=pre_tool,
-            rutas_protegidas=protegidas,
-            variables=variables,
-            agente_deshabilitado=defn.name if defn.disabled else None,
-            steps_maximo=defn.steps,
-        )
+        agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
+        permiso = _mas_estricto(defn.permission, sistema.get("permission"))
+        reglas = (*defn.reglas, *negadas)
+        steps = defn.steps
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -289,7 +326,53 @@ def _contexto_de_las_capas(cwd: str | None) -> ContextoDePuerta:
         pre_tool=pre_tool,
         rutas_protegidas=protegidas,
         variables=variables,
+        steps_maximo=steps,
     )
+
+
+def _refused_context(**reason) -> ContextoDePuerta:
+    """A context that runs nothing, carrying why, with the protected paths."""
+    protegidas, variables = _rutas_y_variables()
+    return ContextoDePuerta(rutas_protegidas=protegidas, variables=variables, **reason)
+
+
+def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
+    """The context of the conversation carrying these tags.
+
+    Without identity tags it is the ordinary primary. A subagent's conversation
+    is decided with the agent its tags name, and one whose tags are incomplete
+    or unknown runs nothing.
+    """
+    try:
+        identity = child_identity(tags)
+    except AgentDefinitionError as exc:
+        return _refused_context(invocation_refusal=f"{exc}: nothing runs")
+    if identity is None:
+        return leer_contexto(cwd)
+    return leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+
+
+#: The tags of the conversation whose tool is running, set around each tool.
+_CALLER_TAGS: ContextVar[object] = ContextVar("mag_caller_tags", default=None)
+
+
+@contextlib.contextmanager
+def on_behalf_of(tags: object) -> Iterator[None]:
+    """Every gate reading inside answers for the conversation with these tags."""
+    token = _CALLER_TAGS.set(tags)
+    try:
+        yield
+    finally:
+        _CALLER_TAGS.reset(token)
+
+
+def current_context(cwd: str | None = None) -> ContextoDePuerta:
+    """The context a tool body decides with: that of the conversation calling it.
+
+    A tool body only knows a directory. Reading the gate by directory alone
+    would hand a subagent the parent's global definition.
+    """
+    return leer_contexto_de(_CALLER_TAGS.get(), cwd)
 
 
 def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
@@ -1569,6 +1652,40 @@ def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
     return _motivo_del_tope(maximo) if alcanzado else ""
 
 
+MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
+    "a subagent has nobody to confirm with, so what would ask for a confirmation "
+    "is refused"
+)
+
+
+def contexto_de_un_hijo(tags: object) -> bool:
+    """Whether these tags are those of a subagent, complete or not."""
+    try:
+        return child_identity(tags) is not None
+    except AgentDefinitionError:
+        return True
+
+
+def _envolver_ejecucion(agente) -> None:
+    """Each tool runs on behalf of its conversation (idempotent).
+
+    A tool body re-reads the gate from its own thread with a directory and
+    nothing else; the identity is installed here, in that same thread.
+    """
+    original = getattr(agente, "_execute_action_event", None)
+    if original is None or getattr(original, _MARCA_EJECUCION, False):
+        return
+
+    @functools.wraps(original)
+    def _execute_action_event(self, conversation, action_event):
+        state = getattr(conversation, "state", None)
+        with on_behalf_of(getattr(state, "tags", None)):
+            return original(self, conversation, action_event)
+
+    setattr(_execute_action_event, _MARCA_EJECUCION, True)
+    agente._execute_action_event = _execute_action_event
+
+
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     """Aplica la puerta a las acciones que el agente acaba de pedir.
 
@@ -1594,7 +1711,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
-    contexto = leer_contexto(cwd)
+    tags = getattr(state, "tags", None)
+    contexto = leer_contexto_de(tags, cwd)
+    # A subagent's conversation has nobody who can accept: what would be asked
+    # is refused, because its runner accepts a pending action on its own.
+    de_un_hijo = contexto_de_un_hijo(tags)
     paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
     if paso:
         for accion in acciones:
@@ -1608,7 +1729,9 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
-            if sin_nadie:
+            if de_un_hijo:
+                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
+            elif sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
                 # supervisión), y la conversación no se queda esperando.
@@ -1632,6 +1755,7 @@ def _envolver_agente(agente) -> None:
     conversación sea `NeverConfirm`, que es lo que traen las conversaciones de
     la API y las de la interfaz por defecto.
     """
+    _envolver_ejecucion(agente)
     original = agente._requires_user_confirmation
     if getattr(original, _MARCA, False):
         return
@@ -1769,6 +1893,30 @@ def conectar_bandeja_a_la_sesion() -> None:
     CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
 
 
+def refuse_ineligible_primary(carpeta: str | None) -> None:
+    """Refuse a conversation whose selected agent cannot be its primary.
+
+    It is asked before anything of the conversation exists —no confirmation, no
+    LLM, no vendor call—, on the preference in force where the conversation is,
+    state and project merged, so a project that narrows a valid agent is caught
+    too. With no `agent.definition` there is nothing to judge, and unreadable
+    preferences are left to the gate, which already asks for everything then.
+    """
+    try:
+        selected = str(mag_api.leer_prefs(carpeta)["agent"].get("definition", "") or "")
+    except mag_api.MagApiError, KeyError:
+        return
+    if not selected:
+        return
+    try:
+        mag_api.check_primary_selection(selected, carpeta)
+    except mag_api.MagApiError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "agente_no_invocable", "motivo": str(exc)},
+        ) from None
+
+
 def _envolver_conversaciones(servicio) -> None:
     """Las conversaciones nuevas heredan del modo activo la política mínima.
 
@@ -1790,13 +1938,14 @@ def _envolver_conversaciones(servicio) -> None:
         def envolver(original):
             @functools.wraps(original)
             async def arrancar(self, request):
+                carpeta = getattr(
+                    getattr(request, "workspace", None), "working_dir", None
+                )
+                refuse_ineligible_primary(str(carpeta) if carpeta else None)
                 # El comando ACP de la petición se decide ANTES de crear nada: si
                 # no está en la lista cerrada (`acp_permitidos`) pasa por esta
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
-                carpeta = getattr(
-                    getattr(request, "workspace", None), "working_dir", None
-                )
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
                     leer_contexto(str(carpeta) if carpeta else None),

@@ -244,9 +244,9 @@ def _parametros(action) -> ParametrosDeShell:
 def _contexto(cwd: str | None):
     """The configuration the gate decides with, read as the gate reads it."""
 
-    from multiagentg.infrastructure.agent_server.gate_ejecucion import leer_contexto
+    from multiagentg.infrastructure.agent_server.gate_ejecucion import current_context
 
-    return leer_contexto(cwd)
+    return current_context(cwd)
 
 
 def _directorio(conversation, conv_state) -> str | None:

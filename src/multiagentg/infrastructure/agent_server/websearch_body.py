@@ -168,7 +168,7 @@ def _decidir(consulta: str, cwd: str | None):
     """
     from multiagentg.infrastructure.agent_server import gate_ejecucion
 
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     return decidir_herramienta(
         solo_lectura=False,
         riesgo=SecurityRisk.MEDIUM,

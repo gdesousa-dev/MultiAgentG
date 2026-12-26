@@ -122,7 +122,7 @@ def test_una_declaracion_valida_se_lee():
     assert defn.name == "revisor"
     assert defn.brain == "varios"
     assert defn.model == "modelo-dos"
-    assert defn.mode is AgentMode.PLAN
+    assert defn.execution is AgentMode.PLAN
     assert defn.permission is PermissionMode.PREGUNTAR
     assert defn.tools == ("terminal", "file_editor")
     assert defn.reglas[0].herramienta == "bash"
@@ -194,7 +194,7 @@ def test_el_manifiesto_se_escribe_y_se_vuelve_a_leer(estado):
     escritos = mag_api.guardar_agentes([REVISOR, CORTITO], estado)
     assert [fila["name"] for fila in escritos] == ["revisor", "cortito"]
     leidos = mag_api.leer_agentes(estado)
-    assert leidos["revisor"].mode is AgentMode.PLAN
+    assert leidos["revisor"].execution is AgentMode.PLAN
     assert leidos["revisor"].reglas[0].veredicto == "deny"
     assert leidos["cortito"].permission is PermissionMode.BYPASS
 

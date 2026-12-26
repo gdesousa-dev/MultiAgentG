@@ -1,0 +1,452 @@
+"""The subagents of the product, mounted over the vendored task tool.
+
+Layer: infrastructure.
+
+The vendored task tool builds a child from a process-wide registry and hands its
+factory only the parent's LLM. Here every child is built from the declaration of
+`agents.toml` in force where its parent is: its own brain, model and `request`
+overlay, its tools, its permission mode, and the tags the execution gate reads.
+Nothing is edited in `vendor/`: the seams are wrapped when the server mounts.
+
+Three rules hold throughout:
+
+- the name of a subagent is literal. No `None`, `default` or alias resolves to
+  something else, and a vendor entry of the same name never takes its place;
+- nothing is cached. A declaration is read again on every call, so an agent
+  removed, disabled or turned primary-only stops running at once;
+- the parent's directory and the destination of its server travel in a context
+  set around the call, never in the registry or in a process global.
+"""
+
+import contextlib
+import json
+import logging
+from collections.abc import Iterator
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Final
+
+from multiagentg.domain.agent_def import (
+    TAG_AGENT,
+    TAG_INVOCATION,
+    TAG_PARENT,
+    AgentDefinition,
+    AgentDefinitionError,
+    AgentInvocation,
+    child_identity,
+)
+from multiagentg.domain.risk.modes import PermissionMode
+from multiagentg.infrastructure.agent_server import mag_api, presupuesto
+from multiagentg.infrastructure.agent_server.headless import TOOLS
+from multiagentg.infrastructure.managed_config import ManagedConfigError
+
+#: The destination of a server without a port of its own: there is no `/v1` to
+#: route through, so a child talks to its brain's profile, as its parent does.
+DIRECT: Final = "direct"
+
+_LOG = logging.getLogger("multiagentg.agent_server")
+
+_CWD: ContextVar[str | None] = ContextVar("mag_subagent_cwd", default=None)
+_DESTINATION: ContextVar[tuple[int, str] | str | None] = ContextVar(
+    "mag_subagent_destination", default=None
+)
+_CATALOG_CWD: ContextVar[str | None] = ContextVar("mag_catalog_cwd", default=None)
+
+#: Where a server's destination is kept: on its own conversation service and on
+#: each conversation that service runs, so two servers never share one.
+_BOUND = "_mag_subagent_destination"
+#: The directory whose catalog a `task` tool of a conversation describes.
+_TOOL_CWD = "_mag_catalog_cwd"
+_MARK = "_mag_subagents"
+
+#: The vendor's confirmation policy for each permission mode of a declaration.
+#: What may not run is decided by the gate, not by this policy.
+_CONFIRMATION = {
+    PermissionMode.PREGUNTAR: "always_confirm",
+    PermissionMode.AUTOMATICO: "never_confirm",
+    PermissionMode.BYPASS: "never_confirm",
+}
+
+
+class SubagentRefused(ValueError):
+    """A subagent that does not run; the message says why."""
+
+
+# --- The context of one invocation -------------------------------------------
+
+
+@contextlib.contextmanager
+def invocation_context(
+    cwd: str | None, destination: tuple[int, str] | str | None
+) -> Iterator[None]:
+    """The parent's directory and its server's destination, for one call."""
+    cwd_token = _CWD.set(cwd)
+    destination_token = _DESTINATION.set(destination)
+    try:
+        yield
+    finally:
+        _DESTINATION.reset(destination_token)
+        _CWD.reset(cwd_token)
+
+
+def current_invocation() -> tuple[str, tuple[int, str] | str]:
+    """The directory and destination in force, or a refusal without them."""
+    cwd, destination = _CWD.get(), _DESTINATION.get()
+    if not cwd or destination is None:
+        raise SubagentRefused(
+            "a subagent needs the directory and the server of its parent "
+            "conversation: nothing runs without them"
+        )
+    return cwd, destination
+
+
+# --- The declaration and its factory -----------------------------------------
+
+
+def subagent_definition(agent_id: object, cwd: str | None) -> AgentDefinition:
+    """The declaration `agent_id` names, literally, if it may be a subagent."""
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        raise SubagentRefused("a subagent call names its agent: the id is empty")
+    try:
+        return mag_api.eligible_agent(agent_id, AgentInvocation.SUBAGENT, cwd=cwd)
+    except mag_api.MagApiError as exc:
+        raise SubagentRefused(str(exc)) from None
+
+
+def vendor_definition(defn: AgentDefinition):
+    """What the vendor reads of a declaration: a fresh one, never a stored one.
+
+    It carries no hooks, iteration cap or budget of its own: the product's hooks
+    and the declaration's step cap are applied by the execution gate, and the
+    run limits are the parent's.
+    """
+    from openhands.sdk.subagent.schema import AgentDefinition as VendorDefinition
+
+    return VendorDefinition(
+        name=defn.name,
+        description=f"Subagent {defn.name!r} declared in agents.toml",
+        tools=list(defn.tools or TOOLS),
+        permission_mode=_CONFIRMATION[defn.permission],
+    )
+
+
+def _builder(agent_id: str):
+    """The factory function of one name: it reads everything again on each call."""
+
+    def build(parent_llm):
+        # `parent_llm` is not used: a child takes nothing of its parent's brain.
+        cwd, destination = current_invocation()
+        defn = subagent_definition(agent_id, cwd)
+        fields = mag_api.modelo_de_agente(
+            agent_id,
+            None if destination == DIRECT else destination,
+            cwd=cwd,
+            invocation=AgentInvocation.SUBAGENT,
+        )
+        if destination != DIRECT:
+            _charge_to(fields, agent_id)
+        from openhands.sdk import LLM, Agent, Tool
+        from openhands.sdk.context.condenser import default_condenser
+
+        llm = LLM(usage_id=f"subagent:{agent_id}", **fields)
+        summarizer = llm.model_copy(update={"usage_id": "condenser"})
+        summarizer.reset_metrics()
+        return Agent(
+            llm=llm,
+            tools=[Tool(name=name) for name in defn.tools or TOOLS],
+            condenser=default_condenser(summarizer),
+        )
+
+    return build
+
+
+def _charge_to(fields: dict, agent_id: str) -> None:
+    """Make the calls of these LLM fields spend this agent's budget at `/v1`.
+
+    An overlay header of the same name, in any case, is dropped: two of them
+    would leave the choice to whichever the server read first.
+    """
+    name = presupuesto.AGENT_HEADER
+    overlay = fields.get("extra_headers") or {}
+    fields["extra_headers"] = {
+        key: value for key, value in overlay.items() if key.lower() != name.lower()
+    }
+    fields["extra_headers"][name] = presupuesto.agent_mark(agent_id)
+
+
+def ensure_registered(defn: AgentDefinition) -> None:
+    """Give the vendor's registry an entry for this name, once."""
+    from openhands.sdk.subagent.registry import register_agent_if_absent
+
+    register_agent_if_absent(defn.name, _builder(defn.name), vendor_definition(defn))
+
+
+def factory_for(agent_id: str | None):
+    """The factory of a call, from the declaration in force for its parent.
+
+    It takes the place of the vendor's lookup by name. The registry gets an entry
+    for the name, but what is returned is built from the current declaration, so
+    neither a stale entry nor a vendor one of the same name decides anything.
+    """
+    from openhands.sdk.subagent.registry import AgentFactory
+
+    cwd, _ = current_invocation()
+    defn = subagent_definition(agent_id, cwd)
+    ensure_registered(defn)
+    return AgentFactory(
+        factory_func=_builder(defn.name), definition=vendor_definition(defn)
+    )
+
+
+# --- The catalog --------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def catalog_of(cwd: str | None) -> Iterator[None]:
+    """The catalog read inside is the one of this directory."""
+    token = _CATALOG_CWD.set(cwd)
+    try:
+        yield
+    finally:
+        _CATALOG_CWD.reset(token)
+
+
+def _offered() -> list[AgentDefinition]:
+    try:
+        return list(mag_api.listar_subagentes(cwd=_CATALOG_CWD.get()).values())
+    except mag_api.MagApiError as exc:
+        _LOG.warning("no subagent is offered: agents.toml does not load: %s", exc)
+        return []
+
+
+def registered_definitions() -> list:
+    """The visible, eligible subagents, as the vendor lists definitions."""
+    return [vendor_definition(defn) for defn in _offered()]
+
+
+def factory_info() -> str:
+    """The catalog the model reads in the `task` tool."""
+    lines = [
+        f"- **{defn.name}**: {defn.description} (tools: {', '.join(defn.tools)})"
+        for defn in registered_definitions()
+    ]
+    return "\n".join(lines) or (
+        "- No subagent is declared (agents.toml, mode = 'subagent' or 'all')."
+    )
+
+
+def _task_description() -> str:
+    from openhands.tools.task import definition as task_tool
+
+    offered = {defn.name for defn in registered_definitions()}
+    return task_tool.TASK_TOOL_DESCRIPTION.format(
+        agent_types_info=factory_info(),
+        task_tool_examples="\n".join(
+            example
+            for name, example in task_tool.TASK_TOOL_EXAMPLES.items()
+            if name in offered
+        ),
+    )
+
+
+# --- Follow-ups ---------------------------------------------------------------
+
+
+def _check_resume(manager, conversation_id, agent_id: str) -> None:
+    """A follow-up goes to its own parent's child, under the same agent.
+
+    The identity is the one persisted with the child, read before any factory,
+    LLM or conversation exists, and it is never rewritten.
+    """
+    from openhands.sdk.conversation.persistence_const import BASE_STATE
+
+    record = Path(manager._persistence_dir) / conversation_id.hex / BASE_STATE
+    try:
+        identity = child_identity(
+            json.loads(record.read_text(encoding="utf-8")).get("tags")
+        )
+    except AgentDefinitionError as exc:
+        raise SubagentRefused(f"{exc}: it cannot be resumed") from None
+    except OSError, ValueError, AttributeError:
+        identity = None
+    if identity is None:
+        raise SubagentRefused("the task has no subagent record: it cannot be resumed")
+    if identity.parent_id != str(manager.parent_conversation.state.id):
+        raise SubagentRefused("the task belongs to another conversation")
+    if agent_id != identity.agent_id:
+        raise SubagentRefused(
+            f"the task runs agent {identity.agent_id!r}: a follow-up names that "
+            f"agent, not {agent_id!r}"
+        )
+    cwd, _ = current_invocation()
+    subagent_definition(agent_id, cwd)
+
+
+# --- The seams of the vendor --------------------------------------------------
+
+
+def _working_dir(conversation) -> str | None:
+    workspace = getattr(getattr(conversation, "state", None), "workspace", None)
+    path = getattr(workspace, "working_dir", None)
+    return str(path) if path else None
+
+
+def _bind(event_service, destination) -> None:
+    conversation = getattr(event_service, "_conversation", None)
+    if conversation is not None and destination is not None:
+        setattr(conversation, _BOUND, destination)
+
+
+def bind_service(service, destination) -> None:
+    """The conversations of this service call their subagents through it."""
+    setattr(service, _BOUND, destination)
+    for event_service in (getattr(service, "_event_services", None) or {}).values():
+        _bind(event_service, destination)
+
+
+def _wrap_manager() -> None:
+    from openhands.tools.task import manager as vendor_manager
+
+    task_manager = vendor_manager.TaskManager
+    vendor_manager.get_agent_factory = factory_for
+    start = task_manager.start_task
+    create = task_manager._get_conversation
+    resume_task = task_manager._resume_task
+
+    def start_task(
+        self,
+        prompt,
+        subagent_type="default",
+        resume=None,
+        description=None,
+        conversation=None,
+    ):
+        parent = self._parent_conversation or conversation
+        with invocation_context(_working_dir(parent), getattr(parent, _BOUND, None)):
+            return start(self, prompt, subagent_type, resume, description, conversation)
+
+    def _get_conversation(self, *args, **kwargs):
+        child = create(self, *args, **kwargs)
+        # Without its parent's analyzer a child's actions carry no declared
+        # risk, and `automatico` would treat every one of them as unknown.
+        child.set_security_analyzer(self.parent_conversation.state.security_analyzer)
+        with child.state:
+            child.state.tags = {
+                **child.state.tags,
+                TAG_INVOCATION: AgentInvocation.SUBAGENT.value,
+                TAG_AGENT: kwargs["subagent_type"],
+                TAG_PARENT: str(self.parent_conversation.state.id),
+            }
+        return child
+
+    def _resume_task(self, resume, subagent_type):
+        task = self._tasks.get(resume)
+        if task is not None:
+            _check_resume(self, task.conversation_id, subagent_type)
+        return resume_task(self, resume, subagent_type)
+
+    task_manager.start_task = start_task
+    task_manager._get_conversation = _get_conversation
+    task_manager._resume_task = _resume_task
+
+
+def _wrap_task_tool() -> None:
+    from openhands.sdk import subagent as vendor_package
+    from openhands.sdk.subagent import registry as vendor_registry
+    from openhands.sdk.tool import register_tool
+    from openhands.sdk.tool import registry as tool_registry
+    from openhands.tools.task import definition as task_tool
+
+    for module in (vendor_registry, vendor_package, task_tool):
+        module.get_factory_info = factory_info
+        module.get_registered_agent_definitions = registered_definitions
+
+    create = task_tool.TaskToolSet.__dict__["create"].__func__
+
+    def create_for(cls, conv_state, *args, **kwargs):
+        cwd = str(conv_state.workspace.working_dir)
+        with catalog_of(cwd):
+            tools = create(cls, conv_state, *args, **kwargs)
+        for tool in tools:
+            setattr(tool.executor, _TOOL_CWD, cwd)
+        return tools
+
+    task_tool.TaskToolSet.create = classmethod(create_for)
+    # The vendor's tool registry keeps the `create` it was given: registering
+    # the set again is what makes conversations build the tool through this one.
+    # The old entry goes first, so that this is not reported as a duplicate name.
+    with tool_registry._LOCK:
+        tool_registry._REG.pop(task_tool.TaskToolSet.name, None)
+    register_tool(task_tool.TaskToolSet.name, task_tool.TaskToolSet)
+
+    # The description is written again each time it is sent to a model, so an
+    # agent removed or hidden since the tool was created is not offered.
+    def current(method):
+        def wrapper(self, *args, **kwargs):
+            cwd = getattr(self.executor, _TOOL_CWD, None)
+            if cwd is None:
+                return method(self, *args, **kwargs)
+            with catalog_of(cwd):
+                fresh = self.model_copy(update={"description": _task_description()})
+            return method(fresh, *args, **kwargs)
+
+        return wrapper
+
+    for name in ("to_openai_tool", "to_responses_tool"):
+        setattr(task_tool.TaskTool, name, current(getattr(task_tool.TaskTool, name)))
+
+
+def _wrap_service() -> None:
+    from openhands.agent_server.conversation_service import ConversationService
+
+    start = ConversationService._start_event_service
+
+    async def _start_event_service(self, stored, **kwargs):
+        event_service = await start(self, stored, **kwargs)
+        _bind(event_service, getattr(self, _BOUND, None))
+        return event_service
+
+    ConversationService._start_event_service = _start_event_service
+
+
+def _register_state_layer() -> None:
+    try:
+        declared = mag_api.listar_subagentes()
+    except (mag_api.MagApiError, ManagedConfigError) as exc:
+        _LOG.warning("no subagent is registered: agents.toml does not load: %s", exc)
+        return
+    for defn in declared.values():
+        ensure_registered(defn)
+
+
+def instalar(app, destination: tuple[int, str] | str) -> None:
+    """Mount the adapter for a server whose children go to `destination`.
+
+    The seams are wrapped once per process; the destination stays with this
+    application. Only what the state layer declares is registered here: a
+    project's agents are registered when a conversation of that project calls.
+    """
+    from openhands.tools.task import manager as vendor_manager
+
+    app.state.subagent_destination = destination
+    if not getattr(vendor_manager.TaskManager, _MARK, False):
+        _wrap_manager()
+        _wrap_task_tool()
+        _wrap_service()
+        setattr(vendor_manager.TaskManager, _MARK, True)
+    _register_state_layer()
+
+
+def con_subagentes(lifespan):
+    """The server's lifespan, binding its conversation service when it is born."""
+
+    @contextlib.asynccontextmanager
+    async def cycle(app):
+        async with lifespan(app):
+            destination = getattr(app.state, "subagent_destination", None)
+            service = getattr(app.state, "conversation_service", None)
+            if destination is not None and service is not None:
+                bind_service(service, destination)
+            yield
+
+    return cycle

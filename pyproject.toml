@@ -332,6 +332,14 @@ allowed-unresolved-imports = [
     "openhands.sdk.security.confirmation_policy",
     "openhands.sdk.hooks.executor",
     "openhands.sdk.mcp.utils",
+    # The subagent factory (spec 026): the vendored registry, the task tool it
+    # is mounted over and what a child is built with.
+    "openhands.sdk.subagent",
+    "openhands.sdk.subagent.registry",
+    "openhands.sdk.subagent.schema",
+    "openhands.sdk.context.condenser",
+    "openhands.sdk.conversation.persistence_const",
+    "openhands.tools.task",
     "openhands.sdk.mcp.client",
     "openhands.sdk.mcp.definition",
     "openhands.sdk.mcp.tool",

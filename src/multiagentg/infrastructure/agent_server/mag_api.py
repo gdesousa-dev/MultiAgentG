@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,12 +20,17 @@ from pathlib import Path
 from multiagentg.application.hooks import Recordada
 from multiagentg.domain import config
 from multiagentg.domain.agent_def import (
+    CALL_KINDS,
     CAMPOS,
     AgentDefinition,
     AgentDefinitionError,
+    AgentInvocation,
+    can_be_invoked,
     definicion,
     fusionar,
+    legacy_mode_alias,
 )
+from multiagentg.domain.brain import PROFILE_NAME
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import managed_config
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
@@ -697,7 +702,12 @@ def con_capa_de_sistema(escritas: dict) -> dict:
     return escritas
 
 
-def guardar_prefs(parche: dict) -> dict:
+def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> dict:
+    """Write a patch over the state preferences, validated before it lands.
+
+    `check` judges the patch once the schema has accepted it and before the file
+    is written: whatever it raises leaves the file as it was.
+    """
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
@@ -709,6 +719,8 @@ def guardar_prefs(parche: dict) -> dict:
     resuelto = dict(nuevo)
     _sustituir_en(resuelto, _base())
     _validar_prefs(resuelto)
+    if check is not None:
+        check(parche)
     _guardar_toml(_base() / "prefs.toml", doc)
     return nuevo
 
@@ -1285,6 +1297,28 @@ def _tablas_de(doc, donde: str) -> list:
     return list(crudas)
 
 
+def _warn_legacy_modes(tables, source: Path) -> None:
+    """Say once per process that a declaration still uses a legacy `mode`.
+
+    It is called per layer, on the raw tables and before they are merged, so
+    that each file is named for what it declares itself. The line is keyed by
+    file, agent and value: a manifest is read on every decision of the gate.
+    No file is touched.
+    """
+    for table in tables:
+        legacy = legacy_mode_alias(table)
+        if legacy is None:
+            continue
+        marca = (
+            f"{source}: agent {_nombre_de(table)!r} declares the legacy mode = "
+            f"{legacy!r}; write mode = 'primary' and execution = {legacy!r}"
+        )
+        if marca in _AVISADOS:
+            continue
+        _AVISADOS.add(marca)
+        _REGISTRO.warning("%s", marca)
+
+
 def _capa_de_agentes(cwd: str | None, base) -> list:
     """The `[[agents]]` tables a project declares in `<cwd>/.mag/agents.toml`.
 
@@ -1302,7 +1336,9 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
         return []
     donde = f"{CARPETA_MAG}/{ruta.name}"
     _rechazar_secretos(doc, donde)
-    return _tablas_de(doc, donde)
+    tablas = _tablas_de(doc, donde)
+    _warn_legacy_modes(tablas, ruta)
+    return tablas
 
 
 def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
@@ -1330,9 +1366,10 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     """
     fuente, del_sistema = _agentes_de_sistema()
     gobernados = {_nombre_de(tabla) for tabla in del_sistema}
-    crudas = _tablas_de(
-        _leer_toml((base or _base()) / "agents.toml", {}), "agents.toml"
-    )
+    manifiesto = (base or _base()) / "agents.toml"
+    crudas = _tablas_de(_leer_toml(manifiesto, {}), "agents.toml")
+    _warn_legacy_modes(crudas, manifiesto)
+    _warn_legacy_modes(del_sistema, fuente.path)
     crudas = [*crudas, *_capa_de_agentes(cwd, base), *del_sistema]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
@@ -1382,12 +1419,98 @@ def listar_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     }
 
 
+def listar_principales(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The listed agents a conversation may run with: visible primary/all ones."""
+    return _listed_for(AgentInvocation.PRIMARY, base, cwd)
+
+
+def listar_subagentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The listed agents that may be called as subagents: visible subagent/all.
+
+    It is what is offered, not what is allowed: a hidden one is not here and is
+    still callable by its id (`eligible_agent`).
+    """
+    return _listed_for(AgentInvocation.SUBAGENT, base, cwd)
+
+
+def _listed_for(invocation, base, cwd) -> dict[str, AgentDefinition]:
+    return {
+        nombre: defn
+        for nombre, defn in listar_agentes(base, cwd).items()
+        if can_be_invoked(defn.mode, invocation)
+    }
+
+
+def eligible_agent(
+    agent_id: str, invocation: str, base=None, cwd=None
+) -> AgentDefinition:
+    """The declaration of `agent_id` for this kind of call, or why there is none.
+
+    `invocation` is the kind of call, `primary` or `subagent`. The id is looked
+    up literally in the merged registry of `cwd`: nothing is substituted for an
+    unknown, disabled or wrong-mode one.
+    """
+    if invocation not in CALL_KINDS:
+        raise MagApiError(
+            f"invocation {invocation!r} is not a call: it is 'primary' or 'subagent'"
+        )
+    defn = leer_agentes(base, cwd).get(agent_id)
+    if defn is None:
+        raise MagApiError(f"agente {agent_id!r} no está declarado en agents.toml")
+    if defn.disabled:
+        raise MagApiError(
+            f"agente {agent_id!r} está deshabilitado en su definición: "
+            "no tiene modelo con el que correr"
+        )
+    if not can_be_invoked(defn.mode, invocation):
+        raise MagApiError(wrong_invocation(agent_id, defn.mode, invocation))
+    return defn
+
+
+def wrong_invocation(agent_id: str, mode: AgentInvocation, invocation: str) -> str:
+    """The reason a declaration does not accept this kind of call."""
+    return (
+        f"agent {agent_id!r} is declared mode = {mode.value!r}: it cannot run as "
+        f"a {invocation} agent"
+    )
+
+
+def check_primary_selection(selected: str, cwd: str | None = None) -> None:
+    """Refuse a selected `agent.definition` that cannot be a primary agent.
+
+    The reason repeats the selection only when it has the shape of an agent
+    name. Anything else is text of unknown origin —it may be what a reference
+    pointed at— so the reason names the key and nothing of the value.
+    """
+    if PROFILE_NAME.fullmatch(selected) is None:
+        raise MagApiError("agent.definition does not name an agent")
+    try:
+        eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
+    except MagApiError as exc:
+        raise MagApiError(f"agent.definition: {exc}") from None
+
+
+def check_primary_patch(patch: dict) -> None:
+    """Refuse a preference write that selects an agent that cannot be primary.
+
+    It judges what the patch writes, after the schema has accepted it, so no
+    reference is ever resolved here. The state layer is the only one a write
+    reaches, so the name is judged against the state registry: an agent only a
+    project declares is selected from that project's own layer, and judged where
+    it is used.
+    """
+    selected = patch.get("agent", {}).get("definition")
+    if selected:
+        check_primary_selection(selected)
+
+
 def _agente_como_diccionario(defn: AgentDefinition) -> dict:
     return {
         "name": defn.name,
         "brain": defn.brain,
         "model": defn.model,
         "mode": defn.mode.value,
+        "execution": defn.execution.value,
         "permission": defn.permission.value,
         "tools": list(defn.tools),
         "reglas": [
@@ -1429,6 +1552,7 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
         if defn.model is not None:
             fila["model"] = defn.model
         fila["mode"] = defn.mode.value
+        fila["execution"] = defn.execution.value
         fila["permission"] = defn.permission.value
         if defn.tools:
             fila["tools"] = list(defn.tools)
@@ -1465,7 +1589,9 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
     return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
 
 
-def modelo_de_agente(nombre: str, destino=None, base=None, cwd=None) -> dict:
+def modelo_de_agente(
+    nombre: str, destino=None, base=None, cwd=None, invocation: str = "primary"
+) -> dict:
     """The LLM fields of a declared agent: its brain's model, from the registry.
 
     The model is not stored in the agent: it is the profile `defn.brain` of
@@ -1474,17 +1600,11 @@ def modelo_de_agente(nombre: str, destino=None, base=None, cwd=None) -> dict:
     the model declares, and with its `request` overlay, which is what its calls
     carry and another agent's do not. `destino` is `(puerto, token)` of our own
     server to route the call through `/v1`, or None for the direct profile (as in
-    a headless run). An undeclared agent —and a disabled one— is refused with its
-    reason.
+    a headless run). `invocation` is the kind of call, `primary` or `subagent`.
+    An undeclared agent, a disabled one and one whose mode does not accept that
+    call are refused with their reason before any model is resolved.
     """
-    defn = leer_agentes(base, cwd).get(nombre)
-    if defn is None:
-        raise MagApiError(f"agente {nombre!r} no está declarado en agents.toml")
-    if defn.disabled:
-        raise MagApiError(
-            f"agente {nombre!r} está deshabilitado en su definición: "
-            "no tiene modelo con el que correr"
-        )
+    defn = eligible_agent(nombre, invocation, base, cwd)
     perfil = _almacen_de_cerebros(base).profiles[defn.brain]
     from multiagentg.infrastructure.agent_server.llm_agente import (
         llm_del_perfil,
@@ -1743,7 +1863,7 @@ def register_mag_api(app, token) -> None:
     @app.put("/api/prefs")
     async def prefs_put(request: Request, body: dict):
         _check_bearer_or_401(request, token)
-        return con_capa_de_sistema(_o_400(guardar_prefs, body))
+        return con_capa_de_sistema(_o_400(guardar_prefs, body, check_primary_patch))
 
     @app.get("/api/hooks")
     async def hooks_get(request: Request):

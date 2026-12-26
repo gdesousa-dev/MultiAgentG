@@ -516,7 +516,7 @@ def test_una_redeclaracion_por_id_fusiona_escalares_request_y_reglas(estado, tmp
     _definir(estado, REVISOR)
     proyecto = _capa_de_proyecto(
         tmp_path / "proyecto",
-        '[[agents]]\nname = "revisor"\nmode = "build"\npermission = "bypass"\n'
+        '[[agents]]\nname = "revisor"\nexecution = "build"\npermission = "bypass"\n'
         'reglas = [{herramienta = "bash", patron = "git push *", '
         'veredicto = "deny"}]\n\n[agents.request.headers]\nX-Proyecto = "uno"\n\n'
         "[agents.request.body]\ntemperature = 0.4\n",
@@ -525,7 +525,7 @@ def test_una_redeclaracion_por_id_fusiona_escalares_request_y_reglas(estado, tmp
     fusion = mag_api.leer_agentes(estado, str(proyecto))["revisor"]
 
     # Later scalars replace the earlier ones, and the ones it does not name stay.
-    assert fusion.mode is AgentMode.BUILD
+    assert fusion.execution is AgentMode.BUILD
     assert fusion.permission is PermissionMode.BYPASS
     assert fusion.model == "modelo-dos"
     assert fusion.tools == ("terminal", "file_editor")

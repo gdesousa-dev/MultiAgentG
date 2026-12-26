@@ -1,4 +1,10 @@
-"""A declared agent: its mode, permission mode, tools, rules and brain.
+"""A declared agent: invocation, execution, permission, tools, rules and brain.
+
+Two axes are declared apart. `mode` is WHERE the agent may be invoked —as the
+primary agent of a conversation, as a subagent, or both (`all`)— and
+`execution` is the plan/build axis the execution gate decides with. A legacy
+`mode = "plan"` or `mode = "build"` is read as a primary agent with that
+execution, and the file that declares it is not rewritten.
 
 Pure domain: no I/O, no imports of other layers. This is the data type of the
 agent manifest that `agents.toml` declares. Reading and writing that file (and
@@ -8,7 +14,7 @@ checking the brain against `brains.toml`) is infrastructure and lives in
 This reuses what already exists and invents neither a second permission
 mechanism nor a second source of model:
 
-- the mode (`plan`/`build`) and the permission mode
+- the execution (`plan`/`build`) and the permission mode
   (`preguntar`/`automatico`/`bypass`) are `domain.risk.modes`, the two axes the
   execution gate has always decided with;
 - the permission rules are `domain.risk.reglas.Regla` —the very rule
@@ -34,10 +40,29 @@ reason: it is not accepted "to see what happens" (`AgentDefinitionError`).
 
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 
 from multiagentg.domain.brain import PROFILE_NAME
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import VEREDICTOS, Regla
+
+
+class AgentInvocation(StrEnum):
+    """Where a declared agent may be invoked; `all` is both, never a call."""
+
+    PRIMARY = "primary"
+    SUBAGENT = "subagent"
+    ALL = "all"
+
+
+#: What a call may be. `all` is something a declaration says, never a call.
+CALL_KINDS = (AgentInvocation.PRIMARY, AgentInvocation.SUBAGENT)
+
+
+def can_be_invoked(mode: AgentInvocation, invocation: str) -> bool:
+    """Whether a declaration of this `mode` accepts this kind of call."""
+    return invocation in CALL_KINDS and mode in (invocation, AgentInvocation.ALL)
+
 
 #: Claves que una declaración de agente acepta. Cualquier otra es desconocida.
 CAMPOS = frozenset(
@@ -46,6 +71,7 @@ CAMPOS = frozenset(
         "brain",
         "model",
         "mode",
+        "execution",
         "permission",
         "tools",
         "reglas",
@@ -115,9 +141,9 @@ class AgentDefinition:
     `brain` es el nombre de un perfil de `brains.toml` y `model`, si está
     presente, uno de los modelos activos de ese perfil —que puede llevar una
     variante (`modelo#variante`)—: juntos resuelven el modelo con el que el
-    agente corre, sin guardar aquí ningún identificador de modelo. `mode`,
+    agente corre, sin guardar aquí ningún identificador de modelo. `execution`,
     `permission`, `tools` y `reglas` son lo que el agente puede hacer, y la
-    puerta decide exactamente con eso.
+    puerta decide exactamente con eso; `mode` es dónde puede invocarse.
 
     Lo demás es detalle de autor: `steps` es el tope de pasos de modelo de una
     corrida (la puerta retira las herramientas al alcanzarlo), `hidden` lo
@@ -129,8 +155,9 @@ class AgentDefinition:
     name: str
     brain: str
     model: str | None
-    mode: AgentMode
+    mode: AgentInvocation
     permission: PermissionMode
+    execution: AgentMode = AgentMode.BUILD
     tools: tuple[str, ...] = ()
     reglas: tuple[Regla, ...] = ()
     steps: int | None = None
@@ -302,17 +329,102 @@ def _request(crudas: object) -> RequestOverlay:
     )
 
 
+#: The tags a subagent's conversation carries: that it is one, which declared
+#: agent it is, and which conversation asked for it. They are persisted with the
+#: conversation, whose tag keys take lowercase letters and digits only.
+TAG_INVOCATION = "maginvocation"
+TAG_AGENT = "magagentid"
+TAG_PARENT = "magparentid"
+
+
+@dataclass(frozen=True, slots=True)
+class ChildIdentity:
+    """Who a subagent's conversation is, as its tags say it."""
+
+    agent_id: str
+    parent_id: str
+
+
+def child_identity(tags: object) -> ChildIdentity | None:
+    """The identity a conversation's tags declare, or None for a primary one.
+
+    A conversation with none of the three tags is an ordinary primary. One with
+    any of them is a child and must carry all three, or it is refused with an
+    `AgentDefinitionError`: a half-written child never becomes a primary.
+    """
+    if not isinstance(tags, dict):
+        return None
+    if not any(key in tags for key in (TAG_INVOCATION, TAG_AGENT, TAG_PARENT)):
+        return None
+    for key in (TAG_INVOCATION, TAG_AGENT, TAG_PARENT):
+        value = tags.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise AgentDefinitionError(f"a subagent conversation without its {key} tag")
+    if tags[TAG_INVOCATION] != AgentInvocation.SUBAGENT:
+        raise AgentDefinitionError(
+            f"unknown {TAG_INVOCATION} tag {tags[TAG_INVOCATION]!r}"
+        )
+    return ChildIdentity(tags[TAG_AGENT], tags[TAG_PARENT])
+
+
+def legacy_mode_alias(table: object) -> str | None:
+    """The `plan`/`build` a table still declares as its `mode`, or None.
+
+    It is the alias of a primary agent with that execution. Recognizing it is
+    pure; saying that a file uses it belongs to whoever reads the file.
+    """
+    if not isinstance(table, dict):
+        return None
+    mode = table.get("mode", None)
+    if isinstance(mode, str) and mode in (AgentMode.PLAN, AgentMode.BUILD):
+        return str(mode)
+    return None
+
+
+def _axis(table: dict, key: str, values: type[StrEnum], default: str) -> str:
+    """The value of one axis: the declared one, checked, or its default."""
+    if key not in table:
+        return default
+    declared = _texto_no_vacio(table, key)
+    if declared not in tuple(values):
+        raise AgentDefinitionError(
+            f"{key} {declared!r} no válido ({', '.join(values)})"
+        )
+    return declared
+
+
+def _axes(table: dict) -> tuple[AgentInvocation, AgentMode]:
+    """Invocation and execution of a merged table, aliases and defaults applied.
+
+    It runs once, on the table that is validated: a layer that replaces a legacy
+    `mode` leaves nothing of the execution that alias implied, and a legacy
+    `mode` next to a declared `execution` is refused instead of picking one.
+    """
+    legacy = legacy_mode_alias(table)
+    if legacy is not None:
+        if "execution" in table:
+            raise AgentDefinitionError(
+                f"mode {legacy!r} is a legacy execution alias and cannot be "
+                "combined with execution: write mode = 'primary' (or "
+                "'subagent', 'all') and execution = 'plan' or 'build'"
+            )
+        return AgentInvocation.PRIMARY, AgentMode(legacy)
+    mode = _axis(table, "mode", AgentInvocation, AgentInvocation.PRIMARY)
+    execution = _axis(table, "execution", AgentMode, AgentMode.BUILD)
+    return AgentInvocation(mode), AgentMode(execution)
+
+
 def definicion(datos: object) -> AgentDefinition:
     """Validate a raw agent table and return its `AgentDefinition`.
 
     Every field is checked against the axes that already exist: the name against
-    `PROFILE_NAME`, the mode against `AgentMode`, the permission against
-    `PermissionMode` and each rule against `Regla`/`VEREDICTOS`. An unknown
-    field, a malformed table or a missing required field is an
-    `AgentDefinitionError` with its reason. The brain and the model are validated
-    for shape only here; whether the brain exists, the model is one of its
-    active ones and the variant the model declares it is a registry question
-    the loader answers.
+    `PROFILE_NAME`, the mode against `AgentInvocation`, the execution against
+    `AgentMode`, the permission against `PermissionMode` and each rule against
+    `Regla`/`VEREDICTOS`. An unknown field, a malformed table or a missing
+    required field is an `AgentDefinitionError` with its reason. The brain and
+    the model are validated for shape only here; whether the brain exists, the
+    model is one of its active ones and the variant the model declares it is a
+    registry question the loader answers.
     """
     if not isinstance(datos, dict):
         raise AgentDefinitionError("cada [[agents]] debe ser una tabla TOML")
@@ -326,14 +438,8 @@ def definicion(datos: object) -> AgentDefinition:
     if PROFILE_NAME.fullmatch(name) is None:
         raise AgentDefinitionError(f"name {name!r} no válido (a-z, 0-9, _ o -, máx 32)")
     brain = _texto_no_vacio(datos, "brain")
-    modo_crudo = _texto_no_vacio(datos, "mode")
+    mode, execution = _axes(datos)
     permiso_crudo = _texto_no_vacio(datos, "permission")
-    try:
-        modo = AgentMode(modo_crudo)
-    except ValueError as exc:
-        raise AgentDefinitionError(
-            f"mode {modo_crudo!r} no válido (plan o build)"
-        ) from exc
     try:
         permiso = PermissionMode(permiso_crudo)
     except ValueError as exc:
@@ -349,8 +455,9 @@ def definicion(datos: object) -> AgentDefinition:
         name=name,
         brain=brain,
         model=model_crudo,
-        mode=modo,
+        mode=mode,
         permission=permiso,
+        execution=execution,
         tools=_tools(datos.get("tools", None)),
         reglas=_reglas(datos.get("reglas", [])),
         steps=_steps(datos.get("steps", None)),

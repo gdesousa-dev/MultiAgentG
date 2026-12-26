@@ -144,7 +144,7 @@ def autorizar_generacion(ruta: str, cwd: str | None = None) -> Decision:
     """
     from multiagentg.infrastructure.agent_server import gate_ejecucion
 
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     return decidir_herramienta(
         solo_lectura=False,
         riesgo=SecurityRisk.MEDIUM,

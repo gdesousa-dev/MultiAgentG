@@ -182,6 +182,10 @@ class ContextoDePuerta:
     #: as `agente_no_declarado`, with its own reason, because "disabled" and
     #: "not declared" are two different things to say to whoever looks.
     agente_deshabilitado: str | None = None
+    #: Why the call itself is not one this agent accepts —the wrong kind of
+    #: invocation, or a call that does not name a valid one—, or None. Same
+    #: treatment as the two above: nothing runs, and this is the reason said.
+    invocation_refusal: str | None = None
     #: The maximum number of model steps the declared agent's definition names,
     #: or None when it names none. It is not decided here: what it does lives
     #: with the conversation, whose steps are counted where the gate is applied
@@ -602,6 +606,8 @@ def _negativa_de_agente(
             f"el agente {contexto.agente_deshabilitado!r} está deshabilitado en "
             "su definición: no se ejecuta nada con él",
         )
+    if contexto.invocation_refusal is not None:
+        return Decision(Accion.DENEGAR, riesgo, contexto.invocation_refusal)
     if contexto.agente_no_declarado is None:
         return None
     return Decision(

@@ -72,7 +72,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-from multiagentg.domain.agent_def import AgentDefinition
+from multiagentg.domain.agent_def import (
+    AgentDefinition,
+    AgentInvocation,
+    can_be_invoked,
+)
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure import doctor
 
@@ -248,6 +252,10 @@ def _agente_declarado(
     if defn.disabled:
         raise HeadlessNotReady(
             f"el agente {nombre!r} está deshabilitado en su definición: no corre con él"
+        )
+    if not can_be_invoked(defn.mode, AgentInvocation.PRIMARY):
+        raise HeadlessNotReady(
+            mag_api.wrong_invocation(nombre, defn.mode, AgentInvocation.PRIMARY)
         )
     return defn
 

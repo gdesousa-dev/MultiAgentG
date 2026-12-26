@@ -254,7 +254,14 @@ class BrainGateway:
         # is the limit that tolerates nothing, and an exhausted level cuts
         # with the usual 429 and its Retry-After until the 1st of the month.
         ahora = datetime.now(UTC)
-        ambitos = presupuesto_v1.scopes(workspace=self.workspace_path)
+        # A subagent's call spends its own agent's budget, not that of the
+        # agent in force: it says which one in a header the product signed.
+        ambitos = presupuesto_v1.scopes(
+            workspace=self.workspace_path,
+            agent=presupuesto_v1.marked_agent(
+                request.headers.get(presupuesto_v1.AGENT_HEADER)
+            ),
+        )
         presupuesto_en_vigor = presupuesto_v1.budget_in_force()
         # B-35: a permissioned key's money is its own and its cap is the one
         # the key declares. The `user` identity becomes the key name, and the

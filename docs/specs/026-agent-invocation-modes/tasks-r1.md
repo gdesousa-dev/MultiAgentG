@@ -10,8 +10,8 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Split invocation and execution: schema, legacy aliases, mixed-form refusal, raw fusion, canonical write, warning, gate on execution, guide, version bump | `src/multiagentg/domain/agent_def.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`; `tests/multiagentg/test_agent_invocation.py` (new), `test_agentes.py`, `test_agentes_extension.py`, `test_gate_ejecucion.py`, `test_capa_proyecto.py`; `docs/guides/agents.md` (new); `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Auth or security, Dependencies, Cross-cutting configuration | R1, R2 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Invocation eligibility: listings, `leer_contexto` call kinds, primary check on state write and at use, fail-closed gate, version bump | `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `headless.py`; `tests/multiagentg/test_agent_invocation.py`, `test_gate_ejecucion.py`, `test_command_gate.py`, `test_headless_run.py`, `test_mag_api.py`, `test_agent_server_mount.py`, `test_acp_servidor.py`; `docs/guides/agents.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R3, R4 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Split invocation and execution: schema, legacy aliases, mixed-form refusal, raw fusion, canonical write, warning, gate on execution, guide, version bump | `src/multiagentg/domain/agent_def.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`; `tests/multiagentg/test_agent_invocation.py` (new), `test_agentes.py`, `test_agentes_extension.py`, `test_gate_ejecucion.py`, `test_capa_proyecto.py`; `docs/guides/agents.md` (new); `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Auth or security, Dependencies, Cross-cutting configuration | R1, R2 | test-driven-development, work-unit-commits | done | `194e6cf7` |
+| T2 | Invocation eligibility: listings, `leer_contexto` call kinds, primary check on state write and at use, fail-closed gate, version bump | `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `headless.py`; `tests/multiagentg/test_agent_invocation.py`, `test_gate_ejecucion.py`, `test_command_gate.py`, `test_headless_run.py`, `test_mag_api.py`, `test_agent_server_mount.py`, `test_acp_servidor.py`; `docs/guides/agents.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R3, R4 | test-driven-development, work-unit-commits | done | `6b5c6efc`; security follow-up `a827a8b6` |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R1–R4 | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -85,6 +85,21 @@ None related: P-124 is the aggregate parity tracker and this revision does not d
 ## Spec problems
 
 None yet.
+
+## Deviations
+
+Taken by the developer where the text did not settle a point; none is accepted by an audit yet.
+
+- The worktree is `.claude/worktrees/invocation-modes` on top of `0f034288`, and the versions are
+  6.2.245 upwards, as assigned at the start.
+- Where the preferences of a directory cannot be read, a conversation start is not refused: there is
+  no selection to judge, and the gate already asks for everything then, as before this spec.
+- A refusal of `agent.definition` repeats the selection only when it has the shape of an agent name,
+  and the write is judged after the schema, which accepts no `{env:}`/`{file:}` reference in that
+  key. Found by the security review of `6b5c6efc`, which resolved the reference and echoed it.
+- A consequence of the mixed-form refusal: since every write carries `execution`, a project layer
+  with a legacy `mode` over a written agent is refused. The test that overrode with `mode = "build"`
+  now uses `execution`.
 
 ## Deviations accepted in the audit
 
