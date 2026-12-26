@@ -19,6 +19,7 @@ from multiagentg.infrastructure.brain_health import destinos, sonda
 from multiagentg.infrastructure.web import guarded
 from multiagentg.infrastructure.web.fetch import FetchError, read
 from tests.multiagentg.destinos_falsos import PUBLICO, resolver_nombres
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_HOLGADO_S, RETENCION_S
 from tests.multiagentg.servidores_falsos import (
     callar,
     certificado,
@@ -187,22 +188,25 @@ def test_a_timeout_before_the_deadline_is_said_in_english(red, monkeypatch):
 def test_the_cut_releases_a_reader_blocked_on_a_silent_server(
     red, monkeypatch, tmp_path, etapa
 ):
-    """Every socket here has a minute, so a reader that ends within seconds of the
-    cut was ended by it. Windows does not wake a blocked read on a shutdown, and
-    over TLS the handle is no longer the one of the socket that connected."""
+    """Every socket here is given `RETENCION_S`, and the server holds its silence
+    as long: a reader that ends before that was ended by the cut. Windows does not
+    wake a blocked read on a shutdown, and over TLS the handle is no longer the
+    one of the socket that connected. Reaching the server is not what is measured:
+    on a loaded machine a thread takes more than seconds to get there."""
     esquema, antes = GOTEOS[etapa]
     pem = None
     if esquema == "https" and etapa != "tls-handshake":
         pem = certificado(tmp_path, "pagina.test")
         monkeypatch.setenv("SSL_CERT_FILE", str(pem))
-    deadline = guarded.Deadline(60)
+    deadline = guarded.Deadline(RETENCION_S)
     callado = threading.Event()
     terminado: list[object] = []
 
     def leer() -> None:
         try:
             abridor = guarded.opener(deadline=deadline)
-            with abridor.open(f"{esquema}://pagina.test/", timeout=60) as respuesta:
+            url = f"{esquema}://pagina.test/"
+            with abridor.open(url, timeout=RETENCION_S) as respuesta:
                 terminado.append(sonda._leer_acotado(respuesta, 200000, deadline))
         except Exception as e:
             terminado.append(e)
@@ -211,12 +215,12 @@ def test_the_cut_releases_a_reader_blocked_on_a_silent_server(
         desviar(monkeypatch, puerto)
         lector = threading.Thread(target=leer, daemon=True)
         lector.start()
-        assert callado.wait(5), terminado
+        assert callado.wait(PLAZO_HOLGADO_S), terminado
         # Time for the reader to go from what it received into the next read.
         time.sleep(0.2)
         assert lector.is_alive(), terminado
         deadline.cortar()
-        lector.join(3)
+        lector.join(MARGEN_S)
         assert not lector.is_alive()
 
 

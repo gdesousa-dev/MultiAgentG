@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from tests.multiagentg.destinos_falsos import PUBLICO
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S, RETENCION_S
 
 #: One byte every this long: far under any socket timeout, so none of them trips.
 GOTEO_S = 0.2
@@ -67,14 +68,14 @@ def servidor(
     """Serves ONE connection with `atender`, over TLS when there is a `pem`. It
     yields the port; `sni` collects the names the client asked for."""
     escucha = socket.create_server(("127.0.0.1", 0))
-    escucha.settimeout(10)
+    escucha.settimeout(PLAZO_HOLGADO_S)
     fin = threading.Event()
 
     def servir() -> None:
         # The client cuts, or refuses the certificate: that ends the exchange.
         with contextlib.suppress(OSError):
             conexion, _ = escucha.accept()
-            conexion.settimeout(10)
+            conexion.settimeout(PLAZO_HOLGADO_S)
             with conexion:
                 if pem is None:
                     atender(conexion, fin)
@@ -129,7 +130,7 @@ def callar(antes: bytes, callado: threading.Event) -> Atender:
         conexion.recv(65536)
         conexion.sendall(antes)
         callado.set()
-        fin.wait(60)
+        fin.wait(RETENCION_S)
 
     return atender
 
