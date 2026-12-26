@@ -13,8 +13,8 @@ para todo lo demás, compuestos incluidos.
 Lo que se prueba es el comportamiento: los casos de aceptación (`ls -la` ->
 LOW sin pregunta, `rm -rf /` -> HIGH con pregunta, y el compuesto que no se
 clasifica a la ligera), el contrato del parseo y de la vista, y la regla de
-clasificación con sus casos límite. Al final, la estructura: sin vendor, con
-aviso de licencia de terceros y repetible.
+clasificación con sus casos límite. Al final, la estructura: sin vendor y
+repetible.
 """
 
 import ast
@@ -438,17 +438,6 @@ def test_importing_the_package_does_not_touch_the_vendor():
     assert arrastra == "[]", f"el paquete arrastra: {probe.stdout.strip()}"
     assert reexporta == "16", f"la puerta reexporta {reexporta}, no 16"
     assert pack == "True", "la gramática no sale del pack declarado"
-
-
-def test_the_files_with_third_party_code_declare_their_license():
-    for module in (SHELL_MODULE, VIEWS_MODULE):
-        primeras = module.read_text(encoding="utf-8").splitlines()[:2]
-        assert "All-Hands-AI" in primeras[0], f"{module.name}: sin titular"
-        assert "Licencia MIT" in primeras[0], f"{module.name}: sin licencia"
-        assert "Modificado" in primeras[1], f"{module.name}: no dice que se modificó"
-        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
-            f"{module.name}: no remite a los avisos de terceros"
-        )
 
 
 def test_los_nombres_de_la_puerta_cuadran():

@@ -200,3 +200,39 @@ def test_the_policies_are_plain_models():
 def test_an_unknown_threshold_is_refused_with_its_reason():
     with pytest.raises(ValidationError, match="UNKNOWN"):
         ConfirmRisky(threshold=SecurityRisk.UNKNOWN)
+
+
+# ---------------------------------------------- words written after redirections
+@pytest.mark.parametrize(
+    ("source", "words"),
+    [
+        ("rm x >log -rf", ["x", "-rf"]),
+        ("rm 2>&1 -rf /", ["-rf", "/"]),
+        ("rm >a -r >b -f /", ["-r", "-f", "/"]),
+        ("rm >&- -rf", ["-rf"]),
+        ("rm <<EOF -rf /\nbody\nEOF", ["-rf", "/"]),
+        ("rm <<EOF >log -rf\nbody\nEOF", ["-rf"]),
+        ("a && rm >log -rf", ["-rf"]),
+        ("a | rm >log -rf", ["-rf"]),
+        ("! rm >log -rf", ["-rf"]),
+        ("echo $(rm >log -rf)", ["-rf"]),
+        ("rm > -rf", []),
+    ],
+)
+def test_a_redirection_takes_one_word_and_the_rest_stay_with_the_command(
+    source: str, words: list[str]
+):
+    (command,) = [c for c in _commands(source) if command_basename(c) == "rm"]
+    assert [word.text for word in command.words] == words
+
+
+def test_a_stage_keeps_the_words_behind_its_redirection():
+    (pipeline,) = iter_pipelines(parse_shell_program("a >f b | c >g d"))
+    assert pipeline.complete is True
+    assert [[w.text for w in c.words] for c in pipeline.commands] == [["b"], ["d"]]
+
+
+def test_a_pipeline_hanging_from_a_heredoc_is_not_whole():
+    (pipeline,) = iter_pipelines(parse_shell_program("cat <<EOF | sh\nx\nEOF"))
+    assert [command_basename(c) for c in pipeline.commands] == ["sh"]
+    assert pipeline.complete is False
