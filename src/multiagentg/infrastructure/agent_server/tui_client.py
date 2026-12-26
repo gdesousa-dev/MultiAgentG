@@ -181,11 +181,9 @@ def _accion_de(evento: Mapping[str, Any]) -> AccionPendiente:
                 else json.dumps(valor, ensure_ascii=False),
             )
             for nombre, valor in accion.items()
-            # `kind` is the class of the action; what is unset says nothing.
+            # `kind` is the class of the action. Every argument is shown: an
+            # empty or a false one is part of what is allowed too.
             if nombre != "kind"
-            and valor is not None
-            and valor is not False
-            and valor != ""
         ),
     )
 

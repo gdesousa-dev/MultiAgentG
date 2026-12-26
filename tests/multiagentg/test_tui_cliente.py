@@ -782,12 +782,23 @@ def test_las_acciones_pendientes_se_buscan_en_todas_las_paginas() -> None:
         "id": "vieja",
         "tool_name": "terminal",
         "tool_call_id": "t",
-        "action": {"command": "ls", "reset": False, "kind": "TerminalAction"},
+        "action": {
+            "command": "ls",
+            "reset": False,
+            "input": "",
+            "timeout": None,
+            "kind": "TerminalAction",
+        },
     }
     with _historial_paginado(eventos) as (cliente, pedidas):
         [pendiente] = cliente.acciones_pendientes("conv-1")
     assert pendiente.id == "vieja"
-    assert pendiente.argumentos == (("command", "ls"),)
+    assert pendiente.argumentos == (
+        ("command", "ls"),
+        ("reset", "false"),
+        ("input", ""),
+        ("timeout", "null"),
+    )
     assert len(pedidas) == 3
 
 

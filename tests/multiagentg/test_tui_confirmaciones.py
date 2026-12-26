@@ -516,26 +516,162 @@ def _filas(bandeja: OptionList) -> str:
     )
 
 
-def test_la_bandeja_ensena_la_operacion_entera_y_tal_cual(
+def _larga(final: str = "&& rm -rf final") -> str:
+    return "echo [bold]x[/bold] [/] " + "a " * 600 + "\x1b[2K " + final
+
+
+def _dicho(operacion: str) -> str:
+    return _sin_espacios(operacion.replace("\x1b", "\\x1b"))
+
+
+def test_la_operacion_elegida_se_escribe_entera_y_la_fila_la_resume(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def paso() -> None:
         async with _interfaz() as caso:
             servidor = _Servidor(caso, monkeypatch)
-            operacion = (
-                "echo [bold]x[/bold] [/] " + "a " * 60 + "\x1b[2K && rm -rf final"
-            )
+            operacion = _larga()
             servidor.bandeja = [{"id": "p1", "operacion": operacion}]
             await _pintado(caso, servidor)
             await caso.piloto.pause(0.1)
 
-            visto = _sin_espacios(_filas(_bandeja(caso)))
-            entera = operacion.replace("\x1b", "\\x1b")
-            assert _sin_espacios(entera) in visto
+            assert _dicho(operacion) in _sin_espacios(caso.texto())
+            fila = _sin_espacios(_filas(_bandeja(caso)))
+            assert "rm-rffinal" not in fila and "transcripción" in fila
+            assert "echo[bold]x[/bold][/]" in fila
 
             caso.app.action_aprobar()
-            await _hasta(caso, lambda: "aprobada" in caso.texto_plano())
-            assert _sin_espacios(entera) in _sin_espacios(caso.texto())
+            await _hasta(caso, lambda: len(servidor.respuestas) == 1)
+
+    asyncio.run(paso())
+
+
+@pytest.mark.parametrize(
+    ("segunda", "pedir"),
+    [
+        (_OTRA, lambda app: app.action_aprobar()),
+        (_OTRA, lambda app: app.action_denegar()),
+        (_SEGUNDA_PREGUNTA, lambda app: app.action_opcion("2")),
+    ],
+)
+def test_una_entrada_recien_elegida_no_se_contesta_antes_de_escribirla(
+    segunda: dict[str, Any],
+    pedir: Callable[[TuiApp], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.bandeja = [_UNA, segunda]
+            await _pintado(caso, servidor)
+
+            # Chosen and answered before the screen has had its turn.
+            _bandeja(caso).highlighted = 1
+            pedir(caso.app)
+            await caso.piloto.pause(0.3)
+            assert servidor.respuestas == []
+            assert segunda["operacion"] in caso.texto()
+
+            pedir(caso.app)
+            await _hasta(caso, lambda: len(servidor.respuestas) == 1)
+            assert servidor.respuestas[0][1] == segunda["id"]
+
+    asyncio.run(paso())
+
+
+def test_si_la_entrada_elegida_cambia_se_vuelve_a_escribir_antes_de_contestarla(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.bandeja = [{"id": "p1", "operacion": _larga("&& ls")}]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            # Same id and same summary: only what is past it changes.
+            operacion = _larga("&& rm -rf otra")
+            servidor.bandeja = [{"id": "p1", "operacion": operacion}]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            assert _dicho(operacion) in _sin_espacios(caso.texto())
+
+    asyncio.run(paso())
+
+
+def test_las_opciones_de_una_pregunta_se_escriben_enteras(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            opciones = ["no " * 100 + "nada", "sí " * 100 + "borra [todo]"]
+            servidor.bandeja = [
+                {"id": "q1", "operacion": "¿cuál?", "opciones": opciones}
+            ]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            visto = _sin_espacios(caso.texto())
+            for numero, opcion in enumerate(opciones, 1):
+                assert _sin_espacios(f"[{numero}] {opcion}") in visto
+
+    asyncio.run(paso())
+
+
+def test_una_bandeja_que_no_cambia_no_se_reconstruye_ni_se_repite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            entradas = [
+                {"id": f"p{n}", "operacion": f"borrar {n}", "caduca_en_s": 90}
+                for n in range(30)
+            ]
+            servidor.bandeja = entradas
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+            bandeja = _bandeja(caso)
+            bandeja.scroll_to(y=10, animate=False)
+            await caso.piloto.pause(0.1)
+            reconstrucciones = []
+            monkeypatch.setattr(
+                bandeja, "clear_options", lambda: reconstrucciones.append(1)
+            )
+
+            # Only the countdown moves.
+            servidor.bandeja = [{**e, "caduca_en_s": 89} for e in entradas]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            assert reconstrucciones == []
+            assert bandeja.scroll_y == 10
+            assert "89s" in _filas(bandeja)
+            assert caso.texto().count("borrar 0") == 1
+
+    asyncio.run(paso())
+
+
+def test_si_la_pantalla_se_borra_la_entrada_elegida_se_vuelve_a_escribir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.bandeja = [_UNA]
+            mensajes = [{"role": "user", "text": f"linea {n}"} for n in range(3)]
+            monkeypatch.setattr(
+                caso.cliente, "transcripcion", lambda _c: list(mensajes)
+            )
+            await _pintado(caso, servidor)
+            del mensajes[1:]
+            await _pintado(caso, servidor)
+            await _hasta(caso, lambda: "linea 2" not in caso.texto())
+            await caso.piloto.pause(0.3)
+
+            assert _UNA["operacion"] in caso.texto()
 
     asyncio.run(paso())
 

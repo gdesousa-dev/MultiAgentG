@@ -135,6 +135,8 @@ class _Visto:
     entrada: Mapping[str, Any] | None = None
     hay_bandeja: bool = False
     bandeja_leida: bool = False
+    #: Whether that entry, as it was then, had been written whole.
+    entrada_dicha: bool = False
     #: The open conversation when it was waiting, and for which actions.
     conversacion: str = ""
     acciones: tuple[tui_client.AccionPendiente, ...] = ()
@@ -218,13 +220,45 @@ def _linea_de_accion(accion: tui_client.AccionPendiente) -> str:
     return "\n".join(lineas)
 
 
+#: How much of the text of an entry its row carries. The rest is not lost: the
+#: chosen entry is written whole to the transcript before a key answers it.
+TOPE_FILA = 70
+SIGUE = " … (entera en la transcripción al elegirla)"
+
+
+def _resumen(texto: str) -> str:
+    """`texto` as a row of the tray holds it, saying when there is more."""
+    visible = _visible(texto).replace("\n", " ")
+    if len(visible) <= TOPE_FILA and "\n" not in texto:
+        return visible
+    return visible[:TOPE_FILA] + SIGUE
+
+
+def _texto_de_entrada(pendiente: Mapping[str, Any]) -> tuple[str, str, str]:
+    """What the transcript says of a tray entry: its id, a heading, and the
+    operation and options whole. The countdown is left out: it changes by
+    itself and what a key allows does not."""
+    partes = [str(pendiente.get(campo) or "") for campo in ("origen", "riesgo")]
+    origen = ", ".join(parte for parte in partes if parte)
+    cabecera = f"(la bandeja pide respuesta{f' · {origen}' if origen else ''}:)"
+    lineas = [("  ", str(pendiente.get("operacion") or "(sin operación)"))]
+    lineas += [
+        (f"  [{numero}] ", opcion)
+        for numero, opcion in enumerate(_opciones_de(pendiente), 1)
+    ]
+    cuerpo = "\n".join(
+        margen + _visible(texto).replace("\n", "\n      ") for margen, texto in lineas
+    )
+    return str(pendiente.get("id") or ""), _visible(cabecera), cuerpo
+
+
 def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
     """One line for the tray: what is being confirmed, and from where.
 
     A question of the agent (P-123) is not a yes/no: it carries its options,
     so the line ends with one number per option —the key that answers it—
-    instead of the origin a gate confirmation carries. The operation and the
-    options are whole, as they are: this is what a key allows.
+    instead of the origin a gate confirmation carries. A long one is cut and
+    says so.
     """
     operacion = str(pendiente.get("operacion") or "")
     origen = str(pendiente.get("origen") or "")
@@ -236,10 +270,9 @@ def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
     opciones = [str(opcion) for opcion in pendiente.get("opciones") or []]
     if opciones:
         teclas = "  ".join(f"[{i + 1}] {opcion}" for i, opcion in enumerate(opciones))
-        linea = f"? {operacion or '(sin pregunta)'} — {teclas}"
-    else:
-        linea = f"{operacion or '(sin operación)'} ({', '.join(partes)})"
-    return _visible(linea).replace("\n", "\n  ")
+        return _resumen(f"? {operacion or '(sin pregunta)'} — {teclas}")
+    origen_y_plazo = _visible(", ".join(partes))
+    return f"{_resumen(operacion or '(sin operación)')} ({origen_y_plazo})"
 
 
 def _opciones_de(pendiente: Mapping[str, Any] | None) -> list[str]:
@@ -620,6 +653,8 @@ class TuiApp(App):
         #: Whether the last read of the tray succeeded: until one does, no key
         #: answers anything.
         self._bandeja_leida = False
+        #: The tray entry last written to the transcript, as it was then.
+        self._entrada_dicha: tuple[str, str, str] | None = None
         self._escritos: list[Callable[[], Coroutine[Any, Any, None]]] = []
         self._pedidos: set[asyncio.Future[list[None]]] = set()
         #: The messages the server has not confirmed yet: `run` says them when
@@ -855,6 +890,7 @@ class TuiApp(App):
             self._mensajes_en_pantalla = 0
             # What was said to be waiting went with it.
             self._acciones = ()
+            self._entrada_dicha = None
         for mensaje in mensajes[self._mensajes_en_pantalla :]:
             quien = "tú" if mensaje["role"] == "user" else "agente"
             transcripcion.write(f"{quien}: {mensaje['text']}")
@@ -922,16 +958,54 @@ class TuiApp(App):
         self, conversacion: str, acciones: Sequence[tui_client.AccionPendiente]
     ) -> None:
         """Say what a key would allow before any key may allow it."""
+        self._escribir_a_la_vista(
+            f"(la conversación {conversacion[:8]} espera tu respuesta para:)",
+            *map(_linea_de_accion, acciones),
+        )
+
+    def _escribir_a_la_vista(self, *textos: str) -> None:
+        """Write what has to be read before a key allows it."""
         transcripcion = self.query_one("#transcripcion", RichLog)
         # Wrapped to what is in view, not to the log's minimum width: a line
         # that runs off the side is one not read.
         ancho = transcripcion.scrollable_content_region.width or None
-        transcripcion.write(
-            f"(la conversación {conversacion[:8]} espera tu respuesta para:)",
-            width=ancho,
+        for texto in textos:
+            transcripcion.write(texto, width=ancho)
+
+    def _entrada_elegida(self) -> Mapping[str, Any] | None:
+        """The entry of the tray that is highlighted, if one is."""
+        indice = self.query_one("#bandeja", OptionList).highlighted
+        if indice is None or not 0 <= indice < len(self.pendientes):
+            return None
+        return self.pendientes[indice]
+
+    def _anunciar_entrada(self) -> None:
+        """Write the chosen entry whole, unless that is what was last written."""
+        entrada = self._entrada_elegida()
+        if entrada is None:
+            return
+        texto = _texto_de_entrada(entrada)
+        if texto != self._entrada_dicha:
+            self._escribir_a_la_vista(*texto[1:])
+            self._entrada_dicha = texto
+
+    def on_option_list_option_highlighted(
+        self, evento: OptionList.OptionHighlighted
+    ) -> None:
+        if evento.option_list.id == "bandeja":
+            self._anunciar_entrada()
+
+    def _sin_escribir(self, visto: _Visto) -> bool:
+        """Whether the key was pressed on an entry not yet written whole; it is
+        written now, and nothing is answered."""
+        if visto.entrada_dicha:
+            return False
+        self.query_one("#transcripcion", RichLog).write(
+            "(esa entrada aún no estaba entera en la transcripción: "
+            "léela y vuelve a pulsar)"
         )
-        for accion in acciones:
-            transcripcion.write(_linea_de_accion(accion), width=ancho)
+        self._anunciar_entrada()
+        return True
 
     async def _ver_bandeja(self) -> None:
         """The single tray, with each pending one and its seconds left."""
@@ -956,9 +1030,20 @@ class TuiApp(App):
             else None
         )
         habia = bool(self.pendientes)
+        filas = [_linea_de_bandeja(pendiente) for pendiente in pendientes]
+        if bandeja.option_count == len(filas) and [
+            str(pendiente.get("id")) for pendiente in pendientes
+        ] == [str(pendiente.get("id")) for pendiente in self.pendientes]:
+            # The same entries: rebuilding the list would lose where it was
+            # scrolled to. Only the rows that read differently are replaced.
+            for posicion, fila in enumerate(filas):
+                if bandeja.get_option_at_index(posicion).prompt != fila:
+                    bandeja.replace_option_prompt_at_index(posicion, fila)
+            self.pendientes = pendientes
+            self._anunciar_entrada()
+            return
         bandeja.clear_options()
-        for pendiente in pendientes:
-            bandeja.add_option(_linea_de_bandeja(pendiente))
+        bandeja.add_options(filas)
         self.pendientes = pendientes
         # The selection stays on its entry, wherever it moved. When that one is
         # gone nothing is chosen in its place: the next key would answer what
@@ -974,6 +1059,7 @@ class TuiApp(App):
             )
         elif pendientes and not habia:
             bandeja.highlighted = 0
+        self._anunciar_entrada()
 
     # --- What the person does ------------------------------------------------------
 
@@ -1254,15 +1340,15 @@ class TuiApp(App):
         nothing that arrives between the press and the send."""
         if not self.screen_stack:
             return _Visto()
-        indice = self.query_one("#bandeja", OptionList).highlighted
+        entrada = self._entrada_elegida()
         espera = (
             self._estado_de_abierta == ESPERA_RESPUESTA or self.abierta in self._releer
         )
         return _Visto(
-            entrada=(
-                self.pendientes[indice]
-                if indice is not None and 0 <= indice < len(self.pendientes)
-                else None
+            entrada=entrada,
+            entrada_dicha=(
+                entrada is not None
+                and _texto_de_entrada(entrada) == self._entrada_dicha
             ),
             hay_bandeja=bool(self.pendientes),
             bandeja_leida=self._bandeja_leida,
@@ -1309,6 +1395,8 @@ class TuiApp(App):
             return
         entrada = visto.entrada
         if entrada is not None:
+            if self._sin_escribir(visto):
+                return
             clave = str(entrada.get("id") or "")
             operacion = str(entrada.get("operacion") or "")
             if aceptar and _opciones_de(entrada):
@@ -1425,6 +1513,8 @@ class TuiApp(App):
         opciones = _opciones_de(pendiente)
         if not opciones or not 1 <= numero <= len(opciones):
             transcripcion.write("(ese número no es una opción de la pregunta en vista)")
+            return
+        if self._sin_escribir(visto):
             return
         clave = str(pendiente.get("id") or "")
         if not self._reclamar(clave):
