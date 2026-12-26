@@ -7,6 +7,7 @@ platform and an environment, so every platform branch runs on every platform.
 """
 
 import importlib
+import json
 import logging
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -1306,3 +1307,59 @@ def test_the_rules_of_the_state_survive_an_edit_while_the_system_governs(layers)
     assert state.read_bytes() == before
     system.unlink()
     assert client.put("/api/permisos", json=[new], headers=HEADERS).status_code == 200
+
+
+# --- The headless run ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("requested", ["", "bypass"])
+def test_a_run_reports_the_permission_the_gate_enforces(
+    layers, monkeypatch, capsys, requested
+):
+    from multiagentg.infrastructure.agent_server import agent_server
+
+    layers.write_system("prefs.toml", '[agent]\npermission = "preguntar"\n')
+    enforced = []
+
+    def conversation(*, permiso, guardado, fijado_por, **_):
+        enforced.append(gate_ejecucion.leer_contexto(layers.cwd).permiso.value)
+        return headless.RunResult(
+            status="finished",
+            text="done",
+            conversation_id="x",
+            messages=(),
+            blocked=(),
+            permission=permiso,
+            stored_permission=guardado,
+            permission_fixed_by=fijado_por,
+        )
+
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", True)
+    monkeypatch.setattr(headless, "_run_conversation", conversation)
+    arguments = ["run", "do it", "--repo", layers.cwd, "--json"]
+    if requested:
+        arguments += ["--permission", requested]
+
+    assert cli.main(arguments) == 0
+
+    shown = capsys.readouterr()
+    assert enforced == ["preguntar"]
+    assert json.loads(shown.out)["permission"] == "preguntar"
+    assert "the system configuration" in shown.err
+    assert "fíjalo con --permission" not in shown.err
+
+
+def test_a_definition_and_a_project_fix_the_permission_of_a_run_too(layers):
+    layers.write_state("agents.toml", declared("builder"))
+    with headless._permission_for_run("bypass", "builder"):
+        assert headless._permission_in_force(layers.project, "bypass") == (
+            "preguntar",
+            "the definition of the agent",
+        )
+    with headless._permission_for_run("bypass"):
+        assert headless._permission_in_force(layers.project, "bypass") == ("bypass", "")
+        layers.write_project("prefs.toml", '[agent]\npermission = "automatico"\n')
+        assert headless._permission_in_force(layers.project, "bypass") == (
+            "automatico",
+            "the project's .mag/prefs.toml",
+        )

@@ -2652,7 +2652,13 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
         if resultado.agent:
             stream.write(f"(agente declarado: {resultado.agent})\n")
         stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
-    if resultado.permission != resultado.stored_permission:
+    if resultado.permission_fixed_by:
+        sys.stderr.write(
+            f"Aviso: the run used the permission mode «{resultado.permission}»: "
+            f"{resultado.permission_fixed_by} fixes it, and --permission does not "
+            "change it.\n"
+        )
+    elif resultado.permission != resultado.stored_permission:
         # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
         # dice en voz alta en vez de cambiarlo en silencio.
         sys.stderr.write(
