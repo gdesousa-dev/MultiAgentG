@@ -1141,3 +1141,29 @@ def test_una_confirmacion_no_se_contesta_dos_veces_mientras_sale_la_primera(
             await _hasta(caso, lambda: bool(retenida.sueltas))
 
     asyncio.run(paso())
+
+
+def test_una_lectura_en_curso_no_se_cancela_ni_se_duplica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server slower than the timer must still get the screen painted: what
+    is asked meanwhile is one more paint, after the one under way."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            retenida = _Retenida([{"id": "conv-A"}])
+            monkeypatch.setattr(caso.cliente, "conversaciones", retenida)
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+
+            caso.app.action_refrescar()
+            caso.app.action_refrescar()
+            await caso.piloto.pause(0.2)
+
+            assert len(retenida.llamadas) == 1
+            retenida.soltar.set()
+            # The one under way paints, and then one more reads again.
+            await _hasta(caso, lambda: len(retenida.llamadas) == 2)
+            await _hasta(caso, lambda: caso.app.abierta == "conv-A")
+
+    asyncio.run(paso())
