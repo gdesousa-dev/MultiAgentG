@@ -55,6 +55,15 @@ class AgentInvocation(StrEnum):
     ALL = "all"
 
 
+#: What a call may be. `all` is something a declaration says, never a call.
+CALL_KINDS = (AgentInvocation.PRIMARY, AgentInvocation.SUBAGENT)
+
+
+def can_be_invoked(mode: AgentInvocation, invocation: str) -> bool:
+    """Whether a declaration of this `mode` accepts this kind of call."""
+    return invocation in CALL_KINDS and mode in (invocation, AgentInvocation.ALL)
+
+
 #: Claves que una declaración de agente acepta. Cualquier otra es desconocida.
 CAMPOS = frozenset(
     {

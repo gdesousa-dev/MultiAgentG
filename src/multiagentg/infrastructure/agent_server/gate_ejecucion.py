@@ -111,6 +111,11 @@ from multiagentg.application.hooks import (
     Recordada,
     huella_de_operacion,
 )
+from multiagentg.domain.agent_def import (
+    CALL_KINDS,
+    AgentInvocation,
+    can_be_invoked,
+)
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
@@ -180,7 +185,25 @@ ORIGENES = (
 _MARCA = "_mag_puerta_de_ejecucion"
 
 
-def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
+def _call_refusal(agent_id: object, invocation: str) -> str | None:
+    """Why a call cannot be decided at all, before anything is read, or None."""
+    if invocation not in CALL_KINDS:
+        return (
+            f"invocation {invocation!r} is not a call: it is 'primary' or 'subagent'; "
+            "nothing runs"
+        )
+    if agent_id is not None and (not isinstance(agent_id, str) or not agent_id.strip()):
+        return "an agent id cannot be empty: nothing runs"
+    if agent_id is None and invocation == AgentInvocation.SUBAGENT:
+        return "a subagent call names its agent: without an id nothing runs"
+    return None
+
+
+def leer_contexto(
+    cwd: str | None = None,
+    agent_id: str | None = None,
+    invocation: str = "primary",
+) -> ContextoDePuerta:
     """La configuración vigente, leída del directorio de estado en cada decisión.
 
     Se lee cada vez para que un cambio en `/api/modos`, `/api/permisos` o
@@ -213,49 +236,68 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     `steps` —el tope de pasos de modelo de una corrida— viaja en
     `steps_maximo`, que es quien corta el bucle donde la puerta se aplica
     (`pasar_por_la_puerta`).
+
+    `invocation` is the kind of call being decided, `primary` or `subagent`,
+    and `agent_id` the agent it names. A primary call without one follows
+    `agent.definition`; a subagent call always names its agent. A named agent
+    governs with its own definition or the call is refused: it never falls back
+    to the global one, and every refusal is settled before rules and hooks are
+    read.
     """
-    try:
-        agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
-        agente = AgentMode(agente_y_permiso["mode"])
-        permiso = PermissionMode(agente_y_permiso["permission"])
-        definicion = str(agente_y_permiso.get("definition", "") or "")
-    except mag_api.MagApiError, KeyError, TypeError, ValueError:
-        agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
-        definicion = ""
-    try:
-        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
-    except mag_api.MagApiError, TypeError:
-        reglas = REGLAS_DEFECTO
-    pre_tool = modo_de_hook("pre_tool", None, cwd)
     protegidas, variables = _rutas_y_variables()
+
+    def refused(**reason) -> ContextoDePuerta:
+        return ContextoDePuerta(
+            rutas_protegidas=protegidas, variables=variables, **reason
+        )
+
+    refusal = _call_refusal(agent_id, invocation)
+    if refusal is not None:
+        return refused(invocation_refusal=refusal)
+    agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
+    definicion = agent_id or ""
+    if agent_id is None:
+        try:
+            agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
+            agente = AgentMode(agente_y_permiso["mode"])
+            permiso = PermissionMode(agente_y_permiso["permission"])
+            definicion = str(agente_y_permiso.get("definition", "") or "")
+        except mag_api.MagApiError, KeyError, TypeError, ValueError:
+            agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
+            definicion = ""
     if definicion:
         try:
             defn = mag_api.leer_agentes(None, cwd)[definicion]
         except mag_api.MagApiError, KeyError:
-            return ContextoDePuerta(
-                agente=agente,
-                permiso=permiso,
-                reglas=reglas,
-                pre_tool=pre_tool,
-                rutas_protegidas=protegidas,
-                variables=variables,
-                agente_no_declarado=definicion,
+            return refused(
+                agente=agente, permiso=permiso, agente_no_declarado=definicion
+            )
+        if defn.disabled:
+            return refused(agente_deshabilitado=defn.name)
+        if not can_be_invoked(defn.mode, invocation):
+            return refused(
+                invocation_refusal=mag_api.wrong_invocation(
+                    defn.name, defn.mode, invocation
+                )
             )
         return ContextoDePuerta(
             agente=defn.execution,
             permiso=defn.permission,
             reglas=tuple(defn.reglas),
-            pre_tool=pre_tool,
+            pre_tool=modo_de_hook("pre_tool", None, cwd),
             rutas_protegidas=protegidas,
             variables=variables,
-            agente_deshabilitado=defn.name if defn.disabled else None,
             steps_maximo=defn.steps,
         )
+    try:
+        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
+    except mag_api.MagApiError, TypeError:
+        reglas = REGLAS_DEFECTO
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
         reglas=reglas,
-        pre_tool=pre_tool,
+        pre_tool=modo_de_hook("pre_tool", None, cwd),
         rutas_protegidas=protegidas,
         variables=variables,
     )
@@ -1736,6 +1778,30 @@ def conectar_bandeja_a_la_sesion() -> None:
     CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
 
 
+def refuse_ineligible_primary(carpeta: str | None) -> None:
+    """Refuse a conversation whose selected agent cannot be its primary.
+
+    It is asked before anything of the conversation exists —no confirmation, no
+    LLM, no vendor call—, on the preference in force where the conversation is,
+    state and project merged, so a project that narrows a valid agent is caught
+    too. With no `agent.definition` there is nothing to judge, and unreadable
+    preferences are left to the gate, which already asks for everything then.
+    """
+    try:
+        selected = str(mag_api.leer_prefs(carpeta)["agent"].get("definition", "") or "")
+    except mag_api.MagApiError, KeyError:
+        return
+    if not selected:
+        return
+    try:
+        mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=carpeta)
+    except mag_api.MagApiError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "agente_no_invocable", "motivo": str(exc)},
+        ) from None
+
+
 def _envolver_conversaciones(servicio) -> None:
     """Las conversaciones nuevas heredan del modo activo la política mínima.
 
@@ -1757,13 +1823,14 @@ def _envolver_conversaciones(servicio) -> None:
         def envolver(original):
             @functools.wraps(original)
             async def arrancar(self, request):
+                carpeta = getattr(
+                    getattr(request, "workspace", None), "working_dir", None
+                )
+                refuse_ineligible_primary(str(carpeta) if carpeta else None)
                 # El comando ACP de la petición se decide ANTES de crear nada: si
                 # no está en la lista cerrada (`acp_permitidos`) pasa por esta
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
-                carpeta = getattr(
-                    getattr(request, "workspace", None), "working_dir", None
-                )
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
                     leer_contexto(str(carpeta) if carpeta else None),

@@ -18,8 +18,11 @@ from pathlib import Path
 from multiagentg.application.hooks import Recordada
 from multiagentg.domain import config
 from multiagentg.domain.agent_def import (
+    CALL_KINDS,
     AgentDefinition,
     AgentDefinitionError,
+    AgentInvocation,
+    can_be_invoked,
     definicion,
     fusionar,
     legacy_mode_alias,
@@ -1032,6 +1035,84 @@ def listar_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     }
 
 
+def listar_principales(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The listed agents a conversation may run with: visible primary/all ones."""
+    return _listed_for(AgentInvocation.PRIMARY, base, cwd)
+
+
+def listar_subagentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
+    """The listed agents that may be called as subagents: visible subagent/all.
+
+    It is what is offered, not what is allowed: a hidden one is not here and is
+    still callable by its id (`eligible_agent`).
+    """
+    return _listed_for(AgentInvocation.SUBAGENT, base, cwd)
+
+
+def _listed_for(invocation, base, cwd) -> dict[str, AgentDefinition]:
+    return {
+        nombre: defn
+        for nombre, defn in listar_agentes(base, cwd).items()
+        if can_be_invoked(defn.mode, invocation)
+    }
+
+
+def eligible_agent(
+    agent_id: str, invocation: str, base=None, cwd=None
+) -> AgentDefinition:
+    """The declaration of `agent_id` for this kind of call, or why there is none.
+
+    `invocation` is the kind of call, `primary` or `subagent`. The id is looked
+    up literally in the merged registry of `cwd`: nothing is substituted for an
+    unknown, disabled or wrong-mode one.
+    """
+    if invocation not in CALL_KINDS:
+        raise MagApiError(
+            f"invocation {invocation!r} is not a call: it is 'primary' or 'subagent'"
+        )
+    defn = leer_agentes(base, cwd).get(agent_id)
+    if defn is None:
+        raise MagApiError(f"agente {agent_id!r} no está declarado en agents.toml")
+    if defn.disabled:
+        raise MagApiError(
+            f"agente {agent_id!r} está deshabilitado en su definición: "
+            "no tiene modelo con el que correr"
+        )
+    if not can_be_invoked(defn.mode, invocation):
+        raise MagApiError(wrong_invocation(agent_id, defn.mode, invocation))
+    return defn
+
+
+def wrong_invocation(agent_id: str, mode: AgentInvocation, invocation: str) -> str:
+    """The reason a declaration does not accept this kind of call."""
+    return (
+        f"agent {agent_id!r} is declared mode = {mode.value!r}: it cannot run as "
+        f"a {invocation} agent"
+    )
+
+
+def check_primary_patch(patch: dict) -> None:
+    """Refuse a preference write that names an agent that cannot be primary.
+
+    The state layer is the only one a write reaches, so the id is judged against
+    the state registry: an agent only a project declares is selected from that
+    project's own layer, and judged where it is used.
+    """
+    agent = patch.get("agent")
+    if not isinstance(agent, dict):
+        return
+    value = agent.get("definition")
+    if not isinstance(value, str) or not value:
+        return
+    reference = config.referencia(value)
+    if reference is not None:
+        value = _resolver(reference, "agent.definition", _base())
+    try:
+        eligible_agent(value, AgentInvocation.PRIMARY)
+    except MagApiError as exc:
+        raise MagApiError(f"agent.definition: {exc}") from None
+
+
 def _agente_como_diccionario(defn: AgentDefinition) -> dict:
     return {
         "name": defn.name,
@@ -1387,6 +1468,7 @@ def register_mag_api(app, token) -> None:
     @app.put("/api/prefs")
     async def prefs_put(request: Request, body: dict):
         _check_bearer_or_401(request, token)
+        _o_400(check_primary_patch, body)
         return _o_400(guardar_prefs, body)
 
     @app.get("/api/hooks")

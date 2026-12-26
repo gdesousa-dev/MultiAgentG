@@ -40,3 +40,20 @@ even when both say the same. The check is made once, on the merged declaration, 
 
 A project layer that overrides an agent written by the product therefore uses `execution`, not a
 legacy `mode`.
+
+## Who may run as what
+
+`agent.definition` in `prefs.toml` selects the primary agent. It takes an agent with
+`mode = "primary"` or `"all"` that is not disabled.
+
+| Where | What happens with an unknown, disabled or `subagent` agent |
+|---|---|
+| `PUT /api/prefs` | 400, nothing written. It judges the state registry only: an agent that only a project declares is selected from that project's `.mag/prefs.toml` |
+| Starting a conversation (server, ACP) | 403 `agente_no_invocable` before anything is created, judged on the state and project layers merged |
+| `mag run --agent`, `mag acp --agent` | refused before a model is resolved |
+| The execution gate, in a conversation already open | everything is denied, with the reason |
+
+With no `agent.definition` nothing changes.
+
+`hidden` removes an agent from the listings and from the catalog the model sees; it is not a
+permission, so a hidden agent is still callable by its id. `disabled` removes it from both.
