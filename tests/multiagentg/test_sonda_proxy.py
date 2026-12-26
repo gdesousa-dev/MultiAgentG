@@ -307,3 +307,20 @@ def test_un_endpoint_con_ca_privada_verifica_con_la_variable_documentada(
     assert con_bundle.alcanzable, con_bundle.error
     assert con_bundle.modelos == ("m-tls",)
     assert vistas == ["/v1/models"], "only the verified request reached the endpoint"
+
+
+def test_a_name_only_the_proxy_resolves_still_goes_through_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe pins the addresses of a direct connection only: through a proxy
+    the connection is the proxy's, and the proxy resolves the name."""
+    resolver_nombres(monkeypatch, {})
+    with _servidor_que_anota(modelo="m-proxy") as (vistas, puerto):
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{puerto}")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("ALL_PROXY", raising=False)
+        resultado = sonda.SondaHttp().probar(
+            "http://cerebro.interno.test/v1", None, 5.0
+        )
+    assert resultado.alcanzable, resultado.error
+    assert vistas == ["http://cerebro.interno.test/v1/models"]

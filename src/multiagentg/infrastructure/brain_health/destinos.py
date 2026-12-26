@@ -83,6 +83,21 @@ def _anfitrion(netloc: str) -> str:
     return anfitrion.removeprefix("[").removesuffix("]")
 
 
+def respuestas(url: str) -> list[str]:
+    """What the resolver answers for the host of `url` ([] when it does not
+    resolve), as it came: what a connection can be opened to."""
+    try:
+        peticion = urllib.request.Request(url)
+        host = _anfitrion(peticion.host or "")
+        if not host:
+            return []
+        # The port of the address changes nothing in which addresses a host has,
+        # and one that is written oddly must not stop the host from being resolved.
+        return _resolver(host, 443 if peticion.type == "https" else 80)
+    except OSError, ValueError, UnicodeError:
+        return []
+
+
 def direcciones(url: str) -> list[Direccion]:
     """Las direcciones a las que apunta el host de `url` ([] si no resuelve).
 
@@ -92,17 +107,7 @@ def direcciones(url: str) -> list[Direccion]:
     IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4
     (`direcciones_de`).
     """
-    try:
-        peticion = urllib.request.Request(url)
-        host = _anfitrion(peticion.host or "")
-        if not host:
-            return []
-        # The port of the address changes nothing in which addresses a host has,
-        # and one that is written oddly must not stop the host from being resolved.
-        crudas = _resolver(host, 443 if peticion.type == "https" else 80)
-    except OSError, ValueError, UnicodeError:
-        return []
-    return direcciones_de(crudas)
+    return direcciones_de(respuestas(url))
 
 
 #: Prefixes whose last 32 bits are the IPv4 address reached: NAT64 (the well-known
@@ -183,10 +188,9 @@ def motivo_de_bloqueo(base_url: str) -> str:
     """Por qué no se consulta este destino ('' si se puede).
 
     Basta con que una de las direcciones a las que resuelve el host sea de enlace
-    local. Límite conocido: un nombre cuyo DNS cambie de respuesta entre esta
-    comprobación y la conexión (DNS rebinding) sigue pasando. No filtra datos
-    (la respuesta solo se usa si es una lista de modelos y el resto se descarta),
-    pero deja lanzar una petición GET a ciegas.
+    local. It only judges: a caller that then resolves the name again to connect
+    is open to a DNS that answers differently (rebinding). The brain probe is not
+    (`sonda` connects to the very answers it judged).
     """
     return bloqueo_de(direcciones(base_url))
 
