@@ -6,6 +6,11 @@ __pycache__
 .venv
 agent_workspace
 .env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
 /logs/
 server.log
 /server.*.log
