@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 
 
@@ -26,7 +28,7 @@ def _sonda(expr: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=120,
+        timeout=PLAZO_PROCESO_S,
         cwd=str(RAIZ),
     )
     assert proc.returncode == 0, proc.stderr[-400:]

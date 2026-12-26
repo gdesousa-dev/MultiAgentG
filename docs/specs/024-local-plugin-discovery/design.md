@@ -1,0 +1,47 @@
+# Design · Spec 024 · Local plugin discovery
+
+- **Patterns:** none; the implementation adds candidate discovery ahead of the existing declaration/load/gate path.
+
+## The problem
+
+`cargar_declarados` currently sweeps undeclared global directories only to reject them and has no project cwd. K-4 needs those directories discovered, but `PluginDeclarado.hooks` is the authorization boundary: a project directory must not acquire executable hooks merely by being scanned. The implementation must separate candidate discovery from hook authorization and retain deterministic identity/precedence.
+
+## How it is solved
+
+| Piece | File | Responsibility |
+|---|---|---|
+| Discovery/candidates | `infrastructure/plugins/registro.py`, `infrastructure/plugins/terminal.py` | Scan global/project immediate child directories, create zero-hook candidates, deduplicate by name/source, resolve allowed roots and exclude terminal-only automatic candidates. |
+| Loaded identity | `infrastructure/plugins/registro.py` | Add `Cargado.origin` with default `manifest`, preserving existing construction and consumers. |
+| Live workspace | `infrastructure/agent_server/sesion_viva.py` | Expose the already-recorded workspace through a locked read-only accessor. |
+| Plugin route | `infrastructure/plugins/superficie.py`, `infrastructure/agent_server/agent_server.py` | Pass the existing live session into plugin reads and use its workspace; accept no route path parameter. |
+| Lifecycle output | `infrastructure/plugins/lifecycle.py`, `presentation/cli.py` | Preserve spec-018 behavior and expose the additive origin in `mag plugin list`; `/api/plugins` adds the same field. Do not add origin to `check` or `update` output in this revision. Their selected/all-candidate statuses may reflect discovery, but their existing output fields and exit matrix remain unchanged. |
+| Tests | `tests/multiagentg/test_plugins_discovery.py`, `test_plugins.py`, `test_plugins_lifecycle.py`, `test_plugins_terminal.py`, `test_plugins_recarga.py`, `test_vendor_plugins.py`, `test_sesion_viva.py` | Discovery/precedence/containment/zero-hook/selected-read/route/workspace/reload matrices. |
+| Guides | `docs/guides/plugins.md`, `docs/guides/terminal-plugins.md` | Distinguish automatic discovery from explicit hook authorization and terminal-only exclusions. |
+| Release | Eight existing version-bearing files | Next free patch, synchronized versions and regenerated `uv.lock`. |
+
+A private candidate record pairs the ordinary `PluginDeclarado` with its allowed root and origin. Priority is explicit `plugins.toml` declarations in file order, then project discoveries in sorted directory-name order, then global discoveries in sorted directory-name order. First discard every lower-priority candidate whose name already has a winner: explicit wins over either discovery origin and project wins over global. Resolve and containment-check the remaining candidates in that order. Only then apply resolved-source deduplication; name precedence therefore always runs before source-alias handling. Selected NAME reads choose only the highest-priority candidate with that exact name and never compare its source with unselected siblings, so they load at most that one candidate and produce no sibling alias result. No resolved source is loaded twice. When two remaining different-name candidates resolve to the same contained source, the first candidate wins and each later alias adds one deterministic refusal under the later candidate's name (in `Resultado.rechazados`), without loading it and without consuming the active-plugin cap. Selected NAME reads do not create alias refusals for unselected siblings. Tests cover explicit/project/global aliases, inside symlinks, deterministic refusals, cap boundaries, and selected NAME isolation.
+
+Discovered declarations use the directory name, absolute path and `hooks=()`. Existing `verificar_plugin` therefore refuses every hook the plugin file exposes. It can be read and listed, but no discovered hook is authorized or executed. An explicit same-name declaration supplies the actual hook modes and replaces the discovered candidate.
+
+The global discovery root is the existing configured plugins folder, including `MAG_PLUGINS_CARPETA`. The project root is exactly `Path(cwd)/.opencode/plugins` when supplied. Only immediate directories participate; wrong-case paths, sibling `plugins/`, nested descendants and root files do not. Resolved containment rejects symlink escapes before loading.
+
+Explicit relative sources retain their current global-root resolution. An explicit absolute source is accepted only under the global root or the current project discovery root; every other location is refused. Spec 018’s `mag plugin add` remains narrower and accepts only state/global-root directories.
+
+Terminal-only exclusion applies only to automatic candidates, at either discovery root; an explicit `plugins.toml` declaration always remains eligible. A pure helper in `infrastructure/plugins/terminal.py` matches supplied candidate names against `plugins_terminal.toml` with the existing `_coincide` and `ids_declarados` semantics: positive entries, negative entries, `*`, and prefix wildcards all count as declared IDs. Unselected reads supply every automatic candidate name; selected reads supply only the exact requested NAME and enumerate no siblings. Excluded automatic candidates are omitted from server discovery. A selected excluded NAME follows spec 018's unknown-NAME refusal, with no source load or registry mutation. Tests cover project and global matches, positive/negative/wildcard entries, an explicit same-name override, and selected sibling isolation.
+
+`cargar_declarados(..., cwd=None, nombre=...)` preserves the spec-018 selector. Selected reads resolve only that candidate and skip sibling discovery/load/sweep. With no selector, every eligible candidate follows the precedence and cap order. Reload identity remains the resolved source path, so project/global sources cannot collide in the registry and last-good semantics stay unchanged.
+
+For `mag plugin list`, `mag plugin check`, and `mag plugin update`, `presentation/cli.py` passes the command invocation's `Path.cwd()` to the lifecycle operation, which passes it to `cargar_declarados(cwd=...)`. These lifecycle commands therefore see project discovery and explicit absolute sources contained by that invocation project's `.opencode/plugins/`; unselected candidate evaluation includes every eligible candidate in the R3 order. `update` retains spec018's mutating `Registro` behavior; `list` and `check` remain non-mutating. Direct lifecycle or loader calls with `cwd=None` remain global-only apart from the manifest. `mag plugin add` and `remove` do not discover or load sources, and `add` retains spec 018's state/global-root-only validation. CLI tests invoke list/check/update from a project and from an unrelated directory, prove all three list origins and NAME sibling isolation, and retain the disabled/add refusal matrices.
+
+Spec 018's `listar`, `comprobar` and `actualizar` iterate only the manifest declarations. With the switch on they iterate the candidates the read produced instead, so discovered plugins and alias refusals appear, and a discovered NAME is not refused as unknown. With `MAG_PLUGINS=0` they keep iterating the declarations only. `mag plugin list` appends the origin as one last tab-separated field, `origin=<value>`; the fields before it are unchanged.
+
+Update the reload suite for discovery without weakening its registry assertions. When an explicit declaration is removed but its valid directory remains under the global root, the directory becomes a `global-discovery` candidate with `hooks=()`; a cached `PluginCargado` may be reused by the same resolved source, but every hook is refused and none executes. Replace the old no-loaded-plugin/undeclared assertion with that origin and zero-authorized-hook assertion. Preserve the existing fingerprint, same-path last-good, missing-source drop, and registry-identity checks, and add `origin` to the route reload compatibility expectations without changing existing fields.
+
+`Cargado.origin` is `manifest` by default and `project-discovery`/`global-discovery` for automatic candidates. Existing payload fields remain; output adds only `origin`. `SesionViva.espacio()` returns `str | None` under its lock: `None` when the recorded workspace is empty, otherwise the recorded workspace string. The existing mount passes `sesion` to `registrar_rutas`; the route computes `cwd = sesion.espacio() if sesion is not None else None` and calls `estado_de_plugins(cwd=cwd)`, ignoring any query parameter. No live workspace or no supplied session therefore means `cwd=None` and global-only discovery; neither the route nor `cargar_declarados` substitutes the process cwd. No caller can make the route scan an arbitrary directory. Route tests cover a live workspace, an empty workspace, `sesion=None`, and query-path non-influence.
+
+## Design decisions
+
+- Discovery is not hook permission: discovered hooks always remain unauthorized until an explicit declaration supplies modes.
+- `MAG_PLUGINS=0` prevents every manifest/discovery read. No network, remote package, installation or npm/git behavior is introduced.
+- No caller-selected route path or second workspace registry is added.
+- K-3/K-5/K-10/K-11 remain separate rows and receive no partial implementation here.
