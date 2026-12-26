@@ -109,12 +109,12 @@ def test_agents_habla_de_siete_puertas_y_nombra_la_del_canvas():
     assert "Node 24.14.1" in texto
 
 
-def test_las_docs_de_entorno_y_runner_cuentan_la_puerta_del_canvas():
-    assert "## The seven gates" in _doc("docs/guides/environment-and-tests.md")
-    assert "five gates" not in _doc("docs/guides/environment-and-tests.md")
-    runner = _doc("docs/guides/runner.md")
-    assert "`canvas`" in runner
-    assert "24.14.1" in runner
+def test_la_guia_de_entorno_cuenta_la_puerta_del_canvas():
+    guia = _doc("docs/guides/environment-and-tests.md")
+    assert "## The seven gates" in guia
+    assert "five gates" not in guia
+    assert "`canvas`" in guia
+    assert f"Node {NODE}" in guia
 
 
 def test_pytest_prepara_el_paquete_del_canvas_antes_de_correr():

@@ -598,7 +598,7 @@ def _instalador_sintaxis(ctx):
     if pwsh is None:
         return NO_VERIFICADO, "no hay pwsh para parsear los .ps1"
     problemas = []
-    for nombre in ("install-mag.ps1", "instalar-runner.ps1"):
+    for nombre in ("install-mag.ps1",):
         ruta = RAIZ / "scripts" / nombre
         orden = (
             "$e=$null;$t=$null;"
