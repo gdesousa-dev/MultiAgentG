@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-06 | Detached per-user lifecycle, health/status, identity-checked stop/restart and cross-platform tests | `tasks-r1.md` | open |
+| r1 | 2026-12-06 | Detached per-user lifecycle, health/status, identity-checked stop/restart and cross-platform tests | `tasks-r1.md` | developed, audits pending |
 
 ## Why
 
@@ -47,4 +47,14 @@ None directly: P-124 remains the aggregate parity tracker. `PROBLEMS.md`, D-1 an
 
 ## Final validation
 
-Pending.
+Pending: the audits and the full suite in CI. What the developer ran on 2026-12-26 on the merge
+`3bf92e29`:
+
+- **WSL2 receipt (R8).** Ubuntu on WSL2, Python 3.14.0, the three `test_service_*` modules with
+  their real children: `uv run --locked python -m pytest tests/multiagentg/test_service_lifecycle.py
+  tests/multiagentg/test_service_process.py tests/multiagentg/test_service_lock.py -o addopts= -q
+  --tb=short --noconftest -p no:cacheprovider`, from an export of that commit on the Linux
+  file system. Result: 217 passed, 0 skipped. The relay runs there too.
+- **Windows 11.** The three modules with their real children and the server, token, doctor, uninstall, CLI and managed configuration suites: 464 passed, 0 skipped. The relay suites of B-15: 108 passed before the merge.
+- **Windows stop, measured.** `taskkill` without `/F` refused the detached worker every time
+  ("can only be terminated forcefully"), so a real `stop` spends its 60 s and ends by force.
