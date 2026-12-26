@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
+
 RAIZ = Path(__file__).resolve().parents[2]
 
 #: The smallest context window the vendored server accepts for its LLM
@@ -42,7 +44,14 @@ VENTANA = 16384
 #: The probe sends this many long messages, one per turn, into the fake brain.
 TURNOS = 18
 
-SONDA = r"""
+# The probe's requests wait as long as a process may take: the server answers the
+# creation once it has started the agent's terminal —PowerShell on Windows—. A
+# shorter wait ended the probe with its server still working, and what the report
+# showed was that server failing against a closing interpreter ("cannot schedule
+# new futures after shutdown") instead of the request that gave up.
+SONDA = (
+    f"PLAZO_PROCESO_S = {PLAZO_PROCESO_S!r}\n"
+    + r"""
 import json
 import os
 import socket
@@ -223,7 +232,7 @@ for _ in range(200):
         continue
 
 with httpx.Client(
-    base_url=BASE, timeout=60, trust_env=False, headers=SESION
+    base_url=BASE, timeout=PLAZO_PROCESO_S, trust_env=False, headers=SESION
 ) as c:
     r = c.get("/api/agent-profiles")
     cuerpo = r.json()
@@ -289,6 +298,7 @@ salida["rechazos"] = sum(1 for p in peticiones if p["rechazado"])
 (datos / "resultado.json").write_text(json.dumps(salida), encoding="utf-8")
 print("RESULTADO " + json.dumps(salida))
 """
+)
 
 
 def _correr(tmp_path: Path, modo: str) -> dict:
