@@ -381,3 +381,66 @@ def test_doctor_says_managed_preferences_apply_to_macos_only(
     assert salida.count("managed:") == 1
     assert cli._linea_gestionada(sys.platform) in salida
     assert "Managed Preferences" not in salida
+
+
+def test_doctor_lists_the_system_rules_next_to_those_of_the_definition(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    """With an agent's definition in force both lists are evaluated, so both show."""
+    estado = _estado_vacio(tmp_path, monkeypatch)
+    (estado / "brains.toml").write_text(
+        'default_profile = "falso"\n[[profiles]]\nname = "falso"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+        'api_key_env = ""\n',
+        encoding="utf-8",
+    )
+    (estado / "prefs.toml").write_text(
+        '[agent]\ndefinition = "builder"\n', encoding="utf-8"
+    )
+    (estado / "agents.toml").write_text(
+        '[[agents]]\nname = "builder"\nbrain = "falso"\nmode = "build"\n'
+        'permission = "preguntar"\n[[agents.reglas]]\nherramienta = "bash"\n'
+        'patron = "make*"\nveredicto = "allow"\n',
+        encoding="utf-8",
+    )
+    _sistema(
+        tmp_path,
+        monkeypatch,
+        permisos='[[reglas]]\nherramienta = "bash"\npatron = "*"\nveredicto = "ask"\n',
+    )
+
+    salida = _correr(capsys, free_port)
+
+    assert "rules     1, from the agent definition 'builder' of agents.toml" in salida
+    assert "rules     1, from the system's permisos.toml" in salida
+    assert re.search(r"bash\s+make\*\s+allow", salida)
+    assert re.search(r"bash\s+\*\s+ask", salida)
+
+
+def test_doctor_reports_a_system_section_its_reader_refuses(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    _estado_vacio(tmp_path, monkeypatch)
+    _sistema(tmp_path, monkeypatch, prefs="[presupuesto]\nmonthly_user = -5\n")
+
+    salida = _correr(capsys, free_port)
+
+    assert re.search(
+        r"^\s+prefs\.toml\s+exists but cannot be read: .*presupuesto", salida, re.M
+    )
+
+
+def test_doctor_never_prints_an_invalid_substituted_value(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    estado = _estado_vacio(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAG_TEST_SENTINEL", "sentinel-not-a-secret")
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "{env:MAG_TEST_SENTINEL}"\n', encoding="utf-8"
+    )
+
+    salida = _correr(capsys, free_port)
+
+    assert "the gate denies everything: " in salida
+    assert "agent.mode=<hidden: substituted>" in salida
+    assert "sentinel-not-a-secret" not in salida

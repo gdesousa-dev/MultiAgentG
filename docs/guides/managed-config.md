@@ -15,6 +15,31 @@ Lowest first; each later layer wins, per key, for the keys it declares:
 | system | the system directory below | no |
 | managed (macOS) | the managed preferences below | no |
 
+### A project can lift what the user denied
+
+> **Your own denials do not protect you from a repository you open.** A project's
+> valid `.mag/` folder wins over the state folder, also when what it declares is
+> looser. Only the system layer resists it.
+
+What the files of a project can loosen, each one without asking:
+
+| The project declares | What it replaces of the state folder |
+|---|---|
+| `agent.mode` in `prefs.toml` | `plan` becomes `build` |
+| `agent.permission` in `prefs.toml` | `preguntar` becomes `automatico` or `bypass` |
+| `agent.definition` in `prefs.toml` | the modes and the whole rule list become those of the agent named, which the project's own `agents.toml` may declare |
+| `reglas` in `permisos.toml` | the whole list: every `deny` of the user is gone, not only the ones it contradicts |
+| a hook in `hooks.toml` | that hook's mode: `pre_tool = "deny"` becomes `allow` |
+
+A restriction that has to hold in any repository belongs in the system
+directory. Before working in a repository you do not trust, look at its `.mag/`
+folder, or run `mag doctor --proyecto <directory>`, which prints the result.
+
+The protected paths (the `.env` of the state folder, the environment of the
+processes) are not part of any layer: no file lifts them. A project file that
+cannot be read or is not valid does not loosen anything either: the gate denies
+everything (below).
+
 ## Where the system directory is
 
 | Platform | Directory |
@@ -37,12 +62,25 @@ Each `.toml` file may instead be written as its `.jsonc` twin; with both, the
 
 The sections of `prefs.toml` accepted there are the ones of
 [config-schema.md](config-schema.md) plus `presupuesto`, `websearch`,
-`code_mode`, `image_gen` and `server`. Any other section or key is refused.
+`code_mode`, `image_gen` and `server`. Any other section or key is refused, a
+mistyped key of those five and of a nested table (`media.image`) included. The
+names under `server.env` are the administrator's own.
 
-A definition of an agent in a lower layer does not loosen what the system
-declares: `agent.mode = "plan"` and `agent.permission` cap the definition's, and
-the `deny` rules of the system's `permisos.toml` hold over the definition's own
-rules.
+A definition of an agent does not loosen what the system declares.
+`agent.mode = "plan"` and `agent.permission` cap the definition's. The `reglas`
+of the system's `permisos.toml` and the definition's own are both evaluated and
+the stricter verdict wins:
+
+| The last system rule that matches | What happens to the action |
+|---|---|
+| `deny` | denied |
+| `ask` | confirmed, also when the definition allows it or runs in `automatico` or `bypass`; a subagent, which has nobody to ask, is refused |
+| `allow` | the definition decides: an exception of the system (`deny git*`, then `allow git status*`) stays one |
+| none | the definition decides |
+
+Without a definition the system's list is the only one, and there an `ask` rule
+leaves the decision to the permission mode, as in any other `permisos.toml`:
+declare `agent.permission` too to have those actions confirmed.
 
 ## `{env:}` and `{file:}`
 
@@ -58,20 +96,45 @@ read or parsed, that carries a credential, an unknown key or an invalid value,
 or a reference that cannot be resolved, is an error. No lower layer and no
 default takes its place:
 
-- the execution gate denies everything and says why;
+- the execution gate denies everything and says why, except for an invalid value
+  of `presupuesto`, `websearch`, `code_mode`, `image_gen` or `server`, which the
+  gate does not use: that one stops what reads the section, and `mag doctor`
+  reports it;
 - `mag server` and the other commands that need the setting stop with the reason;
 - the routes of the server answer `500` with the reason.
 
-A file of the state folder or of a project that the gate cannot read
-(`prefs.toml`, `permisos.toml`, `hooks.toml`: broken, an unknown key, an invalid
-value) makes the gate deny everything too: a default in its place could allow
-what the user or the administrator forbade. A project may declare the sections
-of `prefs.toml` that other modules model (`presupuesto`, `websearch`,
-`code_mode`, `image_gen`, `server`).
+A `prefs.toml`, `permisos.toml` or `hooks.toml` of the state folder or of a
+project makes the gate deny everything too, whichever layer decides in the end,
+when it:
+
+- is there and cannot be opened (a lock, an access rule) or parsed; only a file
+  that is not there declares nothing;
+- has an unknown section, key, hook or hook mode, so a mistyped restriction does
+  not pass for one that is applied;
+- has an invalid value. The reason names the key, never a substituted value.
+
+A default in its place could allow what the user or the administrator forbade.
+The sections of `prefs.toml` that other modules model (`presupuesto`,
+`websearch`, `code_mode`, `image_gen`, `server`) are left to them in these two
+layers: an unknown key of theirs is ignored and an invalid value leaves their
+defaults, with a line in the log.
 
 The readers that are not the gate still degrade, with what the system declares
-in force over the defaults. `PUT /api/prefs` and `PUT /api/modos` answer the
-values in force, not only what they stored.
+in force over the defaults.
+
+While the system declares `reglas`, `PUT /api/permisos` answers `409` and stores
+nothing: the list an editor sends back is the system's, and it would replace the
+user's own rules. Those stay in the state file and hold again when the system
+stops declaring `reglas`.
+
+A write answers what is in force, not only what it stored:
+
+- `PUT /api/prefs` answers the preferences with the system's keys over them;
+- `PATCH /api/hooks/<name>` answers the system's mode when it declares one;
+- `GET` and `PUT /api/modos` answer the two modes the gate enforces: those of
+  the agent's definition when `agent.definition` names one, capped by the
+  system's. When the gate denies everything they carry `motivo`, the reason, and
+  `GET` says `puede_ejecutar: false`.
 
 ## Checking it
 

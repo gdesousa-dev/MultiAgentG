@@ -1403,13 +1403,8 @@ def _origen_de_las_reglas(
     if no_declarado:
         return "the defaults (the agent named is not declared)"
     if definicion:
-        negadas = (
-            " and the deny rules of the system's permisos.toml"
-            if mag_api.denegaciones_de_sistema()
-            else ""
-        )
-        return f"the agent definition {definicion!r} of agents.toml{negadas}"
-    if mag_api._reglas_de_sistema() is not None:
+        return f"the agent definition {definicion!r} of agents.toml"
+    if mag_api.reglas_de_sistema() is not None:
         return "the system's permisos.toml"
     if proyecto and mag_api._capa_de_permisos(proyecto) is not None:
         return "the project layer (.mag/permisos.toml)"
@@ -1513,12 +1508,21 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     salida.append(
         "    hooks     " + ", ".join(f"{hook['name']}={hook['mode']}" for hook in hooks)
     )
-    salida.append(f"    rules     {len(contexto.reglas)}, from {origen_reglas}")
-    for numero, regla in enumerate(contexto.reglas, start=1):
-        salida.append(
-            f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
-            f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+    listas = [(contexto.reglas, origen_reglas)]
+    if contexto.reglas_del_sistema is not None:
+        listas.append(
+            (
+                contexto.reglas_del_sistema,
+                "the system's permisos.toml: the stricter verdict of the two wins",
+            )
         )
+    for reglas, origen_de_estas in listas:
+        salida.append(f"    rules     {len(reglas)}, from {origen_de_estas}")
+        for numero, regla in enumerate(reglas, start=1):
+            salida.append(
+                f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
+                f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+            )
     return salida
 
 
@@ -2648,7 +2652,13 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
         if resultado.agent:
             stream.write(f"(agente declarado: {resultado.agent})\n")
         stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
-    if resultado.permission != resultado.stored_permission:
+    if resultado.permission_fixed_by:
+        sys.stderr.write(
+            f"Aviso: the run used the permission mode «{resultado.permission}»: "
+            f"{resultado.permission_fixed_by} fixes it, and --permission does not "
+            "change it.\n"
+        )
+    elif resultado.permission != resultado.stored_permission:
         # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
         # dice en voz alta en vez de cambiarlo en silencio.
         sys.stderr.write(

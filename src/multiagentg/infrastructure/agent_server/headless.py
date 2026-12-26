@@ -45,8 +45,9 @@ Three decisions of the run, all taken from what the product already does:
   the canvas shows. A DECLARED agent is the exception (P-125): its definition
   already carries its permission mode, and substituting `preguntar` for
   `automatico` would give it more than it declares, so a run of a declared
-  agent uses exactly what its definition says unless `--permission` says
-  otherwise.
+  agent uses exactly what its definition says. The mode reported is the one the
+  gate enforces: when the definition, the project's `.mag/prefs.toml` or the
+  system fixes it, `--permission` does not change it and the notice says so.
 - **The declared agent.** `--agent` names an entry of `agents.toml`. An agent
   that is not declared there —or a manifest that does not resolve— never runs:
   it would run with permissions nobody declared, so the run refuses with its
@@ -72,6 +73,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from multiagentg.application.command_gate import motivo_de_rechazo
 from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentInvocation,
@@ -124,6 +126,9 @@ class RunResult:
     #: The declared agent of the run (P-125), or empty when it ran with no
     #: definition of its own, with the product's stored settings.
     agent: str = ""
+    #: What fixes `permission` when it is not the mode the run asked for, or
+    #: empty: `--permission` cannot change it then.
+    permission_fixed_by: str = ""
 
     @property
     def ok(self) -> bool:
@@ -366,6 +371,27 @@ def _permission_for_run(permission: str, definicion: str = "") -> Iterator[None]
             pass
 
 
+def _permission_in_force(trabajo: Path, written: str) -> tuple[str, str]:
+    """`(mode, what fixes it)`: the permission mode the gate enforces in this run.
+
+    To be read inside `_permission_for_run`. The run writes its mode in the state
+    file, and the project, the agent's definition and the system come after it:
+    the mode reported is the one the gate reads, not the one that was written.
+    What fixes it is empty when they are the same.
+    """
+    from multiagentg.infrastructure.agent_server import gate_ejecucion, mag_api
+
+    contexto = gate_ejecucion.leer_contexto(str(trabajo))
+    en_vigor = contexto.permiso.value
+    if en_vigor == written or motivo_de_rechazo(contexto) is not None:
+        return written, ""
+    if mag_api.agente_de_sistema().get("permission") == en_vigor:
+        return en_vigor, "the system configuration"
+    if mag_api.leer_prefs(str(trabajo))["agent"].get("definition"):
+        return en_vigor, "the definition of the agent"
+    return en_vigor, "the project's .mag/prefs.toml"
+
+
 def prompt_of(args_prompt: Sequence[str]) -> str:
     """The prompt: the words of argv, or everything that comes through stdin.
 
@@ -532,6 +558,7 @@ def run(
         herramientas = _herramientas_de_la_corrida(declarado)
 
         with _permission_for_run(permiso, definicion):
+            permiso, fijado_por = _permission_in_force(trabajo, permiso)
             return _run_conversation(
                 llm=llm,
                 prompt=prompt_completo,
@@ -540,6 +567,7 @@ def run(
                 timeout_s=timeout_s,
                 permiso=permiso,
                 guardado=guardado,
+                fijado_por=fijado_por,
                 herramientas=herramientas,
                 agente=definicion,
             )
@@ -580,6 +608,7 @@ def _run_conversation(
     timeout_s: float,
     permiso: str,
     guardado: str,
+    fijado_por: str = "",
     herramientas: tuple[str, ...] = TOOLS,
     agente: str = "",
 ) -> RunResult:
@@ -669,4 +698,5 @@ def _run_conversation(
         stored_permission=guardado,
         timed_out=agotado,
         agent=agente,
+        permission_fixed_by=fijado_por,
     )

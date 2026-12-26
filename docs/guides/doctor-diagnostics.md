@@ -11,6 +11,7 @@ $ mag doctor --proyecto D:/repo
 [ ok ] puerto       127.0.0.1:8099 libre
 [ ok ] estado       C:\Users\<user>\.multiagentg
 [ ok ] instancia    lock disponible
+[warn] agentes      aider, claude, opencode
 [skip] ollama       no hay nada en 127.0.0.1:11434
 
 6 comprobaciones, 0 con error.
@@ -19,6 +20,7 @@ Configuration in force (paths and merged result):
   state directory C:\Users\<user>\.multiagentg (MULTIAGENTG_HOME)
   database        C:\Users\<user>\.multiagentg\mag.db (absent)
   project layer   D:/repo/.mag (exists)
+  system layer    C:\ProgramData\multiagentg
   sources (state directory):
     prefs.toml    exists (sections: general)
     permisos.toml exists (1 rules)
@@ -29,6 +31,13 @@ Configuration in force (paths and merged result):
     prefs.toml    exists (sections: agent)
     permisos.toml exists (2 rules)
     hooks.toml    absent: every hook is in `allow`
+    agents.toml   absent: no agent is declared
+  sources (system layer):
+    prefs.toml    missing
+    permisos.toml missing
+    hooks.toml    missing
+    agents.toml   missing
+  managed: not applicable (macOS only)
   merged result
     prefs     appearance.theme=dark, general.auto_accept=false, ..., agent.mode=plan
     agent     mode=plan, permission=bypass
@@ -45,25 +54,38 @@ Configuration in force (paths and merged result):
 | `state directory` | `infrastructure/doctor.py:default_state_dir()` — the same resolution every command uses, honouring `MULTIAGENTG_HOME` |
 | `database` | `<estado>/mag.db`, the registry of failures (`mag health`, `mag reset`) and of band measurements (`mag ladder`) |
 | `project layer` | `<proyecto>/.mag`, the per-project layer of P-120; the flag `--proyecto` names the project's working directory |
+| `system layer` | the directory of the machine's administrator, whose files win over the other two ([managed-config.md](managed-config.md)) |
+| `managed:` | the macOS managed preferences, the highest layer: `not applicable (macOS only)` elsewhere, and not read yet by this version on macOS |
 | `sources (…)` | one line per file of each layer: the files the product already reads (`prefs.toml`, `permisos.toml`, `hooks.toml`, `agents.toml`, `brains.toml`), read by those same readers |
 | `merged result` | what the execution gate resolves for that layer: `gate_ejecucion.leer_contexto` for the rules, `mag_api.leer_prefs` and `mag_api.leer_hooks` for the rest |
 
 Nothing here reads a configuration file a second way: the readers are the product's own, so
 a line cannot disagree with what the product read, and a corrupt file is reported with the
-reason its reader gives.
+reason its reader gives. In the system layer a file that is not there is `missing`, and one the
+product would refuse says `exists but cannot be read` with the reason, the values of
+`presupuesto`, `websearch`, `code_mode`, `image_gen` and `server` included.
 
-## The three layers, and who wins
+When the gate denies everything, the merged result says so and why
+(`agent     the gate denies everything: …`): that reason names the key and never a value that a
+reference resolved to.
+
+## The layers, and who wins
+
+Lowest first:
 
 | Layer | Where | Scope |
 |---|---|---|
 | the defaults | `domain/risk/reglas.py:REGLAS_DEFECTO`, `mag_api.PREFS_DE_*` | what governs when no file says anything |
 | the state | `<estado>/{prefs,permisos,hooks,agents,brains}.toml` | the whole installation |
-| the project (P-120) | `<proyecto>/.mag/{prefs,permisos,hooks}.toml` | the keys it names; everything else keeps the state's value |
+| the project (P-120) | `<proyecto>/.mag/{prefs,permisos,hooks,agents}.toml` | the keys it names, also when they are looser than the user's; everything else keeps the state's value |
+| the system | `<system directory>/{prefs,permisos,hooks,agents}.toml` | the keys it names, over any project and user |
+| managed (macOS) | the managed preferences | above the system; not read yet by this version |
 
 `reglas` is ONE key: a project that declares rules governs with its whole list, which is why
 the state's `git status*` disappears from the report above instead of coexisting with the
 project's. With an agent declared (P-125), `agent.definition` names an entry of `agents.toml`
-and it is THAT definition's rule set that governs, not `permisos.toml`.
+and it is THAT definition's rule set that governs, not `permisos.toml`. The system's `reglas`
+hold next to it: the report lists both sets, and the stricter verdict of the two wins.
 
 ## No secret in the output
 

@@ -84,6 +84,10 @@ class MagApiError(ValueError):
     """Error 4xx con mensaje para la UI."""
 
 
+class SystemRulesError(MagApiError):
+    """The rules in force are the system's, so the state's cannot be edited (409)."""
+
+
 def _base():
     from multiagentg.infrastructure import doctor
 
@@ -113,10 +117,16 @@ def _ruta_de_lectura(ruta: Path) -> Path:
     """
     if ruta.suffix.lower() == ".jsonc":
         return ruta
-    if not ruta.is_file():
+    try:
+        ruta.lstat()
+    except FileNotFoundError, NotADirectoryError:
         hermana = ruta.with_suffix(".jsonc")
         if hermana.is_file():
             return hermana
+    except OSError:
+        # Something is there: the read that follows says why it cannot be read,
+        # and the twin does not stand in for it.
+        return ruta
     return ruta
 
 
@@ -134,14 +144,29 @@ def _leer_toml(ruta: Path, defecto: dict):
     in the same shape the TOML one has always been refused with —a name, a
     reason—, and never an empty configuration: a file nobody can read must not
     be answered as if nobody had written it.
+
+    Only a file that is not there answers `defecto`. One that is there and the
+    system refuses to open —a lock, an ACL, a link to nothing— is an error too:
+    a default in its place would lift what the file forbids, and a write that
+    started from it would erase the file.
     """
     import tomlkit
 
     ruta = _ruta_de_lectura(ruta)
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if ruta.is_symlink():
+            raise MagApiError(
+                f"{ruta.name} cannot be read: a link that points to nothing"
+            ) from exc
         return tomlkit.item(defecto)
+    except UnicodeDecodeError as exc:
+        raise MagApiError(f"{ruta.name} cannot be read: it is not UTF-8 text") from exc
+    except OSError as exc:
+        raise MagApiError(
+            f"{ruta.name} cannot be read: {exc.strerror or type(exc).__name__}"
+        ) from exc
     try:
         return _analizar(ruta, texto)
     except ValueError as exc:
@@ -199,13 +224,56 @@ def _documento_de_sistema(nombre: str):
     return fuente, fuente.data
 
 
+def _claves_externas() -> dict[str, frozenset[str]]:
+    """The keys each section other modules model accepts, told by its model."""
+    from multiagentg.domain import server_env
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+
+    return {
+        "presupuesto": frozenset(Budget.off().payload()),
+        "websearch": frozenset(WebsearchPolicy().payload()),
+        "code_mode": frozenset(CodeModePolicy().payload()),
+        "image_gen": frozenset(ImageGenPolicy().payload()),
+        "server": frozenset(
+            (server_env.CLAVE_HOSTNAME, server_env.CLAVE_CORS, server_env.CLAVE_ENV)
+        ),
+    }
+
+
+def _rechazar_claves_ignoradas(doc) -> None:
+    """Refuse the keys the models would ignore: one level below what `_aplicar`
+    checks, and the sections it does not see.
+
+    A mistyped key of the administrator is a restriction that is not applied:
+    the default would stand in for it without a word.
+    """
+    externas = _claves_externas()
+    for seccion, valores in doc.items():
+        if not isinstance(valores, Mapping):
+            continue
+        for clave, valor in valores.items():
+            if seccion in externas:
+                if clave not in externas[seccion]:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}")
+                continue
+            entrada = config.entrada(seccion, clave)
+            if entrada is None or not isinstance(valor, Mapping):
+                continue
+            for hija in valor:
+                if hija not in entrada.tabla:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}.{hija}")
+
+
 def _prefs_de_sistema() -> tuple[dict, dict]:
     """The system `prefs`: `(projected sections, external sections)`.
 
     The projected ones come out resolved against the system directory and
     validated on their own, so an invalid one is told apart from a lower layer's
-    mistake. The external ones are the readers' own and stay as declared. Any
-    other section is refused.
+    mistake. The external ones stay as declared: their keys are checked here and
+    their values by their own readers. Any other section or key is refused.
     """
     fuente, doc = _documento_de_sistema("prefs.toml")
     if doc is None:
@@ -224,6 +292,7 @@ def _prefs_de_sistema() -> tuple[dict, dict]:
                 )
             else:
                 raise MagApiError(f"sección desconocida: {seccion!r}")
+        _rechazar_claves_ignoradas(doc)
         _sustituir_en(proyectadas, fuente.folder)
         import tomlkit
 
@@ -259,7 +328,7 @@ def _hooks_de_sistema() -> dict[str, str]:
     return {nombre: str(doc[nombre]) for nombre in doc}
 
 
-def _reglas_de_sistema() -> list[dict[str, str]] | None:
+def reglas_de_sistema() -> list[dict[str, str]] | None:
     """The rule list the system declares, or None when it declares none.
 
     `reglas` is the only key: remembered approvals belong to the state folder.
@@ -401,10 +470,9 @@ def _carpeta_de_capa(cwd: str | None) -> Path | None:
     the per-repo `.mag` folder inside. No new environment variable and no
     parallel list of projects: the project is where the conversation is.
     """
-    if not cwd:
-        return None
-    carpeta = Path(cwd) / CARPETA_MAG
-    return carpeta if carpeta.is_dir() else None
+    # Whether the folder is there is told by reading its files: a folder that
+    # cannot be looked into is not a project that declares nothing.
+    return Path(cwd) / CARPETA_MAG if cwd else None
 
 
 def _leer_capa(cwd: str | None, nombre: str):
@@ -485,11 +553,6 @@ def agente_de_sistema() -> dict:
     return dict(proyectadas.get("agent", {}))
 
 
-def denegaciones_de_sistema() -> list[dict[str, str]]:
-    """The `deny` rules of the system list: they also hold over an agent's own."""
-    return [fila for fila in _reglas_de_sistema() or [] if fila["veredicto"] == "deny"]
-
-
 def de_reserva(seccion: str, construir, errores):
     """The model of a projected section built from `prefs_de_reserva`.
 
@@ -538,16 +601,47 @@ def claves_sustituidas(cwd: str | None = None) -> set[str]:
     return {clave for clave, valor in ganadoras.items() if _lleva_referencia(valor)}
 
 
+def _revisar_prefs_de_sistema() -> None:
+    """The system `prefs.toml` with every one of its readers.
+
+    `leer_prefs` leaves the values of the external sections to the modules that
+    model them; a file one of those refuses is not a usable one.
+    """
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+    from multiagentg.infrastructure.agent_server.entorno_servidor import (
+        exigir_politica_del_sistema,
+    )
+
+    _, externas = _prefs_de_sistema()
+    modelos: dict[str, Callable[[dict], object]] = {
+        "presupuesto": Budget.from_dict,
+        "websearch": WebsearchPolicy.from_dict,
+        "code_mode": CodeModePolicy.from_dict,
+        "image_gen": ImageGenPolicy.from_dict,
+        "server": exigir_politica_del_sistema,
+    }
+    for seccion, valores in externas.items():
+        try:
+            modelos[seccion](valores)
+        except ValueError as exc:
+            raise ManagedConfigError(
+                f"[{seccion}] invalid in the system configuration: {exc}"
+            ) from exc
+
+
 def revisar_fuente_de_sistema(nombre: str) -> tuple[managed_config.Source, str]:
     """A system file and why it cannot be honoured, or "" when it can.
 
-    It reads with the product's own reader of that file, so a diagnostic never
+    It reads with the product's own readers of that file, so a diagnostic never
     calls usable what the product would refuse.
     """
     lectores = {
-        "prefs.toml": _prefs_de_sistema,
+        "prefs.toml": _revisar_prefs_de_sistema,
         "hooks.toml": _hooks_de_sistema,
-        "permisos.toml": _reglas_de_sistema,
+        "permisos.toml": reglas_de_sistema,
         "agents.toml": _agentes_de_sistema,
     }
     fuente = fuente_de_sistema(nombre)
@@ -690,6 +784,53 @@ def leer_prefs(cwd: str | None = None) -> dict:
     return nuevo
 
 
+def _exigir_claves_del_estado() -> None:
+    """Refuse an unknown section, key, hook or hook mode in the state files.
+
+    The sections other modules model are theirs, and a key the product renamed
+    keeps its migration warning.
+    """
+    for seccion, valores in _leer_toml(_base() / "prefs.toml", {}).items():
+        if seccion in config.SECCIONES_EXTERNAS or config.renombre(seccion):
+            continue
+        if seccion not in PREFS_DEFECTO:
+            raise MagApiError(f"prefs.toml: sección desconocida: {seccion!r}")
+        if not isinstance(valores, Mapping):
+            raise MagApiError(f"prefs.toml: {seccion} debe ser objeto")
+        for clave in valores:
+            nombre = f"{seccion}.{clave}"
+            if clave not in _claves_validas(seccion) and not config.renombre(nombre):
+                raise MagApiError(f"prefs.toml: clave desconocida: {nombre}")
+    hooks = _leer_toml(_base() / "hooks.toml", {})
+    for nombre in hooks:
+        try:
+            _validar_hook(nombre, hooks[nombre])
+        except MagApiError as exc:
+            raise MagApiError(f"hooks.toml: {exc}") from exc
+    for clave in _leer_toml(_base() / "permisos.toml", {}):
+        if clave not in ("reglas", "recordadas"):
+            raise MagApiError(f"permisos.toml: clave desconocida: {clave!r}")
+
+
+def prefs_de_la_puerta(cwd: str | None = None) -> dict:
+    """`leer_prefs` for the execution gate, which does not tolerate a mistake.
+
+    The merged values are validated against the schema whichever layer they come
+    from. The refusal names the key and never the value, which a reference may
+    have resolved from the environment or from a file.
+
+    The other readers drop a key of the state files that they do not know. Here
+    it is refused, in the three files the gate reads: a mistyped restriction is
+    one that is not applied.
+    """
+    _exigir_claves_del_estado()
+    _capa_de_hooks(cwd)
+    _capa_de_permisos(cwd)
+    prefs = leer_prefs(cwd)
+    _validar_prefs(prefs)
+    return prefs
+
+
 def con_capa_de_sistema(escritas: dict) -> dict:
     """What a write stored, with the system's keys over it: the values in force.
 
@@ -702,12 +843,51 @@ def con_capa_de_sistema(escritas: dict) -> dict:
     return escritas
 
 
+def modos_en_vigor() -> dict[str, object]:
+    """The modes the execution gate enforces, which may not be the stored ones.
+
+    A declared agent runs with the modes of its definition, and the system caps
+    them. Where the gate denies everything —a file it cannot read, an agent that
+    is not declared— the stored modes are named with `motivo`, and nothing is
+    said to be executable.
+    """
+    from multiagentg.application.command_gate import motivo_de_rechazo
+    from multiagentg.domain.risk.modes import (
+        PermissionMode,
+        politica_vendor,
+        puede_ejecutar,
+    )
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+    guardados = leer_prefs()
+    _validar_prefs(guardados)
+    contexto = gate_ejecucion.leer_contexto()
+    motivo = motivo_de_rechazo(contexto)
+    if motivo is not None:
+        return {
+            "agent": guardados["agent"]["mode"],
+            "permission": guardados["agent"]["permission"],
+            "puede_ejecutar": False,
+            "politica_vendor": politica_vendor(PermissionMode.PREGUNTAR),
+            "motivo": motivo,
+        }
+    return {
+        "agent": contexto.agente.value,
+        "permission": contexto.permiso.value,
+        "puede_ejecutar": puede_ejecutar(contexto.agente),
+        "politica_vendor": politica_vendor(contexto.permiso),
+    }
+
+
 def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> dict:
     """Write a patch over the state preferences, validated before it lands.
 
     `check` judges the patch once the schema has accepted it and before the file
-    is written: whatever it raises leaves the file as it was.
+    is written: whatever it raises leaves the file as it was. So does a system
+    file that cannot be honoured: a change its caller is told has failed must not
+    be waiting for that file to be repaired.
     """
+    _prefs_de_sistema()
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
@@ -881,11 +1061,13 @@ def leer_hooks(
 
 
 def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
+    """Store a hook's mode and answer the one in force: the system's, if any."""
     _validar_hook(nombre, modo)
+    sistema = _hooks_de_sistema()
     doc = _leer_toml(_base() / "hooks.toml", {})
     doc[nombre] = modo
     _guardar_toml(_base() / "hooks.toml", doc)
-    return {"name": nombre, "mode": modo}
+    return {"name": nombre, "mode": sistema.get(nombre, modo)}
 
 
 def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
@@ -1034,7 +1216,7 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
 
     A list the system declares replaces both, and the lower files are not read.
     """
-    sistema = _reglas_de_sistema()
+    sistema = reglas_de_sistema()
     if sistema is not None:
         return sistema
     capa = _capa_de_permisos(cwd)
@@ -1053,10 +1235,21 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
 
 
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
+    """Store the whole rule list of the state, and answer the one in force.
+
+    An editor sends back the list it was shown, with its change. While the
+    system declares `reglas` that list is the system's, so storing it would
+    erase the user's own rules for an edit that has no effect: it is refused.
+    """
     import tomlkit
 
     if not isinstance(reglas, list):
         raise MagApiError("reglas debe ser lista")
+    if reglas_de_sistema() is not None:
+        raise SystemRulesError(
+            "the rules in force are those of the system's permisos.toml, so nothing "
+            "was stored: the state's own rules are kept as they are"
+        )
     doc = _leer_toml(_base() / "permisos.toml", {})
     lista = tomlkit.aot()
     for item in reglas:
@@ -1848,6 +2041,8 @@ def register_mag_api(app, token) -> None:
     def _o_400(fn, *args):
         try:
             return fn(*args)
+        except SystemRulesError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -2226,21 +2421,8 @@ def register_mag_api(app, token) -> None:
 
     @app.get("/api/modos")
     async def modos_get(request: Request):
-        from multiagentg.domain.risk.modes import (
-            AgentMode,
-            PermissionMode,
-            politica_vendor,
-            puede_ejecutar,
-        )
-
         _autorizar_modos(request)
-        actual = _o_400(leer_prefs)["agent"]
-        return {
-            "agent": actual["mode"],
-            "permission": actual["permission"],
-            "puede_ejecutar": puede_ejecutar(AgentMode(actual["mode"])),
-            "politica_vendor": politica_vendor(PermissionMode(actual["permission"])),
-        }
+        return _o_400(modos_en_vigor)
 
     @app.put("/api/modos")
     async def modos_put(request: Request, body: ModosBody):
@@ -2253,10 +2435,15 @@ def register_mag_api(app, token) -> None:
                 **parche.get("agent", {}),
                 "permission": body.permission,
             }
-        actual = _o_400(leer_prefs)["agent"]
+        _o_400(leer_prefs)
         if parche:
-            actual = con_capa_de_sistema(_o_400(guardar_prefs, parche))["agent"]
-        return {"agent": actual["mode"], "permission": actual["permission"]}
+            _o_400(guardar_prefs, parche)
+        en_vigor = _o_400(modos_en_vigor)
+        return {
+            clave: en_vigor[clave]
+            for clave in ("agent", "permission", "motivo")
+            if clave in en_vigor
+        }
 
     # --- MCP: servidores remotos configurados desde el producto (P-126) -------
     #
