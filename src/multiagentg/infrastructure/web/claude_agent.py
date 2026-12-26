@@ -309,7 +309,7 @@ def _ask(query: str, environ: Mapping[str, str]) -> bytes:
     ) as cwd:
         _check_version(executable, env, cwd, deadline)
         finished = _launch([executable, *ARGUMENTS], data, env, cwd, deadline)
-    if finished.code == 2 and finished.stderr.startswith(_UNKNOWN_FLAG):
+    if finished.code != 0 and finished.stderr.startswith(_UNKNOWN_FLAG):
         raise _error(INCOMPATIBLE)
     _refuse_failure(finished)
     return finished.stdout

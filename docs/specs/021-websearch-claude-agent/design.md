@@ -39,7 +39,7 @@ Executable resolution uses `OPENCODE_CLAUDE_PATH` when nonempty, otherwise `shut
 
 After resolution, the adapter runs `<claude> --version` once per executable before its first search. It parses the first `X.Y.Z` tuple and requires `2.1.248` or later. A zero-exit response without a parseable version, or an older version, raises `Claude Agent: incompatible Claude Code; run claude update`; a failed version process otherwise follows the closed process-error mapping. The successful result is reused for later searches of that executable rather than probing every query.
 
-During a search, an incompatibility is recognized only by the conjunction of exit code 2 and retained stderr beginning at its first character with exactly `error: unknown option` or `error: unrecognized option`. Both produce the incompatibility message. Exit 2 with any other stderr, authentication failures and every other nonzero exit follow the ordinary R5 mappings; an authentication problem is never relabeled as an old binary. Required flags are never silently omitted.
+During a search, an incompatibility is recognized only by the conjunction of a nonzero exit, whatever its code, and retained stderr beginning at its first character with exactly `error: unknown option` or `error: unrecognized option`. Both produce the incompatibility message. A nonzero exit with any other stderr and authentication failures follow the ordinary R5 mappings; an authentication problem is never relabeled as an old binary. Required flags are never silently omitted.
 
 ## Per-query working directory and canonical invocation
 

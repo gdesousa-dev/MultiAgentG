@@ -579,7 +579,15 @@ def _result(text, **more):
         ),
         (_step(b"", b" error: unknown option", code=2), claude_agent.FAILED),
         (_step(b"", b"Error: unknown option", code=2), claude_agent.FAILED),
-        (_step(b"", b"error: unknown option", code=1), claude_agent.FAILED),
+        (
+            _step(b"", b"error: unknown option '--restricted'\n", code=1),
+            claude_agent.INCOMPATIBLE,
+        ),
+        (
+            _step(b"", b"error: unrecognized option '--x'", code=64),
+            claude_agent.INCOMPATIBLE,
+        ),
+        (_step(b"", b"warning: error: unknown option", code=1), claude_agent.FAILED),
         (_step(b"error: unknown option", NOISE, code=2), claude_agent.FAILED),
         (
             _step(_result("Not logged in · Please run /login"), code=1),

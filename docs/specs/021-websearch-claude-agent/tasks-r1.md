@@ -79,7 +79,7 @@ None related: P-124 is only the aggregate parity tracker; spec021 does not close
 
 ## Spec problems
 
-- R2 recognises an unknown option by exit code 2 only. The installed Claude Code 2.1.329, run with an empty configuration folder and no key (no account, no call), writes `error: unknown option` and exits with **1**. The code follows R2 as written, so that case answers `process failed`; the version check covers it in practice. Accepting exit code 1 too needs a change of the text.
+- R2 recognised an unknown option by exit code 2 only. The installed Claude Code 2.1.329, run with an empty configuration folder and no key (no account, no call), writes `error: unknown option` and exits with **1**. Resolved 2026-12-26: R2 and the code accept any nonzero exit with that text (T5).
 - `design.md` does not say how a signed-out account is recognised. The same run exits with 1 and answers `is_error: true` with `Not logged in · Please run /login` on the standard output; the adapter reads the documented sign-in phrases there and on the error output, only on a nonzero exit.
 
 ## Deviations accepted in the audit
