@@ -21,7 +21,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 
 #: Lo que hace el hijo: arranca `mag server` por el canal y publica lo medido.
 SONDA = r"""
-import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
+import json, os, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 
 datos = Path(sys.argv[1])
@@ -29,6 +29,8 @@ puerto = int(sys.argv[2])
 token = sys.argv[3]
 aprobacion = sys.argv[4]
 registro = Path(sys.argv[5])
+sys.path.insert(0, sys.argv[6])
+from tests.multiagentg.process_probe import command_line
 marco = 'mag-canal-v1 {"token":"%s","approval":"%s"}\n' % (token, aprobacion)
 entorno = dict(os.environ)
 entorno.pop("MAG_AUTH_TOKEN", None)
@@ -69,16 +71,8 @@ def pedir(ruta, credencial=None):
 
 # La lista de procesos, con el servidor todavia vivo: es lo único que puede
 # leerse de otro proceso (su línea de órdenes).
-linea = ""
-shell = shutil.which("powershell") or shutil.which("pwsh")
-if shell:
-    vista = subprocess.run(
-        [shell, "-NoProfile", "-Command",
-         "Get-CimInstance Win32_Process -Filter 'ProcessId=%d' "
-         "| Select-Object -ExpandProperty CommandLine" % proceso.pid],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-    )
-    linea = vista.stdout
+# It raises rather than answer an empty line.
+linea = command_line(proceso.pid)
 
 medido = {
     "pid": proceso.pid,
@@ -135,6 +129,7 @@ def sonda(tmp_path_factory: pytest.TempPathFactory) -> dict:
             TOKEN,
             APROBACION,
             str(registro),
+            str(RAIZ),
         ],
         cwd=cwd,
         env=entorno,
@@ -243,8 +238,6 @@ def test_sin_credencial_no_se_entra(sonda: dict) -> None:
 
 def test_la_linea_de_procesos_no_lleva_el_token(sonda: dict) -> None:
     """`ps -o args=` de verdad, leido con el servidor todavia vivo."""
-    if not sonda["linea_de_procesos"]:
-        pytest.skip("sin PowerShell: no hay quien lea la lista de procesos")
     assert TOKEN not in sonda["linea_de_procesos"]
     assert APROBACION not in sonda["linea_de_procesos"]
     assert "multiagentg.presentation.cli" in sonda["linea_de_procesos"]

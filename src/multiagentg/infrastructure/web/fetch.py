@@ -9,15 +9,15 @@ the model chooses, and it reuses what that probe already decided:
   decides to which addresses an outgoing request may go (P-055, P-083). For the
   web the loopback is forbidden too: what listens on this machine talks to
   whoever is sitting at it, and a port left open by another application —the
-  project's database, a router's panel— is not the web.
-- **the deadline and the size cap**: the wall deadline of `brain_health.sonda`
-  (P-081), which kills the sockets it opened. A socket timeout is per read and a
-  server that drips one byte every few seconds never trips it; the deadline is
-  for the whole read, resolution and connection included. The read itself is
-  bounded at `max_bytes` (one byte more, which is what betrays the truncation).
-  The pieces are that module's (`_Plazo`, `_abridor`, `_leer_acotado`,
-  `_describir`): they are its own, and a second copy of a deadline that has to
-  shut sockets down is a second thing to keep right.
+  project's database— is not the web. The connection applies the same judgement
+  to the address it is about to reach (`web.guarded`).
+- **the deadline and the size cap**: the wall deadline of `web.guarded`
+  (`run_within`), which cuts the sockets it opened. A socket timeout is per read
+  and a server that drips one byte every few seconds never trips it; the deadline
+  is for the whole read, the gate's own resolution and the connection included.
+  The read itself is bounded at `max_bytes` (one byte more, which is what betrays
+  the truncation). The deadline builds on the pieces of `brain_health.sonda`
+  (P-081: `_Plazo`, `_leer_acotado`, `_describir`).
 - **no credentials in the request**: no `Authorization` header, no cookie, no key
   of the environment. The tool reads pages the user pointed at; nothing of the
   product's own belongs in a request to a third party.
@@ -28,7 +28,6 @@ after.
 """
 
 import http.client
-import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +35,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 
 from multiagentg.infrastructure.brain_health import destinos, sonda
+from multiagentg.infrastructure.web import guarded
 
 #: The name the agent calls the tool with, and the one a rule of `permisos.toml`
 #: names it by. It lives here, with the code that does the reading, so the tool
@@ -56,9 +56,6 @@ FORMATS = ("markdown", "text", "html")
 #: What the request carries. Nothing that identifies anyone: no user agent with
 #: the product's name, no credentials.
 HEADERS = {"Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5"}
-
-#: How long the abandoned thread is given to die once its sockets are shut down.
-_THREAD_GRACE_S = 5.0
 
 #: What the deadline is worth at the very least: with 0 or less, Python reads it
 #: as "no timeout" (or refuses it).
@@ -238,11 +235,14 @@ def _status_reason(status: int) -> str:
     return f"the page answered {status}: there is nothing to read"
 
 
-def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
-    """The GET and what it answered, inside the deadline."""
+def _get(url: str, form: str, cap: int, deadline: guarded.Deadline) -> Page:
+    """The gate, the GET and what it answered, all inside the deadline."""
+    motivo = destinos.motivo_de_bloqueo_web(url)
+    if motivo:
+        raise FetchError(motivo)
     request = urllib.request.Request(url, headers=HEADERS)
     try:
-        open_with = sonda._abridor(deadline).open
+        open_with = guarded.opener(sonda._SinRedirecciones, deadline=deadline).open
         with open_with(
             request, timeout=max(deadline.restante(), _MIN_TIMEOUT_S)
         ) as response:
@@ -253,12 +253,18 @@ def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
         exc.close()
         raise FetchError(_status_reason(int(exc.code))) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        cause = getattr(exc, "reason", None)
+        if isinstance(cause, guarded.RefusedDestination):
+            raise FetchError(str(cause)) from exc
         # `_describir` phrases a timeout in Spanish because it is the probe's
         # own message; the tool speaks English, so its reason is translated
         # here rather than reformulated in the probe.
         reason = sonda._describir(exc)
         if isinstance(exc, TimeoutError):
             reason = "deadline reached"
+        elif isinstance(cause, TimeoutError):
+            # urllib wraps it; with the budget spent, `run_within` says so.
+            reason = "the connection timed out"
         raise FetchError(f"the page did not answer: {reason}") from exc
     return Page(
         url=url,
@@ -267,35 +273,6 @@ def _get(url: str, form: str, cap: int, deadline: sonda._Plazo) -> Page:
         text=_body(body, content_type, form, len(body) > cap),
         truncated=len(body) > cap,
     )
-
-
-def _read(
-    url: str, form: str, cap: int, seconds: float, deadline: sonda._Plazo
-) -> Page:
-    """The read in a thread the deadline can abandon: the resolution of a name
-    has no timeout of its own and a DNS that does not answer would leave the
-    agent's turn hanging (the same seam `SondaHttp.probar` uses)."""
-    outcome: list[Page | Exception] = []
-
-    def work() -> None:
-        try:
-            outcome.append(_get(url, form, cap, deadline))
-        except Exception as exc:
-            outcome.append(exc)
-
-    thread = threading.Thread(target=work, name=TOOL_NAME, daemon=True)
-    thread.start()
-    thread.join(seconds + _MIN_TIMEOUT_S)
-    if thread.is_alive():
-        deadline.cortar()
-        thread.join(_THREAD_GRACE_S)
-        raise FetchError(f"the page did not answer: deadline reached ({seconds:g} s)")
-    if not outcome:
-        raise FetchError("the read ended without anything")
-    result = outcome[0]
-    if isinstance(result, Exception):
-        raise result
-    return result
 
 
 def read(
@@ -318,9 +295,6 @@ def read(
         raise FetchError(
             f"unsupported scheme (only http or https): {scheme or 'no scheme'}"
         )
-    motivo = destinos.motivo_de_bloqueo_web(text_url)
-    if motivo:
-        raise FetchError(motivo)
     form = (format or "").strip().lower() or "markdown"
     if form not in FORMATS:
         raise FetchError(
@@ -328,4 +302,13 @@ def read(
         )
     cap = max(1, int(max_bytes))
     seconds = max(float(timeout_s), _MIN_TIMEOUT_S)
-    return _read(text_url, form, cap, seconds, sonda._Plazo(seconds))
+    try:
+        return guarded.run_within(
+            seconds,
+            lambda deadline: _get(text_url, form, cap, deadline),
+            name=TOOL_NAME,
+        )
+    except guarded.DeadlineReached:
+        raise FetchError(
+            f"the page did not answer: deadline reached ({seconds:g} s)"
+        ) from None
