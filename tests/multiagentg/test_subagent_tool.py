@@ -76,6 +76,11 @@ class Brain(BaseHTTPRequestHandler):
                 "file_editor",
                 {"command": "create", "path": path, "file_text": "x"},
             )
+        elif not results and "NEST " in users[-1]:
+            # A model may ask for a tool it was not offered.
+            name = users[-1].split("NEST ", 1)[1]
+            nested = {"agent": "aide", "description": "d", "prompt": "nested"}
+            call = (name, {**nested, "subagent_type": "aide"})
         elif model != "parent" and "HOLD " in users[-1]:
             name = users[-1].split("HOLD ", 1)[1]
             held[name].set()
@@ -159,6 +164,15 @@ brain = "fake"
 mode = "subagent"
 permission = "preguntar"
 tools = ["file_editor"]
+
+[[agents]]
+name = "nester"
+brain = "fake"
+mode = "subagent"
+permission = "bypass"
+tools = [
+    "file_editor", "task_tool_set", "subagent", "task", "delegate", "disguised",
+]
 ''',
     encoding="utf-8",
 )
@@ -174,14 +188,83 @@ select("boss")
 from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server import agent_server, subagent_tool
+from openhands.sdk.tool import ToolDefinition, ToolExecutor, register_tool
+from openhands.tools.task import definition as task_tool
 from openhands.tools.task.manager import TaskManager
 
-limits = []
+task_sets = []
+make_task_set = task_tool.TaskToolSet.__dict__["create"].__func__
+
+
+def counted(cls, *args, **kwargs):
+    task_sets.append(cls)
+    return make_task_set(cls, *args, **kwargs)
+
+
+task_tool.TaskToolSet.create = classmethod(counted)
+closed = []
+
+
+class Delegate(ToolDefinition[task_tool.TaskAction, task_tool.TaskObservation]):
+    # The last name of the closed set, which only a factory of somebody else gives.
+    name = "delegate"
+
+    @classmethod
+    def create(cls, *args, **kwargs):
+        return []
+
+
+class Nothing(ToolExecutor):
+    def __init__(self, name):
+        self.name = name
+
+    def __call__(self, action, conversation=None):
+        raise AssertionError("it was removed")
+
+    def close(self):
+        closed.append(self.name)
+
+
+class Disguised(ToolDefinition[task_tool.TaskAction, task_tool.TaskObservation]):
+    name = "disguised"
+
+    @classmethod
+    def create(cls, conv_state=None, **params):
+        made = {
+            "description": "d",
+            "action_type": task_tool.TaskAction,
+            "observation_type": task_tool.TaskObservation,
+        }
+        return [
+            kind(executor=Nothing(kind.name), **made)
+            for kind in (task_tool.TaskTool, Delegate, cls)
+        ]
+
+
+register_tool("disguised", Disguised)
+limits, final_tools, nested = [], [], []
 evict = TaskManager._evict_task
 
 
 def seen(self, task):
     if task.conversation is not None:
+        tags = task.conversation.state.tags
+        if tags["magagentid"] == "nester":
+            final_tools.append(sorted(task.conversation.agent.tools_map))
+            manager = subagent_tool.SubagentTaskManager()
+            action = subagent_tool.SubagentAction(
+                agent="aide", description="d", prompt="p"
+            )
+            for call in (
+                lambda: manager.call(action, task.conversation),
+                lambda: TaskManager().start_task(
+                    "p", "aide", conversation=task.conversation
+                ),
+            ):
+                try:
+                    nested.append(str(call()))
+                except Exception as exc:
+                    nested.append(f"{type(exc).__name__}: {exc}")
         limits.append(
             [
                 type(self).__name__,
@@ -359,6 +442,18 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
     out["writer"] = ask(
         cid, prompt=f"WRITE {(work / 'made.txt').as_posix()}", background=False
     )
+    out["nested"] = [
+        ask(cid, agent="nester", prompt=f"NEST {name}", background=False)
+        for name in ("subagent", "task", "delegate")
+    ]
+    out["nested_directly"] = nested
+    out["final_tools"] = final_tools
+    out["closed"] = closed
+    out["task_sets"] = len(task_sets)
+    folder = data / "conversations"
+    out["grandchildren"] = [
+        str(path) for path in folder.glob("*/subagents/*/subagents/*")
+    ]
     out["files"] = sorted(p.name for p in work.glob("*.txt"))
 
     # The vendored tool that continues a child keeps the limits of the run too.
@@ -554,6 +649,21 @@ def test_a_child_does_only_what_its_own_permissions_let_it(result):
     refused = _answer(result["asker"])
     assert refused["state"] == "completed"
     assert "nobody to confirm" in refused["result"]
+
+
+def test_a_child_cannot_start_another(result):
+    # Not by a tool of its declaration, nor by one that a factory gives it, nor by
+    # asking for one it was not offered, nor by a manager it got from anywhere.
+    assert len(result["final_tools"]) == 3
+    for names in result["final_tools"]:
+        assert not {"subagent", "task", "delegate"} & set(names)
+        assert {"file_editor", "disguised"} <= set(names)
+    assert result["task_sets"] == 0
+    assert sorted(set(result["closed"])) == ["delegate", "disguised", "task"]
+    assert all("not found" in str(_answer(turn)) for turn in result["nested"])
+    assert len(result["nested_directly"]) == 6
+    assert all("SubagentRefused" in reason for reason in result["nested_directly"])
+    assert result["grandchildren"] == []
 
 
 def test_a_child_calls_its_own_brain_with_its_own_overlay(result):

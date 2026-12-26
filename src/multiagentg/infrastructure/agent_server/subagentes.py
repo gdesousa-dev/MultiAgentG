@@ -19,6 +19,7 @@ Three rules hold throughout:
 """
 
 import contextlib
+import functools
 import json
 import logging
 from collections.abc import Iterator
@@ -64,6 +65,12 @@ _BOUND = "_mag_subagent_destination"
 #: The directory whose catalog a `task` tool of a conversation describes.
 _TOOL_CWD = "_mag_catalog_cwd"
 _MARK = "_mag_subagents"
+
+#: The tools that start another agent, by the name a model calls them. `delegate`
+#: is of no tool here: it is what somebody else's factory may call its own.
+DELEGATION_TOOLS: Final = frozenset({"subagent", "task", "delegate"})
+#: The same as an agent asks for them: `task` comes from a set with its own name.
+DELEGATION_SPECS: Final = DELEGATION_TOOLS | {"task_tool_set"}
 
 #: The vendor's confirmation policy for each permission mode of a declaration.
 #: What may not run is decided by the gate, not by this policy.
@@ -124,6 +131,11 @@ def subagent_definition(agent_id: object, cwd: str | None) -> AgentDefinition:
         raise SubagentRefused(str(exc)) from None
 
 
+def tools_of(defn: AgentDefinition) -> tuple[str, ...]:
+    """The tools a child is built with: a subagent starts no other subagent."""
+    return tuple(name for name in defn.tools or TOOLS if name not in DELEGATION_SPECS)
+
+
 def vendor_definition(defn: AgentDefinition):
     """What the vendor reads of a declaration: a fresh one, never a stored one.
 
@@ -138,7 +150,7 @@ def vendor_definition(defn: AgentDefinition):
         description=PURPOSE.get(
             defn.name, f"Subagent {defn.name!r} declared in agents.toml"
         ),
-        tools=list(defn.tools or TOOLS),
+        tools=list(tools_of(defn)),
         permission_mode=_CONFIRMATION[defn.permission],
     )
 
@@ -173,7 +185,7 @@ def _builder(agent_id: str):
         return Agent(
             agent_context=context,
             llm=llm,
-            tools=[Tool(name=name) for name in defn.tools or TOOLS],
+            tools=[Tool(name=name) for name in tools_of(defn)],
             condenser=default_condenser(summarizer),
         )
 
@@ -274,8 +286,11 @@ def _task_description() -> str:
 
 def check_parent_rules(parent, agent_id) -> None:
     """Refuse a call its parent's own agent may not make, before any factory."""
+    tags = getattr(getattr(parent, "state", None), "tags", None)
+    if gate_ejecucion.contexto_de_un_hijo(tags):
+        raise SubagentRefused("a subagent cannot start another subagent")
     decision = gate_ejecucion.decide_subagent_call(
-        getattr(getattr(parent, "state", None), "tags", None),
+        tags,
         _working_dir(parent),
         str(agent_id or ""),
     )
@@ -401,6 +416,52 @@ def _wrap_manager() -> None:
     task_manager._resume_task = _resume_task
 
 
+def _without_delegation(tools: list) -> list:
+    """These tools without the ones that start an agent, which are closed."""
+    kept = []
+    for tool in tools:
+        if tool.name not in DELEGATION_TOOLS:
+            kept.append(tool)
+            continue
+        close = getattr(tool.executor, "close", None)
+        if close is not None:
+            close()
+    return kept
+
+
+def _wrap_final_tools() -> None:
+    """Take from a child the delegation tools its other tools brought with them.
+
+    A factory of its own name may return one called `task`, so the names of a
+    declaration are not enough: this looks at what they were resolved to, before
+    the system prompt lists it.
+    """
+    from openhands.sdk.agent.base import AgentBase
+    from openhands.sdk.conversation.impl.local_conversation import LocalConversation
+
+    initialize = AgentBase._initialize
+    runtime_tools = LocalConversation._runtime_mcp_tools_for_agent
+
+    @functools.wraps(initialize)
+    def _initialize(self, state):
+        first = not self._initialized
+        initialize(self, state)
+        if first and gate_ejecucion.contexto_de_un_hijo(state.tags):
+            kept = _without_delegation(list(self._tools.values()))
+            self._tools = {tool.name: tool for tool in kept}
+
+    @functools.wraps(runtime_tools)
+    def _runtime_mcp_tools_for_agent(self):
+        tools = runtime_tools(self)
+        if not gate_ejecucion.contexto_de_un_hijo(self._state.tags):
+            return tools
+        # Left out and not closed: the tools of an MCP server share one client.
+        return [tool for tool in tools if tool.name not in DELEGATION_TOOLS]
+
+    AgentBase._initialize = _initialize
+    LocalConversation._runtime_mcp_tools_for_agent = _runtime_mcp_tools_for_agent
+
+
 def _wrap_task_tool() -> None:
     from openhands.sdk import subagent as vendor_package
     from openhands.sdk.subagent import registry as vendor_registry
@@ -483,6 +544,7 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
     if not getattr(vendor_manager.TaskManager, _MARK, False):
         _wrap_manager()
         _wrap_task_tool()
+        _wrap_final_tools()
         _wrap_service()
         setattr(vendor_manager.TaskManager, _MARK, True)
     _register_state_layer()

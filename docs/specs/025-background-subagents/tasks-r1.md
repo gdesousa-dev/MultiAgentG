@@ -16,8 +16,8 @@
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
 | T1 | Extract the environment notifier into one shared helper, move image generation to it, version bump | `src/multiagentg/infrastructure/agent_server/background_events.py` (new), `imagegen_body.py`; `tests/multiagentg/test_image_generation.py`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Dependencies, Cross-cutting configuration | R8 | test-driven-development, work-unit-commits | done | `c2137fc0` |
-| T2 | `subagent` tool: schema, gate identity, create/resume/run, foreground, background, join-and-wait, parent event, guide, version bump | `src/multiagentg/infrastructure/agent_server/subagent_tool.py` (new), `subagent_body.py` (new), `background_events.py`, `subagentes.py`, `gate_ejecucion.py`, `agent_server.py`; `tests/multiagentg/test_subagent_tool.py` (new), `test_subagent_background.py` (new), `test_gate_ejecucion.py`, `test_agent_server_mount.py`; `docs/guides/subagents.md` (new); the eight release surfaces of T1 | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R4, R8 | test-driven-development, work-unit-commits | pending | — |
-| T3 | Depth one at both stages and bounded manager close, version bump | `src/multiagentg/infrastructure/agent_server/subagent_body.py`, `subagentes.py`, `subagent_tool.py`; `tests/multiagentg/test_subagent_background.py`, `test_subagent_registry.py`; `docs/guides/subagents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R5 | test-driven-development, work-unit-commits | pending | — |
+| T2 | `subagent` tool: schema, gate identity, create/resume/run, foreground, background, join-and-wait, parent event, guide, version bump | `src/multiagentg/infrastructure/agent_server/subagent_tool.py` (new), `subagent_body.py` (new), `background_events.py`, `subagentes.py`, `gate_ejecucion.py`, `agent_server.py`; `tests/multiagentg/test_subagent_tool.py` (new), `test_subagent_background.py` (new), `test_gate_ejecucion.py`, `test_agent_server_mount.py`; `docs/guides/subagents.md` (new); the eight release surfaces of T1 | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R4, R8 | test-driven-development, work-unit-commits | done | `48e3d35d` |
+| T3 | Depth one at both stages and bounded manager close, version bump | `src/multiagentg/infrastructure/agent_server/subagent_body.py`, `subagentes.py`, `subagent_tool.py`; `tests/multiagentg/test_subagent_background.py`, `test_subagent_registry.py`; `docs/guides/subagents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R5 | test-driven-development, work-unit-commits | done | this row's commit |
 | T4 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R1–R5, R8 | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -91,7 +91,16 @@ None related: P-124 is the aggregate parity tracker and this revision does not d
 
 ## Spec problems
 
-None yet.
+- The bounded close came with T2 and its tests: the rounds of T2 cannot be mounted without an end. T3
+  is the depth limit.
+- The rounds are in `subagent_body.py` behind a port, and the `TaskManager` subclass in
+  `subagent_tool.py`: the first loads and is tested without the vendor, as the other tool bodies are.
+- "Under the manager's lock" is a lock per child: sending a prompt waits for the step of that child,
+  and one lock for all would hold up every other child and the close.
+- The vendored resume opens a conversation without the limits of the run. Both tools restore them,
+  and a child's limit of money is what is left of its parent's.
+- A background prompt that joins a foreground round is owed a notice, which the spec does not name:
+  that round then writes its one notice, from a thread of its own.
 
 ## Deviations accepted in the audit
 
@@ -100,3 +109,5 @@ None yet.
 ## Log
 
 - 2026-12-26 · Owner decided B-1 (option A, join and wait); spec approved under ADR-0078; tasks r1 written, waiting for spec 026.
+- 2026-12-26 · T1–T3 developed on `feat/025-027-agents` (6.2.343–6.2.345), after spec 027 r1. r2 has no tasks file
+  and was not started, so a child is not continued after a restart.

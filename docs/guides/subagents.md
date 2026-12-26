@@ -54,6 +54,9 @@ A child is continued while its conversation is open in the server; after a resta
 - **Steps and money.** A child has the parent's limit of iterations and its own `steps`. It may spend
   what is left of the parent's budget when it starts, or is continued, with what the other children
   have spent so far taken off. Two children started together are each measured against the same rest.
+- **Depth.** A subagent starts no other. The tools `subagent`, `task` and `delegate` are left out of
+  a child, whether its declaration names them or another tool brings them, and a call from a child is
+  refused.
 - **Closing.** When the conversation closes, its children are stopped and waited for, 10 seconds in
   all. One that is waiting for its model may take longer: it stops when that answer arrives, and
   closes itself then.
