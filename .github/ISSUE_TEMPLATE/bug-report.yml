@@ -7,7 +7,7 @@ body:
     id: version
     attributes:
       label: Versión
-      placeholder: "6.2.229"
+      placeholder: "6.2.232"
       description: Ejecuta `mag version --verbose` e incluye la versión de MultiAgentG.
     validations:
       required: true

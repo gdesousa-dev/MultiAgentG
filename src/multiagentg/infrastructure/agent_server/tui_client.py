@@ -53,6 +53,11 @@ HEADER_CLAVE = "X-Session-API-Key"
 #: in compatibility with launchers outside this repository (P-075) and it is
 #: the same one here: the person who started the server knows it.
 VARIABLE_TOKEN = "MAG_AUTH_TOKEN"
+#: How long the answer of the two routes that start an agent is waited for. The
+#: server answers them once it has built the agent's tools —git and, on Windows,
+#: a PowerShell session—, which on a loaded machine takes minutes: the time of an
+#: ordinary route reported as failed what the server was still doing.
+PLAZO_MONTAJE_S = 300.0
 
 
 class ErrorTui(RuntimeError):
@@ -183,6 +188,7 @@ class ClienteTui:
     ) -> None:
         self.base = asegurar_loopback(base_url)
         self._token = token.strip()
+        self._plazo_s = timeout_s
         if not self._token:
             raise SinToken("la clave de sesión no puede ir vacía")
         self._cliente = httpx.Client(
@@ -212,6 +218,11 @@ class ClienteTui:
     def _post(self, ruta: str, json: Any = None) -> Any:
         return self._enviar("POST", ruta, json=json)
 
+    def _arrancar(self, ruta: str, json: Any) -> Any:
+        """A POST the server answers once it has built the agent."""
+        plazo = httpx.Timeout(self._plazo_s, read=PLAZO_MONTAJE_S)
+        return self._enviar("POST", ruta, json=json, plazo=plazo)
+
     def _borrar(self, ruta: str) -> Any:
         return self._enviar("DELETE", ruta)
 
@@ -221,10 +232,15 @@ class ClienteTui:
         ruta: str,
         params: Mapping[str, Any] | None = None,
         json: Any = None,
+        plazo: httpx.Timeout | None = None,
     ) -> Any:
         try:
             respuesta = self._cliente.request(
-                metodo, ruta, params=dict(params or {}), json=json
+                metodo,
+                ruta,
+                params=dict(params or {}),
+                json=json,
+                timeout=httpx.USE_CLIENT_DEFAULT if plazo is None else plazo,
             )
         except httpx.HTTPError as e:
             raise ErrorTui(0, f"{metodo} {ruta}: {type(e).__name__}: {e}") from e
@@ -330,7 +346,7 @@ class ClienteTui:
                 "content": [{"type": "text", "text": primer_mensaje}],
                 "run": True,
             }
-        datos = self._post("/api/conversations", json=cuerpo)
+        datos = self._arrancar("/api/conversations", cuerpo)
         conversacion = str(datos.get("id", "")) if isinstance(datos, Mapping) else ""
         if not conversacion:
             raise ErrorTui(0, "el servidor no devolvió el id de la conversación")
@@ -338,9 +354,9 @@ class ClienteTui:
 
     def enviar(self, conversacion: str, texto: str) -> None:
         """Send a message to the conversation and let the agent run."""
-        self._post(
+        self._arrancar(
             f"/api/conversations/{conversacion}/events",
-            json={
+            {
                 "role": "user",
                 "content": [{"type": "text", "text": texto}],
                 "run": True,

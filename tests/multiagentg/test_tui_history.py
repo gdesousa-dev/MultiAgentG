@@ -478,3 +478,70 @@ def test_el_grupo_enviar_coordina_solo_enviar_e_historial(
         cliente.close()
 
     assert nombres == ["crear", "resolver", "mcp", "refresco", "enviar", "enviar"]
+
+
+@pytest.mark.parametrize(
+    ("trabajo", "pedir"),
+    [
+        ("_crear", lambda app: app.action_nueva()),
+        ("_resolver", lambda app: app.action_aprobar()),
+        ("_responder_opcion", lambda app: app.action_opcion("1")),
+        ("_probar_mcp", lambda app: app.action_probar_mcp()),
+        (
+            "_enviar",
+            lambda app: app.on_input_submitted(
+                _evento(SimpleNamespace(value=""), "hola")
+            ),
+        ),
+    ],
+)
+def test_el_refresco_no_cancela_lo_que_la_persona_pidio(
+    trabajo: str, pedir: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh of the timer can be due before the worker had its first turn.
+
+    On a loaded machine the screen's one-second refresh is always due, and an
+    exclusive worker cancels every other of its group: the key the person
+    pressed did nothing at all.
+    """
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            hechos: list[str] = []
+
+            async def hacer(*_argumentos: Any) -> None:
+                hechos.append(trabajo)
+
+            monkeypatch.setattr(caso.app, trabajo, hacer)
+
+            pedir(caso.app)
+            caso.app.action_refrescar()
+            await caso.piloto.pause()
+
+            assert hechos == [trabajo]
+
+    asyncio.run(paso())
+
+
+def test_aprobar_no_cancela_el_mensaje_que_aun_no_salio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            hechos: list[str] = []
+
+            async def aprobar(*_argumentos: Any) -> None:
+                hechos.append("aprobar")
+
+            monkeypatch.setattr(caso.app, "_resolver", aprobar)
+
+            caso.app.on_input_submitted(_evento(caso.entrada(), "hola"))
+            caso.app.action_aprobar()
+            await caso.piloto.pause()
+
+            assert caso.cliente.enviados == [("conv-A", "hola")]
+            assert hechos == ["aprobar"]
+
+    asyncio.run(paso())
