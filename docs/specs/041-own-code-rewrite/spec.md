@@ -121,6 +121,9 @@ else is removed. The execution gate, the undo history and the formatter take the
 reading of their own. A path that starts or ends with any other white space, or holds a control character or a line or paragraph
 separator, is refused with `DiffError`; so a patch with CRLF line ends is refused too.
 
+What those paths mean is not this engine's business: the gate reduces the spellings of one file (`./x`, `x.`, `x::$DATA`…) in one
+place for every file tool, `formas_canonicas` in `application/gate_rutas.py`.
+
 **B3 · Hunks.** A hunk starts with `@@` or `@@ TEXT`; the first of a section may omit it. Its lines start with a space (context), `-` (removed) or `+` (added); an empty line is empty context. `*** End of File` after a hunk ties it to the end of the file. A hunk without lines, or a line with any other start, is refused.
 
 **B4 · Placement.** Files are split at `\n`, so the text after the last newline is a line too. Hunks are placed in order, each searched for after the end of the previous one, as its context and removed lines together, and the first match wins. `@@ TEXT` first moves the search past the next line equal to TEXT, unless one was already passed; a TEXT that is not found is ignored. A hunk with only added lines goes where the search stands. Added lines go exactly where they are written among context and removed lines.

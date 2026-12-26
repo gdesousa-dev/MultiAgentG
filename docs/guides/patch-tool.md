@@ -59,6 +59,26 @@ exist apply unchanged:
 | `edit src/* allow` | A patch whose every path matches is dispensed from the confirmation of `preguntar` (unless the risk is high). A patch with even one path outside that rule asks again. |
 | no rule | The mode decides: `preguntar` asks, `automatico` and `bypass` let it through, `plan` never writes. |
 
+The gate takes the paths from the engine itself (`patch_paths`), so what it judges
+is, letter by letter, what would be written. A path with white space around it or
+with a control character inside is refused, and so is a patch with CRLF line ends.
+
+### One file, many names
+
+The same rules reach a file however a tool spells it: the file editor, `grep`,
+`glob` and `apply_patch` share one reading (`formas_canonicas` in
+`src/multiagentg/application/gate_rutas.py`), and commands use it too.
+
+- `./x`, `a/../x`, `.\x` and the absolute path are `x`, in the path and in the
+  pattern of the rule. An `allow` on `src/*` does not reach `src/../x`.
+- Windows opens `x` for `x.`, `x `, `x::$DATA`, `C:x` and `\\?\C:\dir\x`. On Linux
+  those are files of their own. The gate judges both readings, the literal name
+  and the one Windows would open, and the strictest decision wins on every system.
+- A device of Windows (`NUL`, `CON`, `COM1.txt`…) is not a file: with a Windows
+  working directory, editing one is denied in every mode.
+
+Links are not followed: the gate never looks at the disk.
+
 The confirmation, when there is one, travels the ONE tray of pending
 confirmations with its single-use id and its five minutes, exactly like every
 other confirmation of the product, and a denied patch reaches the agent as a
