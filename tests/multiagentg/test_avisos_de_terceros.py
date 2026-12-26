@@ -1,13 +1,8 @@
-"""Avisos de terceros: `THIRD_PARTY_NOTICES.md` cubre cada licencia declarada.
+"""Third-party notices: the product's own tree carries none, `vendor/` keeps its own.
 
-Los ficheros de `src/multiagentg` con código de terceros modificado llevan, en
-sus dos primeras líneas, el titular, la licencia y la nota de modificación:
-
-    # Copyright (c) <titular>. Licencia <MIT|Apache-2.0>.
-    # Modificado respecto al original. Ver THIRD_PARTY_NOTICES.md.
-
-Aquí se comprueba que el fichero de avisos existe en la raíz del repo y que cada
-licencia declarada en una cabecera tiene su sección en él.
+No file under `src/multiagentg` is third-party code, so none opens with a holder's
+header. What is redistributed lives in `vendor/`, and `THIRD_PARTY_NOTICES.md`
+keeps the notices its licenses require.
 """
 
 import re
@@ -17,54 +12,50 @@ REPO = Path(__file__).resolve().parents[2]
 NOTICES = REPO / "THIRD_PARTY_NOTICES.md"
 SRC = REPO / "src" / "multiagentg"
 
-LICENCIAS_PERMITIDAS = {"MIT", "Apache-2.0"}
-PRIMERA_LINEA = re.compile(
-    r"^# Copyright \(c\) (?P<titular>.+?)\. Licencia (?P<licencia>[A-Za-z0-9][A-Za-z0-9.-]*?)\.$"
-)
-SEGUNDA_LINEA = "# Modificado respecto al original. Ver THIRD_PARTY_NOTICES.md."
+#: The first lines of a file with third-party code: a copyright line or an SPDX tag,
+#: after whatever opens a comment in Python, a tree-sitter query or a web asset.
+HEADER = re.compile(r"^\s*(#|;+|//|/\*)\s*(Copyright\b|SPDX-)", re.IGNORECASE)
 
 
-def _cabeceras() -> list[tuple[Path, str]]:
-    """Cada fichero de `src/multiagentg` con cabecera de terceros y su licencia."""
-    encontradas: list[tuple[Path, str]] = []
-    for path in sorted(SRC.rglob("*.py")):
-        primeras = path.read_text(encoding="utf-8").splitlines()[:2]
-        if len(primeras) < 2:
+def _with_a_third_party_header(root: Path) -> list[str]:
+    found = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
             continue
-        coincide = PRIMERA_LINEA.match(primeras[0])
-        if coincide is None:
-            continue
-        assert primeras[1] == SEGUNDA_LINEA, (
-            f"{path.relative_to(REPO).as_posix()}: la segunda línea de la cabecera "
-            f"debería ser {SEGUNDA_LINEA!r}, no {primeras[1]!r}"
-        )
-        encontradas.append((path, coincide["licencia"]))
-    return encontradas
+        head = path.read_text(encoding="utf-8", errors="replace").splitlines()[:2]
+        if any(HEADER.match(line) for line in head):
+            found.append(path.relative_to(root).as_posix())
+    return found
 
 
-def test_el_fichero_de_avisos_existe_en_la_raiz() -> None:
-    assert NOTICES.is_file(), "falta THIRD_PARTY_NOTICES.md en la raíz del repo"
-    assert NOTICES.read_text(encoding="utf-8").strip(), "THIRD_PARTY_NOTICES.md vacío"
+def test_the_header_is_recognised_where_there_is_one(tmp_path: Path) -> None:
+    """Without this, the check below could pass on a pattern that matches nothing."""
+    (tmp_path / "a.py").write_text("# Copyright (c) X. MIT.\n", encoding="utf-8")
+    (tmp_path / "b.scm").write_text(
+        "; SPDX-License-Identifier: MIT\n", encoding="utf-8"
+    )
+    (tmp_path / "c.py").write_text('"""Own code."""\n', encoding="utf-8")
+
+    assert _with_a_third_party_header(tmp_path) == ["a.py", "b.scm"]
 
 
-def test_el_fichero_de_avisos_tiene_una_seccion_por_licencia() -> None:
-    texto = NOTICES.read_text(encoding="utf-8")
-    for licencia in sorted(LICENCIAS_PERMITIDAS):
-        seccion = re.compile(rf"^#+ .*\b{re.escape(licencia)}\b", re.MULTILINE)
-        assert seccion.search(texto), f"sin sección para la licencia {licencia}"
+def test_no_file_of_the_product_has_a_third_party_header() -> None:
+    assert _with_a_third_party_header(SRC) == []
 
 
-def test_hay_ficheros_con_cabecera_de_terceros() -> None:
-    """Sin esto, la comprobación de abajo pasaría en vacío."""
-    assert _cabeceras(), "ningún fichero de src/multiagentg lleva cabecera de terceros"
+def test_the_notices_keep_the_mit_license_of_vendor() -> None:
+    text = NOTICES.read_text(encoding="utf-8")
+    section = re.search(
+        r"^## MIT License$(.*?)(?=^## )", text, re.MULTILINE | re.DOTALL
+    )
+
+    assert section is not None, "THIRD_PARTY_NOTICES.md lost its MIT section"
+    assert "vendor/" in section[1]
+    assert "Permission is hereby granted" in section[1]
 
 
-def test_cada_licencia_declarada_en_una_cabecera_esta_en_los_avisos() -> None:
-    texto = NOTICES.read_text(encoding="utf-8")
-    for path, licencia in _cabeceras():
-        nombre = path.relative_to(REPO).as_posix()
-        assert licencia in LICENCIAS_PERMITIDAS, f"{nombre}: licencia {licencia!r}"
-        seccion = re.compile(rf"^#+ .*\b{re.escape(licencia)}\b", re.MULTILINE)
-        assert seccion.search(texto), (
-            f"{nombre}: THIRD_PARTY_NOTICES.md no tiene sección para {licencia}"
-        )
+def test_every_license_text_the_notices_point_at_is_in_the_tree() -> None:
+    linked = re.findall(r"\]\((LICENSES/[^)]+)\)", NOTICES.read_text(encoding="utf-8"))
+
+    assert linked
+    assert [name for name in linked if not (REPO / name).is_file()] == []
