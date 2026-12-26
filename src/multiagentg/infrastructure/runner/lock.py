@@ -16,7 +16,7 @@ from typing import Self
 if sys.platform == "win32":
     import msvcrt
 
-    def _try_lock(descriptor: int) -> bool:
+    def _take(descriptor: int) -> bool:
         try:
             msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
         except PermissionError:
@@ -27,21 +27,21 @@ if sys.platform == "win32":
             os.write(descriptor, b"\0")
         return True
 
-    def _unlock(descriptor: int) -> None:
+    def _give_back(descriptor: int) -> None:
         os.lseek(descriptor, 0, os.SEEK_SET)
         msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
 
 else:
     import fcntl
 
-    def _try_lock(descriptor: int) -> bool:
+    def _take(descriptor: int) -> bool:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
         return True
 
-    def _unlock(descriptor: int) -> None:
+    def _give_back(descriptor: int) -> None:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
 
 
@@ -87,14 +87,14 @@ class InterprocessFileLock:
         if descriptor is None:
             return
         try:
-            _unlock(descriptor)
+            _give_back(descriptor)
         finally:
             os.close(descriptor)
 
     def _attempt(self) -> bool:
         descriptor = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o666)
         try:
-            locked = _try_lock(descriptor)
+            locked = _take(descriptor)
         except BaseException:
             os.close(descriptor)
             raise

@@ -69,7 +69,7 @@ Pure text, standard library only (a test checks the imports). Callers: `patching
 - Only the first place that matches changes.
 - Tolerances, from the strictest to the loosest, each used only if the previous ones find nothing:
   1. exact lines;
-  2. indentation: the excess common to all non-blank lines of `part` and `replace` is ignored; then every non-blank line may lack the same leading text, which is put back on every non-blank line of the replacement. Different missing text on different lines is no match. Blank lines neither count nor receive indentation;
+  2. indentation: the excess common to all non-blank lines of `part` and `replace` is ignored; then every non-blank line may lack the same leading text, which is put back on every non-blank line of the replacement. Different missing text on different lines is no match. Blank lines neither count nor receive indentation. So a block indented more than the file is not found when a line of its replacement lacks that excess: the result would have the wrong indentation;
   3. one spurious blank first line in `part`, when it has more than two lines; 1 and 2 are tried again without it;
   4. elision: a line with only `...` (indentation allowed) stands for unchanged text. `part` and `replace` must have the same number of them, written identically. Each piece between them must occur exactly once in the text and is replaced there; a piece that is empty in `part` and not in `replace` is appended at the end. Anything else is "not found", not an exception.
 
@@ -83,7 +83,7 @@ Markers stand alone on their line and are five to nine signs long: `<` followed 
 
 **A4 · The name of a block** is looked for in the three lines before the marker, from the nearest backwards, going past a line only while it is a fence. Decoration is removed: leading `#`, a final `:`, surrounding backticks or asterisks, and the fence itself when a name with `.` or `/` is glued to it. `...` is not a name. Among the candidates the choice is: one equal to a name in `valid_fnames`; one equal to the base name of a valid name (the valid name is returned); one nearly equal to a valid name (`difflib`, cutoff 0.8; the valid name is returned); one that contains a dot; the first. When the search part is empty the file is new, and `valid_fnames` is not consulted. Without candidates, the previous block's name is used.
 
-**A5 · Malformed blocks** raise `ValueError` when reached; earlier blocks have already been yielded. The message starts with the text read so far and ends with the reason: ``Expected `=======` ``, ``Expected `>>>>>>> REPLACE` `` or `Bad/missing filename`.
+**A5 · Malformed blocks**, those with a marker in the wrong part included, raise `ValueError` when reached; earlier blocks have already been yielded. The message starts with the text read so far and ends with the reason: ``Expected `=======` ``, ``Expected `>>>>>>> REPLACE` `` or `Bad/missing filename`.
 
 **A6 · The hint.** `find_similar_lines` compares `search_lines` with every window of the same number of lines, by the ratio of equal lines (`difflib.SequenceMatcher` over the lists of lines), and takes the best, the earliest among equals. Below `threshold`, or with nothing in common even at threshold 0 or less, it returns `""`. If first and last lines are equal to the searched ones it returns the window; otherwise the window with five more lines on each side, within the text. Lines are joined with newlines, without a final one.
 
@@ -129,7 +129,7 @@ place for every file tool, `formas_canonicas` in `application/gate_rutas.py`.
 
 **B3 · Hunks.** A hunk starts with `@@` or `@@ TEXT`; the first of a section may omit it. Its lines start with a space (context), `-` (removed) or `+` (added); an empty line is empty context. `*** End of File` after a hunk ties it to the end of the file. A hunk without lines, or a line with any other start, is refused.
 
-**B4 · Placement.** Files are split at `\n`, so the text after the last newline is a line too. Hunks are placed in order, each searched for after the end of the previous one, as its context and removed lines together, and the first match wins. `@@ TEXT` first moves the search past the next line equal to TEXT, unless one was already passed; a TEXT that is not found is ignored. A hunk with only added lines goes where the search stands. Added lines go exactly where they are written among context and removed lines.
+**B4 · Placement.** Files are split at `\n`, so the text after the last newline is a line too. Hunks are placed in order, each searched for after the end of the previous one, as its context and removed lines together, and the first match wins. `@@ TEXT` first moves the search past the next line equal to TEXT, unless one was already passed; a TEXT that is not found is ignored. A hunk with only added lines goes where the search stands; tied to the end of the file, it goes after the last line and before its final newline. Added lines go exactly where they are written among context and removed lines.
 
 **B5 · Fuzz** adds up what had to be forgiven: 0 for exact lines, 1 when only trailing white space differs, 100 when surrounding white space differs, 1 for a TEXT found only without surrounding white space, and 10000 for an end-of-file hunk that is not at the end. Exact beats trailing, and trailing beats surrounding, over the whole remaining file. Context lines keep the file's own text.
 
@@ -208,7 +208,7 @@ The map does not need `important.py`: files without symbols already appear after
 
 **D1.** True for a well-known file **at the root** (the path is normalized; both separators work; case matters) and for `.github/workflows/<any>.yml`. The same name in a subfolder is not important.
 
-**D2.** The author compiles the list from the public documentation of each tool. It covers: version control, project documents (readme, contributing, licence, changelog, security), package manifests and locks, editor, linter and formatter settings, build tools, test runners, CI services (including `.circleci/config.yml` and `.github/dependabot.yml`), containers, cloud and hosting, database, web frameworks, API descriptions, runtime versions, documentation sites. The tests fix a minimum of each main group.
+**D2.** The author compiles the list from the public documentation of each tool. It covers: version control, project documents (readme, contributing, licence, changelog, security), package manifests and locks, editor, linter and formatter settings, build tools, test runners, CI services (including `.circleci/config.yml` and `.github/dependabot.yml`), containers, cloud and hosting, database, web frameworks, API descriptions, runtime versions, documentation sites. The tests fix a minimum of each main group. The list is not the one of earlier versions: names such as `.env.example`, `.npmrc`, `renovate.json` and `pyrightconfig.json` are not in it. No caller uses it today.
 
 ## E. `application/repomap/queries/*.scm`: tag queries
 
@@ -366,9 +366,9 @@ Callers: `api/`, `agent_server/` (guard, key gate, pairing, execution gate, envi
 
 Droppable: `require_loopback_admin_fastapi`, `require_secure_fastapi`, `TAURI_SCHEME`, `TAURI_HOSTS`, `JsonObject`.
 
-**I1 · Loopback** is `localhost`, in any case, or an address in `127.0.0.0/8` or `::1`, with or without brackets. Nothing is resolved; `0.0.0.0` and `::` are not loopback.
+**I1 · Loopback** is `localhost`, in any case, or an address in `127.0.0.0/8` or `::1`, with or without brackets. Nothing is resolved; `0.0.0.0` and `::` are not loopback. Neither is the IPv4-mapped `::ffff:127.0.0.1`: a server bound to a dual-stack address would answer 403 to local IPv4 clients, and ours binds to `127.0.0.1` (ADR-0002).
 
-**I2 · Host.** One authority: loopback name, optional port, nothing else (no user, path, query or fragment). A stated port must equal `expected_port` when that is known; an absent one is accepted. Missing or malformed is refused.
+**I2 · Host.** One authority: loopback name, optional port, nothing else (no user, path, query or fragment). A stated port must equal `expected_port` when that is known; an absent one is accepted. Missing or malformed is refused, and so is an empty port (`localhost:`).
 
 **I3 · Origin.** Absent or empty is accepted (a local client without a browser). Otherwise scheme and authority only: `http` or `https` on loopback or on `tauri.localhost`, any port; or `tauri` on loopback. `null` and everything else is refused.
 
@@ -392,14 +392,14 @@ Droppable: `require_loopback_admin_fastapi`, `require_secure_fastapi`, `TAURI_SC
 - On Windows the whole tree dies by force (`taskkill`); elsewhere the process gets `SIGTERM`. No function raises for a process that is gone or for pid 0.
 
 **J3 · Spawning.** `SpawnConfig` is a dataclass: `cwd: Path`, `command: list[str]`, `env: dict[str, str] | None = None`, `output_format: str = "stream-json"`. `ManagedProcess` is a dataclass: `pid: int`, `process: asyncio.subprocess.Process`, `session_id: str | None = None`.
-- `build_managed_env(base_env: dict[str, str] | None = None) -> dict[str, str]`: a copy of the base (ours by default) with `TERM=dumb`, `PYTHONIOENCODING=utf-8`, and `PYTHONUNBUFFERED`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER` set to `1`; without the `ANTHROPIC_*` variables, except `ANTHROPIC_API_KEY`.
-- `async spawn_process(config, sink: EventSink, generation: str) -> ManagedProcess`: starts the program without a shell, registers it and returns at once while its output is read in the background by a task that something keeps alive. A program that cannot start raises, and nothing is registered.
+- `build_managed_env(base_env: dict[str, str] | None = None) -> dict[str, str]`: a copy of the base (ours by default) with `TERM=dumb`, `PYTHONIOENCODING=utf-8`, and `PYTHONUNBUFFERED`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER` set to `1`; without the `ANTHROPIC_*` variables, except `ANTHROPIC_API_KEY`. An empty base is taken as it is and gives only the fixed variables, so `SpawnConfig(env={})` starts without `SYSTEMROOT`, which some Windows programs need.
+- `async spawn_process(config, sink: EventSink, generation: str) -> ManagedProcess`: starts the program without a shell and with an empty standard input, registers it and returns at once while its output is read in the background by a task that something keeps alive. A program that cannot start raises, and nothing is registered.
 - `async terminate_process(managed, timeout: float = 5.0) -> None`: asks, waits, forces, and unregisters in every case.
 - `spawn_sync_for_test(command: list[str], cwd: Path) -> subprocess.Popen`: same environment, both outputs in pipes, registered.
 
 **J4 · Events.** Each non-empty line of standard output (UTF-8, damaged bytes replaced) is one `HarnessEvent` with the given generation, awaited in order. The first `session_id` seen is the `thread_id` of that event and the following ones.
-- A JSON object gives kind `item`, `raw` = the object, and an `ItemUpdate` with `turn_id` (default `turn-0`), `item_id` (default: any non-empty text), `kind` = its `type` (default `item`), `title`, `raw`, and `text` = its `text`, or its `content`, or the object as JSON.
-- Any other line gives kind `notice` with the line as `message`.
+- A JSON object gives kind `item`, `raw` = the object, and an `ItemUpdate` with `turn_id` (default `turn-0`), `item_id` (default: any non-empty text), `kind` = its `type` (default `item`), `title`, `raw`, and `text` = its `text`, or its `content`, or the object as JSON. An empty `text` or `content` (`""`, `null`, `[]`, `{}`) counts as absent.
+- Any other line gives kind `notice` with the line as `message`, a line of blanks included.
 
 **Defects not to carry**
 - **J-D1.** A line that is JSON but not an object (`5`) killed the reader and lost all later output. It is a `notice`.
@@ -419,7 +419,10 @@ Droppable: `require_loopback_admin_fastapi`, `require_secure_fastapi`, `TAURI_SC
 
 **K2 · Values.** One column per record field of the same name. `raw`, `form`, `error_details` and `native_permission_defaults` are JSON text with sorted keys, no spaces and ASCII escapes; `None` is NULL. `title_search` and `cwd_search` are the case-folded title and folder. A numeric `request_id` comes back as text. `metadata` has `epoch` (32 hexadecimal digits, written on the first start and never changed) and `cursor` (a decimal number).
 
-**K3 · Running.** `start` opens and reads `epoch` and `cursor`; `close` may be repeated. SQLite never blocks the event loop, and operations are serialized. Each operation is one transaction: on an exception nothing is written, the exception passes through (`sqlite3.IntegrityError` for a broken constraint) and the store stays usable.
+**K3 · Running.** `start` opens and reads `epoch` and `cursor`. Several processes and adapters share the file, so a complete one is
+opened by reading only, also while another process writes; the write transaction is taken only when a table, an index or one of
+those two rows is missing. Several first starts at once all succeed, waiting for each other up to the busy timeout, and share one
+`epoch`. A second `start` of the same store returns when the first one has finished opening, and fails if it fails; `close` may be repeated. SQLite never blocks the event loop, and operations are serialized. Each operation is one transaction: on an exception nothing is written, the exception passes through (`sqlite3.IntegrityError` for a broken constraint) and the store stays usable.
 
 **K4 · Operations**
 
@@ -431,7 +434,7 @@ Droppable: `require_loopback_admin_fastapi`, `require_secure_fastapi`, `TAURI_SC
 | `update_settings(session, expected_revision)` | stores only `title`, `auto_title`, `model`, `reasoning_effort`, `mode`, `harness_type`; revision and version of the stored session go up by one; `updated_at` is now; returns the stored session |
 | `admit_run(session, run, item, expected_revision)` → `(CodeSession, CodeRun)` | as `update_settings`, plus the run with the next ordinal of the session, starting at 1 whatever it brought, and the item; the cursor goes up by one; `CodeConflictError` if a run is active |
 | `save_progress(session, expected_revision, *, run, items, prompts)` | if `session.revision` differs from the expected one, stores only `native_thread_id`, `native_permission_defaults`, `native_may_have_input`, `context_used_tokens`, `revision`, `version`, `updated_at`, `status`, `error`, `epoch`; if equal, the session is not touched. Run, items and prompts are inserted, or updated except for their identity: run `ordinal`, `text`, `model`, `mode`, `created_at`; item `run_id`, `sequence`. The cursor goes up by one |
-| `claim_prompt(session_id, prompt_id, response_id, generation)` | a pending prompt of that generation becomes `answering` with that `response_id`; the same `response_id` again returns it unchanged; anything else is `CodeConflictError`; a missing prompt, `CodeNotFoundError` |
+| `claim_prompt(session_id, prompt_id, response_id, generation)` | a pending prompt of that generation becomes `answering` with that `response_id`; the same `response_id` again returns it unchanged, whatever the generation, because it may come from a new connection; anything else is `CodeConflictError`; a missing prompt, `CodeNotFoundError` |
 | `get_run`, `latest_run` | the run, or `None`; the latest is the one with the greatest ordinal |
 | `runs(id)`, `prompts(id)` | by ordinal; by id |
 | `items(id, before, limit)` | the last `limit` items (all if `None`) before `(run ordinal, sequence)`, oldest first |
