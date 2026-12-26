@@ -33,6 +33,7 @@ The session token never crosses that boundary: it travels by the private channel
 it.
 """
 
+import inspect
 import json
 import os
 import subprocess
@@ -42,9 +43,32 @@ from pathlib import Path
 import pytest
 
 from tests.multiagentg.compartido import una_vez_por_ejecucion
-from tests.multiagentg.plazos import MARGEN_S
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
 
 RAIZ = Path(__file__).resolve().parents[2]
+
+
+def estado_publicado(eventos, estados):
+    """What the events published after an answer say the turn did.
+
+    The first of `estados` that was published, once the approved command has left
+    its observation; until then, "AGOTADO:" and the last status. The log is read
+    as a record of transitions and not as a snapshot: the agent goes from
+    `running` to `finished` as soon as the fake model answers, so a read that
+    comes late finds `finished` as the last status of a turn that did run.
+    """
+    publicados = [
+        evento.get("value", "?")
+        for evento in eventos
+        if evento.get("kind") == "ConversationStateUpdateEvent"
+        and evento.get("key") == "execution_status"
+    ]
+    if any(evento.get("kind") == "ObservationEvent" for evento in eventos):
+        for estado in publicados:
+            if estado in estados:
+                return estado
+    return "AGOTADO:" + (publicados[-1] if publicados else "?")
+
 
 # The probe of the first run: a real conversation against a fake model, left in
 # the state it would be in if the user walked away —the agent waiting for the
@@ -212,8 +236,14 @@ print("RESULTADO " + json.dumps(salida))
 # The probe of the second run: a NEW process, the same data dir, nothing in
 # memory. It reports what the server knows about the previous session, whether
 # the interface is sent back to the conversation that was live, and whether the
-# conversation can be continued exactly where it stopped.
-SEGUNDA = r"""
+# conversation can be continued exactly where it stopped. What it waits for after
+# the accept includes the agent's terminal, which this new process has to start
+# —PowerShell on Windows— before the turn publishes anything, hence the time of
+# a process.
+SEGUNDA = (
+    inspect.getsource(estado_publicado)
+    + f"PLAZO_PROCESO_S = {PLAZO_PROCESO_S!r}\n"
+    + r"""
 import json
 import sys
 import time
@@ -251,27 +281,17 @@ def esperar(cliente, cid, estados, segundos=90):
     return "AGOTADO:" + str(info.get("execution_status", "?"))
 
 
-def esperar_estado_publicado(cliente, cid, estados, segundos=90, desde=0):
+def esperar_estado_publicado(cliente, cid, estados, segundos, desde):
     # Wait for the live transition and command result, not a later snapshot.
-    ultimo = "?"
-    for _ in range(segundos * 4):
+    limite = time.monotonic() + segundos
+    dicho = "AGOTADO:?"
+    while dicho.startswith("AGOTADO:") and time.monotonic() < limite:
         time.sleep(0.25)
         eventos = cliente.get(
             f"/api/conversations/{cid}/events/search", headers=SESION
         ).json()["items"]
-        nuevos = eventos[desde:]
-        observado = any(
-            evento.get("kind") == "ObservationEvent" for evento in nuevos
-        )
-        for evento in nuevos:
-            if (
-                evento.get("kind") == "ConversationStateUpdateEvent"
-                and evento.get("key") == "execution_status"
-            ):
-                ultimo = evento.get("value", "?")
-        if ultimo in estados and observado:
-            return ultimo
-    return "AGOTADO:" + str(ultimo)
+        dicho = estado_publicado(eventos[desde:], estados)
+    return dicho
 
 
 with TestClient(
@@ -319,7 +339,7 @@ with TestClient(
     )
     salida["aceptar"] = r.status_code
     salida["estado_tras_aceptar"] = esperar_estado_publicado(
-        c, cid, ("running",), 15, desde=salida["eventos"]
+        c, cid, ("running",), PLAZO_PROCESO_S, desde=salida["eventos"]
     )
     salida["ficheros"] = sorted(p.name for p in trabajo.iterdir())
     salida["eventos_despues"] = len(
@@ -332,6 +352,7 @@ with TestClient(
 
 print("RESULTADO " + json.dumps(salida))
 """
+)
 
 
 #: What one probe costs at most: the subprocess runs with a 900 s cap
@@ -503,3 +524,27 @@ def test_la_conversacion_se_puede_continuar_donde_se_quedo(segunda):
 def test_la_confirmacion_restaurada_sirve_para_el_mismo_comando(segunda):
     """The restored id still spends its approval, and only its own."""
     assert segunda["bandeja"][0]["huella"]
+
+
+_CORRE = {
+    "kind": "ConversationStateUpdateEvent",
+    "key": "execution_status",
+    "value": "running",
+}
+_ACABA = {**_CORRE, "value": "finished"}
+_OBSERVA = {"kind": "ObservationEvent"}
+
+
+@pytest.mark.parametrize(
+    ("eventos", "dicho"),
+    [
+        ([_CORRE, _OBSERVA], "running"),
+        # A late read: the fake model already answered and the turn ended.
+        ([_CORRE, _OBSERVA, _ACABA], "running"),
+        ([_CORRE], "AGOTADO:running"),
+        ([_OBSERVA, _ACABA], "AGOTADO:finished"),
+        ([], "AGOTADO:?"),
+    ],
+)
+def test_lo_publicado_tras_aceptar_dice_si_el_turno_siguio(eventos, dicho):
+    assert estado_publicado(eventos, ("running",)) == dicho

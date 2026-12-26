@@ -10,8 +10,8 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Implement the authenticated compatible System One route, exact schemas/pass-through, bounded TypeSafe transport, safe status matrix, usage accounting and guide | `src/multiagentg/domain/systemone.py`; `src/multiagentg/infrastructure/systemone.py`; `src/multiagentg/infrastructure/agent_server/systemone_route.py`, `agent_server.py`; `tests/multiagentg/test_systemone.py`, `test_systemone_route.py`; `docs/guides/systemone.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R9 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
+| T1 | Implement the authenticated compatible System One route, exact schemas/pass-through, bounded TypeSafe transport, safe status matrix, usage accounting and guide | `src/multiagentg/domain/systemone.py`; `src/multiagentg/infrastructure/systemone.py`; `src/multiagentg/infrastructure/agent_server/systemone_route.py`, `agent_server.py`; `tests/multiagentg/test_systemone.py`, `test_systemone_route.py`; `docs/guides/systemone.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R9 | test-driven-development, work-unit-commits | done | `b9cf8028`, `de49ec79`, `a69c1d4c`, `cd904dd3` |
+| T2 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | in progress | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
 
@@ -23,6 +23,7 @@ Order: T1 is the only implementation unit. Forecast: about 1,400 written lines, 
 - Existing request cap is 32 MiB and ADR-0039 requires 413 → auth → 422 → execution.
 - TypeSafe optional/null rules differ by question type; Score criteria entries never accept null.
 - `UsoV1.contar` needs `Usage(prompt_tokens=..., completion_tokens=...)`; direct construction preserves actual 0/0 and leaves total/cache/reasoning unset.
+- Review-r1's 4 blocks, 3 important and 1 minor are all applied. B-4 chose compatible upstream-status preservation under the owner's local-compatible-route decision.
 
 ## How it is verified
 
@@ -41,6 +42,7 @@ Extended level 1, when a task touches a risk zone (its `Zone` cell):
 | Zone | Paths that put a task in it | Commands |
 |---|---|---|
 | Migration | none in this repo | none |
+| Auth or security | Route/auth order, Bearer key, upstream errors | 413/401/403/422 ordering, scoped-key parity, no-upstream-on-refusal, secret/body sentinels and fixed safe error bodies |
 | API contract | `/v1/systemone`, request/response JSON | Full per-type/null/boundary matrix, original decoded-value pass-through, answer correspondence and compatible status/Retry-After matrix |
 | Dependencies | `pyproject.toml`, `uv.lock`, existing httpx/pydantic only | `uv lock --check`, dependency audit and proof that no SDK is added |
 | CI workflows and scripts | release fixture only | release/version tests, suppressions and AST duplicate-name scan |
@@ -58,9 +60,11 @@ The developer does not run the full suite or real TypeSafe traffic. CI is the su
 
 | Requirement | Tests |
 |---|---|
+| R1 | Route snapshot membership, exact helper/credentials and 413/auth/422/no-upstream order |
 | R2–R3 | Official request types, optional/null rules, numeric boundaries and unaltered model/value forwarding |
 | R4–R5 | Fixed URL/auth/no-proxy/wall deadline/incremental cap/no redirects and original decoded-JSON identity |
 | R6 | Exact answers/model/usage families and question-criteria-probability-legend correspondence |
+| R7 | Complete local/upstream status map, fixed details, Retry-After and secret/body sentinels |
 | R8 | One direct Usage conversion including 0/0 and zero entries on failures |
 | R9 | No SDK/second route/real traffic, existing suites, guide and synchronized release surfaces |
 

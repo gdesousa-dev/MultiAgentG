@@ -32,6 +32,7 @@ import http.client
 import json
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -60,12 +61,12 @@ class _Plazo:
     """El plazo de pared de una sonda: lo que lo pasa se corta, no se espera.
 
     `SondaHttp.probar` corre la petición en un hilo aparte y espera como mucho
-    `segundos`. Al vencer, `cortar` apaga los sockets que el hilo tenga abiertos
+    `segundos`. Al vencer, `cortar` corta los sockets que el hilo tenga abiertos
     para que no siga leyendo a un servidor que gotea: sin eso el hilo abandonado
-    seguiría colgado de él. El socket se anota antes de conectar y antes del
-    apretón TLS, y cada dirección del nombre se intenta con el tiempo que QUEDA y
-    no con el plazo entero (P-088): con N direcciones mudas, el hilo acababa N
-    plazos después.
+    seguiría colgado de él. El socket se anota en cuanto conecta, y el de TLS
+    antes de su apretón, porque se queda con el descriptor del primero. Cada
+    dirección del nombre se intenta con el tiempo que QUEDA y no con el plazo
+    entero (P-088): con N direcciones mudas, el hilo acababa N plazos después.
     """
 
     def __init__(self, segundos: float) -> None:
@@ -102,27 +103,45 @@ class _Plazo:
 
 
 def _apagar(sock: socket.socket) -> None:
-    """Corta el socket en ambos sentidos: la lectura bloqueada en otro hilo acaba.
+    """Cut the socket so that a read blocked on it in another thread ends.
 
-    Se llama al `shutdown` de la clase base y no al del socket: en un socket TLS
-    el suyo deja de entender lo que hay por debajo mientras otro hilo lo lee.
+    The shutdown does it on Linux. Windows also needs the handle closed, and
+    `close` is not enough: while a `makefile` is open (urllib holds one from the
+    headers on) it only marks the socket, so the handle is detached and closed.
+    Not on Linux, where the close wakes nothing and the number would be free for
+    another socket while the reader may still use it.
+
+    Both calls are the base class's: on a TLS socket its own `shutdown` and
+    `detach` drop the TLS object under the thread that is reading it.
     """
     with contextlib.suppress(OSError):
         socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    if sys.platform == "win32":
+        # -1 once closed or handed over to TLS: there is nothing left to close.
+        handle = socket.socket.detach(sock)
+        if handle != -1:
+            with contextlib.suppress(OSError):
+                socket.close(handle)
 
 
-def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
+def _conectar(
+    plazo: _Plazo, direccion: tuple[str, int], juzgadas: list[str] | None = None
+) -> socket.socket:
     """La conexión TCP, dirección a dirección, con el tiempo que queda en cada una.
 
     `socket.create_connection` con el nombre daría a cada dirección el timeout
-    entero: con N direcciones mudas, N plazos. Aquí se resuelve con
-    `destinos._resolver` (la misma resolución que ya pasó el bloqueo de destinos)
-    y cada intento recibe solo lo que queda. El socket se anota en cuanto conecta,
-    antes del apretón TLS, para que `cortar` también lo corte ahí.
+    entero: con N direcciones mudas, N plazos. Cada intento recibe solo lo que
+    queda. El socket se anota en cuanto conecta, antes del apretón TLS, para que
+    `cortar` también lo corte ahí.
+
+    `juzgadas` are the answers the destination was judged by: the connection goes
+    to one of them and the name is not looked up again, so a DNS that changes its
+    answer (rebinding) reaches nothing. With None nothing was judged (the proxy's
+    own host, or a fixed destination) and the name is resolved here.
     """
     host, puerto = direccion
-    ultimo: OSError = OSError(f"{host} no dio ninguna dirección")
-    for ip in destinos._resolver(host, puerto):
+    ultimo: OSError = socket.gaierror(socket.EAI_NONAME, "el nombre no resuelve")
+    for ip in destinos._resolver(host, puerto) if juzgadas is None else juzgadas:
         plazo.comprobar()
         try:
             sock = socket.create_connection(
@@ -137,7 +156,7 @@ def _conectar(plazo: _Plazo, direccion: tuple[str, int]) -> socket.socket:
 
 
 def _abridor(
-    plazo: _Plazo, *, sin_proxy: bool = False
+    plazo: _Plazo, *, sin_proxy: bool = False, juzgadas: list[str] | None = None
 ) -> urllib.request.OpenerDirector:
     """Un abridor de urllib cuyas conexiones anotan su socket en el plazo.
 
@@ -154,30 +173,52 @@ def _abridor(
     a loopback server failed with "conexion rechazada" and the server never saw
     the request, because urllib sent it to the proxy. An empty `ProxyHandler`
     removes the environment's handler, which `build_opener` installs by default.
+
+    `juzgadas` (see `_conectar`) applies to a direct connection: through a proxy
+    the connection is the proxy's, and the proxy resolves the name.
     """
 
-    def crear(direccion, timeout=None, source_address=None, *args):
-        return _conectar(plazo, direccion)
-
     class Http(http.client.HTTPConnection):
+        juzgadas: list[str] | None = None
+
         def connect(self) -> None:
-            self._create_connection = crear
+            self._create_connection = self._crear
             super().connect()
 
-    class Https(http.client.HTTPSConnection):
-        def connect(self) -> None:
-            self._create_connection = crear
-            super().connect()
+        def _crear(self, direccion, timeout=None, source_address=None):
+            return _conectar(plazo, direccion, self.juzgadas)
+
+    class Https(Http, http.client.HTTPSConnection):
+        pass
+
+    def conexion_de(clase: type[Http], pedido: urllib.request.Request):
+        # A proxy handler has already replaced the host of a proxied request.
+        directa = pedido.host == urllib.request.Request(pedido.full_url).host
+
+        def construir(host: str, **opciones) -> Http:
+            conexion = clase(host, **opciones)
+            conexion.juzgadas = juzgadas if directa else None
+            return conexion
+
+        return construir
+
+    class Tls(ssl.SSLSocket):
+        # `wrap_socket` moves the handle out of the socket `_conectar` registered:
+        # without this one the cut would reach nothing over https.
+        def do_handshake(self, block: bool = False) -> None:
+            plazo.registrar(self)
+            super().do_handshake(block)
 
     contexto = ssl.create_default_context()
+    contexto.sslsocket_class = Tls
 
     class ManejadorHttp(urllib.request.HTTPHandler):
         def http_open(self, req):
-            return self.do_open(Http, req)
+            return self.do_open(conexion_de(Http, req), req)
 
     class ManejadorHttps(urllib.request.HTTPSHandler):
         def https_open(self, req):
-            return self.do_open(Https, req, context=contexto)
+            return self.do_open(conexion_de(Https, req), req, context=contexto)
 
     proxy = (
         urllib.request.ProxyHandler({}) if sin_proxy else urllib.request.ProxyHandler()
@@ -248,7 +289,13 @@ def _tope_legible(maximo: int) -> str:
 
 
 def _pedir(
-    base_url: str, api_key: str | None, plazo: _Plazo, inicio: float, *, sin_proxy: bool
+    base_url: str,
+    api_key: str | None,
+    plazo: _Plazo,
+    inicio: float,
+    *,
+    sin_proxy: bool,
+    juzgadas: list[str],
 ) -> ResultadoSonda:
     """El `GET {base_url}/models` y lo que contestó, dentro del plazo."""
     try:
@@ -259,7 +306,7 @@ def _pedir(
         if api_key:
             pedido.add_header("Authorization", "Bearer " + api_key)
         plazo.comprobar()
-        abrir = _abridor(plazo, sin_proxy=sin_proxy).open
+        abrir = _abridor(plazo, sin_proxy=sin_proxy, juzgadas=juzgadas).open
         with abrir(pedido, timeout=max(plazo.restante(), _TIMEOUT_MINIMO_S)) as resp:
             estado = resp.status
             cuerpo = _leer_acotado(resp, MAX_BYTES, plazo)
@@ -304,7 +351,8 @@ def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSond
     el host resuelve, no por cómo está escrita la URL.
     """
     inicio = time.perf_counter()
-    destinatarios = destinos.direcciones(base_url)
+    respuestas = destinos.respuestas(base_url)
+    destinatarios = destinos.direcciones_de(respuestas)
     motivo = destinos.bloqueo_de(destinatarios)
     if motivo:
         return ResultadoSonda(alcanzable=False, error=motivo, destino_bloqueado=True)
@@ -316,6 +364,7 @@ def _sondear(base_url: str, api_key: str | None, plazo: _Plazo) -> ResultadoSond
         plazo,
         inicio,
         sin_proxy=loopback,
+        juzgadas=respuestas,
     )
     return replace(resultado, clave_retenida=retenida and resultado.alcanzable)
 
