@@ -59,10 +59,13 @@ path `OPENCODE_CLAUDE_PATH` holds.
 **Who pays.** The account Claude Code is signed in to, normally your
 subscription: searches count against the usage of your plan. The credentials are
 Claude Code's own, in its usual folder or the one `CLAUDE_CONFIG_DIR` names;
-this product never reads them. `ANTHROPIC_API_KEY` is not needed. If the
-environment of the server has one, Claude Code uses it instead and bills the
-API; a key of that name in the protected store counts, because `mag server`
-loads the store into its environment. `cost_per_query` works as with any other
+this product never reads them. `ANTHROPIC_API_KEY` is not needed. If you want
+the searches billed to the API, start `mag` with that variable already in its
+environment: that is your choice, and Claude Code uses the key. The same goes
+for `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`.
+A key in the protected store is never used for it, nor is one of an account of
+`mag` or of the `[server]` section: `mag` loads those for its brains, and they
+do not decide who pays for a search. `cost_per_query` works as with any other
 provider: nothing is inferred from your plan or from an API price.
 
 **What the search can and cannot do.** Each query is one process with one tool,
@@ -79,7 +82,7 @@ WebSearch, and two turns:
 - it has 120 seconds, the version check of the first search included, and a
   limit on what it may write. Past either, it is ended with everything it
   launched. Nothing is tried twice;
-- an `ANTHROPIC_BASE_URL` of yours is used only if it is an `http` or `https`
+- an `ANTHROPIC_BASE_URL` you started `mag` with is used only if it is an `http` or `https`
   address with no user, password, query or fragment, and one the product goes
   out to: this machine and link-local addresses are refused.
 

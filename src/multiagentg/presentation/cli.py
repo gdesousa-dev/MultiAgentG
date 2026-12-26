@@ -1754,10 +1754,15 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     vendor = _vendor_dir()
     if vendor is not None and str(vendor) not in sys.path:
         sys.path.insert(0, str(vendor))
-    _persistencia_vendor(
-        Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
-        os.environ,
-    )
+    # What is loaded here is not what the user started `mag` with, and a key of
+    # the store must not pass for one the user exported: the names are noted.
+    from multiagentg.infrastructure.launch_environment import recording
+
+    with recording(os.environ):
+        _persistencia_vendor(
+            Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
+            os.environ,
+        )
     # B-15: el entorno que el estado declara (`[server].env`) entra en el
     # entorno de ESTE proceso antes de que nada lo lea, y lo que el entorno ya
     # trae gana: un lanzador que pone una variable está hablando de esta corrida.
@@ -1766,7 +1771,8 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     from multiagentg.infrastructure.managed_config import ManagedConfigError
 
     try:
-        os.environ.update(entorno_servidor.entorno_del_servidor())
+        with recording(os.environ):
+            os.environ.update(entorno_servidor.entorno_del_servidor())
     except ManagedConfigError:
         raise  # the system's refusal stops the start: no default stands in
     except Exception as e:  # un estado ilegible no debe impedir arrancar

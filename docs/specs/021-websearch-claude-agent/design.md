@@ -25,6 +25,8 @@ The process transport has no fabricated endpoint. `destination_reason` and `key_
 
 Default subscription/OAuth credentials come from Claude's normal configuration location or the independently inherited `CLAUDE_CONFIG_DIR`. The empty `--setting-sources` argument disables settings discovery, not that credential store. `ANTHROPIC_API_KEY` is not required: when explicitly supplied it is an authentication and API-billing override, not a replacement of the default subscription behavior. The guide presents `claude auth login` and plan usage as the default path and API billing only as that explicit alternative. No `CLAUDE_CODE_SIMPLE` mode is enabled.
 
+`infrastructure/launch_environment.py` tells what the user started `mag` with from what `mag` added. The three places that load credentials or `[server]` variables (`cli._run_server`, and the two of `headless.py`) do it inside `recording`, which writes the names it saw change, never a value, in `MAG_ADDED_VARIABLES`. The list is itself a variable so that a replacement server, which inherits the loaded keys, inherits the difference too. The adapter forwards the four variables that choose the account only when they are not in that list, and judges `ANTHROPIC_BASE_URL` after that filter.
+
 Before `motivo_de_bloqueo_web` or any process creation, a configured `ANTHROPIC_BASE_URL` must satisfy all of this ordered grammar:
 
 1. It equals its `.strip()` and `urllib.parse.urlsplit(value)` and the parsed properties used below raise no exception.

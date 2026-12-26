@@ -16,6 +16,9 @@ keeps closed is the program itself:
   the caller's repository;
 - **what it sees**: only the variables of `INHERITED`. No key of another
   provider and no proxy reaches it, and its background traffic is off;
+- **who pays**: the account the program is signed in to. A key, a token or an
+  address of `CHOICES` changes that, so it reaches the program only when the
+  user started `mag` with it, never when `mag` took it from its own store;
 - **how long and how much**: one wall deadline and one cap per output, with the
   whole tree of processes ended when it returns (`bounded_process`);
 - **what it says when it fails**: one of eight fixed messages. Nothing the
@@ -36,6 +39,7 @@ from typing import Any
 
 from multiagentg.domain.websearch import MAX_RESULTS, ProviderAnswer
 from multiagentg.infrastructure.brain_health import destinos
+from multiagentg.infrastructure.launch_environment import given_by_the_user
 from multiagentg.infrastructure.web import bounded_process
 from multiagentg.infrastructure.web.providers_http import (
     SUMMARY_MAX,
@@ -148,6 +152,16 @@ INHERITED = (
     "NODE_EXTRA_CA_CERTS",
 )
 
+#: Of those, the ones that choose the account and who is billed.
+CHOICES = frozenset(
+    {
+        BASE_URL_VARIABLE,
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_CUSTOM_HEADERS",
+    }
+)
+
 #: Always set, whatever the user's environment says: a search makes no other
 #: traffic than the search.
 FORCED = {
@@ -223,8 +237,17 @@ def _check_base_url(environ: Mapping[str, str]) -> None:
 
 
 def _child_environment(environ: Mapping[str, str]) -> dict[str, str]:
-    """The whole environment of the program: `INHERITED` and then `FORCED`."""
-    inherited = {name: environ[name] for name in INHERITED if name in environ}
+    """The whole environment of the program: `INHERITED` and then `FORCED`.
+
+    `mag server` fills its environment with the keys of the protected store and
+    the active accounts, for its brains. None of that is the user choosing who
+    pays for a search, so of `CHOICES` only what the user gave is passed on.
+    """
+    inherited = {
+        name: environ[name]
+        for name in INHERITED
+        if name in environ and (name not in CHOICES or given_by_the_user(name, environ))
+    }
     if not inherited.get(BASE_URL_VARIABLE):
         inherited.pop(BASE_URL_VARIABLE, None)
     return inherited | FORCED
@@ -298,8 +321,8 @@ def _check_version(
 def _ask(query: str, environ: Mapping[str, str]) -> bytes:
     """What the program answers to one query, as it wrote it."""
     executable = _executable(environ)
-    _check_base_url(environ)
     env = _child_environment(environ)
+    _check_base_url(env)
     data = query.encode("utf-8")
     deadline = time.monotonic() + DEADLINE_S
     # Windows may keep a folder for a moment after its last process has gone;

@@ -2,7 +2,8 @@
 
 The fake is a script beside a launcher named as the real program (`claude.cmd`
 on Windows, `claude` elsewhere), in a folder with a space. It writes down how it
-was called and answers what the test planned. No Claude Code, no account and no
+was called —of its variables, only the names— and answers what the test planned.
+No Claude Code, no account and no
 network take part: what the real program does with these arguments is its own
 documented contract and is not proved here.
 """
@@ -21,6 +22,7 @@ import pytest
 from multiagentg.domain.websearch import ProviderAnswer, WebsearchPolicy
 from multiagentg.infrastructure.agent_server import websearch_body
 from multiagentg.infrastructure.brain_health import destinos
+from multiagentg.infrastructure.launch_environment import recording
 from multiagentg.infrastructure.web import bounded_process, claude_agent
 from multiagentg.infrastructure.web.bounded_process import Finished
 from multiagentg.infrastructure.web.providers import ask_of
@@ -76,7 +78,7 @@ asked_version = sys.argv[1:] == ["--version"]
 call = {
     "argv": sys.argv[1:],
     "stdin": sys.stdin.buffer.read().hex(),
-    "env": dict(os.environ),
+    "names": sorted(os.environ),
     "cwd": os.getcwd(),
     "files": os.listdir("."),
 }
@@ -336,7 +338,7 @@ def test_each_query_has_an_empty_folder_that_goes_with_it(fake):
     assert first["cwd"] != second["cwd"]
     for call in (first, second):
         _folder_is_its_own_and_gone(call)
-        assert call["env"].get("CLAUDE_CONFIG_DIR") is None
+        assert "CLAUDE_CONFIG_DIR" not in call["names"]
 
 
 def test_an_answer_that_is_not_json_also_leaves_no_folder(fake):
@@ -368,6 +370,7 @@ def test_the_settings_of_the_user_and_the_project_do_not_reach_the_program(
     _answer(fake, HOME=str(home), USERPROFILE=str(home))
     for call in fake.calls():
         assert SENTINEL not in json.dumps(call)
+        assert not {"HTTPS_PROXY", "OTHER_API_KEY"} & set(call["names"])
         assert Path(call["cwd"]) != project
     arguments = fake.searches()[0]["argv"]
     assert arguments[arguments.index("--setting-sources") + 1] == ""
@@ -482,7 +485,7 @@ def test_an_explicit_key_reaches_the_program_and_nothing_else(fake, caplog):
     caplog.set_level("DEBUG")
     _answer(fake, ANTHROPIC_API_KEY=SENTINEL, ANTHROPIC_CUSTOM_HEADERS=f"x: {SENTINEL}")
     (search,) = fake.searches()
-    assert search["env"]["ANTHROPIC_API_KEY"] == SENTINEL
+    assert "ANTHROPIC_API_KEY" in search["names"]
     assert SENTINEL not in json.dumps(search["argv"])
     assert SENTINEL not in caplog.text
 
@@ -542,16 +545,108 @@ def test_an_address_the_rule_cannot_judge_is_refused(fake, monkeypatch):
     _refused(lambda: _answer(fake, ANTHROPIC_BASE_URL="https://api.example"), UNSAFE)
 
 
-def test_a_public_address_travels_as_it_was_written(fake, monkeypatch):
+def test_a_public_address_travels_as_it_was_written(monkeypatch):
     resolver_nombres(monkeypatch, {"api.example": [PUBLICO]})
-    _answer(fake, ANTHROPIC_BASE_URL="https://api.example/base")
-    seen = fake.searches()[0]["env"]["ANTHROPIC_BASE_URL"]
-    assert seen == "https://api.example/base"
+    given = {"ANTHROPIC_BASE_URL": "https://api.example/base"}
+    assert _launched_with(monkeypatch, given) == given | FORCED
 
 
 def test_an_empty_address_is_no_address(fake):
     _answer(fake, ANTHROPIC_BASE_URL="")
-    assert "ANTHROPIC_BASE_URL" not in fake.searches()[0]["env"]
+    assert "ANTHROPIC_BASE_URL" not in fake.searches()[0]["names"]
+
+
+# --- Who chose the account: only the user, by starting mag with it ------------
+
+
+CHOICES = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+)
+
+
+def test_what_mag_added_to_its_environment_chooses_no_account(monkeypatch):
+    """An added address is not judged either: it is simply not there."""
+    environ = {"HOME": "/h", "ANTHROPIC_API_KEY": ""}
+    with recording(environ):
+        environ |= dict.fromkeys(CHOICES, SENTINEL)
+    assert _launched_with(monkeypatch, environ) == {"HOME": "/h"} | FORCED
+
+
+#: `mag server` as it is typed, up to where it finds no session token and stops:
+#: by then it has filled its environment. Then one search of the agent's tool in
+#: that same process, and the same again in the server that would replace it.
+STARTS = """
+import os, subprocess, sys, types
+from pathlib import Path
+state, stored = Path(sys.argv[1]), sys.argv[2].split(",")
+from multiagentg.infrastructure import clave_secretos
+try:
+    clave_secretos.desproteger(clave_secretos.proteger(b"probe"))
+except clave_secretos.ClaveSecretosError:
+    clave_secretos.sys = types.SimpleNamespace(platform="linux")
+from multiagentg.infrastructure.agent_server import relevo
+if relevo.MARCA not in os.environ:
+    for name in stored:
+        clave_secretos.guardar_clave(state, name, "stored-value")
+from multiagentg.presentation import cli
+assert cli.main(["server", "--data-dir", str(state)]) == 1
+assert all(os.environ.get(name) for name in stored)
+from multiagentg.infrastructure.agent_server import websearch_body
+answer = websearch_body.buscar("q")
+assert not answer.error, answer.texto
+if relevo.MARCA not in os.environ:
+    child = dict(os.environ) | {relevo.MARCA: "1"}
+    subprocess.run(
+        [sys.executable, "-c", sys.orig_argv[-3], *sys.argv[1:]],
+        env=child, stdin=subprocess.DEVNULL, check=True,
+    )
+"""
+
+
+@pytest.mark.parametrize("exported", [False, True], ids=["stored", "exported"])
+def test_a_key_of_the_store_never_reaches_the_program_and_an_exported_one_does(
+    exported, fake, tmp_path
+):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "prefs.toml").write_text(
+        '[websearch]\nprovider = "claude-agent"\n', encoding="utf-8"
+    )
+    root = Path(__file__).resolve().parents[2]
+    environment = _environment(
+        OPENCODE_CLAUDE_PATH=str(fake.path),
+        MULTIAGENTG_HOME=str(state),
+        PYTHONPATH=os.pathsep.join([str(root / "src"), str(root / "vendor")]),
+        PYTHONUTF8="1",
+        PATH=os.environ.get("PATH", ""),
+        **dict.fromkeys(
+            ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"),
+            str(tmp_path),
+        ),
+    )
+    if exported:
+        environment["ANTHROPIC_API_KEY"] = "exported-value"
+    stored = "ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN,ANTHROPIC_BASE_URL"
+    finished = subprocess.run(
+        [sys.executable, "-c", STARTS, str(state), stored],
+        env=environment,
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=PLAZO_PROCESO_S,
+    )
+    assert finished.returncode == 0, finished.stdout + finished.stderr
+    searches = fake.searches()
+    assert len(searches) == 2
+    for search in searches:
+        received = {name for name in search["names"] if name.startswith("ANTHROPIC")}
+        assert received == ({"ANTHROPIC_API_KEY"} if exported else set())
 
 
 # --- What it says when it fails -----------------------------------------------
@@ -865,7 +960,8 @@ def test_an_answer_of_another_shape_is_refused_whole(answer, monkeypatch):
 def _signed_in(monkeypatch, fake) -> None:
     """The environment of the server names the fake program and no address."""
     monkeypatch.setenv("OPENCODE_CLAUDE_PATH", str(fake.path))
-    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    for name in CHOICES:
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_the_policy_reaches_the_program_and_counts_one_answer(fake, monkeypatch):
@@ -956,5 +1052,6 @@ def test_the_guide_says_how_to_use_it_and_what_each_failure_means():
         "managed settings",
         "temporary folder",
         "`ANTHROPIC_API_KEY` is not needed",
+        "A key in the protected store is never used for it",
     ):
         assert said in guide, said

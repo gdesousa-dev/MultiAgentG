@@ -1,6 +1,6 @@
 # Tasks r1 · Spec 021 · Claude Agent websearch provider
 
-- **Status:** T1–T3 done; audits pending
+- **Status:** T1–T3, T5 and T6 done; audits pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; registry, process adapter and normalization share the same provider contract
 - **Branch:** `feat/021-agent-websearch`, base the local `migration/public`, which already has specs 015 and 020; worktree `.claude/worktrees/agent-websearch`
@@ -14,6 +14,8 @@
 | T2 | Implement executable resolution/version checks, exact restricted WebSearch invocation, per-query cwd, settings/environment isolation, bounded process lifecycle and closed sanitized errors | `src/multiagentg/infrastructure/web/claude_agent.py`, `tests/multiagentg/test_web_claude_agent.py`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, Dependencies, Cross-cutting configuration | R2, R3, R4, R5 | test-driven-development, systematic-debugging, work-unit-commits | done | `4941cc54` |
 | T3 | Complete structured-output normalization, integrate adapter/pipeline behavior, document prerequisites and synchronize all eight release surfaces | `src/multiagentg/infrastructure/web/claude_agent.py`, `src/multiagentg/infrastructure/web/search.py`, `tests/multiagentg/test_web_claude_agent.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `docs/guides/web-search.md`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R6, R9 and final R1–R8 integration | test-driven-development, work-unit-commits | done | `a6a60eb0` |
 | T4 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
+| T5 | An unknown option is an incompatible Claude Code whatever its nonzero exit code (R2 as amended) | `claude_agent.py`, its test, `spec.md`, `design.md`, release surfaces | API contract | R2 | test-driven-development | done | `af7d4e6e` |
+| T6 | Only what the user started `mag` with chooses the account of a search (R4 as amended) | `infrastructure/launch_environment.py`, `claude_agent.py`, `presentation/cli.py`, `agent_server/headless.py`, their tests, the guide, `spec.md`, `design.md`, release surfaces | Auth or security | R4, R9 | test-driven-development | done | this commit |
 
 Skills for the brief: `test-driven-development`, `systematic-debugging`, `work-unit-commits`.
 
