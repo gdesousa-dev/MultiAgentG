@@ -14,9 +14,24 @@ import pytest
 
 from multiagentg.domain import config
 from multiagentg.domain.agent_def import AgentDefinitionError
+from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure import managed_config
-from multiagentg.infrastructure.agent_server import mag_api
+from multiagentg.infrastructure.agent_server import (
+    codemode_body,
+    entorno_servidor,
+    gate_ejecucion,
+    headless,
+    imagegen_body,
+    imagegen_tool,
+    mag_api,
+    media_limits,
+    presupuesto,
+    runtime_settings,
+    websearch_route,
+    websearch_tool,
+)
 from multiagentg.infrastructure.managed_config import ManagedConfigError
+from multiagentg.presentation import cli, tui
 
 BRAINS = """\
 default_profile = "falso"
@@ -555,3 +570,270 @@ def test_the_published_schema_names_the_layers_in_order():
         "image_gen",
         "server",
     )
+
+
+# --- The section readers ------------------------------------------------------
+
+
+AUXILIARY = """\
+[media.image]
+max_width = 111
+
+[presupuesto]
+monthly_user = 7
+
+[websearch]
+enabled = true
+max_per_minute = 3
+
+[code_mode]
+timeout_s = 9
+
+[image_gen]
+enabled = true
+
+[server]
+hostname = "localhost"
+"""
+
+
+def _policies(cwd=None) -> dict:
+    return {
+        "presupuesto": presupuesto.budget_in_force(cwd).monthly_user,
+        "websearch": websearch_route.politica_de_busqueda(cwd).max_per_minute,
+        "code_mode": codemode_body.politica_de_ejecucion(cwd).timeout_s,
+        "image_gen": imagegen_body.politica_de_generacion(cwd).enabled,
+        "server": entorno_servidor.leer(cwd).hostname,
+        "media": media_limits.read_limits(cwd).max_width,
+    }
+
+
+def test_both_readers_honor_one_system_document(layers):
+    lower = (
+        "[media.image]\nmax_width = 999\n[presupuesto]\nmonthly_user = 99\n"
+        "monthly_agent = 3\n[websearch]\nmax_per_minute = 8\n[code_mode]\n"
+        'timeout_s = 8\n[image_gen]\nenabled = false\n[server]\nhostname = "::1"\n'
+    )
+    layers.write_state("prefs.toml", lower)
+    # A project's `prefs.toml` with one of the other sections is refused by
+    # `leer_prefs`, so the project declares only a projected one here.
+    layers.write_project("prefs.toml", "[media.image]\nmax_width = 555\n")
+    layers.write_system("prefs.toml", AUXILIARY)
+
+    assert _policies(layers.cwd) == {
+        "presupuesto": 7.0,
+        "websearch": 3,
+        "code_mode": 9,
+        "image_gen": True,
+        "server": "localhost",
+        "media": 111,
+    }
+    # A key the system does not declare keeps the lower value.
+    assert presupuesto.budget_in_force(layers.cwd).monthly_agent == 3.0
+    assert presupuesto.section_in_force("presupuesto", layers.cwd) == {
+        "monthly_user": 7,
+        "monthly_agent": 3,
+    }
+    assert mag_api.leer_prefs(layers.cwd)["media"]["image"] == {"max_width": 111}
+
+
+CONSUMERS = {
+    "budget": lambda: presupuesto.budget_in_force(),
+    "websearch": lambda: websearch_route.politica_de_busqueda(),
+    "code_mode": lambda: codemode_body.politica_de_ejecucion(),
+    "image_gen": lambda: imagegen_body.politica_de_generacion(),
+    "media": lambda: media_limits.read_limits(),
+    "runtime": lambda: runtime_settings.leer_shell(),
+    "server": lambda: entorno_servidor.leer(),
+    "server env": lambda: entorno_servidor.entorno_del_servidor(),
+    "cors": lambda: entorno_servidor.origenes_cors(),
+    "websearch registration": lambda: websearch_tool.install(),
+    "imagegen registration": lambda: imagegen_tool.install(),
+    "budget scope": lambda: presupuesto.scopes(),
+    "headless permission": lambda: headless._stored_permission(),
+    "tui": lambda: tui.config_de_tui(""),
+    "hook mode": lambda: gate_ejecucion.modo_de_hook("pre_tool"),
+}
+
+
+@pytest.mark.parametrize("consumer", sorted(CONSUMERS))
+def test_a_broken_system_document_is_never_a_default(layers, consumer):
+    name = "hooks.toml" if consumer == "hook mode" else "prefs.toml"
+    layers.write_system(name, "broken = = 1\n")
+
+    with pytest.raises(ManagedConfigError, match=re.escape(name)):
+        CONSUMERS[consumer]()
+
+
+@pytest.mark.parametrize(
+    "consumer, text",
+    [
+        ("budget", "[presupuesto]\nmonthly_user = -1\n"),
+        ("websearch", '[websearch]\nenabled = "yes"\n'),
+        ("code_mode", '[code_mode]\ntimeout_s = "long"\n'),
+        ("image_gen", '[image_gen]\nenabled = "yes"\n'),
+        ("server", "[server]\nhostname = 3\n"),
+        ("server", '[server]\nhostname = "example.org"\n'),
+        ("cors", '[server]\ncors = ["http://example.org"]\n'),
+        ("media", "[media.image]\nmax_width = 0\n"),
+        ("runtime", "[terminal]\nshell = 3\n"),
+    ],
+)
+def test_an_invalid_system_section_is_never_a_default(layers, consumer, text):
+    layers.write_system("prefs.toml", text)
+
+    with pytest.raises(ManagedConfigError):
+        CONSUMERS[consumer]()
+
+
+def test_an_invalid_lower_value_keeps_the_system_values_in_force(layers, caplog):
+    layers.write_state(
+        "prefs.toml",
+        '[presupuesto]\nmonthly_agent = "much"\n[terminal]\nshell = 3\n'
+        "[media.image]\nmax_height = 0\n",
+    )
+    layers.write_system(
+        "prefs.toml", '[presupuesto]\nmonthly_user = 7\n[terminal]\nshell = "sh"\n'
+    )
+
+    assert presupuesto.budget_in_force().monthly_user == 7.0
+    assert runtime_settings.leer_shell().shell == "sh"
+    assert media_limits.read_limits().max_width == 2000
+
+
+def test_the_writers_of_the_server_section_keep_to_the_state(layers):
+    layers.write_system(
+        "prefs.toml", '[server]\nhostname = "localhost"\n[server.env]\nA = "system"\n'
+    )
+
+    entorno_servidor.fijar_origen("http://127.0.0.1:5173", carpeta=layers.state)
+
+    written = (layers.state / "prefs.toml").read_text(encoding="utf-8")
+    assert "5173" in written
+    assert "localhost" not in written
+    assert "system" not in written
+    assert entorno_servidor.leer().env == {"A": "system"}
+
+
+# --- The gate -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name", ["prefs.toml", "hooks.toml", "permisos.toml", "agents.toml"]
+)
+def test_the_gate_denies_everything_on_a_broken_system_file(layers, name):
+    layers.write_state(
+        "prefs.toml", '[agent]\npermission = "bypass"\ndefinition = "builder"\n'
+    )
+    layers.write_state("agents.toml", declared("builder"))
+    layers.write_system(name, "broken = = 1\n")
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert context.configuracion_gestionada
+    assert name in context.configuracion_gestionada
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as refused:
+        gate_ejecucion.autorizar_comando("ls", layers.cwd)
+    assert refused.value.status_code == 403
+    _every_decision_is_a_refusal(context)
+
+
+def _every_decision_is_a_refusal(context) -> None:
+    from multiagentg.application import command_gate
+    from multiagentg.domain.risk import SecurityRisk
+
+    decisions = [
+        command_gate.decidir_comando("ls", context),
+        command_gate.decidir_herramienta(
+            solo_lectura=True, riesgo=SecurityRisk.LOW, contexto=context
+        ),
+        command_gate.decidir_entrada(context),
+    ]
+    assert {decision.accion for decision in decisions} == {command_gate.Accion.DENEGAR}
+
+
+def test_a_remembered_approval_in_a_system_file_authorizes_nothing(layers):
+    layers.write_system(
+        "permisos.toml",
+        '[[recordadas]]\nhuella = "' + "0" * 32 + '"\noperacion = "x"\n',
+    )
+
+    assert gate_ejecucion.leer_contexto().configuracion_gestionada
+    assert gate_ejecucion._MemoriaEnPermisos().recordadas() == []
+
+
+def test_a_system_deny_holds_over_a_project_allow(layers):
+    layers.write_project("permisos.toml", rule("bash", "git push*", "allow"))
+    layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
+
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as refused:
+        gate_ejecucion.autorizar_comando("git push origin main", layers.cwd)
+
+    assert refused.value.status_code == 403
+
+
+def test_a_project_agent_does_not_lift_what_the_system_restricts(layers):
+    layers.write_project(
+        "agents.toml",
+        declared("loose").replace('"preguntar"', '"bypass"')
+        + '[[agents.reglas]]\nherramienta = "bash"\npatron = "git push*"\n'
+        + 'veredicto = "allow"\n',
+    )
+    layers.write_project("prefs.toml", '[agent]\ndefinition = "loose"\n')
+    layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
+    layers.write_system(
+        "prefs.toml", '[agent]\nmode = "plan"\npermission = "preguntar"\n'
+    )
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert context.agente is AgentMode.PLAN
+    assert context.permiso is PermissionMode.PREGUNTAR
+    assert context.reglas[-1].veredicto == "deny"
+
+
+def test_a_corrupt_project_file_does_not_drop_the_system_values(layers):
+    layers.write_project("prefs.toml", "agent = = 1\n")
+    layers.write_system("prefs.toml", '[agent]\nmode = "plan"\n')
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert context.agente is AgentMode.PLAN
+    assert context.permiso is PermissionMode.PREGUNTAR
+    assert context.configuracion_gestionada is None
+    assert headless._stored_permission() == "preguntar"
+
+
+def test_without_a_system_file_the_gate_is_what_it_was(layers):
+    layers.write_project("prefs.toml", "agent = = 1\n")
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert context.configuracion_gestionada is None
+    assert context.agente is AgentMode.BUILD
+    assert context.permiso is PermissionMode.PREGUNTAR
+
+
+# --- The surfaces -------------------------------------------------------------
+
+
+def test_a_route_answers_the_refusal_instead_of_a_default(layers):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    layers.write_system("prefs.toml", "broken = = 1\n")
+    app = FastAPI()
+    mag_api.register_mag_api(app, "token")
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 5000))
+
+    answer = client.get("/api/prefs", headers={"Authorization": "Bearer token"})
+
+    assert answer.status_code == 500
+    assert "prefs.toml" in answer.json()["detail"]
+
+
+def test_the_command_line_says_the_refusal_and_fails(layers, capsys):
+    layers.write_system("prefs.toml", "broken = = 1\n")
+
+    assert cli.main(["server", "get"]) == 1
+    assert "prefs.toml" in capsys.readouterr().err

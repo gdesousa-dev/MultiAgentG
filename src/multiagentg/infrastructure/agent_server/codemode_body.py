@@ -167,54 +167,24 @@ def fijar_renombre(renombre) -> None:
 
 
 def politica_de_ejecucion(cwd: str | None = None) -> CodeModePolicy:
-    """The policy in force for a working directory: state layer, then the project's.
+    """The policy in force for a working directory: the state's, then the
+    project's, then the system's.
 
-    The section is read from the two files it lives in, the way the monthly
-    budget reads `[presupuesto]` (B-34) and the generation of images reads its
-    own: `mag_api.leer_prefs` projects only the sections announced in
-    `PREFS_DEFECTO`, so a section of `prefs.toml` that reader has never heard
-    of would be silent, and a cap nobody can set is not a cap.
+    `mag_api.leer_prefs` projects only the sections announced in
+    `PREFS_DEFECTO`, so this section is read with the reader the others it does
+    not project share (`mag_api.seccion_en_capas`).
 
-    A file that cannot be read, a section that is not a table, or a value that
-    is not a knob leaves the DEFAULTS in force —the size, the deadline and the
-    no price of a run— and says so in the log, the same side the caps of
-    `media.image` and the budget fall to.
+    A file of the user that cannot be read, a section that is not a table, or a
+    value that is not a knob leaves the DEFAULTS in force —the size, the deadline and
+    the no price of a run— and
+    says so in the log. What the system declares stays in force, and a wrong
+    value of it is an error.
     """
-    from multiagentg.infrastructure import doctor
-    from multiagentg.infrastructure.agent_server.mag_api import CARPETA_MAG
+    from multiagentg.infrastructure.agent_server import mag_api
 
-    estado = _seccion_de(doctor.default_state_dir() / "prefs.toml")
-    capa: dict[str, Any] = {}
-    if cwd:
-        capa = _seccion_de(Path(cwd) / CARPETA_MAG / "prefs.toml")
-    try:
-        # The project layer wins, per key, for the keys it names (P-120).
-        return CodeModePolicy.from_dict({**estado, **capa})
-    except CodeModePolicyError as exc:
-        _REGISTRO.warning("code_mode invalid (%s): defaults in force", exc)
-        return CodeModePolicy()
-
-
-def _seccion_de(ruta) -> dict[str, Any]:
-    """The `code_mode` section of one file, or {} when it is not there.
-
-    A file that cannot be read or parsed is not there either: a hand-edited
-    file must not stop the product, and the section contributes no keys —the
-    same reading `presupuesto` makes of its own section.
-    """
-    import tomlkit
-
-    try:
-        texto = ruta.read_text(encoding="utf-8-sig")
-    except OSError:
-        return {}
-    try:
-        documento = tomlkit.parse(texto)
-    except ValueError as exc:
-        _REGISTRO.warning("%s corrupt (%s): the layer contributes no keys", ruta, exc)
-        return {}
-    bloque = documento.get(SECCION)
-    return dict(bloque) if bloque is not None else {}
+    return mag_api.seccion_en_capas(SECCION, cwd).modelo(
+        CodeModePolicy.from_dict, CodeModePolicyError, CodeModePolicy
+    )
 
 
 def autorizar(cwd: str | None = None) -> Decision:

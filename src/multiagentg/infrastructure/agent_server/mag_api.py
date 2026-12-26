@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
@@ -464,6 +465,125 @@ def _capa_de_permisos(cwd: str | None) -> list[dict[str, str]] | None:
         return None
     _rechazar_secretos(doc, "permisos.toml")
     return _reglas_de(doc["reglas"])
+
+
+def agente_de_sistema() -> dict:
+    """The `agent` keys the system declares, resolved: what a definition of a
+    lower layer may not loosen."""
+    proyectadas, _ = _prefs_de_sistema()
+    return dict(proyectadas.get("agent", {}))
+
+
+def denegaciones_de_sistema() -> list[dict[str, str]]:
+    """The `deny` rules of the system list: they also hold over an agent's own."""
+    return [fila for fila in _reglas_de_sistema() or [] if fila["veredicto"] == "deny"]
+
+
+def de_reserva(seccion: str, construir, errores):
+    """The model of a projected section built from `prefs_de_reserva`.
+
+    For a reader whose merged section cannot be built: the system's values stay
+    over the defaults, and an error that is still there is the system's own.
+    """
+    try:
+        return construir(prefs_de_reserva().get(seccion, {}))
+    except errores as exc:
+        raise ManagedConfigError(
+            f"[{seccion}] invalid in the system configuration"
+        ) from exc
+
+
+# --- The sections other modules model ---------------------------------------
+
+
+def seccion_de_fichero(clase: str, ruta: Path, seccion: str) -> dict:
+    """The section of one state or project file, or {} when it declares none.
+
+    A file that cannot be read or parsed, or a section that is not a table,
+    contributes no keys and says so in the log: a hand-edited file of the user
+    must not stop the product.
+    """
+    import tomlkit
+
+    fuente = managed_config.read_source(
+        clase, ruta, lambda _ruta, texto: tomlkit.parse(texto)
+    )
+    if fuente.status == managed_config.ERROR:
+        _REGISTRO.warning("%s: %s (the layer contributes no keys)", ruta, fuente.error)
+        return {}
+    bloque = None if fuente.data is None else fuente.data.get(seccion)
+    if bloque is None:
+        return {}
+    if not isinstance(bloque, Mapping):
+        _REGISTRO.warning(
+            "%s: [%s] is not a table (%s): the layer contributes no keys",
+            ruta,
+            seccion,
+            type(bloque).__name__,
+        )
+        return {}
+    return dict(bloque)
+
+
+@dataclass(frozen=True, slots=True)
+class SeccionEnCapas:
+    """One section of `prefs.toml` as the layers declare it."""
+
+    seccion: str
+    #: State, then project, then system, merged per key.
+    fusion: dict
+    #: What the system alone declares.
+    sistema: dict
+
+    def modelo(self, construir, errores, por_defecto, sin_ella="defaults in force"):
+        """The section as its model.
+
+        A merged section the model refuses leaves the defaults in force, unless
+        the system declares keys of it: then those stay, over the defaults, and
+        a refusal of them is raised, never replaced.
+        """
+        try:
+            return construir(self.fusion)
+        except errores as exc:
+            if not self.sistema:
+                _REGISTRO.warning("%s invalid (%s): %s", self.seccion, exc, sin_ella)
+                return por_defecto()
+            try:
+                modelo = construir(self.sistema)
+            except errores as propio:
+                raise ManagedConfigError(
+                    f"[{self.seccion}] invalid in the system configuration: {propio}"
+                ) from propio
+            _REGISTRO.warning(
+                "%s invalid below the system layer (%s): only the system's keys",
+                self.seccion,
+                exc,
+            )
+            return modelo
+
+
+def seccion_en_capas(
+    seccion: str, cwd: str | None = None, base: Path | None = None
+) -> SeccionEnCapas:
+    """One section from the state, project and system layers, in that order.
+
+    It is the one discovery of the sections `leer_prefs` does not project
+    (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`):
+    a section has one meaning in every layer and one reading of each.
+    """
+    proyectadas, externas = _prefs_de_sistema()
+    estado = seccion_de_fichero(
+        managed_config.STATE, (base or _base()) / "prefs.toml", seccion
+    )
+    capa = (
+        seccion_de_fichero(
+            managed_config.PROJECT, Path(cwd) / CARPETA_MAG / "prefs.toml", seccion
+        )
+        if cwd
+        else {}
+    )
+    sistema = {**proyectadas.get(seccion, {}), **externas.get(seccion, {})}
+    return SeccionEnCapas(seccion, {**estado, **capa, **sistema}, sistema)
 
 
 def leer_prefs(cwd: str | None = None) -> dict:
@@ -1469,6 +1589,7 @@ def leer_transcripcion(raiz: Path, conversacion_id: str) -> list[dict]:
 def register_mag_api(app, token) -> None:
     """Rutas /api/prefs|hooks|projects|worktrees con Bearer nuestro."""
     from fastapi import HTTPException, Request
+    from fastapi.responses import JSONResponse
     from pydantic import BaseModel
 
     from multiagentg.infrastructure.agent_server.agent_server import (
@@ -1480,6 +1601,13 @@ def register_mag_api(app, token) -> None:
         LimiteFrecuencia,
         exigir_cupo,
     )
+
+    async def _configuracion_rechazada(request: Request, exc: Exception):
+        # A system setting that cannot be honoured: every route of the app says
+        # which one, and none answers with a default in its place.
+        return JSONResponse(status_code=500, content={"detail": str(exc)})
+
+    app.add_exception_handler(ManagedConfigError, _configuracion_rechazada)
 
     # Un límite por aplicación: los tests y cada servidor tienen el suyo.
     app.state.limite_boveda = LimiteIntentos()

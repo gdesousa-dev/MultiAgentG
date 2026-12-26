@@ -61,8 +61,10 @@ def _leer(cwd: str | None, seccion: str, modelo):
     try:
         return modelo.from_dict(bloque)
     except SettingsError as exc:
-        _REGISTRO.warning("%s invalid (%s): defaults in force", seccion, exc)
-        return modelo()
+        _REGISTRO.warning(
+            "%s invalid (%s): defaults and system values in force", seccion, exc
+        )
+        return mag_api.de_reserva(seccion, modelo.from_dict, SettingsError)
 
 
 def leer_shell(cwd: str | None = None) -> TerminalSetting:

@@ -1812,7 +1812,7 @@ dependencies = [
 
 [[package]]
 name = "multiagentg-desktop"
-version = "6.2.240"
+version = "6.2.241"
 dependencies = [
  "getrandom 0.3.4",
  "serde",

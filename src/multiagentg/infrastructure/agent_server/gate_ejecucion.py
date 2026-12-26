@@ -140,6 +140,7 @@ from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
 
 if TYPE_CHECKING:
@@ -213,15 +214,43 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     `steps` —el tope de pasos de modelo de una corrida— viaja en
     `steps_maximo`, que es quien corta el bucle donde la puerta se aplica
     (`pasar_por_la_puerta`).
+
+    A system file that cannot be honoured denies everything: the context comes
+    back marked (`configuracion_gestionada`) with its reason. A lower layer that
+    cannot be read degrades as above, with what the system declares still in
+    force over the defaults.
     """
+    try:
+        return _contexto_de_las_capas(cwd)
+    except ManagedConfigError as exc:
+        protegidas, variables = _rutas_y_variables()
+        return ContextoDePuerta(
+            rutas_protegidas=protegidas,
+            variables=variables,
+            configuracion_gestionada=str(exc),
+        )
+
+
+def _mas_estricto(declarado: PermissionMode, sistema: object) -> PermissionMode:
+    """The definition's permission mode, capped by the system's when it has one."""
+    if not sistema:
+        return declarado
+    orden = list(PermissionMode)
+    return min(declarado, PermissionMode(sistema), key=orden.index)
+
+
+def _contexto_de_las_capas(cwd: str | None) -> ContextoDePuerta:
+    """`leer_contexto` for a system configuration that can be honoured."""
     try:
         agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
         agente = AgentMode(agente_y_permiso["mode"])
         permiso = PermissionMode(agente_y_permiso["permission"])
         definicion = str(agente_y_permiso.get("definition", "") or "")
     except mag_api.MagApiError, KeyError, TypeError, ValueError:
-        agente, permiso = AgentMode.BUILD, PermissionMode.PREGUNTAR
-        definicion = ""
+        reserva = mag_api.prefs_de_reserva()["agent"]
+        agente = AgentMode(reserva["mode"])
+        permiso = PermissionMode(reserva["permission"])
+        definicion = str(reserva.get("definition", "") or "")
     try:
         reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
     except mag_api.MagApiError, TypeError:
@@ -241,10 +270,15 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
                 variables=variables,
                 agente_no_declarado=definicion,
             )
+        # A definition of a lower layer does not loosen what the system
+        # declares: `plan` and the permission mode cap it, and its `deny` rules
+        # come last, where the matching rule wins.
+        sistema = mag_api.agente_de_sistema()
+        negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
         return ContextoDePuerta(
-            agente=defn.mode,
-            permiso=defn.permission,
-            reglas=tuple(defn.reglas),
+            agente=AgentMode.PLAN if sistema.get("mode") == "plan" else defn.mode,
+            permiso=_mas_estricto(defn.permission, sistema.get("permission")),
+            reglas=(*defn.reglas, *negadas),
             pre_tool=pre_tool,
             rutas_protegidas=protegidas,
             variables=variables,
@@ -1666,9 +1700,11 @@ def _aplicar_superposicion_al_llm(request, carpeta):
     if not carpeta:
         return request
     try:
-        definicion = str(
-            mag_api.leer_prefs(str(carpeta))["agent"].get("definition", "") or ""
-        )
+        try:
+            prefs = mag_api.leer_prefs(str(carpeta))
+        except mag_api.MagApiError:
+            prefs = mag_api.prefs_de_reserva()
+        definicion = str(prefs["agent"].get("definition", "") or "")
         if not definicion:
             return request
         defn = mag_api.leer_agentes(None, str(carpeta))[definicion]

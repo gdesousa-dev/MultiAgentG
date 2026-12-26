@@ -1240,10 +1240,11 @@ def _resumen_de_fuente(nombre: str, doc, estado: Path) -> str:
         return f"{len(doc)} hooks"
     if nombre == "agents.toml":
         from multiagentg.infrastructure.agent_server import mag_api
+        from multiagentg.infrastructure.managed_config import ManagedConfigError
 
         try:
             agentes = mag_api.listar_agentes(estado)
-        except mag_api.MagApiError as exc:
+        except (mag_api.MagApiError, ManagedConfigError) as exc:
             return f"not usable: {exc}"
         visibles = [
             f"{nombre} (color {defn.color})" if defn.color else nombre
@@ -1319,6 +1320,7 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     configuration file is reported here and the checks above still decide.
     """
     from multiagentg.infrastructure.agent_server import mag_api
+    from multiagentg.infrastructure.managed_config import ManagedConfigError
 
     estado = doctor.default_state_dir()
     proyecto = str(getattr(args, "proyecto", "") or "")
@@ -1350,7 +1352,7 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         contexto = gate_ejecucion.leer_contexto(proyecto or None)
         hooks = mag_api.leer_hooks(estado, proyecto or None)
         fusionadas = mag_api.leer_prefs(proyecto or None)
-    except mag_api.MagApiError as exc:
+    except (mag_api.MagApiError, ManagedConfigError) as exc:
         salida.append(f"  merged result   cannot be read: {exc}")
         return salida
 
@@ -1586,9 +1588,12 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     # trae gana: un lanzador que pone una variable está hablando de esta corrida.
     # Sin credenciales: una va al almacén protegido, no a prefs.toml.
     from multiagentg.infrastructure.agent_server import entorno_servidor
+    from multiagentg.infrastructure.managed_config import ManagedConfigError
 
     try:
         os.environ.update(entorno_servidor.entorno_del_servidor())
+    except ManagedConfigError:
+        raise  # the system's refusal stops the start: no default stands in
     except Exception as e:  # un estado ilegible no debe impedir arrancar
         stream.write(f"Aviso: [server] ilegible ({e}); se arranca sin su entorno.\n")
     from multiagentg.infrastructure.agent_server import resolve_bind_host
@@ -4597,6 +4602,16 @@ def _rechazar_token_en_argv(flag: str) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from multiagentg.infrastructure.managed_config import ManagedConfigError
+
+    try:
+        return _ejecutar(argv)
+    except ManagedConfigError as e:
+        sys.stderr.write(f"Error: system configuration: {e}\n")
+        return 1
+
+
+def _ejecutar(argv: Sequence[str] | None) -> int:
     crudos = list(sys.argv[1:] if argv is None else argv)
     if crudos[:1] == ["server"]:
         retirado = next(
