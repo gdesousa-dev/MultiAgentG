@@ -174,7 +174,12 @@ proceso.stdin.write(marco.encode("utf-8"))
 proceso.stdin.flush()
 proceso.stdin.close()
 try:
-    assert esperar_arranque(300), "el servidor no arranco"
+    # A server that never answers is one that is still starting or one that
+    # left: its exit code and the end of its log say which.
+    assert esperar_arranque(300), "el servidor no arranco: codigo %s\n%s" % (
+        proceso.poll(),
+        registro.read_text(encoding="utf-8", errors="replace")[-3000:],
+    )
     primera = info()
     medido["pid_anterior"] = proceso.pid
     medido["arranque_anterior"] = primera.get("arranque")
