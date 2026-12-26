@@ -44,6 +44,7 @@ import secrets
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -70,6 +71,12 @@ ESPERA_S = 60.0
 
 #: The interval of that wait, and of the wait for the new run, in seconds.
 SONDEO_S = 0.25
+
+#: How long a server that was asked to leave waits for its open connections, in
+#: seconds. The replacement also waits for the lock of the state folder, which
+#: its predecessor frees when it ends: a stream a browser keeps open must not
+#: outlast `ESPERA_S`.
+DRENAJE_S = 30
 
 #: How long the caller waits for the new run to answer, in seconds: the handover
 #: above plus the boot of a whole server.
@@ -111,6 +118,10 @@ class Registro:
     `/api/server_info` publishes and a caller compares. It is not a credential
     and it is not stored in a second place: it is how one says "this is another
     process" without reading a pid that belongs to another process.
+
+    `instancia` and `carpeta` are of the per-user service only (spec 028): the
+    UUID of the service this run belongs to, which is not a secret, and its
+    absolute state folder. A foreground server leaves both empty.
     """
 
     pid: int
@@ -118,6 +129,8 @@ class Registro:
     host: str
     nonce: str
     arranque: str
+    instancia: str = ""
+    carpeta: str = ""
 
 
 # --- The record on disk ------------------------------------------------------
@@ -131,7 +144,9 @@ def _ruta(carpeta: str | Path | None) -> Path:
     return base / NOMBRE_DEL_FICHERO
 
 
-def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
+def escribir(
+    carpeta: str | Path | None, port: int, host: str, instancia: str = ""
+) -> Registro:
     """Write this run's record and answer with it, nonce and run id included.
 
     Written atomically, and left for its owner only: the nonce is not a
@@ -144,6 +159,8 @@ def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
         host=str(host),
         nonce=secrets.token_hex(16),
         arranque=secrets.token_hex(4),
+        instancia=instancia,
+        carpeta=str(_ruta(carpeta).parent.resolve()) if instancia else "",
     )
     carga = {
         "version": 1,
@@ -153,6 +170,8 @@ def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
         "nonce": registro.nonce,
         "arranque": registro.arranque,
     }
+    if instancia:
+        carga |= {"instancia": registro.instancia, "carpeta": registro.carpeta}
     ruta = _ruta(carpeta)
     try:
         ruta.parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +213,8 @@ def leer(carpeta: str | Path | None = None) -> Registro | None:
             host=str(datos["host"]),
             nonce=str(datos["nonce"]),
             arranque=str(datos["arranque"]),
+            instancia=str(datos.get("instancia", "")),
+            carpeta=str(datos.get("carpeta", "")),
         )
     except KeyError, TypeError, ValueError:
         return None
@@ -206,6 +227,32 @@ def borrar(carpeta: str | Path | None = None) -> None:
 
 
 # --- The handover, server side ----------------------------------------------
+
+#: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, by value: the names only exist
+#: on Windows, and the flags are also checked on the other platforms.
+_DETACHED_FLAGS = 0x0000_0008 | 0x0000_0200
+
+
+def detached_launch(
+    env: Mapping[str, str], platform: str = sys.platform
+) -> dict[str, Any]:
+    """What `Popen` needs to launch a worker of the per-user service.
+
+    On POSIX the worker leads its own session, hence its own process group. On
+    Windows it has no console, and there the `python.exe` of a virtual
+    environment is a launcher that starts the real interpreter as its child: a
+    child without a console gets a visible one, and it has another pid. So the
+    real interpreter is started directly and told which environment it belongs
+    to, which is what `multiprocessing` does.
+    """
+    if platform != "win32":
+        return {"env": dict(env), "start_new_session": True}
+    options: dict[str, Any] = {"env": dict(env), "creationflags": _DETACHED_FLAGS}
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+    if os.path.normcase(interpreter) != os.path.normcase(sys.executable):
+        options["executable"] = interpreter
+        options["env"]["__PYVENV_LAUNCHER__"] = sys.executable
+    return options
 
 
 def _orden_del_relevo(registro: Registro) -> list[str]:
@@ -440,6 +487,8 @@ def solicitar_salida() -> None:
     first —this one— is answered, and the shutdown starts afterwards.
     """
     for servidor in _SERVIDOR:
+        with contextlib.suppress(AttributeError, TypeError):
+            servidor.config.timeout_graceful_shutdown = DRENAJE_S
         with contextlib.suppress(AttributeError, TypeError):
             servidor.should_exit = True
 

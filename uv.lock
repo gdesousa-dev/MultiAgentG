@@ -1835,7 +1835,7 @@ wheels = [
 
 [[package]]
 name = "multiagentg"
-version = "6.2.310"
+version = "6.2.311"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },

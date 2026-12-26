@@ -171,6 +171,33 @@ def _gone_within(record: ServiceRecord, system: System, wait_s: float) -> bool:
         system.sleep(_POLL_S)
 
 
+def give_children_a_hidden_console() -> None:
+    """Keep what a detached worker runs from opening windows on Windows.
+
+    A process without a console gives each console program it starts a new and
+    visible one: a window for every `git` the agent runs. A console without a
+    window, which they inherit, avoids it. Systems older than Windows 11 24H2
+    cannot make one, and there the windows remain.
+    """
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    class Options(ctypes.Structure):
+        _fields_ = [
+            ("mode", ctypes.c_int),
+            ("use_show_window", ctypes.c_int),
+            ("show_window", ctypes.c_ushort),
+        ]
+
+    no_window = 2
+    result = ctypes.c_int()
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.WinDLL("kernel32").AllocConsoleWithOptions(
+            ctypes.byref(Options(no_window, 0, 0)), ctypes.byref(result)
+        )
+
+
 # --- POSIX -------------------------------------------------------------------
 
 
@@ -240,6 +267,7 @@ _COMMAND_LINE_INFORMATION = 60
 _ERROR_INVALID_PARAMETER = 87
 _WAIT_OBJECT_0 = 0x0
 _WAIT_TIMEOUT = 0x102
+_ENDING_MS = 10_000
 #: A command line has at most 32767 UTF-16 units, after its header.
 _COMMAND_LINE_BYTES = 70_000
 
@@ -313,7 +341,8 @@ def _inspect_windows(pid: int) -> ProcessInfo | None:
             ctypes.byref(written),
         )
         if status < 0:
-            if kernel32.WaitForSingleObject(handle, 0) == _WAIT_OBJECT_0:
+            # A process that is ending refuses this query before it is over.
+            if kernel32.WaitForSingleObject(handle, _ENDING_MS) == _WAIT_OBJECT_0:
                 return None
             raise IdentityError(f"process {pid} has no readable command line")
         text = UnicodeString.from_buffer(buffer)

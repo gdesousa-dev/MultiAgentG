@@ -297,6 +297,33 @@ def test_a_real_process_that_ended_is_absent(child: subprocess.Popen[bytes]) -> 
     )
 
 
+def test_a_process_that_is_ending_can_always_be_asked_about() -> None:
+    """Windows refuses its command line for a moment before it is over, and that
+    is the moment in which `stop` asks whether it is gone."""
+    system = process.System()
+    for _ in range(10):
+        # Memory to give back makes the end last longer than one query.
+        ending = subprocess.Popen(
+            [
+                getattr(sys, "_base_executable", sys.executable),
+                "-c",
+                "x = b'x' * 50_000_000; print('up', flush=True); input()",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            assert ending.stdout is not None
+            assert ending.stdout.readline().strip() == b"up"
+            ending.kill()
+            limit = system.clock() + PLAZO_HOLGADO_S
+            while system.inspect(ending.pid) is not None:
+                assert system.clock() < limit
+        finally:
+            ending.kill()
+            ending.communicate(timeout=PLAZO_HOLGADO_S)
+
+
 def test_a_real_process_is_stopped(child: subprocess.Popen[bytes]) -> None:
     process.stop(_record_of(child.pid), process.System(), wait_s=2.0)
     assert child.wait(timeout=PLAZO_HOLGADO_S) != 0

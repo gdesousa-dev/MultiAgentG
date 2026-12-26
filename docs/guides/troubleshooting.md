@@ -5,13 +5,14 @@ run before it was written, and what the page says you will see is what the comma
 Nothing here asks you to edit a file inside the state folder, and nothing here asks you to
 paste a key.
 
-Three commands answer three different questions, in this order:
+Four commands answer four different questions, in this order:
 
 | Question | Command |
 |---|---|
 | Is this machine a place where `mag` can run? | `mag doctor` |
 | Can `mag` talk to the brain it was configured with? | `mag health` |
-| Is the local service up, and what did it write? | `curl http://127.0.0.1:8082/api/server_info`, then section 4 |
+| Is the background service of this user up? | `mag service status` |
+| Is the local server up, and what did it write? | `curl http://127.0.0.1:8082/api/server_info`, then section 4 |
 
 If you only have a minute: run `mag doctor` and read the line that is not `[ ok ]`. The hint
 under it (`->`) is the action the product suggests, and the exit code is what a script sees:
@@ -31,7 +32,6 @@ $ mag doctor
 [ ok ] puerto       127.0.0.1:8082 libre
 [ ok ] estado       C:\Users\<you>\.multiagentg
 [ ok ] instancia    lock disponible
-[ ok ] agentes      aider, claude, opencode
 [skip] ollama       no hay nada en 127.0.0.1:11434
              -> Opcional. Solo si quieres ejecución 100% local.
 
@@ -161,6 +161,54 @@ Two more service symptoms, and where they are diagnosed:
 | the port is taken | `mag doctor --port <port>` says `[fail] puerto` and suggests another one |
 | the service is up but the interface will not load | `curl http://127.0.0.1:<port>/api/server_info`: if this answers and the page does not, it is the browser or the built interface, not the server |
 
+### The background service: `mag service`
+
+`mag service` runs that same server without a terminal: one per user and state folder, on
+`127.0.0.1:8082`, with authentication on. It installs nothing in the operating system: it does
+not come back after a reboot by itself, and it asks for no elevation. Only `MULTIAGENTG_HOME`
+chooses another state folder; there is no option for the host or the port.
+
+| Command | What it prints | Exit code |
+|---|---|---|
+| `mag service status` | one word: `running`, `stopped`, `failed` or `unmanaged` | `0` for the four |
+| `mag service start` | the credential frame, and nothing else | `0`; `1` if it was already running |
+| `mag service stop` | `stopped`, also when it already was | `0` |
+| `mag service restart` | a new credential frame | `0` |
+
+When a command cannot do its job it prints one `error: ...` line on the error output and exits
+with `1`. A command that is written wrong exits with `2`.
+
+**The frame is a secret.** `start` and `restart` answer with one line,
+`mag-canal-v1 {"token":"...","approval":"..."}`: the session token and the approval credential of
+this run. It is printed once and kept nowhere, neither on disk nor in the log, so whoever starts
+the service has to hand it to the client that will use it. If it is lost, `mag service restart`
+makes another one; the conversations stay.
+
+What the four states mean:
+
+- `running`: the process that `start` launched is alive and answers as itself.
+- `failed`: it was launched and it is not there any more, or it does not answer. If it is gone,
+  the next `status` says `stopped`. If it is alive and does not answer, `stop` still ends it.
+- `unmanaged`: a server that `mag service` did not launch, such as the product's window, is using
+  this state folder. No service command stops it: close it where it was opened.
+- `stopped`: nobody is using this state folder.
+
+A state folder has one server at a time. While the window is open `start` refuses, and while the
+service runs a second `mag server` on the same folder refuses too; neither one closes the other.
+
+`stop` ends only the process that `start` launched, which it recognises by its start instant and
+its instance, never by its number alone. It asks first, waits up to 60 seconds and only then
+forces it:
+
+- on Linux and macOS the request is `SIGTERM`, and the server closes in order;
+- on Windows the request is `taskkill` without `/F`. Windows refuses it for a process without a
+  window, so expect `stop` and `restart` to take the 60 seconds there and to end by force.
+
+What the service writes is in `logs/service.log` inside the state folder, without credentials;
+at 5 MB the previous part stays as `service.log.1`. If a command answers that `daemon.json` is
+not a valid service record, or that a process cannot be queried, nothing was touched: check that
+no server is running and delete `daemon.json` from the state folder.
+
 ## 4. The logs
 
 One folder per start, named with its UTC stamp, inside the state folder:
@@ -282,4 +330,4 @@ It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault i
 run SQL against them, to put a token in a command, or to send a file produced by
 `mag env export`. Every step above is a command the product already has, and none of them
 changes your configuration: `mag doctor` and `mag health` report, and only `mag reset`,
-`mag uninstall` and starting a server act — each after showing you what it will do.
+`mag uninstall`, `mag service` (except `status`) and starting a server act.
