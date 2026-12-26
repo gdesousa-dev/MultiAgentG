@@ -20,6 +20,7 @@ from multiagentg.infrastructure.runner import (
     kill_pid_tree_best_effort,
     register_pid,
     spawn_process,
+    terminate_process,
     unregister_pid,
 )
 
@@ -282,3 +283,75 @@ async def test_a_program_that_does_not_exist_raises(tmp_path: Path):
     config = SpawnConfig(cwd=tmp_path, command=[str(tmp_path / "missing-program")])
     with pytest.raises(FileNotFoundError):
         await spawn_process(config, sink, generation="g")
+
+
+# ------------------------------------------------------------ what must not break
+@pytest.mark.asyncio
+async def test_json_that_is_not_an_object_is_a_notice(tmp_path: Path):
+    deep = "[" * 100_000  # too nested to parse, and too long for a command line
+    lines = ["5", "[1]", '"word"', "null", deep, '{"text": "after"}']
+    short = [line for line in lines if line != deep]
+    source = (
+        f"lines = {short!r}; lines.insert(4, '[' * 100_000); print(*lines, sep=chr(10))"
+    )
+    *notices, after = await _events(tmp_path, source, len(lines))
+    assert [e.kind for e in notices] == ["notice"] * len(notices)
+    assert [e.message for e in notices] == lines[:-1]
+    assert after.item is not None and after.item.text == "after"
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_fills_standard_error_does_not_hang(tmp_path: Path):
+    source = "import sys; sys.stderr.write('e' * 3_000_000); print('done')"
+    (event,) = await _events(tmp_path, source, 1)
+    assert event.message == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [200_000, 16 * 1024 * 1024])
+async def test_a_long_line_arrives_whole(tmp_path: Path, length: int):
+    source = f"print('x' * {length}); print('after')"
+    long, after = await _events(tmp_path, source, 2)
+    assert long.message is not None and len(long.message) == length
+    assert after.message == "after"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["\\n", ""])
+async def test_a_line_over_the_limit_is_one_notice(tmp_path: Path, ending: str):
+    over = 16 * 1024 * 1024 + 1
+    after = "print('after')" if ending else "pass"
+    source = f"import sys; sys.stdout.write('x' * {over} + '{ending}'); {after}"
+    events = await _events(tmp_path, source, 2 if ending else 1)
+    assert [e.kind for e in events] == ["notice"] * len(events)
+    message = events[0].message
+    assert message is not None and "16 MiB" in message and len(message) < 200
+    assert [e.message for e in events[1:]] == ["after"] * (len(events) - 1)
+
+
+@pytest.mark.asyncio
+async def test_terminating_a_finished_process_is_harmless(tmp_path: Path):
+    async def sink(event: HarnessEvent) -> None:
+        raise AssertionError(event)
+
+    config = SpawnConfig(cwd=tmp_path, command=[sys.executable, "-c", ""])
+    managed = await spawn_process(config, sink, generation="g")
+    await asyncio.wait_for(managed.process.wait(), timeout=30)
+    await terminate_process(managed)
+    await terminate_process(managed)
+    assert managed.process.returncode == 0
+
+
+def test_a_foreign_hold_on_an_empty_file_keeps_us_out(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    path.write_bytes(b"")
+    lock = InterprocessFileLock(path)
+    with _foreign(path) as holder:
+        try:
+            assert _said(holder) == "held"
+            assert lock.acquire() is False
+            assert lock.acquire(wait=True, timeout=0.1, poll_interval=0.02) is False
+        finally:
+            holder.kill()
+    assert lock.acquire(wait=True, timeout=10) is True
+    lock.release()
