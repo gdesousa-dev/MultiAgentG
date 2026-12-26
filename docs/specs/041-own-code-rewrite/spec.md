@@ -12,6 +12,7 @@
 | Rev | Date | What it delivers | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-12-26 | The modules and queries below, and the notices removed | `tasks-r1.md` | not opened |
+| r2 | 2026-12-26 | The two check scripts, three test files, and a new design of the domain records and ports (section "Revision 2") | `tasks-r2.md` | not opened |
 
 ## The clean-room rule
 
@@ -419,6 +420,30 @@ A revision that is not the expected one is `CodeConflictError`, and a missing se
 - **K-D2.** `%` and `_` in a `query` were wildcards. They are ordinary characters.
 
 ---
+
+## Revision 2
+
+Everything the author needs is in [`tasks-r2.md`](tasks-r2.md): requirements (S, T, D), migration (M) and tasks. This section says what
+the revision covers and what it changes in the text above.
+
+**Scope.** `scripts/ci.ps1`, `scripts/ci.sh`, `tests/scripts/conftest.py`, `tests/scripts/test_ci_scripts.py`, `tests/scripts/test_powershell_cache.py`,
+`domain/harness.py` and `domain/models.py`.
+
+**R2-1 · Scripts and their tests.** Written anew from observable behaviour. Check ids, order, commands and option names stay; the tests become black box. Eight measured defects are not carried (S-D1 to S-D8).
+
+**R2-2 · Domain.** The interface is designed again from what its users need, so G1 and sections H2 and H3 **no longer apply**. Three modules replace the two, one per boundary: `domain/dialogue.py` (what is stored, and the store ports), `domain/driving.py` (the agent program) and `domain/dialogue_service.py` (the clients). H1 stays.
+
+**R2-3 · Nothing is lost.** Every public name of the two modules has a replacement in table M1. The few changes of behaviour are listed in M3; there are no others.
+
+**R2-4 · The file format stays.** K1 and K2 hold unchanged, without a migration: installed databases open, and an older version opens ours. In K3 and K4 the behaviour holds under the new names, with the changes of M3. A test with raw SQL proves every column in both directions (M5).
+
+**R2-5 · Callers.** The runner's output (J4) goes out as the new `Report`. `SqliteStore`, `start`, `close`, `epoch`, `cursor` and `spawn_process` keep their names.
+
+**R2-6 · Notices.** The change of L1 to `THIRD_PARTY_NOTICES.md` counts on this revision too: until it is merged, the tree is not published without the notices that `8bc415a5` removed.
+
+**Order.** After `fix/041-audit` is merged, because both touch `spawn.py` and `sqlite.py`.
+
+**Validation.** Pending.
 
 ## Closing requirement
 
