@@ -7,14 +7,6 @@ streams what it does in real time and **asks for your permission before acting**
 
 ---
 
-## Current state
-
-Where the project is, what works and what comes next: `HANDOFF.md`.
-Everything found and not yet fixed, with its evidence and its plan:
-`PROBLEMS.md`. The rules of the repo: `CLAUDE.md`.
-
----
-
 ## Installation
 
 Requires **Python 3.14** and `uv`.
@@ -171,13 +163,6 @@ authentication always on.
 
 **3. Intelligence is measured, not opined on.** The fallback order between models
 will come from `mag bench`, not from a list typed by hand.
-
-## Known debt
-
-- **Open problems**: everything detected and not yet fixed is in
-  `PROBLEMS.md`, with its evidence and its plan.
-- **Desktop app**: the state of the desktop window and its installer is in
-  `HANDOFF.md`.
 
 ## License
 

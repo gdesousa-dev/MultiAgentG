@@ -1,8 +1,7 @@
 # ADRs of this repo
 
 An ADR (*Architecture Decision Record*) documents a decision about the product, its
-architecture or the way of working in this repo. Same format as
-`another-project/docs/adr/`.
+architecture or the way of working in this repo.
 
 ADRs 0001–0064 were written by spec 006 (R5) from the decisions recorded in
 `MEMORIA.md` (lines 47–253) and the closed decisions of `AGENTS.md` (line 105) at the

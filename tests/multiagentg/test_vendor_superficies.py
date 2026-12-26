@@ -299,7 +299,7 @@ def resultado(tmp_path_factory):
     if sh is None:
         pytest.fail(
             "no `sh` on `PATH` nor in Git for Windows: this workstation needs a "
-            "`sh` on `PATH`, as docs/guides/runner.md asks for the runner."
+            "`sh` on `PATH`, as the CI workflow puts it there."
         )
     entorno["PATH"] = os.pathsep.join([str(Path(sh).parent), entorno["PATH"]])
     entorno["MAG_TEST_SH"] = sh

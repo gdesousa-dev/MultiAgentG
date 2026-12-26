@@ -45,7 +45,6 @@ Write-Host "`n=== Validacion Final OK ===" -ForegroundColor Cyan
 Write-Host "Artefactos:" -ForegroundColor Green
 Write-Host "  bench_results.json"
 Write-Host "  local_validation.log (si existe)"
-Write-Host "  HANDOFF.md - estado entre sesiones"
 
 # Resumen para cerebro remoto
 @"

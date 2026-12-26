@@ -327,16 +327,3 @@ def test_build_setup_writes_the_release_bundle(tmp_path: Path) -> None:
     assert "-Notes $Notas" in texto
     assert "git rev-list -n 1 $Ref" in texto
     assert "Version:    $Ref" not in texto
-
-
-def test_spec_012_records_the_no_authenticode_decision() -> None:
-    """The product decision lives in the approved spec 012 r1, cited to the
-    owner's decisions file."""
-    texto = (
-        _repo_root() / "docs" / "specs" / "012-supply-chain" / "spec.md"
-    ).read_text(encoding="utf-8")
-
-    assert "Authenticode" in texto
-    assert "does not block" in texto
-    assert "P-029" in texto
-    assert "OWNER-DECISIONS-2026-11-07.md" in texto

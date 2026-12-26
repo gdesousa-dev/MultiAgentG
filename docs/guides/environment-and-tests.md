@@ -4,7 +4,7 @@ The project is **Python 3.14** (`pyproject.toml`, `.python-version`, `ruff.targe
 and `doctor.MIN_PYTHON` say so, and `tests/multiagentg/test_doctor.py` checks it).
 The tests and the gates run in two places that do not see the same thing:
 
-| | CI (GitHub-hosted runners, `docs/guides/runner.md`) | Workstation |
+| | CI (GitHub-hosted runners) | Workstation |
 |---|---|---|
 | OS | Windows x64 | Windows x64 |
 | Python | 3.14, installed by `uv` with `.python-version` | 3.14 with `uv` |
@@ -225,27 +225,21 @@ figure.
 21. **`mag bench` does not run model code without `--ejecutar-codigo`**: the
     isolated executor is not a sandbox (P-079) and running it by default needs
     the owner's explicit approval.
-22. **No local service may hold `127.0.0.1:11434` while a CI runs on this
-    machine**: the self-hosted runner (the post-PR loop and local work; the
-    main CI is GitHub-hosted since 2026-12-22) is on this machine and the
+22. **No local service may hold `127.0.0.1:11434` while the suite runs**: the
     installer tests bind their fake Ollama there. On Windows a socket bound
     without `SO_REUSEADDR` takes the port exclusively, so the test's
     `SO_REUSEADDR` bind fails with `WSAEACCES` (WinError 10013), never with
     "address in use" — which is why it reads as a permissions error and not as
     a port conflict. Measured twice (2026-12-02 and 2026-12-03) with a local
-    Ollama left serving. Stop it before dispatching or running a CI locally:
-    `ollama` is only needed by the P-110/P-103 probes.
-23. **The orchestrator's own work loads the machine and turns the subprocess
-    tests of a local CI red** (P-102 again, with a new cause): while a
-    repository-wide explorer subagent and a multi-megabyte log download were
-    running on this same machine, the CI's pytest job went from its 648 s
-    baseline to 1816 s and five tests that start a server in a subprocess
-    (`test_vendor_compactacion.py` once, `test_vendor_bandeja.py` four) ended in
-    `subprocess.TimeoutExpired` at setup. This binds the runs that still execute
-    here (the post-PR loop and local runs), not the GitHub-hosted main CI:
-    dispatch no repository-wide searches, no `pytest` and no downloads while a
-    CI runs on this machine; the timing tests are the first thing that breaks,
-    and their red is not a code failure.
+    Ollama left serving. Stop it before running the suite locally: `ollama` is
+    only needed by the P-110/P-103 probes.
+23. **A loaded machine turns the subprocess tests red** (P-102): while heavy
+    searches and a large download ran on the same machine, the pytest job went
+    from its 648 s baseline to 1816 s and five tests that start a server in a
+    subprocess (`test_vendor_compactacion.py` once, `test_vendor_bandeja.py`
+    four) ended in `subprocess.TimeoutExpired` at setup. Run the suite on an
+    idle machine: the timing tests are the first thing that breaks, and their
+    red is not a code failure.
 
 ## The model ladder is a hypothesis, not a measurement
 

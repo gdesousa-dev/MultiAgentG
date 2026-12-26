@@ -1,13 +1,12 @@
-"""PowerShell 7 no manda telemetría desde el CI ni desde el runner (P-074).
+"""PowerShell 7 no manda telemetría desde el CI (P-074).
 
 `pwsh` 7 envía telemetría y deja `telemetry.uuid` en su caché salvo que
 `POWERSHELL_TELEMETRY_OPTOUT` valga 1, true o yes (Windows PowerShell 5.1 no la
 tiene). La decisión cerrada es «telemetría ninguna a terceros»: la variable va en
-los workflows, en el `.env` del runner y en todo `pwsh` que lance el repo.
+los workflows y en todo `pwsh` que lance el repo.
 """
 
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,6 @@ import yaml
 
 RAIZ = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((RAIZ / ".github" / "workflows").glob("*.yml"))
-INSTALADOR = RAIZ / "scripts" / "instalar-runner.ps1"
 VARIABLE = "POWERSHELL_TELEMETRY_OPTOUT"
 
 
@@ -90,83 +88,6 @@ def test_pwsh_lee_esta_variable_y_con_ella_no_envia_telemetria(tmp_path):
     assert _pwsh_dice(_VARIABLE_QUE_LEE, entorno) == VARIABLE
     assert _pwsh_dice(_PUEDE_ENVIAR, entorno) == "False"
     assert _telemetria_en(tmp_path) == []
-
-
-def _funcion_del_instalador(nombre: str) -> str:
-    texto = INSTALADOR.read_text(encoding="utf-8")
-    coincide = re.search(rf"^function {nombre} \{{.*?^\}}", texto, re.S | re.M)
-    assert coincide, f"falta la funcion {nombre} en instalar-runner.ps1"
-    return coincide.group(0)
-
-
-def _escribir_env_del_runner(carpeta: Path, previo: str | None) -> str:
-    """Ejecuta `Set-EntornoDelRunner` de verdad sobre una carpeta de runner temporal
-    y devuelve el `.env` resultante."""
-    carpeta.mkdir()
-    if previo is not None:
-        (carpeta / ".env").write_bytes(previo.encode("utf-8"))
-    script = carpeta.parent / (carpeta.name + ".ps1")
-    script.write_text(
-        "$ErrorActionPreference = 'stop'\n"
-        + _funcion_del_instalador("Set-EntornoDelRunner")
-        + "\nSet-EntornoDelRunner -Directorio $env:PRUEBA_DIRECTORIO\n",
-        encoding="utf-8",
-    )
-    resultado = subprocess.run(
-        [
-            _pwsh(),
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script),
-        ],
-        env=os.environ | {VARIABLE: "1", "PRUEBA_DIRECTORIO": str(carpeta)},
-        capture_output=True,
-        text=True,
-        errors="replace",
-        check=False,
-        timeout=60,
-    )
-    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
-    crudo = (carpeta / ".env").read_bytes()
-    assert not crudo.startswith(b"\xef\xbb\xbf"), "el lector del runner no quita un BOM"
-    return crudo.decode("utf-8")
-
-
-def test_el_instalador_crea_el_env_del_runner_con_la_variable(tmp_path):
-    contenido = _escribir_env_del_runner(tmp_path / "runner", None)
-    assert contenido.splitlines() == [f"{VARIABLE}=1"]
-
-
-def test_el_instalador_conserva_las_demas_lineas_y_no_duplica_la_clave(tmp_path):
-    previo = f"https_proxy=http://proxy:3128\n{VARIABLE}=0\nno_proxy=localhost\n"
-    contenido = _escribir_env_del_runner(tmp_path / "runner", previo)
-    assert contenido.splitlines() == [
-        "https_proxy=http://proxy:3128",
-        "no_proxy=localhost",
-        f"{VARIABLE}=1",
-    ]
-
-
-def test_el_instalador_es_idempotente(tmp_path):
-    una = _escribir_env_del_runner(tmp_path / "primera", None)
-    otra = _escribir_env_del_runner(tmp_path / "segunda", una)
-    assert otra == una
-
-
-def test_el_instalador_escribe_el_env_antes_de_configurar_el_runner():
-    texto = INSTALADOR.read_text(encoding="utf-8")
-    llamada = texto.index("Set-EntornoDelRunner -Directorio $Directorio")
-    assert llamada < texto.index("& .\\config.cmd @argumentos")
-
-
-def test_la_documentacion_del_runner_explica_la_telemetria():
-    doc = (RAIZ / "docs" / "guides" / "runner.md").read_text(encoding="utf-8")
-    assert VARIABLE in doc
-    assert ".env" in doc
-    assert "telemetr" in doc.lower()
 
 
 def test_las_pruebas_que_lanzan_pwsh_no_dejan_telemetria(tmp_path):
