@@ -1,11 +1,14 @@
 """What the two edit engines promise beyond `test_edit_patch.py` and `test_edit_replace.py`."""
 
+from pathlib import Path
+
 import pytest
 
 from multiagentg.application.patching import (
     DEFAULT_FENCE,
     Commit,
     DiffError,
+    apply_patch,
     apply_search_replace,
     find_original_update_blocks,
     find_similar_lines,
@@ -210,6 +213,37 @@ def test_a_patch_error_is_a_value_error():
     assert issubclass(DiffError, ValueError)
 
 
+@pytest.mark.parametrize("own_path", ["a", "./a"])
+def test_a_file_moved_onto_itself_is_only_updated(own_path: str):
+    disk, _, commit = _apply(
+        ABCD, "*** Update File: a", f"*** Move to: {own_path}", "@@", "-two", "+2"
+    )
+    assert disk.tree == {"a": "one\n2\nthree\nfour\n"}
+    assert disk.log == [("write", "a")]
+    assert not commit.changes["a"].move_path
+
+
+def test_a_move_that_only_changes_the_case_keeps_the_file(tmp_path: Path):
+    # On a case-insensitive disk both names are one file: nothing to remove.
+    (tmp_path / "a.txt").write_text("one\n", encoding="utf-8")
+    patch = "*** Begin Patch\n*** Update File: a.txt\n*** Move to: A.txt\n*** End Patch"
+    apply_patch(patch, tmp_path)
+    assert [entry.name for entry in tmp_path.iterdir()] == ["A.txt"]
+    assert (tmp_path / "A.txt").read_text(encoding="utf-8") == "one\n"
+
+
+def test_a_path_outside_the_workspace_stops_the_whole_patch(tmp_path: Path):
+    workspace = tmp_path / "w"
+    workspace.mkdir()
+    patch = (
+        "*** Begin Patch\n*** Add File: first\n+x\n"
+        "*** Add File: ../outside\n+y\n*** End Patch"
+    )
+    with pytest.raises(DiffError, match="escaping"):
+        apply_patch(patch, workspace)
+    assert list(workspace.iterdir()) == []
+
+
 # ================================================================ search/replace
 @pytest.mark.parametrize(
     ("whole", "search", "replace", "expected"),
@@ -256,6 +290,11 @@ def test_a_block_that_fits(whole: str, search: str, replace: str, expected: str)
 )
 def test_a_block_that_does_not_fit(whole: str, search: str, replace: str):
     assert replace_most_similar_chunk(whole, search, replace) is None
+
+
+def test_deleting_the_whole_content_leaves_it_empty():
+    assert replace_most_similar_chunk("a\n", "a\n", "") == ""
+    assert apply_search_replace("a\n", "a\n", "") == ""
 
 
 def test_an_empty_search_appends():
@@ -315,6 +354,13 @@ def test_the_filename_of_a_block(before: str, names: list[str] | None, expected:
 
 def test_a_block_without_filename_belongs_to_the_previous_file():
     assert _blocks("x.py\n" + BLOCK + "\n" + BLOCK) == [("x.py", "old\n", "new\n")] * 2
+
+
+@pytest.mark.parametrize("between", ["", "```\n```python\n"])
+def test_a_marker_line_is_never_the_name_of_a_block(between: str):
+    assert (
+        _blocks("x.py\n" + BLOCK + between + BLOCK) == [("x.py", "old\n", "new\n")] * 2
+    )
 
 
 def test_a_new_file_keeps_the_name_it_was_given():
