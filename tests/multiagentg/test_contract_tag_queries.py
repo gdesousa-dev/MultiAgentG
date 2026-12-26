@@ -863,3 +863,21 @@ def test_a_javascript_constructor_is_not_a_definition(tmp_path: Path):
 def test_a_c_struct_without_body_is_not_a_definition(tmp_path: Path):
     tags = _tags(tmp_path, "a.c", "struct opaque;\nint run(void) { return 1; }\n")
     assert {t.name for t in tags if t.kind == "def"} == {"run"}
+
+
+def test_a_python_name_assigned_by_the_module_is_a_definition(tmp_path: Path):
+    source = (
+        "LIMIT = 10\nLOW, HIGH = 1, 2\nfirst = second = 0\n"
+        "class A:\n    inside_class = 1\n"
+        "def f():\n    inside_function = 2\n"
+    )
+    tags = _tags(tmp_path, "a.py", source)
+    assert {t.name for t in tags if t.kind == "def"} == {
+        "LIMIT",
+        "LOW",
+        "HIGH",
+        "first",
+        "second",
+        "A",
+        "f",
+    }
