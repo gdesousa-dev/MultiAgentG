@@ -1129,3 +1129,27 @@ def test_every_key_the_models_know_is_accepted_in_a_system_file(layers):
     assert mag_api.revisar_fuente_de_sistema("prefs.toml")[1] == ""
     assert presupuesto.budget_in_force().monthly_user == 1.0
     assert entorno_servidor.leer().env == {"ANY_NAME": "value"}
+
+
+@pytest.mark.parametrize(
+    "text, consumer",
+    [
+        ("[presupuesto]\nmonthly_user = -5\n", "budget"),
+        ("[websearch]\nmax_per_minute = 0\n", "websearch"),
+        ('[code_mode]\ntimeout_s = "x"\n', "code_mode"),
+        ('[image_gen]\nenabled = "yes"\n', "image_gen"),
+        ('[server]\ncors = ["https://evil.example"]\n', "server"),
+        ('[server]\nhostname = "0.0.0.0"\n', "server"),
+    ],
+)
+def test_the_diagnosis_refuses_what_the_reader_of_a_section_refuses(
+    layers, text, consumer
+):
+    layers.write_system("prefs.toml", text)
+
+    with pytest.raises(ManagedConfigError):
+        CONSUMERS[consumer]()
+    source, problem = mag_api.revisar_fuente_de_sistema("prefs.toml")
+
+    assert source.status == managed_config.PRESENT
+    assert text.split("]")[0] in problem

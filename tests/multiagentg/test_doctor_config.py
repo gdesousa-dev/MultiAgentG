@@ -415,3 +415,16 @@ def test_doctor_lists_the_system_rules_next_to_those_of_the_definition(
     assert "rules     1, from the system's permisos.toml" in salida
     assert re.search(r"bash\s+make\*\s+allow", salida)
     assert re.search(r"bash\s+\*\s+ask", salida)
+
+
+def test_doctor_reports_a_system_section_its_reader_refuses(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    _estado_vacio(tmp_path, monkeypatch)
+    _sistema(tmp_path, monkeypatch, prefs="[presupuesto]\nmonthly_user = -5\n")
+
+    salida = _correr(capsys, free_port)
+
+    assert re.search(
+        r"^\s+prefs\.toml\s+exists but cannot be read: .*presupuesto", salida, re.M
+    )

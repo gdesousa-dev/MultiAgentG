@@ -597,14 +597,45 @@ def claves_sustituidas(cwd: str | None = None) -> set[str]:
     return {clave for clave, valor in ganadoras.items() if _lleva_referencia(valor)}
 
 
+def _revisar_prefs_de_sistema() -> None:
+    """The system `prefs.toml` with every one of its readers.
+
+    `leer_prefs` leaves the values of the external sections to the modules that
+    model them; a file one of those refuses is not a usable one.
+    """
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+    from multiagentg.infrastructure.agent_server.entorno_servidor import (
+        exigir_politica_del_sistema,
+    )
+
+    _, externas = _prefs_de_sistema()
+    modelos: dict[str, Callable[[dict], object]] = {
+        "presupuesto": Budget.from_dict,
+        "websearch": WebsearchPolicy.from_dict,
+        "code_mode": CodeModePolicy.from_dict,
+        "image_gen": ImageGenPolicy.from_dict,
+        "server": exigir_politica_del_sistema,
+    }
+    for seccion, valores in externas.items():
+        try:
+            modelos[seccion](valores)
+        except ValueError as exc:
+            raise ManagedConfigError(
+                f"[{seccion}] invalid in the system configuration: {exc}"
+            ) from exc
+
+
 def revisar_fuente_de_sistema(nombre: str) -> tuple[managed_config.Source, str]:
     """A system file and why it cannot be honoured, or "" when it can.
 
-    It reads with the product's own reader of that file, so a diagnostic never
+    It reads with the product's own readers of that file, so a diagnostic never
     calls usable what the product would refuse.
     """
     lectores = {
-        "prefs.toml": _prefs_de_sistema,
+        "prefs.toml": _revisar_prefs_de_sistema,
         "hooks.toml": _hooks_de_sistema,
         "permisos.toml": reglas_de_sistema,
         "agents.toml": _agentes_de_sistema,

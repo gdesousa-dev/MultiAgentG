@@ -71,7 +71,10 @@ read or parsed, that carries a credential, an unknown key or an invalid value,
 or a reference that cannot be resolved, is an error. No lower layer and no
 default takes its place:
 
-- the execution gate denies everything and says why;
+- the execution gate denies everything and says why, except for an invalid value
+  of `presupuesto`, `websearch`, `code_mode`, `image_gen` or `server`, which the
+  gate does not use: that one stops what reads the section, and `mag doctor`
+  reports it;
 - `mag server` and the other commands that need the setting stop with the reason;
 - the routes of the server answer `500` with the reason.
 

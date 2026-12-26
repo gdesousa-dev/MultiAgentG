@@ -169,12 +169,12 @@ def leer(cwd: str | None = None, carpeta: str | Path | None = None) -> ServerEnv
     from multiagentg.infrastructure.agent_server import mag_api
 
     capas = mag_api.seccion_en_capas(SECCION, cwd, base=_carpeta_de_estado(carpeta))
-    _exigir_politica_del_sistema(capas.sistema)
+    exigir_politica_del_sistema(capas.sistema)
     estado = capas.modelo(from_dict, ServerEnvError, ServerEnv)
     return _sin_credenciales(estado, "prefs.toml")
 
 
-def _exigir_politica_del_sistema(declarado: Mapping[str, Any]) -> None:
+def exigir_politica_del_sistema(declarado: Mapping[str, Any]) -> None:
     """A hostname or origin of the system that this product refuses is an error,
     not a knob quietly left out."""
     if not declarado:
