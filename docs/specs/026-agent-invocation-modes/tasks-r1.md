@@ -86,6 +86,21 @@ None related: P-124 is the aggregate parity tracker and this revision does not d
 
 None yet.
 
+## Deviations
+
+Taken by the developer where the text did not settle a point; none is accepted by an audit yet.
+
+- The worktree is `.claude/worktrees/invocation-modes` on top of `0f034288`, and the versions are
+  6.2.245 upwards, as assigned at the start.
+- Where the preferences of a directory cannot be read, a conversation start is not refused: there is
+  no selection to judge, and the gate already asks for everything then, as before this spec.
+- A refusal of `agent.definition` repeats the selection only when it has the shape of an agent name,
+  and the write is judged after the schema, which accepts no `{env:}`/`{file:}` reference in that
+  key. Found by the security review of `6b5c6efc`, which resolved the reference and echoed it.
+- A consequence of the mixed-form refusal: since every write carries `execution`, a project layer
+  with a legacy `mode` over a written agent is refused. The test that overrode with `mode = "build"`
+  now uses `execution`.
+
 ## Deviations accepted in the audit
 
 None yet.

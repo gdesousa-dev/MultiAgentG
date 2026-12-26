@@ -13,7 +13,7 @@
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
 | r1 | 2026-12-06 | Invocation schema, legacy aliases, primary/subagent filtering and invocation-aware gate | `tasks-r1.md` | open |
-| r2 | 2026-12-06 | Live subagent factory bridge with per-call brain/request/project resolution and child identity | `tasks-r2.md` | not opened |
+| r2 | 2026-12-06 | Live subagent factory bridge with per-call brain/request/project resolution and child identity | `tasks-r2.md` | open |
 
 ## Why
 

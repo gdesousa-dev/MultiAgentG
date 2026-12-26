@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.248"
+version = "6.2.249"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -328,6 +328,14 @@ allowed-unresolved-imports = [
     "openhands.sdk.security.confirmation_policy",
     "openhands.sdk.hooks.executor",
     "openhands.sdk.mcp.utils",
+    # The subagent factory (spec 026): the vendored registry, the task tool it
+    # is mounted over and what a child is built with.
+    "openhands.sdk.subagent",
+    "openhands.sdk.subagent.registry",
+    "openhands.sdk.subagent.schema",
+    "openhands.sdk.context.condenser",
+    "openhands.sdk.conversation.persistence_const",
+    "openhands.tools.task",
     "openhands.sdk.mcp.client",
     "openhands.sdk.mcp.definition",
     "openhands.sdk.mcp.tool",

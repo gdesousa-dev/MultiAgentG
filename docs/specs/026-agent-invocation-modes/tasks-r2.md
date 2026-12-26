@@ -10,7 +10,7 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Child identity at the gate and model resolution per kind of call: the three tags, the explicit subagent path, no confirmation for a child, tool bodies deciding for their caller, `modelo_de_agente(invocation=)`, version bump | `src/multiagentg/domain/agent_def.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `websearch_body.py`, `codemode_body.py`, `imagegen_body.py`, `terminal_params.py`; `tests/multiagentg/test_subagent_identity.py` (new); `docs/guides/agents.md`; the eight release surfaces | Auth or security, Dependencies, Cross-cutting configuration | R6, R7 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Child identity at the gate and model resolution per kind of call: the three tags, the explicit subagent path, no confirmation for a child, tool bodies deciding for their caller, `modelo_de_agente(invocation=)`, version bump | `src/multiagentg/domain/agent_def.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `websearch_body.py`, `codemode_body.py`, `imagegen_body.py`, `terminal_params.py`; `tests/multiagentg/test_subagent_identity.py` (new); `docs/guides/agents.md`; the eight release surfaces | Auth or security, Dependencies, Cross-cutting configuration | R6, R7 | test-driven-development, work-unit-commits | done | `c1daa194` |
 | T2 | Factory bridge: registration, live catalog, per-call context, child construction, tags, resume identity, server mount, version bump | `src/multiagentg/infrastructure/agent_server/subagentes.py` (new, infrastructure layer), `agent_server.py`; `tests/multiagentg/test_subagent_registry.py` (new); `docs/guides/agents.md`, `docs/architecture/layers.md`; the eight release surfaces | Auth or security, API contract, Dependencies, Cross-cutting configuration | R5–R8 | test-driven-development, work-unit-commits | pending | — |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R5–R8 | — | pending | — |
 
@@ -67,7 +67,24 @@ None yet.
 
 ## Deviations
 
-None yet.
+Taken by the developer where the text did not settle a point; none is accepted by an audit yet.
+
+- A subagent is never asked to confirm: the vendored task manager accepts a pending action on its own
+  (no confirmation handler), so asking would approve it. What would ask is refused; with
+  `permission = "preguntar"` a subagent only does what needs no confirmation.
+- A declaration with no `tools` gets the headless run's set (`terminal`, `file_editor`,
+  `task_tracker`).
+- A server without a port of its own has the destination "direct" (the brain's profile, as for its
+  primary agent); "absent" is a call outside the bridge's context, and it fails.
+- A child inherits its parent's security analyzer: without it every action is rated unknown and
+  `automatico` refuses all of them.
+- The vendored `task` tool defaults `subagent_type` to `general-purpose`, so a follow-up that omits
+  it cannot be told apart from one that names it; it is refused unless the child's agent is literally
+  that. Spec 025 makes `agent` required.
+- Nested calls fail closed because no destination is bound to a child's conversation; removing the
+  delegation tools from a child stays with spec 025.
+- By R4, the tool library's built-in subagents and the `.agents/` file agents no longer run through
+  `task` unless `agents.toml` declares the name. Spec 027 brings the built-ins.
 
 ## Log
 

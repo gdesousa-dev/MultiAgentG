@@ -68,3 +68,25 @@ parent's. A conversation with some of the three tags and not all of them runs no
 A subagent has nobody to confirm with, so what would ask for a confirmation is refused. With
 `permission = "preguntar"` a subagent can only do what needs none; `automatico` lets it act within
 its rules.
+
+## Calling a subagent
+
+The `task` tool (the `task_tool_set` tool of a conversation) launches the declared agents whose
+`mode` is `subagent` or `all`. Only declarations of `agents.toml` run: the name is literal, so
+`default`, `explore`, `bash` or a built-in name of the tool library run nothing unless an agent is
+declared with that name. A conversation whose directory declares no subagent is offered none.
+
+Each child takes from its own declaration, read again on every call:
+
+| From the declaration | What the child gets |
+|---|---|
+| `brain`, `model`, `request` | its own LLM and summarizer; nothing of the parent's brain, headers or body |
+| `tools` | those tools; with none declared, `terminal`, `file_editor` and `task_tracker` |
+| `permission`, `execution`, `reglas`, `steps` | the gate's decision, as above |
+
+The parent's directory decides which project layer applies, so two projects may declare the same
+name differently. The child keeps the parent's run limits and security analyzer.
+
+A follow-up (`resume`) goes only to a child of the same conversation and names the same agent it was
+created with; a different one is refused, as is an agent removed, disabled or turned primary-only in
+the meantime. A subagent cannot call another subagent.

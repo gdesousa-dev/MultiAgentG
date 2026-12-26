@@ -1896,6 +1896,8 @@ def create_app(
     instalar_topes_de_salida()
     instalar_git_sin_config_ejecutable()
 
+    from multiagentg.infrastructure.agent_server.subagentes import con_subagentes
+
     servicio = _servicio_de_automatizaciones(automatizaciones, token)
     app = FastAPI(
         title="MultiAgentG Agent Server",
@@ -1907,7 +1909,8 @@ def create_app(
             "política loopback/auth/telemetría propia)"
         ),
         lifespan=_con_automatizaciones(
-            _ciclo_con_bucle_del_servidor(_vendor_api_lifespan), servicio
+            _ciclo_con_bucle_del_servidor(con_subagentes(_vendor_api_lifespan)),
+            servicio,
         ),
         root_path=_vendor_get_root_path(vendor_config),
     )
@@ -1969,6 +1972,13 @@ def create_app(
     )
 
     instalar_gate_ejecucion(app, token, sesion)
+    # The agent's subagents come from `agents.toml`, over the vendored task
+    # tool. After the gate, which every child's actions go through too.
+    from multiagentg.infrastructure.agent_server import subagentes
+
+    subagentes.instalar(
+        app, (puerto_propio, token) if puerto_propio else subagentes.DIRECT
+    )
     # B-11: the depth of an MCP server —its own deadline, a stable name per
     # tool, its resources, its instructions, its elicitation and the session
     # metadata of every request— through the one factory the vendor already
