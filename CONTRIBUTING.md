@@ -5,7 +5,6 @@ Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architec
 ## Before Opening A Pull Request
 
 - Open an issue before proposing significant changes.
-- Coding agents working in sessions: read `CLAUDE.md` first — working rules, gates and environments — and `HANDOFF.md` for the current state.
 - Follow the layered architecture principles documented in [`docs/architecture/layers.md`](docs/architecture/layers.md).
 - For bugs, include the relevant layer, complete error, and reproducible steps.
 - Add focused tests for behavior changes and relevant edge cases.
@@ -38,7 +37,7 @@ cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # 6 ca
 uv run --locked python scripts/auditar_dependencias.py  # 7 dependencias
 ```
 
-Details and environments: section 5 of `CLAUDE.md`.
+Details and environments: [`docs/guides/environment-and-tests.md`](docs/guides/environment-and-tests.md).
 
 ## Layered Architecture Guidelines
 
