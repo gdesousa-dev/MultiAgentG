@@ -280,6 +280,9 @@ out["routed"] = described(build("aide", here, (4321, "token-1"))[1])
 out["logged"] = guardia._tapar(f"a traceback repeating {SECRET}")
 out["ghost"] = described(build("ghost", here)[1])
 out["own_general"] = described(build("general-purpose", here)[1])
+out["shipped"] = {
+    name: described(build(name, here)[1]) for name in ("general", "explore")
+}
 out["literal"] = {
     repr(name): refused(lambda: build(name, here))
     for name in (
@@ -288,7 +291,6 @@ out["literal"] = {
         "  ",
         "default",
         "default cli mode",
-        "explore",
         "bash",
         "nobody",
         "gone",
@@ -683,6 +685,16 @@ def test_a_name_is_literal_and_only_a_declaration_runs(result):
     assert result["ghost"]["model"] == "openai/fake-model"
 
 
+def test_the_shipped_subagents_run_on_the_default_brain(result):
+    shipped = result["shipped"]
+
+    assert {name: child["model"] for name, child in shipped.items()} == {
+        "general": "openai/fake-model",
+        "explore": "openai/fake-model",
+    }
+    assert shipped["explore"]["usage_id"] == "subagent:explore"
+
+
 def test_a_projects_agents_run_only_from_that_project(result):
     scope = result["scope"]
 
@@ -725,11 +737,13 @@ def test_a_change_after_registration_is_the_one_that_applies(result):
 
 
 def test_the_catalog_offers_the_visible_eligible_agents_of_the_directory(result):
-    visible = ["aide", "asker", "general-purpose", "writer"]
+    visible = ["aide", "asker", "explore", "general", "general-purpose", "writer"]
 
     assert result["catalog_state"]["names"] == visible
     assert result["catalog_here"]["names"] == sorted([*visible, "local"])
-    assert result["catalog_after"]["names"] == ["aide", "asker", "general-purpose"]
+    assert result["catalog_after"]["names"] == [
+        name for name in visible if name != "writer"
+    ]
     for absent in ("ghost", "gone", "boss", "sibling", "bash-runner", "code-explorer"):
         assert absent not in result["catalog_here"]["info"]
 

@@ -265,9 +265,19 @@ CAST = (
 def test_each_listing_offers_only_its_visible_enabled_agents(state):
     mag_api.guardar_agentes(list(CAST), state)
 
-    assert sorted(mag_api.listar_principales(state)) == ["both", "lead"]
-    assert sorted(mag_api.listar_subagentes(state)) == ["aide", "both"]
-    assert len(mag_api.leer_agentes(state)) == len(CAST)
+    assert sorted(mag_api.listar_principales(state)) == [
+        "both",
+        "build",
+        "lead",
+        "plan",
+    ]
+    assert sorted(mag_api.listar_subagentes(state)) == [
+        "aide",
+        "both",
+        "explore",
+        "general",
+    ]
+    assert len(mag_api.leer_agentes(state)) == len(CAST) + 4
 
 
 # --- Eligibility: the gate ----------------------------------------------------

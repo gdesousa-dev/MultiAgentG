@@ -191,6 +191,9 @@ class ContextoDePuerta:
     #: with the conversation, whose steps are counted where the gate is applied
     #: (`gate_ejecucion.pasar_por_la_puerta`).
     steps_maximo: int | None = None
+    #: The agent profile the product ships that governs here, or None when the
+    #: agent is one the user declared or there is no agent at all.
+    builtin_profile: str | None = None
     #: Why the configuration in force cannot be read, or None. With it NOTHING is
     #: allowed, ahead of every other reason: a default standing in for what the
     #: user or the administrator declared could allow what they forbade.

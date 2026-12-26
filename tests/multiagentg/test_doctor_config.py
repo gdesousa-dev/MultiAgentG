@@ -381,3 +381,25 @@ def test_doctor_says_managed_preferences_apply_to_macos_only(
     assert salida.count("managed:") == 1
     assert cli._linea_gestionada(sys.platform) in salida
     assert "Managed Preferences" not in salida
+
+
+def test_doctor_names_the_profile_that_adds_its_rules(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    """A shipped agent governs by default: it is said, and not counted as declared."""
+    state = _estado_vacio(tmp_path, monkeypatch)
+    (state / "brains.toml").write_text(
+        'default_profile = "b"\n[[profiles]]\nname = "b"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+        'api_key_env = ""\n',
+        encoding="utf-8",
+    )
+    (state / "agents.toml").write_text(
+        '[[agents]]\nname = "mine"\nbrain = "b"\npermission = "preguntar"\n',
+        encoding="utf-8",
+    )
+
+    output = _correr(capsys, free_port)
+
+    assert "1 agents: mine" in output
+    assert "then those of the agent profile 'build'" in output

@@ -35,6 +35,7 @@ from multiagentg.domain.agent_def import (
     AgentInvocation,
     child_identity,
 )
+from multiagentg.domain.agent_profiles import PURPOSE
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure.agent_server import mag_api, presupuesto
 from multiagentg.infrastructure.agent_server.headless import TOOLS
@@ -124,7 +125,9 @@ def vendor_definition(defn: AgentDefinition):
 
     return VendorDefinition(
         name=defn.name,
-        description=f"Subagent {defn.name!r} declared in agents.toml",
+        description=PURPOSE.get(
+            defn.name, f"Subagent {defn.name!r} declared in agents.toml"
+        ),
         tools=list(defn.tools or TOOLS),
         permission_mode=_CONFIRMATION[defn.permission],
     )

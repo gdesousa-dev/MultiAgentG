@@ -17,8 +17,8 @@ value is an error with its reason, and nothing is a flag nobody reads—:
 - an id re-declared by a later layer merges over the one already declared
   (J-8): scalars replace, the `request` maps merge and the rules append.
 
-J-7 (the built-in profile set) is NOT here: it is a separate decision, and
-`domain/agents.py` is the installer catalog, not a profile set.
+J-7 (the built-in profile set) is in `test_builtin_agents.py`; `domain/agents.py`
+is the installer catalog, not a profile set.
 
 Seventeen tests, each naming the behaviour it proves.
 """
@@ -34,6 +34,7 @@ from multiagentg.application.command_gate import (
     decidir_herramienta,
 )
 from multiagentg.domain.agent_def import AgentDefinitionError, definicion
+from multiagentg.domain.agent_profiles import BUILTIN_IDS
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure.agent_server import (
@@ -618,5 +619,5 @@ def test_un_id_nuevo_de_la_capa_del_proyecto_es_su_propio_agente(estado, tmp_pat
     )
 
     agentes = mag_api.leer_agentes(estado, str(proyecto))
-    assert sorted(agentes) == ["revisor", "traductor"]
-    assert len(mag_api.listar_agentes(estado, str(proyecto))) == 2
+    assert sorted(set(agentes) - set(BUILTIN_IDS)) == ["revisor", "traductor"]
+    assert len(mag_api.listar_agentes(estado, str(proyecto))) == 2 + len(BUILTIN_IDS)

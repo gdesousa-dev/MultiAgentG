@@ -196,6 +196,7 @@ responsibility:
 
 | Package | Layer | What it does |
 |---|---|---|
+| `domain/agent_profiles.py` | domain | the agents the product ships (`build`, `plan`, `general`, `explore`) as raw tables of `agents.toml`: data without a brain of its own, seeded before the user's layers |
 | `domain/risk/` | domain | orderable risk, confirmation policies, permission rules and agent modes |
 | `domain/commands/` | domain | classifying a shell command without running it (LOW, HIGH or UNKNOWN) and reading what it launches (`analisis`: unquoted program and words, what is inside `sh -c`, `pwsh -Command`, `eval` and `sudo`/`env`/`xargs`, redirections, and whether a program is only known at run time; `escrituras`: which files a command writes, moves or deletes without redirecting anything, `cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`…; `git_riesgo`: the `git` forms that run a program or destroy, which no `allow` rule waives) |
 | `application/patching/` | application | `apply_patch` (applying text patches) and fuzzy replacement of SEARCH/REPLACE blocks |

@@ -53,10 +53,42 @@ legacy `mode`.
 | `mag run --agent`, `mag acp --agent` | refused before a model is resolved |
 | The execution gate, in a conversation already open | everything is denied, with the reason |
 
-With no `agent.definition` nothing changes.
+With no `agent.definition`, the same check is made on the agent that governs by default (below).
 
 `hidden` removes an agent from the listings and from the catalog the model sees; it is not a
 permission, so a hidden agent is still callable by its id. `disabled` removes it from both.
+
+## The agents that ship with the product
+
+Four agents exist without being declared. They run on the default brain in force (`default_profile`
+of `brains.toml`), with its model, and all of them carry `permission = "preguntar"`:
+
+| Agent | `mode` | `execution` |
+|---|---|---|
+| `build` | `primary` | `build` |
+| `plan` | `primary` | `plan` |
+| `general` | `subagent` | `build` |
+| `explore` | `subagent` | `plan` |
+
+With no `agent.definition`, `build` or `plan` governs, by the global execution (`agent.mode`), and
+the global permission mode takes the place of its own; the server, `mag run` and the gate make the
+same choice. Selecting one of them by name uses the permission of the agent instead. Their rules are
+added after the rules in force (`permisos.toml`), while an agent you declare keeps only its own.
+
+An entry with one of these names overrides it, like any other override: `permission`, `model`,
+`tools`, `steps`, `hidden` or `disabled` replace, `request` merges and the rules are added.
+
+```toml
+[[agents]]
+name = "build"
+permission = "automatico"   # also when `build` governs without being selected
+```
+
+- The brain cannot be changed. An override may repeat the default brain, and one that names another
+  is refused, also when it named the default and the default has changed since.
+- An override that does not hold, or that disables the agent in charge, makes the gate deny
+  everything with the reason. A mistake in some other agent does not.
+- Without a `brains.toml` that loads there are no such agents, and the global modes and rules decide.
 
 ## Subagent conversations at the gate
 
@@ -73,8 +105,9 @@ its rules.
 
 The `task` tool (the `task_tool_set` tool of a conversation) launches the declared agents whose
 `mode` is `subagent` or `all`. Only declarations of `agents.toml` run: the name is literal, so
-`default`, `explore`, `bash` or a built-in name of the tool library run nothing unless an agent is
-declared with that name. A conversation whose directory declares no subagent is offered none.
+`default`, `bash` or a built-in name of the tool library run nothing unless an agent is
+declared with that name. `general` and `explore` are the agents described above, never the tool
+library's.
 
 Each child takes from its own declaration, read again on every call:
 

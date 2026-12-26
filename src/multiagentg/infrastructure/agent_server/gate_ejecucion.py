@@ -120,6 +120,7 @@ from multiagentg.domain.agent_def import (
     can_be_invoked,
     child_identity,
 )
+from multiagentg.domain.agent_profiles import is_builtin
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
@@ -245,6 +246,12 @@ def leer_contexto(
     layer: a broken file of a repository must not put the defaults in the place
     of what the user or the administrator forbade.
 
+    Without `agent.definition` the profile the product ships for the global
+    execution governs (`build` or `plan`, `mag_api.implicit_agent`), with the
+    global permission mode. The rules of a shipped profile, chosen or implicit,
+    are added after the rules in force instead of taking their place. With no
+    brain registry there are no profiles, and the global modes and rules decide.
+
     `invocation` is the kind of call being decided, `primary` or `subagent`,
     and `agent_id` the agent it names. A primary call without one follows
     `agent.definition`; a subagent call always names its agent. A named agent
@@ -287,7 +294,6 @@ def _contexto_de_las_capas(
         definicion = str(agente_y_permiso.get("definition", "") or "")
     else:
         definicion = agent_id
-    defn = None
     if definicion:
         try:
             defn = mag_api.leer_agentes(None, cwd)[definicion]
@@ -295,6 +301,9 @@ def _contexto_de_las_capas(
             return _refused_context(
                 agente=agente, permiso=permiso, agente_no_declarado=definicion
             )
+    else:
+        defn = mag_api.implicit_agent(agente, permiso, cwd=cwd)
+    if defn is not None:
         if defn.disabled:
             return _refused_context(agente_deshabilitado=defn.name)
         if not can_be_invoked(defn.mode, invocation):
@@ -309,6 +318,7 @@ def _contexto_de_las_capas(
     pre_tool = str(mag_api.modo_hook("pre_tool", None, cwd))
     protegidas, variables = _rutas_y_variables()
     steps = None
+    perfil = None
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and its `deny` rules
@@ -317,7 +327,9 @@ def _contexto_de_las_capas(
         negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
         agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
         permiso = _mas_estricto(defn.permission, sistema.get("permission"))
-        reglas = (*defn.reglas, *negadas)
+        perfil = defn.name if is_builtin(defn.name) else None
+        propias = (*reglas, *defn.reglas) if perfil else defn.reglas
+        reglas = (*propias, *negadas)
         steps = defn.steps
     return ContextoDePuerta(
         agente=agente,
@@ -327,6 +339,7 @@ def _contexto_de_las_capas(
         rutas_protegidas=protegidas,
         variables=variables,
         steps_maximo=steps,
+        builtin_profile=perfil,
     )
 
 
@@ -1811,6 +1824,15 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
+def _implicit_primary(agent_prefs: dict, cwd: str | None):
+    """The shipped profile these preferences leave in charge, or None."""
+    return mag_api.implicit_agent(
+        AgentMode(agent_prefs["mode"]),
+        PermissionMode(agent_prefs["permission"]),
+        cwd=cwd,
+    )
+
+
 def _aplicar_superposicion_al_llm(request, carpeta):
     """Apply the selected agent's request overlay to the conversation's real LLM.
 
@@ -1826,12 +1848,13 @@ def _aplicar_superposicion_al_llm(request, carpeta):
         except mag_api.MagApiError:
             prefs = mag_api.prefs_de_reserva()
         definicion = str(prefs["agent"].get("definition", "") or "")
-        if not definicion:
-            return request
-        defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
-    except mag_api.MagApiError, KeyError:
+        if definicion:
+            defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
+        else:
+            defn = _implicit_primary(prefs["agent"], str(carpeta))
+    except mag_api.MagApiError, KeyError, ValueError:
         return request
-    if defn.request.vacio():
+    if defn is None or defn.request.vacio():
         return request
     agente = getattr(request, "agent", None)
     if agente is None:
@@ -1899,17 +1922,23 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
     It is asked before anything of the conversation exists —no confirmation, no
     LLM, no vendor call—, on the preference in force where the conversation is,
     state and project merged, so a project that narrows a valid agent is caught
-    too. With no `agent.definition` there is nothing to judge, and unreadable
-    preferences are left to the gate, which already asks for everything then.
+    too. With no `agent.definition` the shipped profile that would govern is the
+    one judged, and a configuration that cannot be read is left to the gate,
+    which denies everything then.
     """
     try:
-        selected = str(mag_api.leer_prefs(carpeta)["agent"].get("definition", "") or "")
-    except mag_api.MagApiError, KeyError:
+        agent_prefs = mag_api.leer_prefs(carpeta)["agent"]
+        selected = str(agent_prefs.get("definition", "") or "")
+        implicit = None if selected else _implicit_primary(agent_prefs, carpeta)
+    except mag_api.MagApiError, KeyError, ValueError:
         return
-    if not selected:
+    if not selected and implicit is None:
         return
     try:
-        mag_api.check_primary_selection(selected, carpeta)
+        if implicit is not None:
+            mag_api.check_invocation(implicit, AgentInvocation.PRIMARY)
+        else:
+            mag_api.check_primary_selection(selected, carpeta)
     except mag_api.MagApiError as exc:
         raise HTTPException(
             status_code=403,
