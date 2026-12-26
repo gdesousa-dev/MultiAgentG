@@ -29,9 +29,9 @@ import asyncio
 import functools
 import inspect
 import threading
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,7 +40,8 @@ from textual.widgets import Input, OptionList, RichLog
 
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation.tui import TuiApp
-from tests.multiagentg.plazos import PLAZO_HOLGADO_S, RETENCION_S
+from tests.multiagentg.espera_tui import hasta, quieto, sin_temporizador
+from tests.multiagentg.plazos import RETENCION_S
 
 #: What the route answers for a successful undo, with the fields the screen
 #: may render and extra ones it never may.
@@ -98,7 +99,7 @@ class ClienteFalso(tui_client.ClienteTui):
         self.lecturas += 1
         return {"version": "0.0.0-prueba"}
 
-    def conversaciones(self, limit: int = 50) -> list[dict[str, Any]]:
+    def conversaciones(self, hasta: str = "", limit: int = 50) -> list[dict[str, Any]]:
         self.lecturas += 1
         return list(self.conversaciones_fijas)
 
@@ -160,18 +161,13 @@ async def _interfaz(size: tuple[int, int] = (200, 40)):
     cliente = ClienteFalso()
     app = TuiApp(cliente, directorio=".")
     try:
-        async with app.run_test(size=size) as piloto:
-            await piloto.pause()
-            yield _Caso(app, piloto, cliente)
+        with sin_temporizador():
+            async with app.run_test(size=size) as piloto:
+                # The paint of the mount is over before the test sets anything.
+                await quieto(app, piloto)
+                yield _Caso(app, piloto, cliente)
     finally:
         cliente.close()
-
-
-@pytest.fixture
-def _sin_temporizador(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The periodic refresh never fires: what counts refreshes counts only those
-    the command asks for. On a loaded machine a tick lands in the middle of one."""
-    monkeypatch.setattr("multiagentg.presentation.tui.REFRESCO_S", 3600.0)
 
 
 @pytest.fixture(autouse=True)
@@ -236,7 +232,6 @@ def test_el_comando_exacto_se_limpia_y_lanza_un_parcial_diferido(
     asyncio.run(paso())
 
 
-@pytest.mark.usefixtures("_sin_temporizador")
 def test_la_conversacion_se_captura_al_enviar_no_al_ejecutar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -339,7 +334,6 @@ def test_sin_conversacion_abierta_el_comando_solo_guia(
 # --- The outcome: safe fields, then the existing refresh ---------------------------
 
 
-@pytest.mark.usefixtures("_sin_temporizador")
 def test_el_exito_pinta_solo_los_campos_seguros_y_refresca(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -383,7 +377,6 @@ def test_el_exito_pinta_solo_los_campos_seguros_y_refresca(
 @pytest.mark.parametrize(
     ("sentido", "metodo"), [("deshacer", "deshacer"), ("rehacer", "rehacer")]
 )
-@pytest.mark.usefixtures("_sin_temporizador")
 def test_cada_sentido_llama_su_metodo(
     sentido: str, metodo: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -407,7 +400,6 @@ def test_cada_sentido_llama_su_metodo(
     asyncio.run(paso())
 
 
-@pytest.mark.usefixtures("_sin_temporizador")
 def test_un_resguardo_vacio_no_se_pinta(monkeypatch: pytest.MonkeyPatch) -> None:
     async def paso() -> None:
         async with _interfaz() as caso:
@@ -444,7 +436,6 @@ def test_un_resguardo_vacio_no_se_pinta(monkeypatch: pytest.MonkeyPatch) -> None
         (0, "invalid history response"),
     ],
 )
-@pytest.mark.usefixtures("_sin_temporizador")
 def test_un_error_no_refresca_ni_cambia_la_conversacion(
     codigo: int, detalle: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -461,7 +452,7 @@ def test_un_error_no_refresca_ni_cambia_la_conversacion(
 
             await caso.app._historial("deshacer", "conv-A")
             # A refresh asked for as a worker has had its turn too.
-            await caso.piloto.pause()
+            await _quieto(caso)
 
             texto = caso.texto()
             assert detalle in texto
@@ -541,7 +532,7 @@ def test_el_refresco_no_cancela_lo_que_la_persona_pidio(
 
             pedir(caso.app)
             caso.app.action_refrescar()
-            await caso.piloto.pause()
+            await _quieto(caso)
 
             assert hechos == [trabajo]
 
@@ -563,7 +554,7 @@ def test_aprobar_no_cancela_el_mensaje_que_aun_no_salio(
 
             caso.app.on_input_submitted(_evento(caso.entrada(), "hola"))
             caso.app.action_aprobar()
-            await caso.piloto.pause()
+            await _quieto(caso)
 
             assert caso.cliente.enviados == [("conv-A", "hola")]
             assert hechos == ["aprobar"]
@@ -594,11 +585,28 @@ class _Retenida:
         return self.respuesta
 
 
-async def _hasta(caso: _Caso, condicion: Callable[[], bool]) -> None:
-    limite = time.monotonic() + PLAZO_HOLGADO_S
-    while not condicion() and time.monotonic() < limite:
-        await caso.piloto.pause(0.01)
-    assert condicion()
+async def _hasta(caso: _Caso, condicion: Callable[[], object]) -> None:
+    await hasta(caso.piloto, condicion)
+
+
+async def _quieto(caso: _Caso) -> None:
+    await quieto(caso.app, caso.piloto)
+
+
+async def _atendida(caso: _Caso, pedir: Callable[[TuiApp], None]) -> None:
+    """Press a key and wait for the outcome of the work it started, and only of
+    that: another one may be held back by the test."""
+    antes = set(caso.app.workers)
+    pedir(caso.app)
+    nuevos = set(caso.app.workers) - antes
+    assert nuevos
+    await _hasta(caso, lambda: all(trabajo.is_finished for trabajo in nuevos))
+
+
+async def _recogidas(caso: _Caso, cuantas: int) -> None:
+    """`cuantas` written lines have been taken up and wait for their turn."""
+    await _hasta(caso, lambda: len(caso.app._pedidos) == cuantas)
+    await caso.piloto.pause()
 
 
 def _escribir(caso: _Caso, linea: str) -> None:
@@ -677,7 +685,7 @@ def test_el_fallo_de_un_envio_que_otro_adelanto_se_dice(
             _escribir(caso, "uno")
             await _hasta(caso, lambda: bool(retenida.llamadas))
             _escribir(caso, "dos")
-            await caso.piloto.pause()
+            await _recogidas(caso, 2)
             retenida.soltar.set()
 
             await _hasta(
@@ -701,7 +709,7 @@ def test_lo_escrito_mientras_se_crea_va_a_la_conversacion_nueva(
             await _hasta(caso, lambda: bool(retenida.llamadas))
             assert retenida.sueltas == []  # still on its way
             _escribir(caso, "hola")
-            await caso.piloto.pause()
+            await _recogidas(caso, 1)
             assert caso.cliente.enviados == []
             retenida.soltar.set()
 
@@ -752,7 +760,7 @@ def test_lo_escrito_a_una_conversacion_que_no_se_creo_no_va_a_otra(
             caso.app.action_nueva()
             await _hasta(caso, lambda: bool(retenida.llamadas))
             _escribir(caso, "borra los temporales")
-            await caso.piloto.pause()
+            await _recogidas(caso, 1)
             retenida.soltar.set()
 
             # Said, with the text, so that it can be written again.
@@ -802,7 +810,12 @@ def test_nada_de_lo_pedido_antes_del_primer_turno_se_pierde(
                     and len(caso.cliente.historial) == len(historial)
                 ),
             )
-            assert caso.cliente.enviados == enviados
+            # Order is promised within a conversation only: each one sends on
+            # its own turn, so two of them may arrive either way.
+            destino = itemgetter(0)
+            assert sorted(caso.cliente.enviados, key=destino) == sorted(
+                enviados, key=destino
+            )
             assert caso.cliente.historial == historial
 
     asyncio.run(paso())
@@ -829,7 +842,7 @@ def test_el_historial_pedido_mientras_se_crea_va_a_la_nueva(
             caso.app.action_nueva()
             await _hasta(caso, lambda: bool(retenida.llamadas))
             _escribir(caso, orden)
-            await caso.piloto.pause()
+            await _recogidas(caso, 1)
 
             assert caso.cliente.historial == []
             retenida.soltar.set()
@@ -850,7 +863,7 @@ def test_con_nada_abierto_lo_escrito_tras_ctrl_n_va_a_la_nueva(
             caso.app.action_nueva()
             await _hasta(caso, lambda: bool(retenida.llamadas))
             _escribir(caso, "hola")
-            await caso.piloto.pause()
+            await _recogidas(caso, 1)
 
             # A second ctrl+n would create a second conversation.
             assert "ctrl+n crea una" not in caso.texto_plano()
@@ -1050,9 +1063,9 @@ def test_lo_leido_de_una_conversacion_no_se_pinta_en_la_que_se_eligio_despues(
             await _hasta(caso, lambda: caso.app.abierta == "conv-B")
             retenida.soltar.set()
             await _hasta(caso, lambda: bool(retenida.sueltas))
-            await caso.piloto.pause(0.2)
+            await _quieto(caso)
 
-            await _hasta(caso, lambda: "de B" in caso.texto_plano())
+            assert "de B" in caso.texto_plano()
             assert "solo de A" not in caso.texto_plano()
             assert caso.app._estado_de_abierta != "waiting_for_confirmation"
 
@@ -1091,8 +1104,7 @@ def test_lo_que_esperaba_en_una_conversacion_no_se_aprueba_en_otra(
             lista.highlighted = 1
             lista.action_select()
             await _hasta(caso, lambda: caso.app.abierta == "conv-B")
-            caso.app.action_aprobar()
-            await caso.piloto.pause(0.2)
+            await _atendida(caso, lambda app: app.action_aprobar())
             retenida.soltar.set()
 
             assert respuestas == []
@@ -1112,7 +1124,7 @@ def test_una_lista_leida_antes_de_crear_no_quita_la_conversacion_nueva(
             monkeypatch.setattr(
                 caso.cliente,
                 "conversaciones",
-                lambda: anterior() if not anterior.llamadas else completa,
+                lambda _hasta: anterior() if not anterior.llamadas else completa,
             )
             monkeypatch.setattr(caso.cliente, "crear", lambda _d: "conv-nueva")
 
@@ -1152,8 +1164,7 @@ def test_una_confirmacion_no_se_contesta_dos_veces_mientras_sale_la_primera(
 
             caso.app.action_aprobar()
             await _hasta(caso, lambda: bool(retenida.llamadas))
-            caso.app.action_aprobar()
-            await caso.piloto.pause(0.2)
+            await _atendida(caso, lambda app: app.action_aprobar())
 
             assert retenida.llamadas == [("conv-A", True)]
             assert "aún no ha llegado" in caso.texto_plano()
@@ -1176,14 +1187,74 @@ def test_una_lectura_en_curso_no_se_cancela_ni_se_duplica(
             caso.app.action_refrescar()
             await _hasta(caso, lambda: bool(retenida.llamadas))
 
-            caso.app.action_refrescar()
-            caso.app.action_refrescar()
-            await caso.piloto.pause(0.2)
+            await _atendida(caso, lambda app: app.action_refrescar())
+            await _atendida(caso, lambda app: app.action_refrescar())
 
             assert len(retenida.llamadas) == 1
             retenida.soltar.set()
             # The one under way paints, and then one more reads again.
             await _hasta(caso, lambda: len(retenida.llamadas) == 2)
-            await _hasta(caso, lambda: caso.app.abierta == "conv-A")
+            await _quieto(caso)
+            assert caso.app.abierta == "conv-A"
+            assert len(retenida.llamadas) == 2
+
+    asyncio.run(paso())
+
+
+def test_una_lista_que_no_se_pudo_leer_no_cierra_ni_cambia_la_conversacion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What was not read says nothing: the person stays where they were, and
+    what they type goes there."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-B"}, {"id": "conv-A"}]
+            caso.app.action_refrescar()
+            await _quieto(caso)
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _quieto(caso)
+            assert caso.app.abierta == "conv-A"
+
+            def rota(*_argumentos: Any) -> list[dict[str, Any]]:
+                raise tui_client.ErrorTui(503, "la lista no contesta")
+
+            monkeypatch.setattr(caso.cliente, "conversaciones", rota)
+            caso.app.action_refrescar()
+            await _quieto(caso)
+
+            assert "no se pudo leer la lista: la lista no contesta" in (
+                caso.texto_plano()
+            )
+            assert caso.app.abierta == "conv-A"
+            assert lista.option_count == 2
+            _escribir(caso, "hola")
+            await _quieto(caso)
+            assert caso.cliente.enviados == [("conv-A", "hola")]
+
+    asyncio.run(paso())
+
+
+def test_la_lista_se_pide_hasta_la_conversacion_abierta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client reads as far back as the open one, so it has to be told."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            pedidas: list[tuple[Any, ...]] = []
+
+            def listar(*argumentos: Any) -> list[dict[str, Any]]:
+                pedidas.append(argumentos)
+                return [{"id": "conv-A"}]
+
+            monkeypatch.setattr(caso.cliente, "conversaciones", listar)
+            caso.app.abierta = "conv-A"
+            caso.app.action_refrescar()
+            await _quieto(caso)
+
+            assert pedidas == [("conv-A",)]
 
     asyncio.run(paso())

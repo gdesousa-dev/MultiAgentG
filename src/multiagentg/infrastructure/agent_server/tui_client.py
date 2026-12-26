@@ -40,7 +40,7 @@ Three decisions, all taken from what the product already does:
 
 import json
 import os
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -302,11 +302,21 @@ class ClienteTui:
         datos = self._get("/api/server_info")
         return datos if isinstance(datos, dict) else {}
 
-    def conversaciones(self, limit: int = 50) -> list[dict[str, Any]]:
-        """The list of conversations: the vendored route the canvas reads."""
-        pagina = self._get("/api/conversations/search", params={"limit": limit})
-        items = pagina.get("items") if isinstance(pagina, Mapping) else None
-        return [item for item in items or [] if isinstance(item, Mapping)]
+    def conversaciones(self, hasta: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        """The list of conversations: the vendored route the canvas reads.
+
+        The most recent `limit`, and with `hasta` as many more pages as it takes
+        to reach that conversation: not being in the answer then says that it
+        does not exist, never that a page stopped short of it. A page that is
+        not what the route answers is an error, not a shorter list.
+        """
+        return self._paginas(
+            "/api/conversations/search",
+            {"limit": limit},
+            basta=lambda leidas: (
+                not hasta or any(str(c.get("id")) == hasta for c in leidas)
+            ),
+        )
 
     def conversacion(self, conversacion: str) -> dict[str, Any]:
         """One conversation: its status, its title and its policy."""
@@ -318,16 +328,33 @@ class ClienteTui:
     ) -> list[dict[str, Any]]:
         """Every page of the events route from the event `desde` on, in `orden`.
 
-        The route answers at most 100 a page (`le=100`) and says at which event
-        the next one starts. A page that is not what the route answers is an
-        error: read as empty, it would hide what there is.
+        The route answers at most 100 a page (`le=100`).
         """
-        ruta = f"/api/conversations/{conversacion}/events/search"
+        return self._paginas(
+            f"/api/conversations/{conversacion}/events/search",
+            {"limit": 100, "sort_order": orden},
+            desde,
+        )
+
+    def _paginas(
+        self,
+        ruta: str,
+        base: Mapping[str, Any],
+        desde: str = "",
+        basta: Callable[[list[dict[str, Any]]], bool] | None = None,
+    ) -> list[dict[str, Any]]:
+        """The pages of a search route from `desde` on, until there are no more
+        or `basta` says that what was read is enough.
+
+        Each page says at which item the next one starts. A page that is not
+        what the route answers is an error: read as empty, it would hide what
+        there is.
+        """
         leidos: list[dict[str, Any]] = []
         pedidas: set[str] = set()
         pagina = desde
         while True:
-            params: dict[str, Any] = {"limit": 100, "sort_order": orden}
+            params = dict(base)
             if pagina:
                 params["page_id"] = pagina
             datos = self._get(ruta, params=params)
@@ -340,12 +367,12 @@ class ClienteTui:
                 or not all(isinstance(item, Mapping) for item in items)
                 or not isinstance(siguiente, str | None)
             ):
-                raise ErrorTui(0, f"GET {ruta}: página de eventos no válida")
+                raise ErrorTui(0, f"GET {ruta}: página no válida")
             leidos.extend(items)
-            if not siguiente:
+            if not siguiente or (basta is not None and basta(leidos)):
                 return leidos
             if siguiente in pedidas:
-                raise ErrorTui(0, f"GET {ruta}: la página de eventos se repite")
+                raise ErrorTui(0, f"GET {ruta}: la página se repite")
             pedidas.add(siguiente)
             pagina = siguiente
 

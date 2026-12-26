@@ -41,6 +41,7 @@ from textual.widgets import Input, OptionList, RichLog
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation import tui
 from multiagentg.presentation.tui import TuiApp
+from tests.multiagentg.espera_tui import hasta, quieto, sin_temporizador
 
 #: A manifest as the route publishes it. `secreto` is NOT a field of the
 #: view the route answers: it is carried here to assert that the screen
@@ -257,14 +258,10 @@ class _Caso:
 
     async def pulsar(self, *teclas: str) -> None:
         await self.piloto.press(*teclas)
-        await self.piloto.pause()
+        await quieto(self.app, self.piloto)
 
-    async def esperar(self, condicion: Any, *, vueltas: int = 40) -> bool:
-        for _ in range(vueltas):
-            if condicion():
-                return True
-            await self.piloto.pause(0.05)
-        return condicion()
+    async def esperar(self, condicion: Any) -> None:
+        await hasta(self.piloto, condicion)
 
 
 @asynccontextmanager
@@ -277,10 +274,11 @@ async def _interfaz(
     cliente = tui_client.ClienteTui(base, "t" * 32)
     app = TuiApp(cliente, directorio=".")
     try:
-        async with app.run_test(size=(120, 40)) as piloto:
-            caso = _Caso(app, piloto, servidor, estado)
-            await caso.esperar(lambda: len(app.mcps) == len(servidores))
-            yield caso
+        with sin_temporizador():
+            async with app.run_test(size=(120, 40)) as piloto:
+                await quieto(app, piloto)
+                assert len(app.mcps) == len(servidores)
+                yield _Caso(app, piloto, servidor, estado)
     finally:
         servidor.shutdown()
         servidor.server_close()

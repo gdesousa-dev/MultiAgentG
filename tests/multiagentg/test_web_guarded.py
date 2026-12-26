@@ -38,15 +38,19 @@ TOPE_S = PLAZO_S + MARGEN_S
 PAGINA = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nREGLAS"
 
 
-def _con_webfetch(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
+def _con_webfetch(
+    url: str, monkeypatch: pytest.MonkeyPatch, plazo_s: float = PLAZO_S
+) -> str:
     try:
-        return read(url, timeout_s=PLAZO_S).text
+        return read(url, timeout_s=plazo_s).text
     except FetchError as e:
         return f"(refused: {e})"
 
 
-def _con_instruccion(url: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    monkeypatch.setattr(instrucciones, "TIMEOUT_S", PLAZO_S)
+def _con_instruccion(
+    url: str, monkeypatch: pytest.MonkeyPatch, plazo_s: float = PLAZO_S
+) -> str:
+    monkeypatch.setattr(instrucciones, "TIMEOUT_S", plazo_s)
     return instrucciones.texto_de(declaracion({"objetivo": url}), Path("."))
 
 
@@ -84,7 +88,7 @@ def test_the_certificate_of_the_name_is_accepted(red, monkeypatch, tmp_path, lec
     sni: list[str] = []
     with servidor(responder([], PAGINA), pem=pem, sni=sni) as puerto:
         desviar(monkeypatch, puerto)
-        texto = LECTORES[lector]("https://pagina.test/", monkeypatch)
+        texto = LECTORES[lector]("https://pagina.test/", monkeypatch, PLAZO_HOLGADO_S)
     assert texto == "REGLAS"
     assert sni == ["pagina.test"]
 
@@ -100,7 +104,7 @@ def test_a_trusted_certificate_of_another_name_is_rejected(
     pedidos: list[bytes] = []
     with servidor(responder(pedidos, PAGINA), pem=pem) as puerto:
         desviar(monkeypatch, puerto)
-        texto = LECTORES[lector]("https://pagina.test/", monkeypatch)
+        texto = LECTORES[lector]("https://pagina.test/", monkeypatch, PLAZO_HOLGADO_S)
     assert "REGLAS" not in texto and "CERTIFICATE_VERIFY_FAILED" in texto
     assert pedidos == []
 
@@ -313,7 +317,7 @@ def test_the_credentials_of_the_proxy_do_not_follow_a_hop_without_it(
         monkeypatch.setenv(
             "http_proxy", f"http://usuario:clave-de-prueba@127.0.0.1:{proxy}"
         )
-        texto = _con_instruccion("http://pagina.test/", monkeypatch)
+        texto = _con_instruccion("http://pagina.test/", monkeypatch, PLAZO_HOLGADO_S)
     credencial = base64.b64encode(b"usuario:clave-de-prueba")
     assert texto == "REGLAS"
     assert credencial in al_proxy[0]

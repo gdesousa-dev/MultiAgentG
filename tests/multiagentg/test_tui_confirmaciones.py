@@ -17,9 +17,11 @@ from textual.widgets import OptionList, RichLog
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation.tui import TuiApp
 from tests.multiagentg.test_tui_history import (
+    _atendida,
     _Caso,
     _hasta,
     _interfaz,
+    _quieto,
     _Retenida,
 )
 
@@ -68,13 +70,9 @@ class _Servidor:
 async def _pintado(caso: _Caso, servidor: _Servidor) -> None:
     """The screen shows what the server says now."""
     caso.app.action_refrescar()
-    await _hasta(
-        caso,
-        lambda: (
-            list(caso.app.pendientes) == servidor.bandeja
-            and caso.app._estado_de_abierta == servidor.estado
-        ),
-    )
+    await _quieto(caso)
+    assert list(caso.app.pendientes) == servidor.bandeja
+    assert caso.app._estado_de_abierta == servidor.estado
 
 
 def _bandeja(caso: _Caso) -> OptionList:
@@ -92,7 +90,7 @@ def test_dos_teclas_seguidas_contestan_una_sola_vez(
 
             getattr(caso.app, accion)()
             getattr(caso.app, accion)()
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             assert len(servidor.respuestas) == 1
 
@@ -112,9 +110,8 @@ def test_tras_contestar_no_se_contesta_hasta_leer_de_nuevo(
 
             caso.app.action_aprobar()
             await _hasta(caso, lambda: len(servidor.respuestas) == 1)
-            await caso.piloto.pause(0.1)
-            caso.app.action_aprobar()
-            await caso.piloto.pause(0.3)
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            await _atendida(caso, lambda app: app.action_aprobar())
 
             assert len(servidor.respuestas) == 1
             retenida.soltar.set()
@@ -146,8 +143,7 @@ def test_una_lectura_empezada_antes_de_contestar_no_vuelve_a_abrir_la_respuesta(
             # one after it has not ended.
             anterior.soltar.set()
             await _hasta(caso, lambda: bool(posterior.llamadas))
-            caso.app.action_aprobar()
-            await caso.piloto.pause(0.3)
+            await _atendida(caso, lambda app: app.action_aprobar())
 
             assert len(servidor.respuestas) == 1
             posterior.soltar.set()
@@ -167,12 +163,12 @@ def test_la_accion_ya_contestada_que_aun_se_ve_no_se_contesta_otra_vez(
             await _pintado(caso, servidor)
             caso.app.action_aprobar()
             await _hasta(caso, lambda: len(servidor.respuestas) == 1)
+            await _quieto(caso)
             for _ in range(3):
                 caso.app.action_refrescar()
-                await caso.piloto.pause(0.1)
+                await _quieto(caso)
 
-            caso.app.action_aprobar()
-            await caso.piloto.pause(0.3)
+            await _atendida(caso, lambda app: app.action_aprobar())
             assert len(servidor.respuestas) == 1
 
             # What it waits for now is another action, read and shown.
@@ -223,7 +219,7 @@ def test_en_la_bandeja_dos_teclas_seguidas_contestan_una_sola_vez(
 
             pedir(caso.app)
             pedir(caso.app)
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             assert [r[1] for r in servidor.respuestas] == [entrada["id"]]
 
@@ -254,7 +250,7 @@ def test_en_la_bandeja_se_contesta_lo_que_habia_al_pulsar(
             # The list moves before the worker of the key has had its turn.
             caso.app.pendientes = [despues]
             _bandeja(caso).highlighted = 0
-            await _hasta(caso, lambda: bool(servidor.respuestas))
+            await _quieto(caso)
 
             assert [r[1] for r in servidor.respuestas] == [antes["id"]]
 
@@ -283,7 +279,7 @@ def test_la_seleccion_de_la_bandeja_sigue_a_su_entrada_y_no_a_su_sitio(
             assert _bandeja(caso).highlighted is None
             await _pintado(caso, servidor)
             caso.app.action_aprobar()
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
             assert servidor.respuestas == []
 
     asyncio.run(paso())
@@ -301,7 +297,7 @@ def test_sin_entrada_elegida_no_se_contesta_la_conversacion_en_su_lugar(
             await _pintado(caso, servidor)
 
             caso.app.action_aprobar()
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             assert servidor.respuestas == []
 
@@ -317,7 +313,8 @@ def _rota() -> list[dict[str, Any]]:
 
 async def _leida_con_fallo(caso: _Caso) -> None:
     caso.app.action_refrescar()
-    await _hasta(caso, lambda: "la bandeja no contesta" in caso.texto_plano())
+    await _quieto(caso)
+    assert "la bandeja no contesta" in caso.texto_plano()
 
 
 @pytest.mark.parametrize(
@@ -346,13 +343,12 @@ def test_con_la_bandeja_sin_leer_no_se_contesta_nada(
             # What was on screen stays there.
             assert list(caso.app.pendientes) == bandeja
             pedir(caso.app)
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
             assert servidor.respuestas == []
 
             # Once it is read again, keys answer again.
             monkeypatch.setattr(caso.cliente, "bandeja", lambda: list(bandeja))
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
             pedir(caso.app)
             await _hasta(caso, lambda: len(servidor.respuestas) == 1)
 
@@ -376,7 +372,6 @@ def test_un_fallo_de_lectura_no_elige_otra_entrada(
             await _leida_con_fallo(caso)
             monkeypatch.setattr(caso.cliente, "bandeja", lambda: list(servidor.bandeja))
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             assert _bandeja(caso).highlighted is None
 
@@ -394,11 +389,11 @@ def test_esperando_sin_acciones_no_hay_nada_que_contestar(
             servidor = _Servidor(caso, monkeypatch)
             servidor.acciones = ()
             caso.app.action_refrescar()
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             caso.app.action_aprobar()
             caso.app.action_denegar()
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             assert servidor.respuestas == []
             assert caso.app._estado_de_abierta != _ESPERA
@@ -533,7 +528,6 @@ def test_la_operacion_elegida_se_escribe_entera_y_la_fila_la_resume(
             operacion = _larga()
             servidor.bandeja = [{"id": "p1", "operacion": operacion}]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             assert _dicho(operacion) in _sin_espacios(caso.texto())
             fila = _sin_espacios(_filas(_bandeja(caso)))
@@ -568,7 +562,7 @@ def test_una_entrada_recien_elegida_no_se_contesta_antes_de_escribirla(
             # Chosen and answered before the screen has had its turn.
             _bandeja(caso).highlighted = 1
             pedir(caso.app)
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
             assert servidor.respuestas == []
             assert segunda["operacion"] in caso.texto()
 
@@ -587,13 +581,11 @@ def test_si_la_entrada_elegida_cambia_se_vuelve_a_escribir_antes_de_contestarla(
             servidor = _Servidor(caso, monkeypatch)
             servidor.bandeja = [{"id": "p1", "operacion": _larga("&& ls")}]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             # Same id and same summary: only what is past it changes.
             operacion = _larga("&& rm -rf otra")
             servidor.bandeja = [{"id": "p1", "operacion": operacion}]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             assert _dicho(operacion) in _sin_espacios(caso.texto())
 
@@ -611,7 +603,6 @@ def test_las_opciones_de_una_pregunta_se_escriben_enteras(
                 {"id": "q1", "operacion": "¿cuál?", "opciones": opciones}
             ]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             visto = _sin_espacios(caso.texto())
             for numero, opcion in enumerate(opciones, 1):
@@ -632,10 +623,9 @@ def test_una_bandeja_que_no_cambia_no_se_reconstruye_ni_se_repite(
             ]
             servidor.bandeja = entradas
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
             bandeja = _bandeja(caso)
             bandeja.scroll_to(y=10, animate=False)
-            await caso.piloto.pause(0.1)
+            await _hasta(caso, lambda: bandeja.scroll_y == 10)
             reconstrucciones = []
             monkeypatch.setattr(
                 bandeja, "clear_options", lambda: reconstrucciones.append(1)
@@ -644,7 +634,6 @@ def test_una_bandeja_que_no_cambia_no_se_reconstruye_ni_se_repite(
             # Only the countdown moves.
             servidor.bandeja = [{**e, "caduca_en_s": 89} for e in entradas]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.1)
 
             assert reconstrucciones == []
             assert bandeja.scroll_y == 10
@@ -669,7 +658,7 @@ def test_si_la_pantalla_se_borra_la_entrada_elegida_se_vuelve_a_escribir(
             del mensajes[1:]
             await _pintado(caso, servidor)
             await _hasta(caso, lambda: "linea 2" not in caso.texto())
-            await caso.piloto.pause(0.3)
+            await _quieto(caso)
 
             assert _UNA["operacion"] in caso.texto()
 
@@ -722,7 +711,6 @@ def test_si_la_pantalla_se_borra_lo_que_espera_se_vuelve_a_ensenar(
             # The conversation gets shorter: the log is drawn again.
             del mensajes[1:]
             await _pintado(caso, servidor)
-            await caso.piloto.pause(0.3)
 
             assert "rm -rf build" in caso.texto_plano()
 

@@ -16,7 +16,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from tests.multiagentg.plazos import PLAZO_HOLGADO_S, PLAZO_PROCESO_S
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 RAIZ = Path(__file__).resolve().parents[2]
 
@@ -36,10 +36,12 @@ async def persona(piloto):
         await piloto.pause(0.05)
     await piloto.press("ctrl+n")
     # The server has the request, and it will not answer.
-    while not httpx.get(base + "/llego", trust_env=False).json():
+    # No time limit of its own: the one of the process is the net.
+    while not httpx.get(base + "/llego", trust_env=False, timeout=None).json():
         await piloto.pause(0.05)
     await piloto.press(*"hola", "enter")
-    await piloto.pause()
+    while "hola" not in piloto.app.sin_confirmar:
+        await piloto.pause(0.05)
     await piloto.press("ctrl+q")
 
 
@@ -74,7 +76,7 @@ def test_ctrl_q_no_espera_al_servidor_y_dice_lo_que_no_salio(tmp_path: Path) -> 
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             llego.set()
-            soltar.wait(PLAZO_PROCESO_S)
+            soltar.wait(2 * PLAZO_PROCESO_S)
 
     servidor = ThreadingHTTPServer(("127.0.0.1", 0), Callado)
     servidor.daemon_threads = True
@@ -98,7 +100,7 @@ def test_ctrl_q_no_espera_al_servidor_y_dice_lo_que_no_salio(tmp_path: Path) -> 
             encoding="utf-8",
             errors="replace",
             # Far under what the server holds: ending in it is not waiting.
-            timeout=PLAZO_HOLGADO_S,
+            timeout=PLAZO_PROCESO_S,
         )
     finally:
         soltar.set()

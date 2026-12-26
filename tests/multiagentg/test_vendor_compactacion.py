@@ -194,9 +194,10 @@ import uvicorn
 FINALES = ("finished", "error", "stuck", "idle")
 
 
-def esperar(cliente, cid, segundos=120):
+def esperar(cliente, cid):
     estado = {}
-    for _ in range(segundos * 10):
+    limite = time.monotonic() + PLAZO_PROCESO_S
+    while time.monotonic() < limite:
         time.sleep(0.1)
         estado = cliente.get("/api/conversations/" + cid, headers=SESION).json()
         if estado.get("execution_status") in FINALES:
@@ -220,7 +221,8 @@ servidor = uvicorn.Server(
 hilo = threading.Thread(target=servidor.run, daemon=True)
 hilo.start()
 BASE = "http://127.0.0.1:%d" % PUERTO
-for _ in range(200):
+limite = time.monotonic() + PLAZO_PROCESO_S
+while time.monotonic() < limite:
     time.sleep(0.25)
     try:
         with httpx.Client(
