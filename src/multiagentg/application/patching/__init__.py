@@ -36,6 +36,7 @@ from multiagentg.application.patching.patch import (
     FileChange,
     Patch,
     identify_files_needed,
+    patch_paths,
     process_patch,
     text_to_patch,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "find_original_update_blocks",
     "find_similar_lines",
     "identify_files_needed",
+    "patch_paths",
     "process_patch",
     "replace_most_similar_chunk",
     "strip_quoted_wrapping",

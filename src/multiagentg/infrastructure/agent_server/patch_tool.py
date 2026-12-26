@@ -15,9 +15,9 @@ resolves it because that single registry carries it.
 **Why the name and the argument are the vendor's own.** The permission of this
 tool is not decided by a generic identity: the gate reads every path of the
 `patch` argument and decides each one as an `edit` —
-`gate_ejecucion._recursos_de` (`gate_ejecucion.py:1151-1155`) turns each
-`*** Update File`, `*** Add File`, `*** Delete File` and `*** Move to` header
-into an `("edit", ruta)` pair, and `command_gate.decidir_recursos`
+`gate_ejecucion._recursos_de` turns each `*** Update File`, `*** Add File`,
+`*** Delete File` and `*** Move to` header into an `("edit", ruta)` pair, read
+by the engine's own `patch_paths` so that both see the same path, and `command_gate.decidir_recursos`
 (`command_gate.py:699`) takes the strictest decision over all of them, so ONE
 denied path denies the whole patch (ADR 0051) and a protected file cannot be
 touched by a patch any more than by the editor. A tool with another name, or

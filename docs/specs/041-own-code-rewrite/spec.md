@@ -93,7 +93,7 @@ Markers stand alone on their line and are five to nine signs long: `<` followed 
 
 ## B. `application/patching/patch.py`: the `*** Begin Patch` format
 
-Callers: `patching/__init__.py` and `infrastructure/agent_server/patch_tool.py`, whose `_DESCRIPTION` documents the format for the model. The engine does no I/O of its own.
+Callers: `patching/__init__.py`, `infrastructure/agent_server/gate_ejecucion.py` (`patch_paths`) and `infrastructure/agent_server/patch_tool.py`, whose `_DESCRIPTION` documents the format for the model. The engine does no I/O of its own.
 
 | Name | Shape |
 |---|---|
@@ -103,6 +103,7 @@ Callers: `patching/__init__.py` and `infrastructure/agent_server/patch_tool.py`,
 | `Commit` | pydantic model: `changes: dict[str, FileChange]`, empty by default, in patch order |
 | `Patch` | has `actions`, a dict keyed by path, in patch order; the values are the author's |
 | `identify_files_needed` | `(text: str) -> list[str]`: paths of update and delete headers, no repeats, any order |
+| `patch_paths` | `(text: str) -> tuple[str, ...]`: every path a header or a `*** Move to:` names, in order, even in a text that is not a valid patch |
 | `text_to_patch` | `(text: str, orig: dict[str, str]) -> tuple[Patch, int]`: parse and place, no I/O; the integer is the fuzz |
 | `process_patch` | `(text, open_fn: Callable[[str], str], write_fn: Callable[[str, str], None], remove_fn: Callable[[str], None]) -> tuple[str, int, Commit]` |
 
@@ -114,6 +115,11 @@ Droppable: `Chunk`, `Parser`, `PatchAction`, `apply_commit`, `assemble_changes`,
 - `*** Add File: P`: every following line starts with `+`; the content is those lines joined with newlines, **without** a final newline. No lines means an empty file. An existing file is replaced.
 - `*** Delete File: P`.
 - `*** Update File: P`, optionally followed by `*** Move to: Q`, then hunks. With no hunks the content does not change, so a move is a plain rename. `Q` must be relative and have no `..` component (`Invalid move path`).
+
+**B2b · One reader of paths.** The path of a header is the rest of its line without the spaces and tabs at its end, and nothing
+else is removed. The execution gate, the undo history and the formatter take the paths of a patch from `patch_paths`, never from a
+reading of their own. A path that starts or ends with any other white space, or holds a control character or a line or paragraph
+separator, is refused with `DiffError`; so a patch with CRLF line ends is refused too.
 
 **B3 · Hunks.** A hunk starts with `@@` or `@@ TEXT`; the first of a section may omit it. Its lines start with a space (context), `-` (removed) or `+` (added); an empty line is empty context. `*** End of File` after a hunk ties it to the end of the file. A hunk without lines, or a line with any other start, is refused.
 
