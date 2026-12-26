@@ -1,18 +1,18 @@
 # Tasks r1 · Spec 021 · Claude Agent websearch provider
 
-- **Status:** open
+- **Status:** T1–T3 done; audits pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; registry, process adapter and normalization share the same provider contract
-- **Branch:** `feat/021-websearch-claude-agent`, base `origin/main` **only after specs 015 and 020 merge**; worktree `.claude/worktrees/websearch-claude-agent` is not created before then
+- **Branch:** `feat/021-agent-websearch`, base the local `migration/public`, which already has specs 015 and 020; worktree `.claude/worktrees/agent-websearch`
 - **Audit after this revision:** final
 
 ## Tasks
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Add the closed process transport, explicit registry selection, `ProviderAnswer` pipeline and hosted summary-first payload while preserving every direct provider | `src/multiagentg/domain/websearch.py`, `src/multiagentg/infrastructure/web/providers.py`, `src/multiagentg/infrastructure/web/search.py`, `src/multiagentg/infrastructure/agent_server/websearch_body.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R1, R7, R8 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Implement executable resolution/version checks, exact restricted WebSearch invocation, per-query cwd, settings/environment isolation, bounded process lifecycle and closed sanitized errors | `src/multiagentg/infrastructure/web/claude_agent.py`, `tests/multiagentg/test_web_claude_agent.py`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, Dependencies, Cross-cutting configuration | R2, R3, R4, R5 | test-driven-development, systematic-debugging, work-unit-commits | pending | — |
-| T3 | Complete structured-output normalization, integrate adapter/pipeline behavior, document prerequisites and synchronize all eight release surfaces | `src/multiagentg/infrastructure/web/claude_agent.py`, `src/multiagentg/infrastructure/web/search.py`, `tests/multiagentg/test_web_claude_agent.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `docs/guides/web-search.md`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R6, R9 and final R1–R8 integration | test-driven-development, work-unit-commits | pending | — |
+| T1 | Add the closed process transport, explicit registry selection, `ProviderAnswer` pipeline and hosted summary-first payload while preserving every direct provider | `src/multiagentg/domain/websearch.py`, `src/multiagentg/infrastructure/web/providers.py`, `src/multiagentg/infrastructure/web/search.py`, `src/multiagentg/infrastructure/agent_server/websearch_body.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R1, R7, R8 | test-driven-development, work-unit-commits | done | `887b9490` |
+| T2 | Implement executable resolution/version checks, exact restricted WebSearch invocation, per-query cwd, settings/environment isolation, bounded process lifecycle and closed sanitized errors | `src/multiagentg/infrastructure/web/claude_agent.py`, `tests/multiagentg/test_web_claude_agent.py`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, Dependencies, Cross-cutting configuration | R2, R3, R4, R5 | test-driven-development, systematic-debugging, work-unit-commits | done | `4941cc54` |
+| T3 | Complete structured-output normalization, integrate adapter/pipeline behavior, document prerequisites and synchronize all eight release surfaces | `src/multiagentg/infrastructure/web/claude_agent.py`, `src/multiagentg/infrastructure/web/search.py`, `tests/multiagentg/test_web_claude_agent.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `docs/guides/web-search.md`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R6, R9 and final R1–R8 integration | test-driven-development, work-unit-commits | done | `a6a60eb0` |
 | T4 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 
 Skills for the brief: `test-driven-development`, `systematic-debugging`, `work-unit-commits`.
@@ -79,7 +79,8 @@ None related: P-124 is only the aggregate parity tracker; spec021 does not close
 
 ## Spec problems
 
-None yet.
+- R2 recognises an unknown option by exit code 2 only. The installed Claude Code 2.1.329, run with an empty configuration folder and no key (no account, no call), writes `error: unknown option` and exits with **1**. The code follows R2 as written, so that case answers `process failed`; the version check covers it in practice. Accepting exit code 1 too needs a change of the text.
+- `design.md` does not say how a signed-out account is recognised. The same run exits with 1 and answers `is_error: true` with `Not logged in · Please run /login` on the standard output; the adapter reads the documented sign-in phrases there and on the error output, only on a nonzero exit.
 
 ## Deviations accepted in the audit
 
@@ -94,3 +95,4 @@ No findings yet. Independent spec-review findings B-1–B-4, I-1–I-6 and M-1 w
 ## Log
 
 - 2026-12-14 · Independent review returned 4 blocks, 6 important and 1 minor; every proposal was applied and spec approved autonomously under ADR-0078. Tasks r1 opened; implementation/branch/worktree remain blocked until specs 015 and 020 merge.
+- 2026-12-26 · T1 `887b9490`, T2 `4941cc54`, T3 `a6a60eb0`. Outside the listed files, `web/bounded_process.py` and its test hold the process wall, caps and tree end. The program is looked for only in the absolute folders of PATH, because a bare `shutil.which` starts in the current folder on Windows.

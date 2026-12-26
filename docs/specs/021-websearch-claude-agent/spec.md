@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-06 | Hosted provider, isolated restricted Claude Code adapter, summary-plus-links transport and normalization, and fake-executable tests | `tasks-r1.md` | open |
+| r1 | 2026-12-06 | Hosted provider, isolated restricted Claude Code adapter, summary-plus-links transport and normalization, and fake-executable tests | `tasks-r1.md` | developed, not audited |
 
 ## Why
 
