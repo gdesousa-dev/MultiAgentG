@@ -233,7 +233,7 @@ def test_names_that_differ_in_case_are_one_file_where_the_disk_says_so(folder: P
     assert (folder / "A").read_bytes() == b"other"
 
 
-@pytest.mark.parametrize("name", ["NUL", "x/con.txt", "c.", "c:stream", "COM1"])
+@pytest.mark.parametrize("name", ["NUL", "x/con.txt", "c.", "copy:stream", "COM1"])
 def test_a_name_that_windows_does_not_keep(folder: Path, name: str):
     lines = ("*** Update File: a", f"*** Move to: {name}")
     if ON_WINDOWS:
