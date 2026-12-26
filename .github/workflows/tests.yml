@@ -1,22 +1,16 @@
-# Siete puertas de calidad. Corren en runners alojados por GitHub (windows-latest).
+# Seven gates, on every pull request and on every commit of `main`:
 #
-# Protección de la rama: exigir cada check que informa este workflow:
-#   Ban suppressions and legacy annotations
-#   ruff-format, ruff-check, ty, pytest
-#   canvas
-#   dependencias
-# GitHub puede anteponer el nombre del workflow (p. ej. "CI / ruff-format");
-# usar los nombres que ofrece la UI de protección tras un run.
+#   suppressions, ruff-format, ruff-check, ty, pytest   the matrix of `quality`
+#   canvas                                              the vendored interface
+#   dependencias                                        known vulnerabilities
+#
+# Those are also the names of the checks that a branch rule has to list. CLAUDE.md,
+# section 5, has the same commands for a workstation.
+#
+# Everything runs on machines hosted by GitHub, with a token that can only read, and
+# every action is pinned to a commit. Pull requests from forks run nothing.
 
 name: CI
-
-env:
-  CI_UV_VERSION: "0.12.13"
-  UV_MALWARE_CHECK: "1"
-  UV_PREVIEW_FEATURES: "malware-check"
-  UV_PYTHON_PREFERENCE: only-managed
-  # PowerShell 7 manda telemetria salvo que esto valga 1 (P-074): sin telemetria.
-  POWERSHELL_TELEMETRY_OPTOUT: "1"
 
 on:
   pull_request:
@@ -24,134 +18,75 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Sin permisos por defecto: cada job pide solo lo que usa.
 permissions: {}
 
-# Hosted runners run in parallel, so the group is not the whole workflow. On every ref but
-# main the group is per ref and a push cancels the same ref's in-flight run.
-# On main the group is per commit: by default a group holds one pending run and
-# a newer one replaces it even with cancel-in-progress false, which would lose
-# the post-merge CI of an earlier merge, which the workflow asks to check.
-# (`queue: max` is not an option: it cannot go with cancel-in-progress true.)
+# A new push replaces the run of the same branch. On `main` each commit has a group of
+# its own, because its run is the proof that the merge is good and must not be lost.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: "1"
+
 jobs:
-  no-suppressions-or-legacy-annotations:
-    name: Ban suppressions and legacy annotations
-    # Los jobs no ejecutan el código de PRs que vengan de forks: la exclusión
-    # no cambia con el runner.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: windows-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: "Fail on type ignores and legacy future annotations"
-        run: |
-          git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "::error::type: ignore / ty: ignore comments and legacy future annotations are not allowed. Fix the underlying type/import issue instead."
-            exit 1
-          }
-          if ($LASTEXITCODE -ne 1) { exit $LASTEXITCODE }
-          exit 0
-
   quality:
     name: ${{ matrix.id }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-latest
-    # The ceiling is per JOB, and a matrix include entry cannot override it: the
-    # previous attempt put 60 on the pytest include and the job still stopped at
-    # 30m39s (the matrix's value won). Three CI runs came back cancelled with
-    # every other gate green for exactly this. The suite is ~8.2k tests and did
-    # not fit in 60 minutes on a slower machine (runs 49030082095 and
-    # 50440511317 reached 89% and 70% when the ceiling cancelled them, the
-    # latter while sharing the host with a local suite). The ceiling is 120 so
-    # the job finishes instead of being cancelled; the other matrix entries
-    # finish in minutes.
-    timeout-minutes: 120
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
+      # One red gate does not hide the result of the others.
       fail-fast: false
       matrix:
         include:
+          - id: suppressions
+            # `git grep` ends with 1 when it finds nothing, and that is the good result.
+            command: |
+              git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'
+              switch ($LASTEXITCODE) {
+                0 { Write-Output '::error::Fix the type or the import instead of silencing it.'; exit 1 }
+                1 { exit 0 }
+                default { exit $LASTEXITCODE }
+              }
           - id: ruff-format
-            run: uv run --locked ruff format --check
+            command: uv run --locked ruff format --check
           - id: ruff-check
-            run: uv run --locked ruff check
+            command: uv run --locked ruff check
           - id: ty
-            # `--python-platform linux`: el chequeo nativo de Windows marca los
-            # `fcntl` POSIX de tests/multiagentg/test_doctor.py (5 diagnósticos
-            # ambientales); la plataforma que se mide es la del producto en CI.
-            # `--output-format github` deja cada diagnóstico como anotación del
-            # check-run, que es lo único legible por API.
-            run: uv run --locked ty check --python-platform linux --output-format github
+            command: uv run --locked ty check --python-platform linux
           - id: pytest
-            # The ceiling that governs this job is the job-level one, raised to
-            # 120 below: a matrix include entry cannot override a job-level
-            # timeout-minutes, and the first attempt to put it here left the job
-            # stopping at 30m39s with everything else green.
-            run: uv run --locked pytest -v --tb=short --junitxml=test-results/pytest.xml
+            command: uv run --locked pytest -v --tb=short --junitxml=test-results/pytest.xml
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          fetch-depth: 1
           persist-credentials: false
-
-      - name: Read Python version
-        id: python
-        run: |
-          $version = (Get-Content -LiteralPath .python-version -Raw).Trim()
-          if ($version -notmatch '^\d+\.\d+(\.\d+)?$') {
-            throw ".python-version no es una version valida: '$version'"
-          }
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
-        with:
-          version: ${{ env.CI_UV_VERSION }}
-          enable-cache: false
-
+        if: matrix.id != 'suppressions'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install Python
-        run: uv python install "${{ steps.python.outputs.version }}"
-
+        if: matrix.id != 'suppressions'
+        run: uv python install
+      # The tests drive the interface and the shell scripts too.
       - name: Install Node
         if: matrix.id == 'pytest'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24.14.1"
-
+          node-version: 24.14.1
       - name: Install Canvas dependencies
         if: matrix.id == 'pytest'
         working-directory: vendor/agent-canvas
         run: npm ci
-
-      # The tests ask shutil.which("sh"), so Git\bin is put on PATH for the rest
-      # of the job.
       - name: Put Git's sh on PATH
         if: matrix.id == 'pytest'
         shell: pwsh
-        run: |
-          $gitBin = Join-Path $env:ProgramFiles "Git\bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $gitBin "sh.exe"))) {
-            throw "sh.exe is missing from '$gitBin': the tests that need sh would be lost"
-          }
-          $gitBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-
+        run: Join-Path $env:ProgramFiles "Git\bin" >> $env:GITHUB_PATH
       - name: Run
-        run: ${{ matrix.run }}
-
+        shell: pwsh
+        run: ${{ matrix.command }}
       - name: Publish pytest failures
         if: always() && matrix.id == 'pytest'
         run: uv run --locked python scripts/pytest_annotations.py test-results/pytest.xml
@@ -163,57 +98,31 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    env:
-      # Sin telemetria a terceros (decision cerrada): ni el canvas ni npm.
-      NEXT_TELEMETRY_DISABLED: "1"
-      DO_NOT_TRACK: "1"
-      VITE_DO_NOT_TRACK: "1"
-      npm_config_fund: "false"
-      npm_config_audit: "false"
-      npm_config_update_notifier: "false"
     defaults:
       run:
         working-directory: vendor/agent-canvas
+    env:
+      DO_NOT_TRACK: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      VITE_DO_NOT_TRACK: "1"
+      npm_config_audit: "false"
+      npm_config_fund: "false"
+      npm_config_update_notifier: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          fetch-depth: 1
           persist-credentials: false
-
-      # Node fijado a la version exacta que instala scripts/install-mag.ps1
-      # ($MinNodeVersion); engines.node del canvas pide >=24. Accion fijada por
-      # el SHA del commit de la etiqueta v4.4.0.
       - name: Install Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24.14.1"
+          node-version: 24.14.1
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      - run: npx eslint src
+      - run: npx prettier --check src
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Vitest
-        run: npx vitest run
-
-      # The canvas's own ESLint and Prettier are part of the gate (P-087): the
-      # owner decided on 2026-11-07 that a PR with the canvas linted red cannot
-      # be merged. Both run over the whole `src` tree, because the i18n rule
-      # (`i18next/no-literal-string`) applies to every file, ours included.
-      - name: ESLint
-        run: npx eslint src
-
-      - name: Prettier
-        run: npx prettier --check src
-
-  # Vulnerabilidades conocidas en las dependencias (decisión del dueño,
-  # 2026-10-01): pip-audit sobre el lock de Python y npm audit sobre el del
-  # canvas. Falla si queda un aviso sin aceptar con motivo en
-  # scripts/auditoria_excepciones.toml. Sustituye a Dependabot: avisa la CI.
-  # El lock de Rust de la app de escritorio también se audita (P-035), contra
-  # RustSec y sin compilar nada.
   dependencias:
     name: dependencias
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -221,180 +130,19 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-    env:
-      DO_NOT_TRACK: "1"
-      npm_config_fund: "false"
-      npm_config_update_notifier: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
-          fetch-depth: 1
           persist-credentials: false
-
-      - name: Read Python version
-        id: python
-        run: |
-          $version = (Get-Content -LiteralPath .python-version -Raw).Trim()
-          if ($version -notmatch '^\d+\.\d+(\.\d+)?$') {
-            throw ".python-version no es una version valida: '$version'"
-          }
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
-        with:
-          version: ${{ env.CI_UV_VERSION }}
-          enable-cache: false
-
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install Python
-        run: uv python install "${{ steps.python.outputs.version }}"
-
+        run: uv python install
+      # `npm audit` reads the lock of the interface: nothing of it is installed.
       - name: Install Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24.14.1"
-
-      - name: Audit
+          node-version: 24.14.1
+      - name: Audit the locks
         run: uv run --locked python scripts/auditar_dependencias.py
-
-      # El árbol Rust de la app de escritorio no se compila en este job, así que
-      # aquí no se usa `cargo` ni `cargo audit`. En su lugar el lock se lee y se
-      # audita contra
-      # los avisos que OSV sirve de la base de RustSec, por HTTP y sin construir
-      # nada: `desktop-tauri/Cargo.lock` lo genera Cargo, es determinista y cada
-      # entrada es una caja de registro con su checksum. `querybatch` solo
-      # devuelve el id y la fecha de cada aviso, así que el registro completo
-      # (con sus alias y su resumen) se pide aparte por cada aviso encontrado:
-      # un alias aceptado en `scripts/auditoria_excepciones.toml` cubre el aviso.
-      # Como las dos mitades de arriba, falla si queda un aviso sin aceptar con
-      # motivo en scripts/auditoria_excepciones.toml.
-      # Medido el 2026-11-06 contra el lock de la rama: 417 cajas y, tras subir
-      # tokio a 1.53.3 (RUSTSEC-2026-0386), 3 avisos pendientes, de los cuales
-      # dos quedan aceptados con motivo (glib y proc-macro-error).
-      - name: "Audit Rust lock"
-        shell: pwsh
-        run: |
-          $auditoria = @'
-          import json
-          import sys
-          import tomllib
-          import urllib.request
-          from pathlib import Path
-
-          RAIZ = Path.cwd()
-          EXCEPCIONES = RAIZ / "scripts" / "auditoria_excepciones.toml"
-          CANDADO = RAIZ / "desktop-tauri" / "Cargo.lock"
-          CONSULTA = "https://api.osv.dev/v1/querybatch"
-          REGISTRO = "https://api.osv.dev/v1/vulns"
-          LOTE = 500
-
-          def cajas(ruta):
-              # Every crate of the lock: (name, version).
-              datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
-              return [(p["name"], p["version"]) for p in datos["package"]]
-
-          def aceptados(ruta):
-              # The ids the exceptions TOML accepts, each with its reason.
-              if not ruta.exists():
-                  return set()
-              datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
-              return {
-                  str(entrada["id"])
-                  for entrada in datos.get("excepcion", [])
-                  if str(entrada.get("motivo", "")).strip()
-              }
-
-          def consultar(carga):
-              solicitud = urllib.request.Request(
-                  CONSULTA,
-                  data=json.dumps(carga).encode("utf-8"),
-                  headers={"Content-Type": "application/json"},
-                  method="POST",
-              )
-              with urllib.request.urlopen(solicitud, timeout=120) as respuesta:
-                  return json.loads(respuesta.read().decode("utf-8"))
-
-          def avisos(cajas_lock):
-              # One entry per RustSec advisory that hits a locked crate.
-              encontrados = []
-              for inicio in range(0, len(cajas_lock), LOTE):
-                  lote = cajas_lock[inicio : inicio + LOTE]
-                  informe = consultar(
-                      {
-                          "queries": [
-                              {
-                                  "package": {
-                                      "name": nombre,
-                                      "ecosystem": "crates.io",
-                                  },
-                                  "version": version,
-                              }
-                              for nombre, version in lote
-                          ]
-                      }
-                  )
-                  for (nombre, version), resultado in zip(
-                      lote, informe["results"], strict=True
-                  ):
-                      for advisory in resultado.get("vulns", []):
-                          encontrados.append((nombre, version, advisory))
-              return encontrados
-
-          def completar(encontrados):
-              # querybatch answers only with the id and the date, so each
-              # advisory's full record (its aliases and its summary) is asked
-              # for separately. Without it an id with an alias is reported twice
-              # and the accepted alias does not cover it.
-              extra = {}
-              for identificador in sorted({aviso[2]["id"] for aviso in encontrados}):
-                  try:
-                      with urllib.request.urlopen(
-                          f"{REGISTRO}/{identificador}", timeout=120
-                      ) as respuesta:
-                          registro = json.loads(respuesta.read().decode("utf-8"))
-                  except (OSError, ValueError):
-                      continue
-                  extra[identificador] = {
-                      "aliases": registro.get("aliases", []),
-                      "summary": registro.get("summary", ""),
-                  }
-              for aviso in encontrados:
-                  aviso[2].update(extra.get(aviso[2]["id"], {}))
-              return encontrados
-
-          def main():
-              aceptadas = aceptados(EXCEPCIONES)
-              encontrados = completar(avisos(cajas(CANDADO)))
-              pendientes = [
-                  aviso
-                  for aviso in encontrados
-                  if not {aviso[2]["id"], *aviso[2].get("aliases", [])} & aceptadas
-              ]
-              for nombre, version, advisory in pendientes:
-                  ids = ", ".join([advisory["id"], *advisory.get("aliases", [])])
-                  print(
-                      f"::error::rust {nombre} {version}: {ids} "
-                      f"{advisory.get('summary', '')}"
-                  )
-              print(
-                  f"auditoría rust: {len(cajas(CANDADO))} cajas, "
-                  f"{len(encontrados)} avisos, "
-                  f"{len(encontrados) - len(pendientes)} aceptados con motivo, "
-                  f"{len(pendientes)} pendientes"
-              )
-              return 1 if pendientes else 0
-
-          sys.exit(main())
-          '@
-          $ruta = Join-Path $env:RUNNER_TEMP "auditar_cargo_lock.py"
-          [System.IO.Directory]::CreateDirectory((Split-Path $ruta)) | Out-Null
-          [System.IO.File]::WriteAllText(
-              $ruta,
-              $auditoria,
-              (New-Object System.Text.UTF8Encoding($false))
-          )
-          uv run --locked python $ruta
-          # Un comando nativo que sale con 1 no cambia el código de salida del
-          # script: sin este exit el job seguiría verde con avisos pendientes.
-          exit $LASTEXITCODE

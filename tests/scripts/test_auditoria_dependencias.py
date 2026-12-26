@@ -199,5 +199,5 @@ def test_la_ci_tiene_el_job_de_auditoria():
 
 def test_la_cabecera_del_workflow_cuenta_siete_puertas():
     cabecera = WORKFLOW.read_text(encoding="utf-8").split("\nname:", 1)[0]
-    assert "Siete puertas" in cabecera
+    assert "Seven gates" in cabecera
     assert "dependencias" in cabecera
