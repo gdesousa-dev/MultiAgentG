@@ -167,6 +167,13 @@ async def _interfaz(size: tuple[int, int] = (200, 40)):
         cliente.close()
 
 
+@pytest.fixture
+def _sin_temporizador(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The periodic refresh never fires: what counts refreshes counts only those
+    the command asks for. On a loaded machine a tick lands in the middle of one."""
+    monkeypatch.setattr("multiagentg.presentation.tui.REFRESCO_S", 3600.0)
+
+
 @pytest.fixture(autouse=True)
 def _estado_propio(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path / "estado"))
@@ -229,6 +236,7 @@ def test_el_comando_exacto_se_limpia_y_lanza_un_parcial_diferido(
     asyncio.run(paso())
 
 
+@pytest.mark.usefixtures("_sin_temporizador")
 def test_la_conversacion_se_captura_al_enviar_no_al_ejecutar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,6 +339,7 @@ def test_sin_conversacion_abierta_el_comando_solo_guia(
 # --- The outcome: safe fields, then the existing refresh ---------------------------
 
 
+@pytest.mark.usefixtures("_sin_temporizador")
 def test_el_exito_pinta_solo_los_campos_seguros_y_refresca(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -374,6 +383,7 @@ def test_el_exito_pinta_solo_los_campos_seguros_y_refresca(
 @pytest.mark.parametrize(
     ("sentido", "metodo"), [("deshacer", "deshacer"), ("rehacer", "rehacer")]
 )
+@pytest.mark.usefixtures("_sin_temporizador")
 def test_cada_sentido_llama_su_metodo(
     sentido: str, metodo: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -397,6 +407,7 @@ def test_cada_sentido_llama_su_metodo(
     asyncio.run(paso())
 
 
+@pytest.mark.usefixtures("_sin_temporizador")
 def test_un_resguardo_vacio_no_se_pinta(monkeypatch: pytest.MonkeyPatch) -> None:
     async def paso() -> None:
         async with _interfaz() as caso:
@@ -433,6 +444,7 @@ def test_un_resguardo_vacio_no_se_pinta(monkeypatch: pytest.MonkeyPatch) -> None
         (0, "invalid history response"),
     ],
 )
+@pytest.mark.usefixtures("_sin_temporizador")
 def test_un_error_no_refresca_ni_cambia_la_conversacion(
     codigo: int, detalle: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -448,6 +460,8 @@ def test_un_error_no_refresca_ni_cambia_la_conversacion(
             monkeypatch.setattr(caso.app, "_refrescar", refrescar)
 
             await caso.app._historial("deshacer", "conv-A")
+            # A refresh asked for as a worker has had its turn too.
+            await caso.piloto.pause()
 
             texto = caso.texto()
             assert detalle in texto
