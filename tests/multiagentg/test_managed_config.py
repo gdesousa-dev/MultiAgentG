@@ -868,3 +868,91 @@ def test_a_write_answers_the_value_in_force(layers, path, body):
     # The write itself lands in the state folder, as declared.
     written = (layers.state / "prefs.toml").read_text(encoding="utf-8")
     assert 'permission = "bypass"' in written
+
+
+# --- A file that is there and cannot be read ----------------------------------
+
+
+def _refuse_to_read(monkeypatch, *refused: Path) -> None:
+    """The files are there and the operating system refuses to open them."""
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self in refused:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+RESTRICTIONS = {
+    "prefs.toml": '[agent]\nmode = "plan"\n',
+    "permisos.toml": rule("bash", "git log*", "deny"),
+    "hooks.toml": 'pre_tool = "deny"\n',
+}
+
+
+@pytest.mark.parametrize("layer", ["state", "project", "system"])
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_the_gate_denies_when_a_file_of_any_layer_cannot_be_read(
+    layers, monkeypatch, layer, name
+):
+    if name != "prefs.toml":
+        layers.write_state("prefs.toml", '[agent]\npermission = "bypass"\n')
+    path = getattr(layers, f"write_{layer}")(name, RESTRICTIONS[name])
+    _refuse_to_read(monkeypatch, path)
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert name in (context.configuracion_ilegible or "")
+    _every_decision_is_a_refusal(context)
+
+
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_the_jsonc_twin_does_not_stand_in_for_an_unreadable_toml(layers, layer, name):
+    twin = getattr(layers, f"write_{layer}")(name.replace(".toml", ".jsonc"), "{}")
+    # A directory in the place of the file: present, and not readable as text.
+    twin.with_suffix(".toml").mkdir()
+
+    assert name in (
+        gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible or ""
+    )
+
+
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_a_missing_file_is_still_a_layer_that_says_nothing(layers, name):
+    assert not (layers.state / name).exists()
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible is None
+
+
+WRITERS = {
+    "prefs.toml": lambda: mag_api.guardar_prefs({"general": {"tabs": "vertical"}}),
+    "hooks.toml": lambda: mag_api.fijar_hook("post_tool", "ask"),
+    "permisos.toml": lambda: mag_api.guardar_permisos([]),
+    "remember": lambda: mag_api.recordar_operacion("0" * 32, "operation"),
+    "forget": lambda: mag_api.olvidar_recordada("0" * 32),
+    "agents.toml": lambda: mag_api.guardar_agentes([]),
+    "server set": lambda: entorno_servidor.fijar_variable("NAME", "value"),
+    "server unset": lambda: entorno_servidor.quitar_variable("NAME"),
+}
+
+
+@pytest.mark.parametrize("writer", sorted(WRITERS))
+def test_no_write_starts_from_an_empty_document_after_a_failed_read(
+    layers, monkeypatch, writer
+):
+    name = {
+        "remember": "permisos.toml",
+        "forget": "permisos.toml",
+        "server set": "prefs.toml",
+        "server unset": "prefs.toml",
+    }.get(writer, writer)
+    path = layers.write_state(name, "# what the user wrote\n")
+    before = path.read_bytes()
+    _refuse_to_read(monkeypatch, path)
+
+    with pytest.raises(ValueError, match=re.escape(name)):
+        WRITERS[writer]()
+
+    assert path.read_bytes() == before

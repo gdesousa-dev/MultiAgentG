@@ -113,10 +113,16 @@ def _ruta_de_lectura(ruta: Path) -> Path:
     """
     if ruta.suffix.lower() == ".jsonc":
         return ruta
-    if not ruta.is_file():
+    try:
+        ruta.lstat()
+    except FileNotFoundError, NotADirectoryError:
         hermana = ruta.with_suffix(".jsonc")
         if hermana.is_file():
             return hermana
+    except OSError:
+        # Something is there: the read that follows says why it cannot be read,
+        # and the twin does not stand in for it.
+        return ruta
     return ruta
 
 
@@ -134,14 +140,29 @@ def _leer_toml(ruta: Path, defecto: dict):
     in the same shape the TOML one has always been refused with —a name, a
     reason—, and never an empty configuration: a file nobody can read must not
     be answered as if nobody had written it.
+
+    Only a file that is not there answers `defecto`. One that is there and the
+    system refuses to open —a lock, an ACL, a link to nothing— is an error too:
+    a default in its place would lift what the file forbids, and a write that
+    started from it would erase the file.
     """
     import tomlkit
 
     ruta = _ruta_de_lectura(ruta)
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if ruta.is_symlink():
+            raise MagApiError(
+                f"{ruta.name} cannot be read: a link that points to nothing"
+            ) from exc
         return tomlkit.item(defecto)
+    except UnicodeDecodeError as exc:
+        raise MagApiError(f"{ruta.name} cannot be read: it is not UTF-8 text") from exc
+    except OSError as exc:
+        raise MagApiError(
+            f"{ruta.name} cannot be read: {exc.strerror or type(exc).__name__}"
+        ) from exc
     try:
         return _analizar(ruta, texto)
     except ValueError as exc:
@@ -401,10 +422,9 @@ def _carpeta_de_capa(cwd: str | None) -> Path | None:
     the per-repo `.mag` folder inside. No new environment variable and no
     parallel list of projects: the project is where the conversation is.
     """
-    if not cwd:
-        return None
-    carpeta = Path(cwd) / CARPETA_MAG
-    return carpeta if carpeta.is_dir() else None
+    # Whether the folder is there is told by reading its files: a folder that
+    # cannot be looked into is not a project that declares nothing.
+    return Path(cwd) / CARPETA_MAG if cwd else None
 
 
 def _leer_capa(cwd: str | None, nombre: str):
