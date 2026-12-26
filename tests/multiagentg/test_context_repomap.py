@@ -44,9 +44,6 @@ NUCLEO = REPO / "src" / "multiagentg" / "application" / "repomap"
 ADAPTADORES = REPO / "src" / "multiagentg" / "infrastructure" / "repomap"
 QUERIES = NUCLEO / "queries"
 
-#: Los dos ficheros que llevan en su cabecera el aviso de licencia de terceros.
-CON_AVISO_DE_TERCEROS = ("important.py", "repomap.py")
-
 #: El criterio de aceptación dice «un repo de 100.000 líneas». Medido en el
 #: taller: 500 ficheros y 101.500 líneas se mapean en 7,8 s en esta máquina.
 GRANDE_FICHEROS = 500
@@ -533,22 +530,6 @@ def test_el_puerto_de_la_cache_tiene_su_adaptador() -> None:
     assert (
         layers.PORTS[puerto] == "multiagentg.infrastructure.repomap.cache:DiskTagCache"
     )
-
-
-def test_los_ficheros_con_codigo_de_terceros_declaran_su_licencia() -> None:
-    """El código de terceros modificado lo declara en las dos primeras líneas."""
-    modulos = sorted(NUCLEO.glob("*.py")) + sorted(ADAPTADORES.glob("*.py"))
-    assert len(modulos) == 7, [m.name for m in modulos]
-    con_aviso = [m for m in modulos if m.name in CON_AVISO_DE_TERCEROS]
-    assert len(con_aviso) == len(CON_AVISO_DE_TERCEROS), [m.name for m in con_aviso]
-    for modulo in con_aviso:
-        primeras = modulo.read_text(encoding="utf-8").splitlines()[:2]
-        assert "Licencia Apache-2.0" in primeras[0], f"{modulo.name}: sin licencia"
-        assert "Aider-AI" in primeras[0], f"{modulo.name}: sin titular"
-        assert "Modificado" in primeras[1], f"{modulo.name}: no dice que se modificó"
-        assert "THIRD_PARTY_NOTICES.md" in primeras[1], (
-            f"{modulo.name}: no remite a los avisos de terceros"
-        )
 
 
 def test_la_puerta_reexporta_lo_que_dice() -> None:

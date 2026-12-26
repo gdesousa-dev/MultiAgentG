@@ -82,7 +82,7 @@ A missing or unusable tmux is an actionable test failure, never a skipped test.
 - **Repo map grammars.** `tree-sitter-language-pack==0.13.0` is pinned
   because it carries the grammars inside the wheel; from 1.x on it downloads them at
   runtime, and the map has to work without a network. The snippets that verify the
-  map live as a fixture in `tests/fixtures/grammars/`.
+  tag queries are in `tests/multiagentg/test_contract_tag_queries.py`.
 - **A job with 0 steps that fails within seconds** is not a workflow failure: it is a
   job GitHub did not start (billing, P-012). It is checked in the
   check-run annotations
