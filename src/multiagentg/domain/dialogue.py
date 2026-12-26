@@ -232,7 +232,7 @@ class Entry(Value):
 class Question(Value):
     """An inquiry shown by an entry, whose id is also the question's.
 
-    `link` is the connection that asked: no other one can take the answer.
+    `link` is the connection that asked: no other one can claim it while it is pending.
     """
 
     dialogue_id: str
@@ -369,8 +369,9 @@ class DialogueWrites(Protocol):
     ) -> Question:
         """Take a pending question of that link, so that only one answer is sent.
 
-        Claiming again with the same `answer_id` gives the same question. Any other
-        case is `DialogueConflict`, and without the question, `DialogueMissing`.
+        Claiming again with the same `answer_id` gives the same question, also from the
+        link that came after a reconnection. Any other case is `DialogueConflict`, and
+        without the question, `DialogueMissing`.
         """
         ...
 

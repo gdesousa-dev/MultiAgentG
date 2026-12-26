@@ -36,7 +36,7 @@ RISK_MODULE = RISK_PACKAGE / "risk.py"
 POLICY_MODULE = RISK_PACKAGE / "policy.py"
 
 #: Lo que el paquete puede importar sin estrenar dependencias: la estándar y lo
-#: que ya es dependencia del proyecto (`domain/models.py` ya usa `pydantic`).
+#: que ya es dependencia del proyecto (`domain/dialogue.py` ya usa `pydantic`).
 PERMITIDO_NO_ESTDLIB = {"pydantic"}
 
 
