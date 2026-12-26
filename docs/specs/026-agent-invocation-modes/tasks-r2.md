@@ -12,6 +12,8 @@
 |---|---|---|---|---|---|---|---|
 | T1 | Child identity at the gate and model resolution per kind of call: the three tags, the explicit subagent path, no confirmation for a child, tool bodies deciding for their caller, `modelo_de_agente(invocation=)`, version bump | `src/multiagentg/domain/agent_def.py`; `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `websearch_body.py`, `codemode_body.py`, `imagegen_body.py`, `terminal_params.py`; `tests/multiagentg/test_subagent_identity.py` (new); `docs/guides/agents.md`; the eight release surfaces | Auth or security, Dependencies, Cross-cutting configuration | R6, R7 | test-driven-development, work-unit-commits | done | `c1daa194` |
 | T2 | Factory bridge: registration, live catalog, per-call context, child construction, tags, resume identity, server mount, version bump | `src/multiagentg/infrastructure/agent_server/subagentes.py` (new, infrastructure layer), `agent_server.py`; `tests/multiagentg/test_subagent_registry.py` (new); `docs/guides/agents.md`, `docs/architecture/layers.md`; the eight release surfaces | Auth or security, API contract, Dependencies, Cross-cutting configuration | R5–R8 | test-driven-development, work-unit-commits | done | `fdb84439` |
+| T3 | Which budget pays for a subagent's calls, added to the revision after T2 without a requirement; R9 states it (A026-07) | `src/multiagentg/infrastructure/agent_server/presupuesto.py`, `agent_server.py`, `subagentes.py`; `tests/multiagentg/test_subagent_registry.py`; `docs/guides/agents.md`, `monthly-budget.md` | Auth or security | R9 (b) | test-driven-development, work-unit-commits | done | `5ad2a35a` |
+| T4 | Fixes of the audit of 2026-12-26: identity kept by the server, one ticket per call, the overlay through `/v1`, forks and the listing | `src/multiagentg/infrastructure/agent_server/callers.py` (new), `gate_ejecucion.py`, `subagentes.py`, `presupuesto.py`, `brain_gateway.py`; `application/brain_routing/transport.py`; `infrastructure/brain_profiles/litellm_transport.py`, `transporte_websocket.py`; `tests/multiagentg/test_subagent_calls.py` (new), `test_subagent_identity.py`, `test_subagent_registry.py`, `test_subagent_tool.py` | Auth or security, API contract | R3, R5–R7, R9 | test-driven-development, work-unit-commits | done | on `feat/025-027-agents` |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R5–R8 | — | pending | — |
 
 Order: T1, then T2. The gate reads the identity (T1) before anything writes it (T2), so no commit
@@ -89,3 +91,7 @@ Taken by the developer where the text did not settle a point; none is accepted b
 ## Log
 
 - 2026-12-26 · tasks r2 written from the approved spec and design.
+- 2026-12-26 · Audit: 7 findings, fixed on `feat/025-027-agents`. A026-01 tags of the API are refused and prove
+  nothing; A026-02 a continued child keeps the parent's limits; A026-03 a ticket for one call replaces the signed
+  header; A026-04 `/v1` carries the overlay, a primary's too; A026-05 a fork passes the primary check; A026-06
+  `POST /api/sub-agents` lists the agents that run; A026-07 R9 and T3 say which budget pays.
