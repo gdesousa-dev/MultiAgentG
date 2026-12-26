@@ -185,7 +185,7 @@ figure.
     `~/.local/bin` is 0.8.17 and fails on `required-version`):
     `export PATH=/usr/local/bin:$PATH`. PowerShell 7 is installed from
     Microsoft's apt repository (`packages.microsoft.com`, allowed; GitHub
-    releases are not): without it, 4 tests of `test_ci_scripts.py` and the
+    releases are not): without it, the `ci.ps1` tests of `test_ci_scripts.py` and the
     PowerShell cache one skip. With the vendor already importable,
     `scripts/verify.py --rapido` gives 15 OK and 0 FAIL. Use
     `ty --python-platform linux`. Do not work on `main`.

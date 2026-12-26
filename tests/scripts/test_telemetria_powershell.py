@@ -105,6 +105,9 @@ def test_las_pruebas_que_lanzan_pwsh_no_dejan_telemetria(tmp_path):
             "--noconftest",
             "-p",
             "no:cacheprovider",
+            # Its own folder: the default one is shared by every run on the machine.
+            "--basetemp",
+            str(tmp_path / "pytest"),
             "-q",
         ],
         cwd=RAIZ,
