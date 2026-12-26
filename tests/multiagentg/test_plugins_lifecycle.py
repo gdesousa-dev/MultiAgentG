@@ -1260,3 +1260,94 @@ def test_a_declared_source_and_an_error_stay_on_their_line(tmp_path: Path, monke
     for salida in (lifecycle.listar(), lifecycle.comprobar(), lifecycle.actualizar()):
         assert salida.codigo == 1
         _una_por_linea(salida, 1)
+
+
+# --- Parts and direct files in the output (spec 030) ----------------------------
+
+
+def test_list_adds_the_parts_after_the_fields_there_were(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    raiz = estado / "plugins"
+    for nombre, ficheros in (
+        ("completo", ("server.ts", "tui.ts", "rpc.ts")),
+        ("solo-tui", ("tui.js",)),
+        ("sin-partes", ()),
+    ):
+        ruta = _plugin(estado, nombre)
+        for fichero in ficheros:
+            (ruta / fichero).write_text("throw 1", encoding="utf-8")
+    (raiz / "suelto.ts").write_text("throw 1", encoding="utf-8")
+    leidas = _lecturas(monkeypatch)
+    salida = lifecycle.listar()
+    assert salida.codigo == 0
+    comun = ["cargado: v1.0.0", "origin=global-discovery"]
+    assert [linea.split("\t")[3:] for linea in salida.lineas] == [
+        [*comun, "parts=server,tui,rpc"],
+        comun,
+        [*comun, "parts=tui", "terminal_only=true"],
+        [
+            "encontrado, sin ejecutar",
+            "origin=global-discovery",
+            "parts=server",
+            "id=pending",
+        ],
+    ]
+    assert [r.name for r in leidas] == ["completo", "sin-partes", "solo-tui"]
+
+
+def test_check_and_update_accept_a_direct_file_with_their_own_fields(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = estado / "plugins" / "suelto.ts"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("throw 1", encoding="utf-8")
+    fuente = str(ruta.resolve())
+    leidas = _lecturas(monkeypatch)
+    registro = Registro()
+    assert lifecycle.comprobar("suelto") == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=unknown\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.actualizar("suelto", registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\thooks: ninguna\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.comprobar(registro=registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=known\tsin cambios: encontrado, sin ejecutar",)
+    )
+    assert leidas == []
+
+
+def test_two_plugins_of_one_name_have_their_own_line_and_reason(
+    tmp_path: Path, monkeypatch
+):
+    """The lines of `foo/` and `foo.ts` share a name and nothing else."""
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "foo")
+    (estado / "plugins" / "foo.ts").write_text("throw 1", encoding="utf-8")
+    _lecturas(monkeypatch)
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert primera.split("\t")[3] == "cargado: v1.0.0"
+        assert "otro plugin con ese nombre" in segunda.split("\t")[3]
+    assert lifecycle.actualizar().codigo == 1
+    (ruta / "hooks" / "hooks.json").write_text("{", encoding="utf-8")
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert "no se pudo cargar" in primera
+        assert "otro plugin con ese nombre" in segunda
+
+
+def test_check_refuses_a_package_whose_parts_do_not_resolve(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "uno")
+    (ruta / "package.json").write_text(
+        json.dumps({"name": FORJA, "exports": {"./tui": FORJA}}), encoding="utf-8"
+    )
+    _lecturas(monkeypatch)
+    salida = lifecycle.comprobar("uno")
+    assert salida.codigo == 1
+    assert "'./tui'" in salida.lineas[0]
+    _una_por_linea(salida, 4)
+    _una_por_linea(lifecycle.listar(), 5)

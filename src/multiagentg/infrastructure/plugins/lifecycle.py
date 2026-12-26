@@ -345,6 +345,44 @@ def _version(cargado: PluginCargado | None) -> str:
     return f"v{cargado.version}"
 
 
+#: What is said of a direct file in place of a load: nobody opened it.
+ENCONTRADO = "encontrado, sin ejecutar"
+
+
+def _directo(cargado: PluginCargado | None) -> bool:
+    entries = cargado.entries if cargado is not None else None
+    return entries is not None and entries.direct
+
+
+def _cargado(cargado: PluginCargado | None) -> str:
+    return ENCONTRADO if _directo(cargado) else f"cargado: {_version(cargado)}"
+
+
+def _partes(cargado: PluginCargado) -> tuple[str, ...]:
+    """The fields that say which parts there are; none for a plugin without them."""
+    entries = cargado.entries
+    if entries is None or not entries.parts():
+        return ()
+    campos = [f"parts={','.join(entries.parts())}"]
+    if entries.terminal_only:
+        campos.append("terminal_only=true")
+    if entries.direct:
+        campos.append("id=pending")
+    return tuple(campos)
+
+
+def _rechazos(resultado: registro_declarado.Resultado) -> dict[str, str]:
+    """The refusals of the plugins that got to be loaded, by name.
+
+    Two plugins of one folder can have one name. Only the first one gets there,
+    and the later ones carry their own reason (`Candidato.motivo`).
+    """
+    rechazos: dict[str, str] = {}
+    for nombre, motivo in resultado.rechazados:
+        rechazos.setdefault(nombre, motivo)
+    return rechazos
+
+
 def _hooks_texto(declaracion: PluginDeclarado) -> str:
     if not declaracion.hooks:
         return "ninguna"
@@ -433,7 +471,8 @@ def listar(
     each one is printed and the refusal is data, not a failure of the list. An
     invalid manifest or configuration exits 1. With the switch off nothing is
     loaded or discovered and each declaration is marked `disabled by
-    MAG_PLUGINS`. The last field of every plugin is its origin.
+    MAG_PLUGINS`. The origin is the fifth field of every plugin, and the parts it
+    has, if any, come after it.
     """
     lineas: list[str] = []
     if con_builtin:
@@ -459,19 +498,25 @@ def listar(
     error = _error_del_manifiesto(resultado)
     if error:
         return _fallo(error)
-    rechazados = dict(resultado.rechazados)
+    rechazados = _rechazos(resultado)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
     for candidato in resultado.candidatos:
         declaracion = candidato.declaracion
-        if declaracion.name in cargados:
-            estado = f"cargado: {_version(cargados[declaracion.name].cargado)}"
+        partes: tuple[str, ...] = ()
+        if candidato.motivo:
+            estado = f"rechazado: {candidato.motivo}"
+        elif declaracion.name in cargados:
+            cargado = cargados[declaracion.name].cargado
+            estado, partes = _cargado(cargado), _partes(cargado)
         elif declaracion.name in avisos:
             estado = f"aviso: {avisos[declaracion.name]}"
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
             estado = f"rechazado: {motivo}"
-        lineas.append(_linea(*_campos_base(declaracion), estado, _origen(candidato)))
+        lineas.append(
+            _linea(*_campos_base(declaracion), estado, _origen(candidato), *partes)
+        )
     return Salida(tuple(lineas), 0)
 
 
@@ -518,11 +563,15 @@ def comprobar(
             )
             codigo = 1
             continue
-        inspeccion = registro.inspeccionar(candidato.ruta, registro_declarado.cargar)
+        inspeccion = registro.inspeccionar(
+            candidato.ruta, registro_declarado.cargador_de(candidato)
+        )
         if inspeccion.estado == "sin-cambio":
-            detalle = f"sin cambios: {_version(inspeccion.cargado)}"
+            cargado = inspeccion.cargado
+            que = ENCONTRADO if _directo(cargado) else _version(cargado)
+            detalle = f"sin cambios: {que}"
         elif inspeccion.estado == "cargado":
-            detalle = f"cargado: {_version(inspeccion.cargado)}"
+            detalle = _cargado(inspeccion.cargado)
         else:
             detalle = f"error: {inspeccion.motivo}"
             codigo = 1
@@ -567,18 +616,21 @@ def actualizar(
             raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
     except (PluginLifecycleError, PluginsConfigInvalida) as exc:
         return _fallo(exc)
-    rechazados = dict(resultado.rechazados)
+    rechazados = _rechazos(resultado)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
     lineas: list[str] = []
     codigo = 0
     for candidato in resultado.candidatos:
         declaracion = candidato.declaracion
-        if declaracion.name in avisos:
+        if candidato.motivo:
+            detalle = f"sin versión anterior: {candidato.motivo}"
+            codigo = 1
+        elif declaracion.name in avisos:
             detalle = f"última versión válida mantenida: {avisos[declaracion.name]}"
             codigo = 1
         elif declaracion.name in cargados:
-            detalle = f"cargado: {_version(cargados[declaracion.name].cargado)}"
+            detalle = _cargado(cargados[declaracion.name].cargado)
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
             detalle = f"sin versión anterior: {motivo}"

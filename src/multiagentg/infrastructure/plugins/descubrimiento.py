@@ -1,8 +1,8 @@
-"""Where a plugin folder is found without being declared, and what a link may reach.
+"""Where a plugin is found without being declared, and what a link may reach.
 
-Two folders are looked at, and only their immediate children: the plugins
-folder of the product (`config.carpeta`) and `.opencode/plugins/` of the project
-the caller names. The second one is content of a repository, so this module
+Two folders are looked at, and only their immediate children, which are plugin
+folders and direct files (`SUFIJOS_DIRECTOS`): the plugins folder of the product
+(`config.carpeta`) and `.opencode/plugins/` of the project the caller names. The second one is content of a repository, so this module
 treats every name and every link in it as data somebody else wrote:
 
 - finding is not permission. What comes out of here is a name and a folder; the
@@ -26,6 +26,10 @@ from pathlib import Path
 
 #: The folder of a project that is discovered, component by component.
 CARPETA_DE_PROYECTO = (".opencode", "plugins")
+
+#: The files of a root that are a plugin by themselves, in the order they are
+#: found under one name. The case counts, and nothing else is a plugin.
+SUFIJOS_DIRECTOS = (".js", ".ts")
 
 #: Links followed for one path at most. A cycle ends here, and it is refused.
 TOPE_DE_ENLACES = 40
@@ -58,16 +62,18 @@ class Raiz:
 
 @dataclass(frozen=True, slots=True)
 class Hallazgo:
-    """One child folder of a root, before anything about it is decided.
+    """One child of a root, before anything about it is decided.
 
-    `ruta` is where it was found and `destino` the folder it really is, with
-    every link followed; None when a link leaves the root, and then nobody has
-    looked at what is on the other side.
+    `nombre` is the one of the folder, or the one of a direct file without its
+    suffix, and then `fichero` is True. `ruta` is where it was found and
+    `destino` what it really is, with every link followed; None when a link
+    leaves the root, and then nobody has looked at what is on the other side.
     """
 
     nombre: str
     ruta: Path
     destino: Path | None
+    fichero: bool = False
 
 
 def legible(texto: str) -> str:
@@ -214,29 +220,51 @@ def raiz_de_proyecto(cwd: Path | str | None) -> Raiz | None:
 
 
 def listar(raiz: Path) -> tuple[Hallazgo, ...]:
-    """The immediate child folders of `raiz`, sorted by name. Files are not read."""
+    """The plugins among the children of `raiz`, by name and then by entry name.
+
+    Two of them can have one name (`foo/`, `foo.js`, `foo.ts`): they come out
+    together, in that order, and the caller decides. No file is opened.
+    """
     try:
-        nombres = sorted(os.listdir(raiz))
+        nombres = os.listdir(raiz)
     except OSError:
         return ()
     hallazgos = (_hallazgo(raiz, raiz / nombre) for nombre in nombres)
-    return tuple(h for h in hallazgos if h is not None)
+    return tuple(
+        sorted(
+            (h for h in hallazgos if h is not None),
+            key=lambda h: (h.nombre, h.ruta.name),
+        )
+    )
 
 
 def buscar(raiz: Path, nombre: str) -> Hallazgo | None:
-    """The child folder of `raiz` called exactly `nombre`; its siblings are not listed.
+    """The first child of `raiz` called exactly `nombre`; no sibling is listed.
 
     `nombre` is a validated plugin name, so it cannot carry a separator.
     """
-    ruta = _hijo_exacto(raiz, nombre)
-    return None if ruta is None else _hallazgo(raiz, ruta)
+    for sufijo in ("", *SUFIJOS_DIRECTOS):
+        ruta = _hijo_exacto(raiz, nombre + sufijo)
+        hallazgo = None if ruta is None else _hallazgo(raiz, ruta)
+        if hallazgo is not None and hallazgo.nombre == nombre:
+            return hallazgo
+    return None
 
 
 def _hallazgo(raiz: Path, ruta: Path) -> Hallazgo | None:
+    nombre, sufijo = os.path.splitext(ruta.name)
+    directo = sufijo in SUFIJOS_DIRECTOS
     destino = destino_dentro(ruta, raiz)
-    if destino is None or destino == raiz:
+    if destino is None:
+        # What is on the other side is not known, so the name decides what it is.
+        return Hallazgo(nombre if directo else ruta.name, ruta, None, directo)
+    if destino == raiz:
         return Hallazgo(ruta.name, ruta, None)
-    return Hallazgo(ruta.name, ruta, destino) if destino.is_dir() else None
+    if destino.is_dir():
+        return Hallazgo(ruta.name, ruta, destino)
+    if directo and destino.is_file():
+        return Hallazgo(nombre, ruta, destino, True)
+    return None
 
 
 def impedimento(carpeta: Path, raiz: Path) -> str:
@@ -253,6 +281,8 @@ def impedimento(carpeta: Path, raiz: Path) -> str:
     """
     if destino_dentro(carpeta, raiz) != carpeta:
         return CAMBIADA
+    if not carpeta.is_dir():  # a direct file has nothing inside to walk
+        return ""
     vistas = {carpeta}
     pendientes = [carpeta]
     contadas = 0

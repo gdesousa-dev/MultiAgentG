@@ -35,6 +35,7 @@ from multiagentg.infrastructure.plugins.cargador import (
     PluginNoCargable,
     _imprimible,
 )
+from multiagentg.infrastructure.plugins.entries import PluginEntries
 from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
 from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
@@ -342,7 +343,9 @@ def test_what_stops_being_declared_stops_running_cache_or_no_cache(
     # The fingerprint is not what decided this: it is the same folder, unread.
     assert huella_de(ruta)
     assert registro.entrada(ruta) is entrada
-    assert cargado.cargado is antes.cargado
+    # The cache answered: a load would have made its hooks again. Only the
+    # origin of its parts is new.
+    assert cargado.cargado.hooks is antes.cargado.hooks
 
 
 # --- The same door the product reads by (no second path) ---------------------
@@ -667,3 +670,176 @@ def test_no_message_of_the_reload_names_a_path_or_a_credential(
     assert secreto not in razon
     assert str(ruta) not in razon
     assert str(estado) not in razon
+
+
+# --- Direct files and parts (spec 030) ----------------------------------------
+
+
+def _suelto(ruta: Path) -> PluginCargado:
+    return PluginCargado(name=ruta.stem, version="", path=str(ruta))
+
+
+def test_a_direct_file_has_one_stamp_and_its_content_is_not_read(
+    tmp_path: Path, monkeypatch
+):
+    ruta = tmp_path / "suelto.ts"
+    ruta.write_text("1234", encoding="utf-8")
+    os.utime(ruta, ns=(5_000_000_000, 7_000_000_000))
+
+    def _bomba(*_args, **_kwargs):
+        raise AssertionError("the fingerprint opened the file")
+
+    monkeypatch.setattr(Path, "open", _bomba)
+    monkeypatch.setattr(os, "open", _bomba)
+    monkeypatch.setattr(os, "scandir", _bomba)
+    (sello,) = huella_de(ruta)
+    assert (sello.ruta, sello.mtime_ns, sello.tamano) == (
+        "suelto.ts",
+        7_000_000_000,
+        4,
+    )
+    ruta.unlink()
+    assert huella_de(ruta) == ()
+
+
+def test_a_direct_file_is_taken_again_when_its_date_or_size_changes(tmp_path: Path):
+    ruta = tmp_path / "suelto.ts"
+    ruta.write_text("1", encoding="utf-8")
+    os.utime(ruta, ns=(1, 1_000_000_000))
+    registro = Registro()
+    assert registro.cargar(ruta, _suelto).recargado is True
+    assert registro.cargar(ruta, _suelto).recargado is False
+    os.utime(ruta, ns=(1, 2_000_000_000))
+    assert registro.cargar(ruta, _suelto).recargado is True
+    ruta.write_text("22", encoding="utf-8")
+    os.utime(ruta, ns=(1, 2_000_000_000))
+    assert registro.inspeccionar(ruta, _suelto).estado == "cargado"
+    assert registro.cargar(ruta, _suelto).recargado is True
+
+
+def test_a_direct_file_that_fails_keeps_the_last_good_one_and_a_gone_one_does_not(
+    tmp_path: Path,
+):
+    def _falla(_ruta: Path) -> PluginCargado:
+        raise PluginNoCargable("no")
+
+    ruta = tmp_path / "suelto.ts"
+    ruta.write_text("1", encoding="utf-8")
+    registro = Registro()
+    bueno = registro.cargar(ruta, _suelto).cargado
+    ruta.write_text("22", encoding="utf-8")
+    vigente = registro.cargar(ruta, _falla)
+    assert (vigente.cargado, vigente.motivo) == (bueno, "no")
+    ruta.unlink()
+    assert registro.cargar(ruta, _falla).cargado is None
+    assert registro.entrada(ruta) is None
+
+
+@pytest.mark.parametrize("era_carpeta", [True, False])
+def test_a_folder_and_a_file_of_one_path_are_not_versions_of_each_other(
+    era_carpeta, tmp_path: Path
+):
+    """What was a folder is gone when a file takes its place, and the reverse."""
+
+    def _falla(_ruta: Path) -> PluginCargado:
+        raise PluginNoCargable("no")
+
+    ruta = tmp_path / "suelto.ts"
+    registro = Registro()
+    if era_carpeta:
+        ruta.mkdir()
+        (ruta / "x").write_text("1", encoding="utf-8")
+    else:
+        ruta.write_text("1", encoding="utf-8")
+    assert registro.cargar(ruta, _suelto).cargado is not None
+    if era_carpeta:
+        shutil.rmtree(ruta)
+        ruta.write_text("1", encoding="utf-8")
+    else:
+        ruta.unlink()
+        ruta.mkdir()
+        (ruta / "x").write_text("1", encoding="utf-8")
+    assert registro.cargar(ruta, _falla).cargado is None
+    assert registro.entrada(ruta) is None
+
+
+def test_a_direct_file_that_changes_never_runs_nor_calls_the_loader(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    lecturas = _contar_lecturas(monkeypatch)
+    ruta = estado / "plugins" / "suelto.ts"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("1", encoding="utf-8")
+    registro = Registro()
+    for texto in ("1", "22", "333"):
+        ruta.write_text(texto, encoding="utf-8")
+        (cargado,) = cargar_declarados(registro=registro).cargados
+        assert (cargado.cargado.name, cargado.decisiones) == ("suelto", ())
+    assert lecturas() == 0
+
+
+def test_parts_that_stop_resolving_keep_the_last_good_ones_with_a_notice(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado)
+    _con_cargador_falso(monkeypatch)
+    (ruta / "server.ts").write_text("1", encoding="utf-8")
+    registro = Registro()
+    (bueno,) = cargar_declarados(registro=registro).cargados
+    assert bueno.cargado.entries is not None
+    assert bueno.cargado.entries.server == (ruta / "server.ts").resolve()
+    (ruta / "package.json").write_text(
+        '{"name": "falso", "exports": {"./server": "../fuera.ts"}}', encoding="utf-8"
+    )
+    resultado = cargar_declarados(registro=registro)
+    assert [c.cargado for c in resultado.cargados] == [bueno.cargado]
+    ((nombre, motivo),) = resultado.avisos
+    assert (nombre, "'./server'" in motivo) == ("falso", True)
+    (ruta / "package.json").unlink()
+    (ruta / "server.ts").unlink()
+    (ultimo,) = cargar_declarados(registro=registro).cargados
+    assert ultimo.cargado.entries == PluginEntries(ruta.resolve())
+
+
+def test_a_cached_plugin_says_the_origin_it_has_now(tmp_path: Path, monkeypatch):
+    """Declaring a discovered plugin changes no file, so the cache answers it."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin_en_disco(estado)
+    lecturas = _contar_lecturas(monkeypatch)
+    registro = Registro()
+    origenes = []
+    for declarar in (False, True):
+        if declarar:
+            _declarar(estado)
+        (cargado,) = cargar_declarados(registro=registro).cargados
+        assert cargado.cargado.entries is not None
+        assert cargado.cargado.entries.origin == cargado.origin
+        origenes.append(cargado.origin)
+    assert origenes == ["global-discovery", "manifest"]
+    assert lecturas() == 1
+
+
+def test_a_cached_direct_file_has_the_name_it_was_found_by_now(
+    tmp_path: Path, monkeypatch
+):
+    """A link and the file it leads to are one entry of the cache."""
+    estado = _estado(tmp_path, monkeypatch)
+    raiz = (estado / "plugins").resolve()
+    raiz.mkdir(parents=True, exist_ok=True)
+    for nombre in ("alias.ts", "real.ts"):
+        (raiz / nombre).write_text("1", encoding="utf-8")
+    monkeypatch.setattr(os, "readlink", lambda _ruta: "real.ts")
+    registro = Registro()
+    with monkeypatch.context() as parche:
+        parche.setattr(
+            "multiagentg.infrastructure.plugins.descubrimiento.es_enlace",
+            lambda ruta: ruta.name == "alias.ts",
+        )
+        (cargado,) = cargar_declarados(registro=registro).cargados
+        assert cargado.cargado.name == "alias"
+    (raiz / "alias.ts").unlink()
+    (cargado,) = cargar_declarados(registro=registro).cargados
+    assert (cargado.cargado.name, cargado.decisiones) == ("real", ())

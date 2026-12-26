@@ -1,17 +1,17 @@
 # Tasks r1 · Spec 030 · Local plugin entry resolution
 
-- **Status:** pending base; becomes open when spec 024 merges (and through it spec 018)
+- **Status:** open; development done, rounds pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; T2 consumes the resolver that T1 builds, so the tasks are sequential
-- **Branch:** `feat/030-local-plugin-entry-resolution`, explicit base `origin/main` after spec 024 merges, worktree `.claude/worktrees/local-plugin-entry-resolution`
+- **Branch:** `feat/030-plugin-entry-resolution`, base `feat/024-plugin-discovery` at `4dcf2e30` (spec 024 with its audit fixes), worktree `.claude/worktrees/plugin-entries`
 - **Audit after this revision:** final
 
 ## Tasks
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Implement `PluginEntries` and the contained, non-executing resolver: bounded `package.json` read, export selection, root conventions and target rules | `src/multiagentg/infrastructure/plugins/entries.py`; `tests/multiagentg/test_plugin_entries.py`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1, R2, R4 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Attach entries to loaded plugins, discover direct `.ts`/`.js` files with inert loading and reload stamps, show parts in `mag plugin list` and document the rules | `src/multiagentg/infrastructure/plugins/cargador.py`, `registro.py`, `recarga.py`, `lifecycle.py`; `src/multiagentg/presentation/cli.py`; `tests/multiagentg/test_plugin_entries.py`, `test_plugins.py`, `test_plugins_discovery.py`, `test_plugins_lifecycle.py`, `test_plugins_recarga.py`, `test_plugins_terminal.py`; `docs/guides/plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R3, R5, R6 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Implement `PluginEntries` and the contained, non-executing resolver: bounded `package.json` read, export selection, root conventions and target rules | `src/multiagentg/infrastructure/plugins/entries.py`; `tests/multiagentg/test_plugin_entries.py`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R1, R2, R4 | test-driven-development, work-unit-commits | done | `fe60b490` (6.2.360) |
+| T2 | Attach entries to loaded plugins, discover direct `.ts`/`.js` files with inert loading and reload stamps, show parts in `mag plugin list` and document the rules | `src/multiagentg/infrastructure/plugins/cargador.py`, `registro.py`, `recarga.py`, `lifecycle.py`; `src/multiagentg/presentation/cli.py`; `tests/multiagentg/test_plugin_entries.py`, `test_plugins.py`, `test_plugins_discovery.py`, `test_plugins_lifecycle.py`, `test_plugins_recarga.py`, `test_plugins_terminal.py`; `docs/guides/plugins.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Cross-cutting configuration | R3, R5, R6 | test-driven-development, work-unit-commits | done | the commit of this line (6.2.361) |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -93,7 +93,19 @@ None related: `PROBLEMS.md` was checked on 2026-12-26. P-124 is the aggregate pa
 
 ## Spec problems
 
-None yet.
+- **Suffixes.** The live guide lists three inferred suffixes; the pinned 2.4.5 sources try eight. The pinned ones govern, as R2 says.
+- **Where the suffix is inferred.** The pinned host adds it to the specifier (`name/server`), so a target written without a suffix is not completed there. R2 and the design ask for the inference on the target, and that is what is built.
+- **Folders.** The pinned host accepts a target or root name that is a folder, which cannot run. R2 asks for a regular file, so a folder counts as `ERR_UNSUPPORTED_DIR_IMPORT`: no suffix is tried and the next key or name follows.
+- **Conditional `exports`.** Keys that do not start with `.` are refused, by the design's "unsupported forms fail explicitly"; R1 alone would leave every part absent in silence. Patterns (`./*`) stay ignored, as R1 says of unrecognized keys.
+- **A `null` target** is a present non-string value, so it refuses the package; the pinned host reads it as not exported.
+- **Declared direct files.** R3 keeps `cargador.cargar` directory-only, so a `plugins.toml` source that is a file is refused with its own reason. Specs 031 and 033 speak of declared direct files and have to say who admits them.
+
+## Notes for the audit
+
+- Targets with `\`, `%`, `?`, `#`, `:` or a control character are refused: the host reads a target as a URL, and on Windows `:` opens a hidden stream of a file.
+- `descubrimiento.py` changes too, outside the file list of T1 and T2: it is the module that lists a root, and spec 024 created it after these tasks were written.
+- The parts of a package need its folder to be the one that was checked, so it is looked at again after the load (A024-05), and `package.json` has to be the same file before and after it is opened.
+- No text of `package.json` reaches a message; every output field stays escaped (A024-02).
 
 ## Deviations accepted in the audit
 
@@ -102,3 +114,4 @@ None yet.
 ## Log
 
 - 2026-12-26 · Owner decided I-1 (bounded read) and decision 21 (GUI format). GUI detection moved out to spec 036's redraft. Spec 030 approved under ADR-0078 and r1 tasks drafted pending the integrated base.
+- 2026-12-26 · T1 and T2 developed on spec 024's branch, at 6.2.360 and 6.2.361.

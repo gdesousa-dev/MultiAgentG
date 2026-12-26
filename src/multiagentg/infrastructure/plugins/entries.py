@@ -82,6 +82,11 @@ class PluginEntries:
     origin: Origin = "manifest"
     terminal_only: bool = False
 
+    @property
+    def direct(self) -> bool:
+        """True for a direct file, whose id nobody knows until it runs."""
+        return self.server == self.package
+
     def parts(self) -> tuple[str, ...]:
         """The names of the parts there are."""
         return tuple(

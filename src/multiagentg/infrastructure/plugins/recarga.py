@@ -28,6 +28,7 @@ fingerprint that says whether to ask again.
 """
 
 import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,10 @@ from multiagentg.infrastructure.plugins.descubrimiento import TOPE_DE_ENTRADAS
 #: and the entry count travels in the fingerprint, so a change beyond the cap
 #: is still a change.
 TOPE_DE_FICHEROS = 512
+
+#: The path of the closing stamp of a folder. No file is called this in one that
+#: is a plugin by itself: those end in `.js` or `.ts`.
+CIERRE = "#"
 
 #: Plugin folders the registry keeps at most. The registry is keyed by resolved
 #: path, so the bound is on folders that were declared at some point and not on
@@ -106,8 +111,9 @@ class Inspeccion:
 def huella_de(ruta: Path) -> tuple[Sello, ...]:
     """The fingerprint of the declaration on disk: path, mtime and size.
 
-    An empty tuple when the folder is not there, which is the only answer the
-    registry needs to drop a plugin: no folder, no declaration. Otherwise one
+    An empty tuple when nothing is there, which is the only answer the registry
+    needs to drop a plugin: no folder, no declaration. A direct file has one
+    stamp, its own, and is not opened. For a folder there is one
     stamp per FILE of the folder —sorted by path— plus a closing stamp with the
     number of entries seen, files and folders, so an entry added or removed
     beyond `TOPE_DE_FICHEROS` still changes the fingerprint. The walk ends at
@@ -132,7 +138,7 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
     files, not a copy of them kept anywhere else.
     """
     if not ruta.is_dir():
-        return ()
+        return _sello_de_fichero(ruta)
     sellos: list[Sello] = []
     pendientes: list[Path] = [ruta]
     entradas = 0
@@ -158,8 +164,24 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
                 if sello is not None:
                     sellos.append(sello)
     if not sellos:
-        return (Sello("#", entradas, 0),)
-    return (*sorted(sellos, key=lambda s: s.ruta), Sello("#", entradas, 0))
+        return (Sello(CIERRE, entradas, 0),)
+    return (*sorted(sellos, key=lambda s: s.ruta), Sello(CIERRE, entradas, 0))
+
+
+def _sello_de_fichero(ruta: Path) -> tuple[Sello, ...]:
+    """The stamp of a direct file; empty for a link or anything that is not one."""
+    try:
+        estado = os.lstat(ruta)
+    except OSError:
+        return ()
+    if not stat.S_ISREG(estado.st_mode):
+        return ()
+    return (Sello(ruta.name, estado.st_mtime_ns, estado.st_size),)
+
+
+def _misma_clase(una: tuple[Sello, ...], otra: tuple[Sello, ...]) -> bool:
+    """True when both fingerprints are of a folder, or both of a direct file."""
+    return (una[-1].ruta == CIERRE) == (otra[-1].ruta == CIERRE)
 
 
 def _sello(base: Path, entrada: os.DirEntry) -> Sello | None:
@@ -209,7 +231,7 @@ class Registro:
         try:
             plugin = cargar(ruta)
         except PluginNoCargable as exc:
-            if huella:
+            if huella and (entrada is None or _misma_clase(entrada.huella, huella)):
                 # The folder is there but its declaration cannot be read: what
                 # was loaded stays loaded, and the reason travels beside it.
                 return Vigente(
@@ -217,8 +239,8 @@ class Registro:
                     motivo=str(exc),
                     recargado=True,
                 )
-            # Nothing there any more: the plugin is dropped, with the reason the
-            # loader gives for a folder that does not exist.
+            # Nothing there any more, or a file where the folder was: the plugin
+            # is dropped, with the reason the loader gives.
             self._entradas.pop(clave, None)
             return Vigente(motivo=str(exc), recargado=True)
         if huella:
