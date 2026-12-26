@@ -458,10 +458,12 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
 
     # The vendored tool that continues a child keeps the limits of the run too.
     parent = live(cid)
+    parent.max_budget_per_run = 9.0
     older = TaskManager()
     task = older.start_task("p", "aide", conversation=parent)
     older.start_task("q", "aide", resume=task.id, conversation=parent)
     older.close()
+    parent.max_budget_per_run = None
     out["limits"] = limits
     out["parent_limit"] = parent.max_iteration_per_run
     out["usage"] = sorted(
@@ -674,7 +676,9 @@ def test_a_child_calls_its_own_brain_with_its_own_overlay(result):
 def test_a_continued_child_keeps_the_limits_of_the_run(result):
     managers = {row[0] for row in result["limits"]}
     assert managers == {"SubagentTaskManager", "TaskManager"}
-    assert {row[1] for row in result["limits"]} == {result["parent_limit"]}
+    assert {row[1] for row in result["limits"]} == {result["parent_limit"]} == {37}
+    # One round when it was created and one when it was continued.
+    assert [row[2] for row in result["limits"] if row[0] == "TaskManager"] == [9.0] * 2
 
 
 def test_the_cost_of_every_child_reaches_the_parent(result):
