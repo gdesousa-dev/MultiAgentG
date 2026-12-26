@@ -843,7 +843,9 @@ def test_the_query_yields_the_symbols_of_the_language(case: Case, tmp_path: Path
 
 
 def test_every_supported_language_has_a_case():
-    directory = get_scm_fname("python").parent
+    python = get_scm_fname("python")
+    assert python is not None
+    directory = python.parent
     shipped = {p.name.removesuffix("-tags.scm") for p in directory.glob("*-tags.scm")}
     assert shipped == {case.language for case in CASES}
 
@@ -861,3 +863,21 @@ def test_a_javascript_constructor_is_not_a_definition(tmp_path: Path):
 def test_a_c_struct_without_body_is_not_a_definition(tmp_path: Path):
     tags = _tags(tmp_path, "a.c", "struct opaque;\nint run(void) { return 1; }\n")
     assert {t.name for t in tags if t.kind == "def"} == {"run"}
+
+
+def test_a_python_name_assigned_by_the_module_is_a_definition(tmp_path: Path):
+    source = (
+        "LIMIT = 10\nLOW, HIGH = 1, 2\nfirst = second = 0\n"
+        "class A:\n    inside_class = 1\n"
+        "def f():\n    inside_function = 2\n"
+    )
+    tags = _tags(tmp_path, "a.py", source)
+    assert {t.name for t in tags if t.kind == "def"} == {
+        "LIMIT",
+        "LOW",
+        "HIGH",
+        "first",
+        "second",
+        "A",
+        "f",
+    }
