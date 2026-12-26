@@ -23,6 +23,7 @@ from multiagentg.infrastructure.runner import (
     terminate_process,
     unregister_pid,
 )
+from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
 
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
 
@@ -54,6 +55,7 @@ def _foreign(path: Path) -> subprocess.Popen[str]:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        errors="replace",
     )
 
 
@@ -99,7 +101,7 @@ def test_waiting_ends_at_the_timeout(tmp_path: Path):
         start = time.monotonic()
         waiting = InterprocessFileLock(path)
         assert waiting.acquire(wait=True, timeout=0.2, poll_interval=0.02) is False
-        assert 0.2 <= time.monotonic() - start < 5
+        assert 0.2 <= time.monotonic() - start < 0.2 + MARGEN_S
 
 
 def test_a_negative_timeout_is_an_error(tmp_path: Path):
@@ -171,16 +173,18 @@ def test_the_registered_processes_die_when_the_interpreter_exits():
         "import subprocess, sys\n"
         "from multiagentg.infrastructure.runner import register_pid\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; print(1, flush=True); "
-        "time.sleep(60)'])\n"
+        f"time.sleep({PLAZO_PROCESO_S})'])\n"
         "register_pid(child.pid)\n"
     )
-    # The grandchild shares our pipe, so reading it ends only when the child is dead.
-    start = time.monotonic()
+    # The grandchild shares our pipe, so reading it ends only when the child is dead:
+    # one left alive sleeps past the timeout.
     done = subprocess.run(
-        [sys.executable, "-c", source], stdout=subprocess.PIPE, timeout=50, check=True
+        [sys.executable, "-c", source],
+        stdout=subprocess.PIPE,
+        timeout=PLAZO_PROCESO_S,
+        check=True,
     )
     assert done.returncode == 0
-    assert time.monotonic() - start < 45
 
 
 # ----------------------------------------------------------------------- spawn

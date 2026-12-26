@@ -39,9 +39,7 @@ LECTURA_LOCAL = {
     ),
     "tests/scripts/test_install_mag.py": ("_powershell_del_instalador()",),
     "tests/scripts/test_powershell_cache.py": ("shell",),
-    "tests/scripts/test_runner_propio.py": ("pwsh",),
     "tests/scripts/test_telemetria_powershell.py": ("_pwsh()",),
-    "tests/scripts/test_workflow_loop_post_pr.py": ("pwsh",),
 }
 
 

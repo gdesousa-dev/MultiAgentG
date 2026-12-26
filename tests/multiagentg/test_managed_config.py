@@ -642,9 +642,7 @@ def _install_tool(name: str) -> None:
     # The agent first, as the server does: entered through `sdk.tool`, the
     # vendor's imports are circular.
     importlib.import_module("openhands.sdk.agent")
-    importlib.import_module(
-        f"multiagentg.infrastructure.agent_server.{name}"
-    ).install()
+    importlib.import_module(f"multiagentg.infrastructure.agent_server.{name}").install()
 
 
 CONSUMERS = {
