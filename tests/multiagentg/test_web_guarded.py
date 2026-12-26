@@ -29,9 +29,11 @@ from tests.multiagentg.servidores_falsos import (
     servidor,
 )
 
-#: The budget of a read in these tests, and what it may take in all.
+#: The budget of a read in these tests, and what it may take in all: the budget
+#: itself is what is measured, so the bound is it plus the margin of a loaded
+#: machine, far under the time a server holds what it must not wait for.
 PLAZO_S = 1.0
-TOPE_S = 3.5
+TOPE_S = PLAZO_S + MARGEN_S
 
 PAGINA = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nREGLAS"
 
@@ -56,6 +58,20 @@ def red(monkeypatch):
     """`pagina.test` is a public host, and no proxy stands in between."""
     resolver_nombres(monkeypatch, {"pagina.test": [PUBLICO]})
     monkeypatch.setenv("NO_PROXY", "*")
+
+
+@pytest.fixture
+def presupuestos(monkeypatch) -> list[float]:
+    """The seconds each read of the test was given by its reader."""
+    dados: list[float] = []
+
+    class Anotado(guarded.Deadline):
+        def __init__(self, seconds: float) -> None:
+            dados.append(seconds)
+            super().__init__(seconds)
+
+    monkeypatch.setattr(guarded, "Deadline", Anotado)
+    return dados
 
 
 # --- The certificate is the name's ---------------------------------------------
@@ -107,7 +123,7 @@ GOTEOS = {
 @pytest.mark.parametrize("etapa", GOTEOS)
 @pytest.mark.parametrize("lector", LECTORES)
 def test_a_server_that_drips_is_cut_at_the_deadline(
-    red, monkeypatch, tmp_path, lector, etapa
+    red, presupuestos, monkeypatch, tmp_path, lector, etapa
 ):
     esquema, antes = GOTEOS[etapa]
     pem = None
@@ -125,9 +141,15 @@ def test_a_server_that_drips_is_cut_at_the_deadline(
             for h in set(threading.enumerate()) - hilos
             if h.name in ("webfetch", "instruccion")
         ]
+        # Inside the server's life, and the drip outlasts this wait: only the
+        # cut can have ended a reader by then.
+        for hilo in lectores:
+            hilo.join(MARGEN_S)
+        sin_soltar = [h for h in lectores if h.is_alive()]
     assert "deadline reached" in texto
+    assert presupuestos == [PLAZO_S]
     assert tardanza < TOPE_S
-    assert lectores == [], "the cut did not release the reader"
+    assert sin_soltar == [], "the cut did not release the reader"
 
 
 @pytest.mark.parametrize("etapa", GOTEOS)
@@ -239,11 +261,13 @@ def test_cutting_a_socket_already_closed_touches_no_other_one():
 
 
 @pytest.mark.parametrize("lector", LECTORES)
-def test_a_dns_that_does_not_answer_is_inside_the_deadline(monkeypatch, lector):
+def test_a_dns_that_does_not_answer_is_inside_the_deadline(
+    presupuestos, monkeypatch, lector
+):
     suelto = threading.Event()
 
     def sin_respuesta(host, puerto):
-        suelto.wait(8)
+        suelto.wait(RETENCION_S)
         return [PUBLICO]
 
     monkeypatch.setattr(destinos, "_resolver", sin_respuesta)
@@ -254,6 +278,7 @@ def test_a_dns_that_does_not_answer_is_inside_the_deadline(monkeypatch, lector):
     finally:
         suelto.set()
     assert "deadline reached" in texto
+    assert presupuestos == [PLAZO_S]
     assert time.monotonic() - inicio < TOPE_S
 
 

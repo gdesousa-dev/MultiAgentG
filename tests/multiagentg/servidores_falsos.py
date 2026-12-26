@@ -23,9 +23,9 @@ from tests.multiagentg.plazos import PLAZO_HOLGADO_S, RETENCION_S
 
 #: One byte every this long: far under any socket timeout, so none of them trips.
 GOTEO_S = 0.2
-#: A drip ends by itself after this many bytes: a read that nothing cuts fails its
-#: test instead of hanging it.
-GOTAS = 40
+#: A drip ends by itself after this many bytes, which take as long as the server
+#: holds a silence: a read that nothing cuts fails its test instead of hanging it.
+GOTAS = int(RETENCION_S / GOTEO_S)
 
 Atender = Callable[[socket.socket, threading.Event], None]
 
