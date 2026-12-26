@@ -780,6 +780,18 @@ def leer_prefs(cwd: str | None = None) -> dict:
     return nuevo
 
 
+def prefs_de_la_puerta(cwd: str | None = None) -> dict:
+    """`leer_prefs` for the execution gate, which does not tolerate a mistake.
+
+    The merged values are validated against the schema whichever layer they come
+    from. The refusal names the key and never the value, which a reference may
+    have resolved from the environment or from a file.
+    """
+    prefs = leer_prefs(cwd)
+    _validar_prefs(prefs)
+    return prefs
+
+
 def con_capa_de_sistema(escritas: dict) -> dict:
     """What a write stored, with the system's keys over it: the values in force.
 

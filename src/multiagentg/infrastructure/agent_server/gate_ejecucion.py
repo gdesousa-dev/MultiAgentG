@@ -282,7 +282,7 @@ def _contexto_de_las_capas(
     cwd: str | None, agent_id: str | None, invocation: str
 ) -> ContextoDePuerta:
     """`leer_contexto` for a configuration that can be read."""
-    agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
+    agente_y_permiso = mag_api.prefs_de_la_puerta(cwd)["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
     permiso = PermissionMode(agente_y_permiso["permission"])
     if agent_id is None:

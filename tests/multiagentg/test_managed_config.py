@@ -1233,3 +1233,21 @@ def test_the_modes_say_when_the_gate_denies_everything(layers, name, text, reaso
     assert read["politica_vendor"] == "AlwaysConfirm"
     assert reason in read["motivo"]
     assert reason in written["motivo"]
+
+
+# --- What the gate reads of the state files -----------------------------------
+
+
+@pytest.mark.parametrize("key", ["mode", "permission"])
+def test_an_invalid_substituted_value_never_reaches_a_reason(layers, monkeypatch, key):
+    monkeypatch.setenv("MAG_TEST_SENTINEL", "sentinel-not-a-secret")
+    layers.write_state("prefs.toml", f'[agent]\n{key} = "{{env:MAG_TEST_SENTINEL}}"\n')
+
+    context = gate_ejecucion.leer_contexto()
+
+    assert key in (context.configuracion_ilegible or "")
+    assert "sentinel" not in (context.configuracion_ilegible or "")
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as refused:
+        gate_ejecucion.autorizar_comando("ls", layers.cwd)
+    assert "sentinel" not in str(refused.value.detail)
+    assert "sentinel" not in _client().get("/api/modos", headers=HEADERS).text
