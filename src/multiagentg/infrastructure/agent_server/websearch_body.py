@@ -209,9 +209,13 @@ def _contabilidad():
 
 
 def _texto(respuesta: SearchAnswer) -> str:
-    """The answer as the agent reads it, with whether it reached the accounting."""
+    """The answer as the agent reads it, with whether it reached the accounting.
+
+    An answer with a summary keeps the order of its body, so the agent reads the
+    summary before the links; the others keep the sorted text they always had.
+    """
     cuerpo = {**respuesta.payload(), "contado": respuesta.counted}
-    return json.dumps(cuerpo, ensure_ascii=False, sort_keys=True)
+    return json.dumps(cuerpo, ensure_ascii=False, sort_keys=respuesta.summary is None)
 
 
 def _texto_del_429(exc: HTTPException) -> str:

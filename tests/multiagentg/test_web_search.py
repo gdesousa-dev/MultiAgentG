@@ -18,7 +18,7 @@ dispenses the confirmation, and without a rule the mode decides.
 
 import json
 import urllib.parse
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException
@@ -32,6 +32,7 @@ from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
 from multiagentg.domain.websearch import (
+    ProviderAnswer,
     SearchProvider,
     WebsearchPolicy,
     WebsearchPolicyError,
@@ -135,8 +136,15 @@ def test_a_knob_that_is_not_what_it_is_says_which_one(bloque, clave):
 # --- The registry of providers -----------------------------------------------
 
 
-def test_the_registry_has_five_providers_and_stable_names():
-    assert names() == ("exa", "firecrawl", "parallel", "tavily", "tinyfish")
+def test_the_registry_has_six_providers_and_stable_names():
+    assert names() == (
+        "claude-agent",
+        "exa",
+        "firecrawl",
+        "parallel",
+        "tavily",
+        "tinyfish",
+    )
     assert provider_of("TAVILY") is TAVILY
     assert TAVILY.endpoint == "https://api.tavily.com/search"
     assert TAVILY.secret_name == "TAVILY_API_KEY"
@@ -146,6 +154,7 @@ def test_the_registry_has_five_providers_and_stable_names():
         assert proveedor is not None
         declarados[nombre] = (proveedor.endpoint, proveedor.secret_name)
     assert declarados == {
+        "claude-agent": ("", ""),
         "exa": ("https://api.exa.ai/search", "EXA_API_KEY"),
         "firecrawl": ("https://api.firecrawl.dev/v2/search", "FIRECRAWL_API_KEY"),
         "parallel": ("https://api.parallel.ai/v1/search", "PARALLEL_API_KEY"),
@@ -412,6 +421,137 @@ def test_a_missing_key_of_a_direct_provider_is_not_counted(monkeypatch, nombre):
         )
     assert pedidos == []
     assert uso.totales()["llamadas"] == 0
+
+
+# --- A provider that is a process of this machine ----------------------------
+
+
+#: What a process provider of the test answers: a summary and its links.
+ENLACE = {"titulo": "Título", "url": "https://uno.example/ñ", "resumen": ""}
+
+
+def test_the_transport_of_a_provider_is_one_of_two():
+    assert TAVILY.transport == "https"
+    assert PROVIDERS["claude-agent"].transport == "claude-process"
+    with pytest.raises(ValueError, match="transport"):
+        SearchProvider("x", "X", "", "", transport=cast(Any, "carrier-pigeon"))
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "secreto", "transporte"),
+    [
+        ("https://x.example", "", "https"),
+        ("", "CLAVE", "https"),
+        ("https://x.example", "", "claude-process"),
+        ("", "CLAVE", "claude-process"),
+    ],
+)
+def test_a_provider_declares_what_its_transport_has(endpoint, secreto, transporte):
+    with pytest.raises(ValueError, match="endpoint"):
+        SearchProvider("x", "X", endpoint, secreto, transport=transporte)
+
+
+def _sin_destino(monkeypatch):
+    """The destination rule fails the test when somebody asks it anything."""
+
+    def preguntada(url):
+        raise AssertionError(f"the destination rule was asked about {url!r}")
+
+    monkeypatch.setattr(destinos, "motivo_de_bloqueo_web", preguntada)
+
+
+def test_a_process_provider_has_no_destination_and_no_key(monkeypatch):
+    _sin_destino(monkeypatch)
+    vistas: list[tuple[str, str]] = []
+    uso = UsoV1()
+
+    def preguntar(consulta, clave):
+        vistas.append((consulta, clave))
+        return ProviderAnswer(results=[ENLACE], summary="Un resumen")
+
+    respuesta = run(
+        "  algo  ",
+        WebsearchPolicy(provider="claude-agent", cost_per_query=0.5),
+        ask=preguntar,
+        ledger=_contabilidad(uso),
+        environ={"": "never-read", "ANTHROPIC_API_KEY": "never-read"},
+    )
+    assert vistas == [("algo", "")]
+    assert respuesta.results == [ENLACE]
+    assert respuesta.summary == "Un resumen"
+    assert respuesta.provider == "claude-agent"
+    assert uso.resumen()["websearch"]["llamadas"] == 1
+    assert uso.resumen()["websearch"]["dinero"] == pytest.approx(0.5)
+
+
+def test_the_summary_travels_whatever_the_provider_is_called(monkeypatch):
+    _falso(monkeypatch)
+    respuesta = run(
+        "algo",
+        WebsearchPolicy(provider="falso"),
+        ask=lambda c, k: ProviderAnswer(results=[], summary=""),
+    )
+    assert respuesta.summary == ""
+    assert next(iter(respuesta.payload())) == "resumen"
+
+
+def test_the_process_provider_keeps_the_switch_and_the_rate(monkeypatch):
+    preguntas: list[str] = []
+    uso = UsoV1()
+
+    def preguntar(consulta, clave):
+        preguntas.append(consulta)
+        return ProviderAnswer(summary="")
+
+    with pytest.raises(SearchOff):
+        run(
+            "a",
+            WebsearchPolicy(enabled=False, provider="claude-agent"),
+            ask=preguntar,
+            ledger=_contabilidad(uso),
+        )
+    assert preguntas == []
+    limite = _cupo(1)
+    politica = WebsearchPolicy(provider="claude-agent")
+    run("a", politica, ask=preguntar, limiter=limite, ledger=_contabilidad(uso))
+    with pytest.raises(HTTPException):
+        run("b", politica, ask=preguntar, limiter=limite, ledger=_contabilidad(uso))
+    assert preguntas == ["a"]
+    assert uso.totales()["llamadas"] == 1
+
+
+@pytest.mark.parametrize("nombre", ["claude", "claude-agents", "claude agent"])
+def test_only_the_exact_name_selects_the_process_provider(nombre):
+    assert WebsearchPolicy().provider == "tavily"
+    with pytest.raises(UnknownProvider):
+        provider_for(WebsearchPolicy(provider=nombre))
+
+
+def test_a_list_answer_keeps_the_body_it_always_had(monkeypatch):
+    _falso(monkeypatch)
+    respuesta = run(
+        "algo", WebsearchPolicy(provider="falso"), ask=lambda c, k: [ENLACE]
+    )
+    assert respuesta.summary is None
+    assert json.dumps(respuesta.payload(), ensure_ascii=False) == (
+        '{"resultados": [{"titulo": "Título", "url": "https://uno.example/ñ", '
+        '"resumen": ""}], "proveedor": "falso", "coste": null}'
+    )
+
+
+@pytest.mark.parametrize("cuantos", [0, 1, 3])
+def test_the_body_of_a_summarised_answer_starts_with_its_summary(cuantos):
+    enlaces = [ENLACE] * cuantos
+    carga = SearchAnswer(
+        provider="claude-agent", query="q", results=enlaces, summary="Año"
+    ).payload()
+    assert list(carga) == ["resumen", "resultados", "proveedor", "coste"]
+    assert carga == {
+        "resumen": "Año",
+        "resultados": enlaces,
+        "proveedor": "claude-agent",
+        "coste": None,
+    }
 
 
 # --- The rate limit: the limiter the product already has ---------------------
