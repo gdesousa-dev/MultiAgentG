@@ -2,15 +2,13 @@
 
 This project includes third-party code under its original licenses. This
 file gathers the copyright notices and the licenses that those licenses require
-to be kept. The files of `src/` with modified third-party code carry, in
-their first two lines, the holder, the license and the modification note.
+to be kept.
 
 ## MIT License
 
 | Holder | Where |
 |---|---|
-| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (with `vendor/openhands/automation/`, the automation service, which carries its own `LICENSE`) and `vendor/agent-canvas/` (each with its original `LICENSE`) and modified portions in `src/multiagentg/` |
-| Ali Khokhar | modified portions in `src/multiagentg/` |
+| All-Hands-AI (OpenHands contributors) | `vendor/openhands/` (with `vendor/openhands/automation/`, the automation service, which carries its own `LICENSE`) and `vendor/agent-canvas/` (each with its original `LICENSE`) |
 | Kazuhiko Arase (the JavaScript QR library that `qrcode` ports) | notice kept inside `qrcode` 8.2's own `LICENSE` |
 
 ```
@@ -54,11 +52,9 @@ here because the MIT license above requires it to be reproduced:
 
 | Holder | Where |
 |---|---|
-| Aider-AI | modified portions in `src/multiagentg/application/patching/` and `src/multiagentg/application/repomap/` |
 | jsQR contributors (Cosmo Wolfe and Jeff Nelson) | `jsqr` 1.4.0, dev-only independent decoder of the pairing QR in `vendor/agent-canvas/src/fixtures/pair-qr/` |
 
-The affected files are modified from the original and say so in
-their header. The full text of the license is in
+The full text of the license is in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt).
 
 ## BSD-3-Clause License
@@ -69,12 +65,6 @@ their header. The full text of the license is in
 
 The full text of the license is in
 [`LICENSES/BSD-3-Clause.txt`](LICENSES/BSD-3-Clause.txt).
-
-## tree-sitter query definitions
-
-The `.scm` files of `src/multiagentg/application/repomap/queries/` come
-from third-party repositories; their `README.md` says where to look up the license
-of each one.
 
 ## Trademarks
 
