@@ -4,6 +4,7 @@ A database written by an installed version has to open in the next one, so the t
 are compared one by one with what is written here.
 """
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
@@ -22,6 +23,7 @@ from multiagentg.domain.models import (
     CodeSession,
 )
 from multiagentg.infrastructure.store import SqliteStore
+from multiagentg.infrastructure.store import sqlite as sqlite_module
 
 pytestmark = pytest.mark.asyncio
 
@@ -530,8 +532,10 @@ async def test_a_prompt_is_claimed_once(store):
     assert claimed == prompt.model_copy(
         update={"status": "answering", "response_id": "one"}
     )
-    # The same answer again is the same claim; another one is late.
+    # The same answer again is the same claim, also from the connection that came
+    # after a reconnection; another one is late.
     assert await store.claim_prompt(session.id, prompt.id, "one", "g") == claimed
+    assert await store.claim_prompt(session.id, prompt.id, "one", "g2") == claimed
     with pytest.raises(CodeConflictError):
         await store.claim_prompt(session.id, prompt.id, "two", "g")
 
@@ -552,3 +556,115 @@ async def test_a_prompt_needs_its_item(store):
     )
     with pytest.raises(sqlite3.IntegrityError):
         await store.save_progress(session, 2, prompts=[prompt])
+
+
+# ------------------------------------------------- several users of one file
+@pytest.fixture
+def impatient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever waits for a lock that is never freed gives up soon."""
+    monkeypatch.setattr(sqlite_module, "_BUSY_TIMEOUT_SECONDS", 0.2)
+
+
+@pytest.mark.usefixtures("impatient")
+async def test_a_complete_file_opens_while_another_process_writes(path: Path):
+    first = SqliteStore(path)
+    await first.start()
+    await first.close()
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("INSERT INTO code_deleted(id) VALUES('x')")
+        second = SqliteStore(path)
+        await second.start()
+        assert (second.epoch, second.cursor) == (first.epoch, first.cursor)
+        await second.close()
+        other.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP INDEX code_items_run",
+        "DROP TABLE model_rankings",
+        "DELETE FROM metadata WHERE key = 'cursor'",
+    ],
+)
+async def test_what_a_file_lacks_is_added_when_it_opens(path: Path, damage: str):
+    first = SqliteStore(path)
+    await first.start()
+    await first.close()
+    names = "SELECT name FROM sqlite_master ORDER BY name"
+    complete = _rows(path, names)
+    with closing(sqlite3.connect(path)) as other:
+        other.execute(damage)
+        other.commit()
+    second = SqliteStore(path)
+    await second.start()
+    assert (second.epoch, second.cursor) == (first.epoch, 0)
+    await second.close()
+    assert _rows(path, names) == complete
+
+
+async def test_a_first_start_waits_for_whoever_holds_the_file(path: Path):
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    other.execute("PRAGMA journal_mode = DELETE")
+    other.execute("CREATE TABLE theirs(id)")
+    other.execute("BEGIN")
+    other.execute("SELECT * FROM theirs").fetchall()
+    free = asyncio.get_running_loop().call_later(0.3, other.execute, "COMMIT")
+    store = SqliteStore(path)
+    try:
+        await store.start()
+        assert store.epoch
+        await store.close()
+    finally:
+        free.cancel()
+        other.close()
+
+
+async def test_first_starts_at_once_share_one_epoch(tmp_path: Path):
+    for number in range(8):
+        stores = [SqliteStore(tmp_path / f"{number}.db") for _ in range(4)]
+        await asyncio.gather(*(store.start() for store in stores))
+        assert len({store.epoch for store in stores}) == 1
+        await asyncio.gather(*(store.close() for store in stores))
+
+
+async def test_a_second_start_waits_until_the_store_is_open(path: Path):
+    store = SqliteStore(path)
+    first = asyncio.create_task(store.start())
+    await asyncio.sleep(0)
+    await store.start()
+    assert store.epoch
+    assert (await store.list_sessions(None, 1)).sessions == ()
+    await first
+    await store.close()
+
+
+async def test_a_failed_start_fails_for_everybody_and_can_be_repeated(path: Path):
+    path.write_bytes(b"this is not a database, " * 50)
+    store = SqliteStore(path)
+    results = await asyncio.gather(store.start(), store.start(), return_exceptions=True)
+    assert [type(result) for result in results] == [sqlite3.DatabaseError] * 2
+    path.unlink()
+    await store.start()
+    assert store.epoch
+    await store.close()
+
+
+async def test_two_stores_on_one_file_admit_one_run(path: Path, store: SqliteStore):
+    """Ten requests from two processes: reading and writing are one transaction."""
+    session = await store.create(_session())
+    other = SqliteStore(path)
+    await other.start()
+    attempts = []
+    for number in range(10):
+        run = _run(session, id=f"run-{number}")
+        user = store if number % 2 else other
+        attempts.append(
+            user.admit_run(session, run, _item(run, 1, id=f"item-{number}"), 1)
+        )
+    results = await asyncio.gather(*attempts, return_exceptions=True)
+    await other.close()
+    refused = [result for result in results if isinstance(result, BaseException)]
+    assert [type(error) for error in refused] == [CodeConflictError] * 9
+    assert len(await store.runs(session.id)) == 1

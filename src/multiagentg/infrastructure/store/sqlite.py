@@ -10,9 +10,11 @@ one transaction.
 
 import asyncio
 import json
+import re
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -34,6 +36,8 @@ from multiagentg.domain.models import (
 
 _MEMORY = ":memory:"
 _BUSY_TIMEOUT_SECONDS = 10
+_BUSY_PAUSE_SECONDS = 0.05
+_BUSY_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
 _ACTIVE = ", ".join(f"'{status}'" for status in sorted(ACTIVE_RUN_STATUSES))
 
@@ -156,6 +160,10 @@ _SCHEMA = (
         ON code_sessions(updated_at DESC, id DESC)""",
     """CREATE INDEX IF NOT EXISTS code_items_run
         ON code_items(session_id, run_id, sequence)""",
+)
+#: The tables and indexes that a complete file has.
+_SCHEMA_NAMES = frozenset(
+    re.findall(r"(?:TABLE|INDEX) IF NOT EXISTS (\w+)", "\n".join(_SCHEMA))
 )
 
 # Columns that hold a structure, written as canonical JSON.
@@ -311,6 +319,37 @@ def _latest_items(
     return [(row["run_ordinal"], _record_of(CodeItem, row)) for row in rows]
 
 
+def _use_wal(db: sqlite3.Connection) -> None:
+    """Set the WAL journal, waiting for other connections as any write would.
+
+    When two connections change the journal of a new file at once, SQLite refuses one
+    of them without waiting for its busy timeout, so the wait is done here.
+    """
+    deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            # On a file that is in WAL mode already, this only reads.
+            db.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as error:
+            busy = error.sqlite_errorcode & 0xFF in _BUSY_CODES
+            if not busy or time.monotonic() >= deadline:
+                raise
+        time.sleep(_BUSY_PAUSE_SECONDS)
+
+
+def _identity(db: sqlite3.Connection) -> dict[str, str] | None:
+    """`epoch` and `cursor`, or None when the file lacks something of ours.
+
+    It only reads, so a complete file opens while another process is writing.
+    """
+    names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+    if not names >= _SCHEMA_NAMES:
+        return None
+    stored = dict(db.execute("SELECT key, value FROM metadata"))
+    return stored if {"epoch", "cursor"} <= stored.keys() else None
+
+
 @contextmanager
 def _transaction(db: sqlite3.Connection, behaviour: str) -> Iterator[None]:
     db.execute(f"BEGIN {behaviour}")
@@ -329,6 +368,7 @@ class SqliteStore(CodeStore):
     def __init__(self, path: Path | str = _MEMORY) -> None:
         self._path = str(path)
         self._worker: ThreadPoolExecutor | None = None
+        self._opening: Future[None] | None = None
         # Opened, used and closed only by the worker.
         self._db: sqlite3.Connection | None = None
         self._epoch = ""
@@ -347,19 +387,24 @@ class SqliteStore(CodeStore):
     # ------------------------------------------------------------------ running
 
     async def start(self) -> None:
-        if self._worker is not None:
-            return
-        worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="code-store")
-        self._worker = worker
+        """Open the file. Whoever calls while it is being opened waits for it too."""
+        if self._worker is None or self._opening is None:
+            self._worker = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="code-store"
+            )
+            self._opening = self._worker.submit(self._open)
+        worker, opening = self._worker, self._opening
         try:
-            await asyncio.get_running_loop().run_in_executor(worker, self._open)
-        except BaseException:
-            self._worker = None
-            worker.shutdown(wait=False)
+            # Shielded: a caller that gives up does not take the store from the rest.
+            await asyncio.shield(asyncio.wrap_future(opening))
+        except Exception:
+            if self._worker is worker:
+                self._worker = self._opening = None
+                worker.shutdown(wait=False)
             raise
 
     async def close(self) -> None:
-        worker, self._worker = self._worker, None
+        worker, self._worker, self._opening = self._worker, None, None
         if worker is None:
             return
         try:
@@ -376,15 +421,17 @@ class SqliteStore(CodeStore):
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
-            db.execute("PRAGMA journal_mode = WAL")
-            with _transaction(db, "IMMEDIATE"):
-                for statement in _SCHEMA:
-                    db.execute(statement)
-                db.executemany(
-                    "INSERT OR IGNORE INTO metadata(key, value) VALUES(?, ?)",
-                    (("epoch", new_id()), ("cursor", "0")),
-                )
-                stored = dict(db.execute("SELECT key, value FROM metadata"))
+            _use_wal(db)
+            stored = _identity(db)
+            if stored is None:
+                with _transaction(db, "IMMEDIATE"):
+                    for statement in _SCHEMA:
+                        db.execute(statement)
+                    db.executemany(
+                        "INSERT OR IGNORE INTO metadata(key, value) VALUES(?, ?)",
+                        (("epoch", new_id()), ("cursor", "0")),
+                    )
+                    stored = dict(db.execute("SELECT key, value FROM metadata"))
             self._epoch = stored["epoch"]
             self._cursor = int(stored["cursor"])
         except BaseException:
@@ -585,15 +632,16 @@ class SqliteStore(CodeStore):
             if not found:
                 raise CodeNotFoundError(f"code prompt not found: {prompt_id}")
             prompt = found[0]
-            if prompt.generation == generation:
-                if prompt.response_id == response_id:
-                    return prompt
-                if prompt.status == "pending":
-                    claimed = prompt.model_copy(
-                        update={"status": "answering", "response_id": response_id}
-                    )
-                    _save(db, "code_prompts", claimed, frozenset())
-                    return claimed
+            if prompt.response_id == response_id:
+                # The answer that won, repeated: after a reconnection the caller
+                # is of another generation, and the claim is still its own.
+                return prompt
+            if prompt.status == "pending" and prompt.generation == generation:
+                claimed = prompt.model_copy(
+                    update={"status": "answering", "response_id": response_id}
+                )
+                _save(db, "code_prompts", claimed, frozenset())
+                return claimed
             raise CodeConflictError(f"code prompt {prompt_id} is no longer open")
 
         return await self._run(work, writes=True)
