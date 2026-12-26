@@ -34,9 +34,13 @@ import urllib.parse
 from collections.abc import Mapping
 from typing import Any
 
+from multiagentg.domain.websearch import MAX_RESULTS, ProviderAnswer
 from multiagentg.infrastructure.brain_health import destinos
 from multiagentg.infrastructure.web import bounded_process
-from multiagentg.infrastructure.web.providers_http import ProviderSearchError
+from multiagentg.infrastructure.web.providers_http import (
+    SUMMARY_MAX,
+    ProviderSearchError,
+)
 
 #: The variable that names the program to use instead of the one on PATH.
 EXECUTABLE_VARIABLE = "OPENCODE_CLAUDE_PATH"
@@ -326,3 +330,68 @@ def answer_of(query: str, environ: Mapping[str, str] | None = None) -> dict[str,
     if not isinstance(answer, dict):
         raise _error(INVALID_RESPONSE)
     return answer
+
+
+def _text(value: Any) -> str:
+    """The value when it is text that can be written out, or a `ValueError`."""
+    if not isinstance(value, str):
+        raise ValueError("not text")
+    value.encode("utf-8")
+    return value
+
+
+def _address(value: Any) -> str:
+    """The address as it came when it is one to follow, or a `ValueError`."""
+    address = _text(value)
+    scheme = address.partition(":")[0]
+    parts = urllib.parse.urlsplit(address)
+    if (
+        address != address.strip()
+        or scheme not in ("http", "https")
+        or parts.scheme != scheme
+        or not parts.netloc
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        raise ValueError("not a web address")
+    return address
+
+
+def _has_keys(value: Any, required: set[str], optional: frozenset[str]) -> bool:
+    return isinstance(value, dict) and required <= value.keys() <= required | optional
+
+
+def _link(item: Any) -> dict[str, str]:
+    if not _has_keys(item, {"title", "url"}, frozenset({"snippet"})):
+        raise ValueError("not a link")
+    return {
+        "titulo": _text(item["title"]),
+        "url": _address(item["url"]),
+        "resumen": _text(item.get("snippet", ""))[:SUMMARY_MAX],
+    }
+
+
+def _normalized(output: Any) -> ProviderAnswer:
+    """The answer in the product's shape, or a `ValueError`.
+
+    The program checks its answer against `SCHEMA`, and it is checked here again
+    because a link that is not one would otherwise reach the agent. One wrong
+    link refuses the whole answer: a part of it is not what was answered.
+    """
+    if not _has_keys(output, {"summary", "results"}, frozenset()):
+        raise ValueError("not an answer")
+    links = output["results"]
+    if not isinstance(links, list) or len(links) > MAX_RESULTS:
+        raise ValueError("not a list of links")
+    return ProviderAnswer(
+        results=[_link(item) for item in links], summary=_text(output["summary"])
+    )
+
+
+def search(query: str, environ: Mapping[str, str] | None = None) -> ProviderAnswer:
+    """One query to the Claude Code of this machine: its summary and its links."""
+    answer = answer_of(query, environ)
+    try:
+        return _normalized(answer.get("structured_output"))
+    except ValueError:
+        raise _error(INVALID_RESPONSE) from None

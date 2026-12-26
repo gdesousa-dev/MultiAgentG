@@ -18,10 +18,14 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.domain.websearch import ProviderAnswer, WebsearchPolicy
+from multiagentg.infrastructure.agent_server import websearch_body
 from multiagentg.infrastructure.brain_health import destinos
 from multiagentg.infrastructure.web import bounded_process, claude_agent
 from multiagentg.infrastructure.web.bounded_process import Finished
+from multiagentg.infrastructure.web.providers import ask_of
 from multiagentg.infrastructure.web.providers_http import ProviderSearchError
+from multiagentg.infrastructure.web.search import provider_for, run
 from tests.multiagentg.destinos_falsos import PUBLICO, resolver_nombres
 from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
 
@@ -76,8 +80,11 @@ call = {
     "cwd": os.getcwd(),
     "files": os.listdir("."),
 }
-with open(os.path.join(here, "calls.jsonl"), "a", encoding="utf-8") as f:
-    f.write(json.dumps(call) + "\\n")
+# One file per call: two processes that append to one file lose lines on Windows.
+name = f"call-{time.time_ns():020}-{os.getpid()}"
+with open(os.path.join(here, name), "w", encoding="utf-8") as f:
+    json.dump(call, f)
+os.rename(os.path.join(here, name), os.path.join(here, name + ".json"))
 step = plan["version" if asked_version else "search"]
 sys.stdout.buffer.write(bytes.fromhex(step["stdout"]))
 sys.stderr.buffer.write(bytes.fromhex(step["stderr"]))
@@ -135,10 +142,8 @@ class FakeClaude:
         (self.folder / "plan.json").write_text(json.dumps(self.steps), encoding="utf-8")
 
     def calls(self) -> list[dict]:
-        written = self.folder / "calls.jsonl"
-        if not written.exists():
-            return []
-        return [json.loads(x) for x in written.read_text("utf-8").splitlines()]
+        written = sorted(self.folder.glob("call-*.json"))
+        return [json.loads(one.read_text("utf-8")) for one in written]
 
     def searches(self) -> list[dict]:
         return [call for call in self.calls() if call["argv"] != ["--version"]]
@@ -242,11 +247,16 @@ def test_the_version_is_asked_once_per_program(fake, tmp_path):
 
 
 def test_queries_that_arrive_together_ask_the_version_once_and_share_no_folder(fake):
-    threads = [threading.Thread(target=_answer, args=(fake, str(n))) for n in range(4)]
+    answers = []
+    threads = [
+        threading.Thread(target=lambda n=n: answers.append(_answer(fake, str(n))))
+        for n in range(4)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(PLAZO_PROCESO_S)
+    assert answers == [ANSWER] * 4
     assert fake.versions() == 1
     folders = [call["cwd"] for call in fake.searches()]
     assert len(set(folders)) == 4
@@ -730,3 +740,213 @@ def test_a_folder_that_cannot_be_made_is_a_failed_process(fake, monkeypatch):
 def test_a_query_that_is_not_text_for_the_program_is_a_failed_process(fake):
     _refused(lambda: _answer(fake, "\ud800"), "Claude Agent: process failed")
     assert fake.calls() == []
+
+
+# --- The answer: the summary, the links and nothing else ----------------------
+
+
+def _output(results, summary="S") -> dict:
+    return ANSWER | {"structured_output": {"summary": summary, "results": results}}
+
+
+def _link(url="https://a.example/", title="T", **more) -> dict:
+    return {"title": title, "url": url, **more}
+
+
+def _searched(monkeypatch, answer):
+    """The search over what the program would have answered, without launching it."""
+    monkeypatch.setattr(claude_agent, "answer_of", lambda query, environ=None: answer)
+    return claude_agent.search("q")
+
+
+def test_the_links_and_the_summary_are_normalized(monkeypatch):
+    found = _searched(
+        monkeypatch,
+        _output(
+            [
+                _link("https://uno.example/año/日本?q=ñ#x", "Año", snippet="s" * 501),
+                _link("http://dos.example", "", snippet=""),
+                _link("https://tres.example/"),
+            ],
+            "Résumé 🙂",
+        ),
+    )
+    assert found == ProviderAnswer(
+        results=[
+            {
+                "titulo": "Año",
+                "url": "https://uno.example/año/日本?q=ñ#x",
+                "resumen": "s" * 500,
+            },
+            {"titulo": "", "url": "http://dos.example", "resumen": ""},
+            {"titulo": "T", "url": "https://tres.example/", "resumen": ""},
+        ],
+        summary="Résumé 🙂",
+    )
+
+
+def test_no_link_is_an_answer_and_five_are_the_most(monkeypatch):
+    assert _searched(monkeypatch, _output([], "")) == ProviderAnswer([], "")
+    assert len(_searched(monkeypatch, _output([_link()] * 5)).results) == 5
+    _refused(
+        lambda: _searched(monkeypatch, _output([_link()] * 6)),
+        "Claude Agent: invalid response",
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "HTTPS://a.example/",
+        "Http://a.example/",
+        "https://",
+        "https:///path",
+        "https:a.example",
+        " https://a.example/",
+        "https://a.example/\n",
+        f"https://{SENTINEL}@a.example/",
+        f"https://user:{SENTINEL}@a.example/",
+        "https://@a.example/",
+        "https://[broken/",
+        "ftp://a.example/",
+        "javascript:alert(1)",
+        "//a.example/",
+        "a.example",
+        "",
+        None,
+        7,
+        ["https://a.example/"],
+    ],
+)
+def test_one_bad_address_refuses_the_whole_answer(url, monkeypatch):
+    answer = _output([_link(), _link(url)])
+    _refused(lambda: _searched(monkeypatch, answer), "Claude Agent: invalid response")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"result": SENTINEL, "is_error": False},
+        {"structured_output": None},
+        {"structured_output": [SENTINEL]},
+        {"structured_output": {"results": []}},
+        {"structured_output": {"summary": "S"}},
+        {"structured_output": {"summary": None, "results": []}},
+        {"structured_output": {"summary": "S", "results": {}}},
+        {"structured_output": {"summary": "S", "results": [], "extra": SENTINEL}},
+        _output(["https://a.example/"]),
+        _output([{"title": "T"}]),
+        _output([{"url": "https://a.example/"}]),
+        _output([_link(title=None)]),
+        _output([_link(title=3)]),
+        _output([_link(snippet=None)]),
+        _output([_link(snippet=["s"])]),
+        _output([_link(extra=SENTINEL)]),
+        _output([_link(title="\ud800")]),
+        _output([], "\ud800"),
+    ],
+)
+def test_an_answer_of_another_shape_is_refused_whole(answer, monkeypatch):
+    _refused(lambda: _searched(monkeypatch, answer), "Claude Agent: invalid response")
+
+
+# --- Through the pipeline and the tool ----------------------------------------
+
+
+def _signed_in(monkeypatch, fake) -> None:
+    """The environment of the server names the fake program and no address."""
+    monkeypatch.setenv("OPENCODE_CLAUDE_PATH", str(fake.path))
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+
+
+def test_the_policy_reaches_the_program_and_counts_one_answer(fake, monkeypatch):
+    _signed_in(monkeypatch, fake)
+    fake.plan(search=_step(_output([_link(snippet="s")], "Sum")))
+    counted = []
+    policy = WebsearchPolicy(provider="claude-agent", cost_per_query=0.01)
+    answer = run(
+        " what is new ",
+        policy,
+        ask=ask_of(provider_for(policy)),
+        ledger=lambda provider, cost: counted.append((provider, cost)),
+    )
+    assert bytes.fromhex(fake.searches()[0]["stdin"]) == b"what is new"
+    assert answer.payload() == {
+        "resumen": "Sum",
+        "resultados": [{"titulo": "T", "url": "https://a.example/", "resumen": "s"}],
+        "proveedor": "claude-agent",
+        "coste": 0.01,
+    }
+    assert counted == [("claude-agent", 0.01)]
+
+
+def test_a_failed_search_is_not_counted(fake, monkeypatch):
+    _signed_in(monkeypatch, fake)
+    fake.plan(search=_step(NOISE, code=1))
+    policy = WebsearchPolicy(provider="claude-agent")
+    _refused(
+        lambda: run(
+            "q",
+            policy,
+            ask=ask_of(provider_for(policy)),
+            ledger=lambda provider, cost: pytest.fail("counted"),
+        ),
+        "Claude Agent: process failed",
+    )
+
+
+def test_the_agent_reads_the_summary_first_and_a_failure_as_an_error(
+    fake, monkeypatch, tmp_path
+):
+    _signed_in(monkeypatch, fake)
+    monkeypatch.setattr(websearch_body, "_SERVICIOS", websearch_body._Servicios())
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    (tmp_path / "prefs.toml").write_text(
+        '[websearch]\nprovider = "claude-agent"\n', encoding="utf-8"
+    )
+    fake.plan(search=_step(_output([_link(title="Año")], "Résumé")))
+    seen = websearch_body.buscar("q")
+    assert seen.error is False
+    assert seen.texto == (
+        '{"resumen": "Résumé", "resultados": [{"titulo": "Año", '
+        '"url": "https://a.example/", "resumen": ""}], '
+        '"proveedor": "claude-agent", "coste": null, "contado": false}'
+    )
+    fake.plan(search=_step(_result("Not logged in · Please run /login"), code=1))
+    refused = websearch_body.buscar("q")
+    assert refused.error is True
+    assert refused.texto == claude_agent.SIGNED_OUT
+
+
+# --- The guide ----------------------------------------------------------------
+
+
+GUIDE = Path(__file__).resolve().parents[2] / "docs" / "guides" / "web-search.md"
+
+
+def test_the_guide_says_how_to_use_it_and_what_each_failure_means():
+    guide = " ".join(GUIDE.read_text(encoding="utf-8").split())
+    for message in (
+        claude_agent.NOT_FOUND,
+        claude_agent.INCOMPATIBLE,
+        claude_agent.SIGNED_OUT,
+        claude_agent.UNSAFE_BASE_URL,
+        claude_agent.TIMED_OUT,
+        claude_agent.TOO_MUCH_OUTPUT,
+        claude_agent.FAILED,
+        claude_agent.INVALID_RESPONSE,
+    ):
+        assert f"`{message}`" in guide
+    for said in (
+        'provider = "claude-agent"',
+        "2.1.248",
+        "claude auth login",
+        "CLAUDE_CONFIG_DIR",
+        "OPENCODE_CLAUDE_PATH",
+        "subscription",
+        "managed settings",
+        "temporary folder",
+        "`ANTHROPIC_API_KEY` is not needed",
+    ):
+        assert said in guide, said
