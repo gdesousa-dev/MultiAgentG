@@ -26,7 +26,9 @@ holds the calendar of the month. What this module adds is where the file is,
 and who the three identities are: the workspace the product works in, the user
 (this product has one: loopback with a single bearer token), and the declared
 agent in force (`agent.definition` of `prefs.toml`, P-125 —or `no-agent` when
-none is). The money those identities spend is `UsoV1`'s, the one accounting;
+none is). A subagent's calls are its own agent's instead: they name it in a
+signed header (`agent_mark`). The money those identities spend is `UsoV1`'s,
+the one accounting;
 The two reads that force is made of —the state folder's `prefs.toml` and a
 project's `.mag/prefs.toml` layer, the project winning per key— are
 `section_in_force` and `section_of_file`, at the end of this file. They are
@@ -35,7 +37,10 @@ same problem, also a section `leer_prefs` does not project, and a third copy of
 the same two reads would be a third place where the precedence could go wrong.
 """
 
+import hashlib
+import hmac
 import logging
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -46,6 +51,27 @@ _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
 #: The section of `prefs.toml` (and of a project's `.mag/prefs.toml`) the caps live in.
 SECTION = "presupuesto"
+
+#: The header a subagent's calls to our own `/v1` name their agent with.
+AGENT_HEADER = "X-Mag-Agent"
+#: It signs that header for this process, so that only the product says whose
+#: budget a call spends: not a request overlay, not another caller of `/v1`.
+_MARK_KEY = secrets.token_bytes(32)
+
+
+def agent_mark(agent_id: str) -> str:
+    """The value of `AGENT_HEADER` for the calls of this agent."""
+    signature = hmac.new(_MARK_KEY, agent_id.encode(), hashlib.sha256).hexdigest()
+    return f"{agent_id}.{signature}"
+
+
+def marked_agent(value: str | None) -> str:
+    """The agent a header value names, or '' when the product did not write it."""
+    value = value or ""
+    agent_id = value.rpartition(".")[0]
+    if agent_id and hmac.compare_digest(value.encode(), agent_mark(agent_id).encode()):
+        return agent_id
+    return ""
 
 
 def budget_in_force(cwd: str | None = None) -> Budget:
@@ -79,7 +105,8 @@ def scopes(
     bearer token, so there is exactly one, and the cap of that level is theirs.
     `agent` is the declared agent in force (`agent.definition`), or
     `no-agent`: an undeclared agent still spends, and its money belongs to that
-    level rather than to none.
+    level rather than to none. A caller that knows which agent is calling —a
+    subagent— passes it, and it takes the place of the one in force.
     """
     from multiagentg.infrastructure import doctor
 

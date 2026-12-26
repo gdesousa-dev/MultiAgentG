@@ -83,6 +83,7 @@ Each child takes from its own declaration, read again on every call:
 | `brain`, `model`, `request` | its own LLM and summarizer; nothing of the parent's brain, headers or body |
 | `tools` | those tools; with none declared, `terminal`, `file_editor` and `task_tracker` |
 | `permission`, `execution`, `reglas`, `steps` | the gate's decision, as above |
+| `name` | its own `monthly_agent` budget: its calls through `/v1` are not the primary agent's ([monthly budget](monthly-budget.md)) |
 
 The parent's directory decides which project layer applies, so two projects may declare the same
 name differently. The child keeps the parent's run limits and security analyzer.

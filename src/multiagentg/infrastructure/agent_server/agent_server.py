@@ -972,7 +972,14 @@ def _register_brain_v1_routes(app, token, db_path=None, workspace_path=None):
         # (B-34): es el límite que no tolera nada, y un nivel agotado corta con
         # el 429 de siempre y su `Retry-After` hasta el 1 de mes a las 00:00 UTC.
         ahora = datetime.now(UTC)
-        ambitos = presupuesto_v1.scopes(workspace=workspace_path)
+        # A subagent's call spends its own agent's budget, not that of the
+        # agent in force: it says which one in a header the product signed.
+        ambitos = presupuesto_v1.scopes(
+            workspace=workspace_path,
+            agent=presupuesto_v1.marked_agent(
+                request.headers.get(presupuesto_v1.AGENT_HEADER)
+            ),
+        )
         presupuesto_en_vigor = presupuesto_v1.budget_in_force()
         # B-35: si la petición entró con una clave con permiso, su dinero es
         # suyo y su tope es el que la clave declara. La identidad del nivel

@@ -36,7 +36,7 @@ from multiagentg.domain.agent_def import (
     child_identity,
 )
 from multiagentg.domain.risk.modes import PermissionMode
-from multiagentg.infrastructure.agent_server import mag_api
+from multiagentg.infrastructure.agent_server import mag_api, presupuesto
 from multiagentg.infrastructure.agent_server.headless import TOOLS
 
 #: The destination of a server without a port of its own: there is no `/v1` to
@@ -142,6 +142,8 @@ def _builder(agent_id: str):
             cwd=cwd,
             invocation=AgentInvocation.SUBAGENT,
         )
+        if destination != DIRECT:
+            _charge_to(fields, agent_id)
         from openhands.sdk import LLM, Agent, Tool
         from openhands.sdk.context.condenser import default_condenser
 
@@ -155,6 +157,20 @@ def _builder(agent_id: str):
         )
 
     return build
+
+
+def _charge_to(fields: dict, agent_id: str) -> None:
+    """Make the calls of these LLM fields spend this agent's budget at `/v1`.
+
+    An overlay header of the same name, in any case, is dropped: two of them
+    would leave the choice to whichever the server read first.
+    """
+    name = presupuesto.AGENT_HEADER
+    overlay = fields.get("extra_headers") or {}
+    fields["extra_headers"] = {
+        key: value for key, value in overlay.items() if key.lower() != name.lower()
+    }
+    fields["extra_headers"][name] = presupuesto.agent_mark(agent_id)
 
 
 def ensure_registered(defn: AgentDefinition) -> None:
