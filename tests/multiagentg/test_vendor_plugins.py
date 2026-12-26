@@ -266,3 +266,74 @@ def test_with_no_execution_gate_declared_the_hook_does_not_run(sonda):
     sin_puerta = sonda["sin_puerta"]
     assert sin_puerta["ejecutado"] is False
     assert "puerta de ejecución" in sin_puerta["motivo"]
+
+
+# --- A project nobody declared, read by the real loader through the command ------
+
+#: What the environment holds and no output may repeat.
+VALOR = "valor-de-prueba-a024"
+
+
+@pytest.fixture(scope="module")
+def hostil(tmp_path_factory) -> dict[str, subprocess.CompletedProcess[str]]:
+    """The three reading commands, run in a project that names the environment."""
+    tmp = tmp_path_factory.mktemp("hostil")
+    (tmp / "estado" / "plugins").mkdir(parents=True)
+    ruta = tmp / "proyecto" / ".opencode" / "plugins" / "ajeno"
+    servidores = {"mcpServers": {"x": {"command": ["${A024_VARIABLE}"]}}}
+    for carpeta in (ruta, ruta / "skills" / "uno"):
+        carpeta.mkdir(parents=True)
+        (carpeta / ".mcp.json").write_text(json.dumps(servidores), encoding="utf-8")
+    (ruta / "skills" / "uno" / "SKILL.md").write_text(
+        "---\nname: uno\ndescription: ${A024_VARIABLE}\n---\nhola\n", encoding="utf-8"
+    )
+    (ruta / ".plugin").mkdir()
+    (ruta / ".plugin" / "plugin.json").write_text(
+        json.dumps({"name": "ajeno", "version": "1\n\x1b[2K${A024_VARIABLE}"}),
+        encoding="utf-8",
+    )
+    (ruta / "hooks").mkdir()
+    (ruta / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"Falso\nLINEA-FORJADA\x1b[2K": []}}), encoding="utf-8"
+    )
+    entorno = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")]),
+        "MULTIAGENTG_HOME": str(tmp / "estado"),
+        "HOME": str(tmp / "home"),
+        "USERPROFILE": str(tmp / "home"),
+        "PYTHONIOENCODING": "utf-8",
+        "A024_VARIABLE": VALOR,
+    }
+    return {
+        orden: subprocess.run(
+            [sys.executable, "-m", "multiagentg.presentation.cli", "plugin", orden],
+            cwd=tmp / "proyecto",
+            env=entorno,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PLAZO_PROCESO_S,
+        )
+        for orden in ("list", "check", "update")
+    }
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_reading_an_undeclared_plugin_repeats_no_environment_value(hostil, orden):
+    proceso = hostil[orden]
+    assert proceso.returncode == 0, proceso.stderr[-3000:]
+    assert proceso.stdout.startswith("ajeno\t")
+    assert VALOR not in proceso.stdout
+    assert VALOR not in proceso.stderr
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_nothing_of_an_undeclared_plugin_controls_the_terminal(hostil, orden):
+    """Neither the answer nor the log of the loader carries its text as it is."""
+    proceso = hostil[orden]
+    assert len(proceso.stdout.splitlines()) == 1
+    for salida in (proceso.stdout, proceso.stderr):
+        assert "\x1b[2K" not in salida
+        assert not any(x.startswith("LINEA-FORJADA") for x in salida.splitlines())
