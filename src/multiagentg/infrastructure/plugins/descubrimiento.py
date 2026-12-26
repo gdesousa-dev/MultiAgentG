@@ -20,6 +20,7 @@ Layer: infrastructure (2). It imports nothing of the product.
 """
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -129,17 +130,38 @@ def _sin_prefijo(objetivo: str) -> str:
 
 
 def _hijo_exacto(base: Path, nombre: str) -> Path | None:
-    """The child of `base` spelled exactly `nombre`, without listing its siblings.
-
-    A link keeps the name it was asked by: its real spelling cannot be read
-    without following it.
-    """
+    """The child of `base` spelled exactly `nombre`, without listing its siblings."""
     ruta = base / nombre
-    if es_enlace(ruta):
-        return ruta
-    if not ruta.exists() or ruta.resolve().name != nombre:
+    if not os.path.lexists(ruta) or _nombre_en_disco(ruta) != nombre:
         return None
     return ruta
+
+
+def _nombre_en_disco(ruta: Path) -> str:
+    """The name the parent folder has for `ruta`, or '' when it has none.
+
+    Windows finds a name in any case, so it is asked for the entry it found: the
+    entry of a link is the link's, and nothing is followed to read it. Elsewhere
+    the name that was found is the name that was asked for.
+    """
+    if sys.platform != "win32":
+        return ruta.name
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.FindFirstFileW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(wintypes.WIN32_FIND_DATAW),
+    ]
+    kernel32.FindFirstFileW.restype = wintypes.HANDLE
+    kernel32.FindClose.argtypes = [wintypes.HANDLE]
+    datos = wintypes.WIN32_FIND_DATAW()
+    manija = kernel32.FindFirstFileW(str(ruta), ctypes.byref(datos))
+    if manija == wintypes.HANDLE(-1).value:
+        return ""
+    kernel32.FindClose(manija)
+    return datos.cFileName
 
 
 def raiz_global(carpeta: Path, exacta: bool) -> Raiz | None:

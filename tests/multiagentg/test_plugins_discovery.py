@@ -165,6 +165,35 @@ def test_no_other_spelling_of_the_project_folder_is_discovered(
     assert leidas == []
 
 
+@pytest.mark.parametrize("ruta", [".opencode/Plugins", ".OPENCODE/plugins"])
+def test_a_link_in_another_case_is_not_the_project_folder(
+    ruta, estado, tmp_path, leidas
+):
+    """A link is matched by its own spelling, which is read without following it."""
+    otro = tmp_path / "otro"
+    padre, hijo = ruta.split("/")
+    if hijo == "Plugins":
+        (otro / padre).mkdir(parents=True)
+        _plugin(otro / "real", "uno")
+        _enlazar(otro / padre / hijo, otro / "real")
+    else:
+        _plugin(otro / "real" / hijo, "uno")
+        _enlazar(otro / padre, otro / "real")
+    assert cargar_declarados(cwd=otro).cargados == ()
+    assert cargar_declarados(cwd=otro, nombre="uno").cargados == ()
+    assert leidas == []
+
+
+def test_a_link_with_the_exact_name_is_the_project_folder(estado, tmp_path, leidas):
+    otro = tmp_path / "otro"
+    (otro / ".opencode").mkdir(parents=True)
+    _plugin(otro / "real", "uno")
+    _enlazar(otro / ".opencode" / "plugins", otro / "real")
+    for nombre in (None, "uno"):
+        resultado = cargar_declarados(cwd=otro, nombre=nombre)
+        assert _origenes(resultado) == [("uno", "project-discovery")]
+
+
 def test_the_default_global_folder_is_matched_by_its_exact_name(
     tmp_path, leidas, monkeypatch
 ):
@@ -709,6 +738,20 @@ def test_a_selected_name_does_not_match_a_folder_in_another_case(estado, leidas)
     _plugin(estado / "plugins", "Uno")
     assert cargar_declarados(nombre="uno").cargados == ()
     assert leidas == []
+
+
+def test_a_selected_name_does_not_match_a_link_in_another_case(
+    estado, proyecto, leidas
+):
+    """The full read and the selected one give the same plugin for a name."""
+    raiz = proyecto / ".opencode" / "plugins"
+    _enlazar(raiz / "Foo", _plugin(raiz, "real", "proyecto"))
+    _plugin(estado / "plugins", "foo", "global")
+    completa = cargar_declarados(cwd=proyecto)
+    elegida = cargar_declarados(cwd=proyecto, nombre="foo")
+    versiones = {c.declaracion.name: c.cargado.version for c in completa.cargados}
+    assert versiones["foo"] == "global"
+    assert [c.cargado.version for c in elegida.cargados] == ["global"]
 
 
 # --- The terminal's own plugins are not discovered (R5) ------------------------------
