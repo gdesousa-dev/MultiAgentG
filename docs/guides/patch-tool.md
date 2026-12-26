@@ -43,7 +43,13 @@ the destination — both paths, the source and the destination, count for the ga
 one hunk does not match, or one file is missing, or one path escapes the
 workspace, the patch is refused with the reason and NOTHING is written —not even
 the parts that were fine. A patch that cannot be applied never leaves a file
-half-done.
+half-done. If the disk fails in the middle, what was done is undone, and the error
+says so or names what could not be put back.
+
+**One section per file.** Two sections cannot touch the same file, as source or as
+destination: a swap (`a` to `b` and `b` to `a`) or a chain of moves takes several
+patches. On Windows, names it does not keep (`NUL`, `x.`, `x:stream`) are refused.
+Line ends stay as the file has them, CRLF included.
 
 ## How it is governed
 

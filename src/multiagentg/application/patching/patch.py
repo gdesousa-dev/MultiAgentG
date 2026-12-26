@@ -133,12 +133,19 @@ def _parse(text: str) -> Patch:
         raise DiffError(f"Invalid patch: its last line must be '{_END}'")
 
     patch = Patch()
+    claimed: set[str] = set()
+
+    def claim(path: str) -> None:
+        plain = posixpath.normpath(path)
+        if plain in claimed:
+            raise DiffError(f"The patch names a file twice: {path}")
+        claimed.add(plain)
+
     for kind, path, body in _sections(lines[1:-1]):
         if not path:
             raise DiffError(f"A file header without a path: {kind} file")
         _check_path(path)
-        if path in patch.actions:
-            raise DiffError(f"The patch names a path twice: {path}")
+        claim(path)
         if kind is ActionType.ADD:
             patch.actions[path] = _read_add(path, body)
         elif kind is ActionType.DELETE:
@@ -146,7 +153,9 @@ def _parse(text: str) -> Patch:
                 raise DiffError(f"Unexpected line after deleting {path}: {body[0]}")
             patch.actions[path] = _Section(kind)
         else:
-            patch.actions[path] = _read_update(path, body)
+            patch.actions[path] = section = _read_update(path, body)
+            if section.move_to:
+                claim(section.move_to)
     return patch
 
 

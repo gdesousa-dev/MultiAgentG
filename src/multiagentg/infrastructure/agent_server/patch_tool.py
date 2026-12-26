@@ -116,7 +116,7 @@ Rules of the format:
 
 - Paths are relative to the workspace of the conversation, with `/` as separator. There is no way to name a file outside it.
 - `*** Add File` needs the whole content of the new file; `*** Update File` needs hunks whose context matches the file exactly (`@@` with no numbers is fine); `*** Delete File` needs nothing else; a move is the `*** Update File` header of the file followed by `*** Move to:` with the destination.
-- The four operations can travel together: one patch can add, update, move and delete. A hunk that does not match aborts the patch with the reason, and then NOTHING is written —not even the parts that matched.
+- The four operations can travel together: one patch can add, update, move and delete. Each file belongs to ONE section, as source or as destination: a swap or a chain of moves takes several patches. A hunk that does not match aborts the patch with the reason, and then NOTHING is written —not even the parts that matched.
 - Every path the patch names needs the `edit` permission and is checked one by one: if any of them is denied or protected, the WHOLE patch is denied and no file is touched.
 - A credential —a key, a token, an assignment or a path that holds credentials— is refused with the kind of credential it is, before anything is written.
 
@@ -192,8 +192,9 @@ class PatchExecutor(ToolExecutor[PatchAction, PatchObservation]):
         try:
             _, fuzz, commit = aplicar_parche(action.patch, self.workspace_root)
         except DiffError as exc:
-            # Nothing was written: the engine computes the whole change before
-            # the first write.
+            # Nothing stays written: the whole change is computed before the
+            # first write, and a disk that fails in the middle is undone (the
+            # error names what could not be).
             return PatchObservation.from_text(text=str(exc), is_error=True)
         except OSError as exc:
             return PatchObservation.from_text(

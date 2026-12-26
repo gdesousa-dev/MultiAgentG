@@ -111,7 +111,10 @@ Droppable: `Chunk`, `Parser`, `PatchAction`, `apply_commit`, `assemble_changes`,
 
 **B1 · Envelope.** The text starts with `*** Begin Patch` at its first character and its last line is `*** End Patch`; white space after it is ignored. Otherwise `DiffError`; the message for a missing start contains `Begin Patch`. An empty patch is valid.
 
-**B2 · Sections**, any number, one per path (a repeated path is refused):
+**B2 · Sections**, any number, **one per file**: two sections that name one file, as source or as destination of a move, are refused.
+So a swap, a chain of moves and two moves to one place take several patches; otherwise the text of a file would be lost in silence.
+The engine compares the paths normalized (`a` and `./a` are one); the door compares the files (letter case, links, hard links).
+
 - `*** Add File: P`: every following line starts with `+`; the content is those lines joined with newlines, **without** a final newline. No lines means an empty file. An existing file is replaced.
 - `*** Delete File: P`.
 - `*** Update File: P`, optionally followed by `*** Move to: Q`, then hunks. With no hunks the content does not change, so a move is a plain rename. `Q` must be relative and have no `..` component (`Invalid move path`).
@@ -130,7 +133,18 @@ place for every file tool, `formas_canonicas` in `application/gate_rutas.py`.
 
 **B5 · Fuzz** adds up what had to be forgiven: 0 for exact lines, 1 when only trailing white space differs, 100 when surrounding white space differs, 1 for a TEXT found only without surrounding white space, and 10000 for an end-of-file hunk that is not at the end. Exact beats trailing, and trailing beats surrounding, over the whole remaining file. Context lines keep the file's own text.
 
-**B6 · Nothing half done.** Reading, parsing and placing the whole patch come before the first write. A refused patch calls neither `write_fn` nor `remove_fn`. Then the changes happen in patch order; a move writes the destination and then removes the source. The message returned is `Done!`.
+**B6 · Nothing half done.** Reading, parsing and placing the whole patch, and refusing sections that share a file, come before the first write. A refused patch calls neither `write_fn` nor `remove_fn`. Then the changes happen in patch order; a move writes the destination and then removes the source. The message returned is `Done!`.
+
+**B6b · The door** (`patching/disk.py`, behind `apply_patch`) carries the commit out: all of it, or nothing.
+- Before the first write it encodes every text and checks every destination: inside the workspace, not a folder, below folders and
+  not files, writable, and with a name that Windows keeps when it runs there (`NUL`, `x.` and `x:s` are refused on Windows only).
+- If the disk fails even so, it undoes what it had done and raises `DiffError`, which says that every file is as it was, or names
+  those that could not be put back.
+- Deleting or moving a link removes the link, never the file it points to. A move onto another name of the same file (a hard link,
+  another letter case) leaves one file, with the new name.
+- A file whose lines all end in CRLF is matched as if they ended in LF and keeps CRLF, in the added lines too. In a file with both
+  kinds only the lines written change. A new file has the LF of the patch.
+- A file that is not UTF-8 is refused.
 
 **B7 · Commit.** Keyed by the path of the header. Update: old and new content, and `move_path` when moved (falsy otherwise). Add: only the new content. Delete: only the old content.
 
