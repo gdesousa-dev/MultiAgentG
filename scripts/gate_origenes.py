@@ -43,7 +43,6 @@ SENSIBLE = re.compile(MARCAS)
 CARPETAS_EXENTAS = (
     "vendor/",
     "LICENSES/",
-    "src/multiagentg/application/repomap/queries/",
 )
 FICHEROS_EXENTOS = {
     "LICENSE",

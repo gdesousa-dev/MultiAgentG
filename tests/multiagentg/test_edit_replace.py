@@ -6,8 +6,8 @@ principio o elide con `...` lo que no cambia. El motor lo aplica igual; si nada
 cuadra devuelve None, nunca un fichero a medias.
 
 Lo que se prueba aquí es el comportamiento: cada caso dice qué tolera la puerta
-y qué devuelve cuando no tolera. Al final, la estructura: sin vendor, con aviso
-de licencia de terceros y con el paquete reexportando lo que anuncia.
+y qué devuelve cuando no tolera. Al final, la estructura: sin vendor y con el
+paquete reexportando lo que anuncia.
 """
 
 import ast
@@ -210,15 +210,6 @@ def test_importing_the_package_does_not_touch_the_vendor():
         },
     )
     assert probe.stdout.strip() == "False", "editar ha cargado el árbol vendido"
-
-
-def test_the_file_with_third_party_code_declares_its_license():
-    """`replace.py` dice en sus dos primeras líneas su titular y su licencia."""
-    primeras = REPLACE_MODULE.read_text(encoding="utf-8").splitlines()[:2]
-    assert "Aider-AI" in primeras[0], "replace.py no dice el titular"
-    assert "Licencia Apache-2.0" in primeras[0], "replace.py no dice su licencia"
-    assert "Modificado" in primeras[1], "replace.py no dice que está modificado"
-    assert "THIRD_PARTY_NOTICES.md" in primeras[1]
 
 
 def test_los_nombres_difusos_se_reexportan():

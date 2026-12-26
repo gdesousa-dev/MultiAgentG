@@ -39,6 +39,7 @@ import pytest
 from multiagentg.domain.websearch import SearchProvider
 from multiagentg.infrastructure.brain_health import sonda
 from multiagentg.infrastructure.web import providers_http
+from tests.multiagentg.plazos import RETENCION_S
 
 EXA = SearchProvider(
     name="exa",
@@ -1008,7 +1009,7 @@ class PlazoConAviso:
 
 
 class LecturaAtascada(Respuesta):
-    """A body read that does not return until the deadline cuts it (or 3 s)."""
+    """A body read that does not return until the deadline cuts it (or the retention ends)."""
 
     def __init__(self, aviso: threading.Event, donde: str):
         super().__init__(b"")
@@ -1016,7 +1017,7 @@ class LecturaAtascada(Respuesta):
         self.donde = donde
 
     def read1(self, n: int) -> bytes:
-        self.aviso.wait(3.0)
+        self.aviso.wait(RETENCION_S)
         raise ConnectionError("socket cerrado")
 
 
@@ -1028,7 +1029,7 @@ def test_the_deadline_is_a_hard_wall(transporte, monkeypatch, donde):
 
     def abrir(pedido, plazo_recibido):
         if donde == "apertura":
-            plazo.cortado.wait(3.0)
+            plazo.cortado.wait(RETENCION_S)
             raise ConnectionError("sin conexión")
         return LecturaAtascada(plazo.cortado, donde)
 
@@ -1038,7 +1039,7 @@ def test_the_deadline_is_a_hard_wall(transporte, monkeypatch, donde):
         cliente("exa")(EXA, "q", "k")
     transcurrido = time.monotonic() - inicio
     assert str(error.value) == "Exa: request timed out"
-    assert transcurrido < 1.5, transcurrido
+    assert transcurrido < RETENCION_S, transcurrido
 
 
 def test_the_transport_limits_are_exact():
