@@ -10,11 +10,12 @@ state's, and what the doctor prints has to be what the gate resolves.
 
 import re
 import socket
+import sys
 from pathlib import Path
 
 import pytest
 
-from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure import doctor, managed_config
 from multiagentg.infrastructure.agent_server import gate_ejecucion, mag_api
 from multiagentg.presentation import cli
 
@@ -248,3 +249,135 @@ def test_doctor_termina_enlazando_la_pagina_de_troubleshooting(
     assert (repo / cli.GUIA_DE_DIAGNOSTICO).is_file(), (
         "el doctor enlaza una página que no está en el repositorio"
     )
+
+
+# --- The system layer ---------------------------------------------------------
+
+
+def _sistema(tmp_path: Path, monkeypatch, **ficheros: str) -> Path:
+    """A system directory of the test's own, with the files given by stem."""
+    carpeta = tmp_path / "system"
+    carpeta.mkdir()
+    for nombre, texto in ficheros.items():
+        (carpeta / f"{nombre}.toml").write_text(texto, encoding="utf-8")
+    monkeypatch.setattr(managed_config, "current_system_directory", lambda: carpeta)
+    return carpeta
+
+
+def _foto(carpeta: Path) -> dict[str, bytes]:
+    return {ruta.name: ruta.read_bytes() for ruta in carpeta.iterdir()}
+
+
+def test_doctor_lists_the_sources_in_precedence_order(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    _estado_vacio(tmp_path, monkeypatch)
+    proyecto = tmp_path / "proyecto"
+    (proyecto / mag_api.CARPETA_MAG).mkdir(parents=True)
+    sistema = _sistema(
+        tmp_path,
+        monkeypatch,
+        hooks='pre_tool = "deny"\n',
+        permisos=(
+            '[[reglas]]\nherramienta = "bash"\npatron = "git push*"\n'
+            'veredicto = "deny"\n'
+        ),
+    )
+    (proyecto / mag_api.CARPETA_MAG / "agents.toml").write_text(
+        '[[agents]]\nname = "local"\n', encoding="utf-8"
+    )
+    antes = _foto(sistema)
+
+    salida = _correr(capsys, free_port, str(proyecto))
+
+    assert f"system layer    {sistema}" in salida
+    estado = salida.index("sources (state directory)")
+    de_proyecto = salida.index("sources (project layer)")
+    de_sistema = salida.index("sources (system layer)")
+    assert estado < de_proyecto < de_sistema
+    # A project's manifest is told by its own tables, not by the state's.
+    assert re.search(
+        r"^\s+agents\.toml\s+exists \(1 agents\)$",
+        salida[de_proyecto:de_sistema],
+        re.M,
+    )
+    bloque = salida[de_sistema : salida.index("merged result", de_sistema)]
+    assert re.search(r"^\s+prefs\.toml\s+missing$", bloque, re.M)
+    assert re.search(r"^\s+agents\.toml\s+missing$", bloque, re.M)
+    assert re.search(r"^\s+hooks\.toml\s+exists \(1 hooks\)$", bloque, re.M)
+    assert re.search(r"^\s+permisos\.toml\s+exists \(1 rules\)$", bloque, re.M)
+    assert "pre_tool=deny" in salida
+    assert "rules     1, from the system's permisos.toml" in salida
+    assert _foto(sistema) == antes
+
+
+def test_doctor_reports_a_broken_system_source(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    _estado_vacio(tmp_path, monkeypatch)
+    _sistema(tmp_path, monkeypatch, prefs="broken = = 1\n", hooks="")
+
+    salida = _correr(capsys, free_port)
+
+    assert re.search(r"^\s+prefs\.toml\s+exists but cannot be read: ", salida, re.M)
+    assert "merged result   cannot be read:" in salida
+
+
+def test_doctor_hides_every_substituted_value_by_where_it_came_from(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    estado = _estado_vacio(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAG_TEST_SENTINEL", "sentinel-not-a-secret")
+    monkeypatch.setenv("MAG_TEST_PERMISSION", "bypass")
+    (estado / "combo.txt").write_text("ctrl+shift+j", encoding="utf-8")
+    (estado / "prefs.toml").write_text(
+        '[shortcuts]\ncommand_menu = "{file:combo.txt}"\n'
+        '[agent]\npermission = "{env:MAG_TEST_PERMISSION}"\n',
+        encoding="utf-8",
+    )
+    _sistema(
+        tmp_path, monkeypatch, prefs='[terminal]\nshell = "{env:MAG_TEST_SENTINEL}"\n'
+    )
+
+    salida = _correr(capsys, free_port)
+
+    assert "sentinel-not-a-secret" not in salida
+    assert "ctrl+shift+j" not in salida
+    assert "terminal.shell=<hidden: substituted>" in salida
+    assert "shortcuts.command_menu=<hidden: substituted>" in salida
+    assert "agent.permission=<hidden: substituted>" in salida
+    assert "permission=<hidden: substituted>\n" in salida
+    assert "permission=bypass" not in salida
+
+
+def test_a_literal_that_wins_over_a_reference_is_shown(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    estado = _estado_vacio(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAG_TEST_SENTINEL", "sentinel-not-a-secret")
+    (estado / "prefs.toml").write_text(
+        '[terminal]\nshell = "{env:MAG_TEST_SENTINEL}"\n', encoding="utf-8"
+    )
+    _sistema(tmp_path, monkeypatch, prefs='[terminal]\nshell = "sh"\n')
+
+    salida = _correr(capsys, free_port)
+
+    assert "terminal.shell=sh" in salida
+
+
+def test_doctor_says_managed_preferences_apply_to_macos_only(
+    capsys, monkeypatch, tmp_path, free_port
+) -> None:
+    _estado_vacio(tmp_path, monkeypatch)
+    _sistema(tmp_path, monkeypatch)
+
+    salida = _correr(capsys, free_port)
+
+    for platform in ("win32", "linux"):
+        assert cli._linea_gestionada(platform) == (
+            "  managed: not applicable (macOS only)"
+        )
+    assert "not applicable" not in cli._linea_gestionada("darwin")
+    assert salida.count("managed:") == 1
+    assert cli._linea_gestionada(sys.platform) in salida
+    assert "Managed Preferences" not in salida

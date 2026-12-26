@@ -1158,9 +1158,13 @@ FUENTE_AUSENTE = {
     "brains.toml": "no brain profile; `mag health` and `mag brain` refuse here",
 }
 
-#: The files a project's `.mag` layer declares (P-120): the same names as the
-#: state folder, so one validation serves both layers.
-FUENTES_DE_PROYECTO = ("prefs.toml", "permisos.toml", "hooks.toml")
+#: The files a project's `.mag` layer declares (P-120) and the system directory
+#: declares too: the same names as the state folder, so one validation serves
+#: every layer.
+FUENTES_DE_PROYECTO = ("prefs.toml", "permisos.toml", "hooks.toml", "agents.toml")
+
+#: What a value that came from an `{env:}` or `{file:}` reference is printed as.
+VALOR_SUSTITUIDO = "<hidden: substituted>"
 
 #: The troubleshooting page, relative to the root of the repository: the steps for
 #: the service, the brains and the logs, and what to remove from a report before
@@ -1278,10 +1282,44 @@ def _fuentes_de_directorio(
         except mag_api.MagApiError as exc:
             salida.append(f"    {nombre:<14}exists but cannot be read: {exc}")
             continue
-        salida.append(
-            f"    {nombre:<14}exists ({_resumen_de_fuente(nombre, doc, estado)})"
+        # A manifest of another layer is told by its own tables: the reader of
+        # agents answers for the state folder.
+        resumen = (
+            f"{len(doc.get('agents', []))} agents"
+            if nombre == "agents.toml" and carpeta != estado
+            else _resumen_de_fuente(nombre, doc, estado)
         )
+        salida.append(f"    {nombre:<14}exists ({resumen})")
     return salida
+
+
+def _fuentes_de_sistema(estado: Path) -> list[str]:
+    """One line per file of the system directory: `missing`, what it carries, or
+    why it cannot be honoured. It reads and never writes."""
+    from multiagentg.infrastructure.agent_server import mag_api
+    from multiagentg.infrastructure.managed_config import MISSING
+
+    salida = ["  sources (system layer):"]
+    for nombre in FUENTES_DE_PROYECTO:
+        fuente, problema = mag_api.revisar_fuente_de_sistema(nombre)
+        if fuente.status == MISSING:
+            detalle = "missing"
+        elif problema:
+            detalle = f"exists but cannot be read: {problema}"
+        elif nombre == "agents.toml":
+            # Its own tables: the reader of agents answers for the merged ones.
+            detalle = f"exists ({len(fuente.data.get('agents', []))} agents)"
+        else:
+            detalle = f"exists ({_resumen_de_fuente(nombre, fuente.data, estado)})"
+        salida.append(f"    {nombre:<14}{detalle}")
+    return salida
+
+
+def _linea_gestionada(plataforma: str) -> str:
+    """The status of the macOS managed preferences on a platform."""
+    if plataforma != "darwin":
+        return "  managed: not applicable (macOS only)"
+    return "  managed: not read by this version (macOS)"
 
 
 def _origen_de_las_reglas(
@@ -1302,7 +1340,14 @@ def _origen_de_las_reglas(
     if no_declarado:
         return "the defaults (the agent named is not declared)"
     if definicion:
-        return f"the agent definition {definicion!r} of agents.toml"
+        negadas = (
+            " and the deny rules of the system's permisos.toml"
+            if mag_api.denegaciones_de_sistema()
+            else ""
+        )
+        return f"the agent definition {definicion!r} of agents.toml{negadas}"
+    if mag_api._reglas_de_sistema() is not None:
+        return "the system's permisos.toml"
     if proyecto and mag_api._capa_de_permisos(proyecto) is not None:
         return "the project layer (.mag/permisos.toml)"
     if (estado / "permisos.toml").is_file():
@@ -1319,6 +1364,7 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     (`_valor_imprimible`); the exit code stays the environment's, so a broken
     configuration file is reported here and the checks above still decide.
     """
+    from multiagentg.infrastructure import managed_config
     from multiagentg.infrastructure.agent_server import mag_api
     from multiagentg.infrastructure.managed_config import ManagedConfigError
 
@@ -1338,6 +1384,14 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     else:
         salida.append(f"  project layer   {capa} (exists)")
 
+    try:
+        sistema = managed_config.current_system_directory()
+    except ManagedConfigError as exc:
+        sistema = None
+        salida.append(f"  system layer    cannot be located: {exc}")
+    else:
+        salida.append(f"  system layer    {sistema}")
+
     salida += _fuentes_de_directorio(
         "state directory", estado, FUENTES_DE_CONFIGURACION, estado
     )
@@ -1345,6 +1399,9 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         salida += _fuentes_de_directorio(
             "project layer", capa, FUENTES_DE_PROYECTO, estado
         )
+    if sistema is not None:
+        salida += _fuentes_de_sistema(estado)
+    salida.append(_linea_gestionada(sys.platform))
 
     try:
         from multiagentg.infrastructure.agent_server import gate_ejecucion
@@ -1352,6 +1409,11 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         contexto = gate_ejecucion.leer_contexto(proyecto or None)
         hooks = mag_api.leer_hooks(estado, proyecto or None)
         fusionadas = mag_api.leer_prefs(proyecto or None)
+        ocultas = mag_api.claves_sustituidas(proyecto or None)
+        definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
+        origen_reglas = _origen_de_las_reglas(
+            estado, proyecto, definicion, contexto.agente_no_declarado
+        )
     except (mag_api.MagApiError, ManagedConfigError) as exc:
         salida.append(f"  merged result   cannot be read: {exc}")
         return salida
@@ -1360,26 +1422,33 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     salida.append(
         "    prefs     "
         + ", ".join(
-            f"{seccion}.{clave}={_valor_imprimible(_como_toml(valor))}"
+            f"{seccion}.{clave}="
+            + (
+                VALOR_SUSTITUIDO
+                if f"{seccion}.{clave}" in ocultas
+                else _valor_imprimible(_como_toml(valor))
+            )
             for seccion, valores in fusionadas.items()
             for clave, valor in valores.items()
         )
     )
-    salida.append(
-        f"    agent     mode={contexto.agente.value}, "
-        f"permission={contexto.permiso.value}"
+    modo = VALOR_SUSTITUIDO if "agent.mode" in ocultas else contexto.agente.value
+    permiso = (
+        VALOR_SUSTITUIDO if "agent.permission" in ocultas else contexto.permiso.value
     )
+    salida.append(f"    agent     mode={modo}, permission={permiso}")
+    if contexto.configuracion_gestionada:
+        salida.append(
+            "    agent     the gate denies everything: "
+            f"{contexto.configuracion_gestionada}"
+        )
     if contexto.agente_no_declarado:
         salida.append(
             f"    agent     {contexto.agente_no_declarado!r} is not declared in "
             "agents.toml: the gate denies everything"
         )
-    definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
     salida.append(
         "    hooks     " + ", ".join(f"{hook['name']}={hook['mode']}" for hook in hooks)
-    )
-    origen_reglas = _origen_de_las_reglas(
-        estado, proyecto, definicion, contexto.agente_no_declarado
     )
     salida.append(f"    rules     {len(contexto.reglas)}, from {origen_reglas}")
     for numero, regla in enumerate(contexto.reglas, start=1):

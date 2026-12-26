@@ -95,6 +95,10 @@ must not silently configure nothing— and a section the schema does not have
 too. Reading never writes: the state file stays the only file that is written
 (P-120), and the merged result is what the gate, the caps and the canvas read.
 
+Above both sits the machine administrator's system directory, which wins per
+key over the project and the state folder and is never written: where it is, its
+other files and how it fails are in [managed-config.md](managed-config.md).
+
 The schema publishes this precedence in one sentence (`esquema()["precedencia"]`),
 so the code, the tests and this guide cannot each say their own.
 

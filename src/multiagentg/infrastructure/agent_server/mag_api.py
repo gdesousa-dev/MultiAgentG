@@ -493,6 +493,62 @@ def de_reserva(seccion: str, construir, errores):
         ) from exc
 
 
+# --- Diagnostics -------------------------------------------------------------
+
+
+def _lleva_referencia(valor) -> bool:
+    if isinstance(valor, Mapping):
+        return any(_lleva_referencia(hijo) for hijo in valor.values())
+    return config.referencia(valor) is not None
+
+
+def claves_sustituidas(cwd: str | None = None) -> set[str]:
+    """`seccion.clave` of each preference whose winning declaration is a reference.
+
+    It is told from the declaration as written, in the order the layers merge,
+    so a diagnostic hides what was substituted by where it came from and not by
+    what the resolved text looks like. Nothing is resolved here.
+    """
+    documentos = [
+        _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO),
+        _capa_de_prefs(cwd),
+    ]
+    fuente = fuente_de_sistema("prefs.toml")
+    fuente.require()
+    if fuente.data is not None:
+        documentos.append(fuente.data)
+    ganadoras: dict[str, object] = {}
+    for documento in documentos:
+        for seccion, bloque in documento.items():
+            if not isinstance(bloque, Mapping):
+                continue
+            for clave, valor in bloque.items():
+                ganadoras[f"{seccion}.{clave}"] = valor
+    return {clave for clave, valor in ganadoras.items() if _lleva_referencia(valor)}
+
+
+def revisar_fuente_de_sistema(nombre: str) -> tuple[managed_config.Source, str]:
+    """A system file and why it cannot be honoured, or "" when it can.
+
+    It reads with the product's own reader of that file, so a diagnostic never
+    calls usable what the product would refuse.
+    """
+    lectores = {
+        "prefs.toml": _prefs_de_sistema,
+        "hooks.toml": _hooks_de_sistema,
+        "permisos.toml": _reglas_de_sistema,
+        "agents.toml": _agentes_de_sistema,
+    }
+    fuente = fuente_de_sistema(nombre)
+    if fuente.status == managed_config.MISSING:
+        return fuente, ""
+    try:
+        lectores[nombre]()
+    except ManagedConfigError as exc:
+        return fuente, str(exc)
+    return fuente, ""
+
+
 # --- The sections other modules model ---------------------------------------
 
 
