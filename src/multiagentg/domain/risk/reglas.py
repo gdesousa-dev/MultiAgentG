@@ -80,20 +80,25 @@ REGLAS_DEFECTO: tuple[Regla, ...] = (
 
 
 def regla_ganadora(
-    reglas: tuple[Regla, ...], herramienta: str, entrada: str
+    reglas: tuple[Regla, ...], herramienta: str, *entradas: str
 ) -> Regla | None:
-    """La última regla válida que coincide, o None si ninguna."""
+    """The last valid rule that matches, or None.
+
+    Several `entradas` are several ways to write ONE operand (a path, absolute and
+    relative): a rule that matches any of them matches the operand.
+    """
     from fnmatch import fnmatchcase
 
     buscado = (herramienta or "").lower()
-    texto = (entrada or "").lower()
+    textos = [(entrada or "").lower() for entrada in entradas]
     ganadora = None
     for regla in reglas:
         if regla.herramienta.lower() != buscado:
             continue
         if regla.veredicto not in VEREDICTOS:
             continue
-        if fnmatchcase(texto, regla.patron.lower()):
+        patron = regla.patron.lower()
+        if any(fnmatchcase(texto, patron) for texto in textos):
             ganadora = regla
     return ganadora
 

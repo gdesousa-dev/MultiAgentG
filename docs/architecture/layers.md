@@ -198,7 +198,7 @@ responsibility:
 |---|---|---|
 | `domain/risk/` | domain | orderable risk, confirmation policies, permission rules and agent modes |
 | `domain/commands/` | domain | classifying a shell command without running it (LOW, HIGH or UNKNOWN) and reading what it launches (`analisis`: unquoted program and words, what is inside `sh -c`, `pwsh -Command`, `eval` and `sudo`/`env`/`xargs`, redirections, and whether a program is only known at run time; `escrituras`: which files a command writes, moves or deletes without redirecting anything, `cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`…; `git_riesgo`: the `git` forms that run a program or destroy, which no `allow` rule waives) |
-| `application/patching/` | application | `apply_patch` (applying text patches) and fuzzy replacement of SEARCH/REPLACE blocks |
+| `application/patching/` | application | `apply_patch` (applying text patches: the engine in `patch.py`, and in `disk.py` the files of the workspace, all changed or none) and fuzzy replacement of SEARCH/REPLACE blocks |
 | `application/loops/` | application | detecting agent loops (`StuckDetector`) |
 | `application/repomap/` | application | repository map: symbols with tree-sitter and PageRank under a token budget |
 | `application/confirmation.py` | application | the gate that turns the confirmation policy into a question |

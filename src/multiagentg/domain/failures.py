@@ -6,8 +6,8 @@ from enum import StrEnum, auto
 class FailureKind(StrEnum):
     """The causes the router and the ladder tell apart.
 
-    The values are stored and sent, so they never change. A rate limit recovers in
-    seconds; an exhausted quota only at a known date.
+    The values are stored and sent, so they never change. `rate_limit` is worth a
+    retry shortly after; `quota_exhausted` is not, until the provider renews it.
     """
 
     INVALID_REQUEST = auto()

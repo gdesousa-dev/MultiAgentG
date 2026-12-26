@@ -6,6 +6,7 @@ refused changes nothing.
 """
 
 import posixpath
+import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -77,13 +78,32 @@ _HEADERS = {
     "*** Delete File: ": ActionType.DELETE,
     "*** Update File: ": ActionType.UPDATE,
 }
+#: Unicode categories without a visible sign: controls, line and paragraph ends.
+_UNSEEN = frozenset({"Cc", "Zl", "Zp"})
 
 
 # -------------------------------------------------------------------- reading
+def _path_after(prefix: str, line: str) -> str:
+    """The path of a header line: only spaces and tabs at its end are dropped.
+
+    The execution gate judges what this function returns (`patch_paths`), so the
+    parser takes its paths from here and never trims them again.
+    """
+    return line.removeprefix(prefix).rstrip(" \t")
+
+
+def _check_path(path: str) -> None:
+    """Refuse a path that does not read as what it is."""
+    if any(unicodedata.category(char) in _UNSEEN for char in path):
+        raise DiffError(f"A path holds a control character: {path!r}")
+    if path != path.strip():
+        raise DiffError(f"A path starts or ends with white space: {path!r}")
+
+
 def _header(line: str) -> tuple[ActionType, str] | None:
     for prefix, kind in _HEADERS.items():
         if line.startswith(prefix):
-            return kind, line.removeprefix(prefix).strip()
+            return kind, _path_after(prefix, line)
     return None
 
 
@@ -113,11 +133,19 @@ def _parse(text: str) -> Patch:
         raise DiffError(f"Invalid patch: its last line must be '{_END}'")
 
     patch = Patch()
+    claimed: set[str] = set()
+
+    def claim(path: str) -> None:
+        plain = posixpath.normpath(path)
+        if plain in claimed:
+            raise DiffError(f"The patch names a file twice: {path}")
+        claimed.add(plain)
+
     for kind, path, body in _sections(lines[1:-1]):
         if not path:
             raise DiffError(f"A file header without a path: {kind} file")
-        if path in patch.actions:
-            raise DiffError(f"The patch names a path twice: {path}")
+        _check_path(path)
+        claim(path)
         if kind is ActionType.ADD:
             patch.actions[path] = _read_add(path, body)
         elif kind is ActionType.DELETE:
@@ -125,7 +153,9 @@ def _parse(text: str) -> Patch:
                 raise DiffError(f"Unexpected line after deleting {path}: {body[0]}")
             patch.actions[path] = _Section(kind)
         else:
-            patch.actions[path] = _read_update(path, body)
+            patch.actions[path] = section = _read_update(path, body)
+            if section.move_to:
+                claim(section.move_to)
     return patch
 
 
@@ -139,7 +169,7 @@ def _read_add(path: str, body: list[str]) -> _Section:
 def _read_update(path: str, body: list[str]) -> _Section:
     section = _Section(ActionType.UPDATE)
     if body and body[0].startswith(_MOVE):
-        section.move_to = _move_target(path, body[0].removeprefix(_MOVE).strip())
+        section.move_to = _move_target(path, _path_after(_MOVE, body[0]))
         body = body[1:]
 
     hunk: _Hunk | None = None
@@ -169,6 +199,7 @@ def _read_update(path: str, body: list[str]) -> _Section:
 
 def _move_target(path: str, target: str) -> str | None:
     """The destination of a move, or None when the file stays where it is."""
+    _check_path(target)
     pure = PureWindowsPath(target)
     if not target or pure.anchor or ".." in pure.parts:
         raise DiffError(f"Invalid move path: {target or path}")
@@ -279,6 +310,22 @@ def _place(patch: Patch, orig: dict[str, str]) -> int:
 
 
 # ------------------------------------------------------------------ the doors
+def patch_paths(text: str) -> tuple[str, ...]:
+    """Every path that a patch names, in order: files and destinations of moves.
+
+    It is the reading of the engine itself, for whoever has to judge a patch
+    before it runs. A text that is not a valid patch gives what it names all the
+    same, so nothing is left out of the judgement.
+    """
+    paths = []
+    for line in text.split("\n"):
+        if header := _header(line):
+            paths.append(header[1])
+        elif line.startswith(_MOVE):
+            paths.append(_path_after(_MOVE, line))
+    return tuple(paths)
+
+
 def identify_files_needed(text: str) -> list[str]:
     """The paths whose content is needed: those updated or deleted."""
     headers = filter(None, map(_header, text.split("\n")))
