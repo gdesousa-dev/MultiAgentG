@@ -843,7 +843,9 @@ def test_the_query_yields_the_symbols_of_the_language(case: Case, tmp_path: Path
 
 
 def test_every_supported_language_has_a_case():
-    directory = get_scm_fname("python").parent
+    python = get_scm_fname("python")
+    assert python is not None
+    directory = python.parent
     shipped = {p.name.removesuffix("-tags.scm") for p in directory.glob("*-tags.scm")}
     assert shipped == {case.language for case in CASES}
 

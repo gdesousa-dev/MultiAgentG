@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -106,7 +107,7 @@ def test_without_other_files_there_is_no_map(tmp_path: Path):
 
 @pytest.mark.parametrize("missing", ["io", "main_model"])
 def test_the_ports_are_required(tmp_path: Path, missing: str):
-    ports = {"io": RecordingIO(), "main_model": Tokens()}
+    ports: dict[str, Any] = {"io": RecordingIO(), "main_model": Tokens()}
     ports[missing] = None
     with pytest.raises(ValueError, match="main_model"):
         RepoMap(root=str(tmp_path), **ports)
@@ -142,6 +143,12 @@ def test_a_file_without_a_known_language_has_no_tags(tmp_path: Path):
     repo_map = _repo_map(tmp_path)
     assert repo_map.get_tags(path, "data.unknown") == []
     assert repo_map.get_tags(empty, "e.py") == []
+
+
+def test_each_captured_name_gives_one_tag(tmp_path: Path):
+    (path,) = _write(tmp_path, {"a.js": "run();\n"})
+    tags = _repo_map(tmp_path).get_tags(path, "a.js")
+    assert [(tag.line, tag.name, tag.kind) for tag in tags] == [(0, "run", "ref")]
 
 
 def test_a_missing_file_has_no_tags_and_is_warned_about(tmp_path: Path):
