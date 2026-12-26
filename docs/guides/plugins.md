@@ -38,7 +38,9 @@ A plugin does not need a declaration to be seen. These folders are discovered:
 
 **Discovery never authorizes a hook.** A discovered plugin is read and listed as
 a declaration with no hooks, so the gate refuses every hook its files declare.
-Nothing of it is executed or imported. To let a hook run, declare the plugin in
+Nothing of it is executed or imported, and only its manifest and its
+`hooks/hooks.json` are opened: not its skills, agents, commands or `.mcp.json`.
+To let a hook run, declare the plugin in
 `plugins.toml`; that entry replaces the discovered one of the same name, and its
 `origin` is `manifest`.
 
@@ -49,7 +51,8 @@ folder.
 
 - Only the immediate folders count, with that exact spelling and case. A
   `plugins/` folder next to the code, nested folders and loose files are not
-  discovered. The folder name is the plugin's name and follows the same rule.
+  discovered. The folder name is the plugin's name and follows the same rule,
+  whatever name its manifest says.
 - The order is `plugins.toml`, then the project, then the plugins folder, each
   of the last two by name. The first one to use a name keeps it, and the cap of
   active plugins (`MAG_PLUGINS_PLUGINS_ACTIVOS`) applies in that order.
@@ -59,6 +62,7 @@ folder.
   discovered plugin is refused, without being read, when it is a link that
   leaves or has one anywhere inside; so is a whole `.opencode/plugins/` that
   leaves its project. Declare a plugin that needs such a link inside it.
+- A discovered plugin with more than 20,000 files and folders is refused.
 - A folder `plugins_terminal.toml` names, on or off, is the terminal's and is
   not discovered. A declaration in `plugins.toml` still counts.
 
@@ -114,6 +118,12 @@ process of its own: it has no server history, and it never contacts one.
   path or a folder that disappeared has no previous version to keep.
 - A malformed manifest aborts before the registry is asked, so it never claims
   a last-good declaration.
+
+A change is noticed by the date and size of the plugin's files. One behind a link
+inside the plugin, or past its first 20,000 entries, is not.
+
+What `list`, `check` and `update` print of a plugin's files is escaped, so a
+version or a reason stays in its own field and carries no terminal sequence.
 
 ## The switch
 

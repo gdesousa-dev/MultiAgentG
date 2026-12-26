@@ -367,6 +367,72 @@ def test_a_plugin_with_a_link_inside_that_leaves_is_refused_before_loading(
     assert "enlace" in motivo
 
 
+class _EnlaceAFichero:
+    """A directory entry that is a symbolic link to a file.
+
+    Windows asks for a privilege to create a real one, and it is the link a git
+    repository can carry, so the entry is written by hand on every platform.
+    """
+
+    def __init__(self, ruta: Path) -> None:
+        self.path = str(ruta)
+
+    def is_symlink(self) -> bool:
+        return True
+
+    def is_junction(self) -> bool:
+        return False
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return False
+
+
+class _Entradas(list):
+    """What `os.scandir` answers: the entries, closed when they were read."""
+
+    def __enter__(self) -> _Entradas:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("objetivo", "sale"), [("../../../ajeno.json", True), ("otro.json", False)]
+)
+def test_a_link_to_a_file_out_of_the_root_is_an_impediment(
+    objetivo, sale, tmp_path, monkeypatch
+):
+    """`hooks.json` or `plugin.json` can be the link, and not only a folder."""
+    raiz = tmp_path / "raiz"
+    enlace = raiz / "uno" / "hooks" / "hooks.json"
+    enlace.parent.mkdir(parents=True)
+    (tmp_path / "ajeno.json").write_text("{}", encoding="utf-8")
+    original = os.scandir
+
+    def _scandir(ruta):
+        if Path(ruta) == enlace.parent:
+            return _Entradas([_EnlaceAFichero(enlace)])
+        return original(ruta)
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    monkeypatch.setattr(descubrimiento, "es_enlace", lambda ruta: ruta == enlace)
+    monkeypatch.setattr(os, "readlink", lambda _ruta: objetivo)
+    motivo = descubrimiento.impedimento(raiz / "uno", raiz)
+    assert motivo == (descubrimiento.ENLACE_FUERA if sale else "")
+
+
+def test_a_link_to_the_discovery_folder_itself_is_refused(estado, leidas):
+    """The folder that holds the plugins is not one of them."""
+    raiz = estado / "plugins"
+    _enlazar(raiz / "todo", raiz)
+    for nombre in (None, "todo"):
+        resultado = cargar_declarados(nombre=nombre)
+        assert [n for n, _ in resultado.rechazados] == ["todo"]
+        assert "enlace" in resultado.rechazados[0][1]
+    assert leidas == []
+
+
 def test_a_link_inside_that_reaches_a_second_link_out_is_refused(
     estado, tmp_path, leidas
 ):
@@ -603,6 +669,21 @@ def test_a_refused_declaration_still_wins_its_name(estado, proyecto, leidas):
     resultado = cargar_declarados(cwd=proyecto)
     assert leidas == []
     assert [n for n, _ in resultado.rechazados] == ["uno"]
+
+
+def test_a_refused_project_folder_still_wins_its_name(
+    estado, proyecto, tmp_path, leidas
+):
+    """The name is given before the folder is judged: no global one replaces it."""
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    _enlazar(proyecto / ".opencode" / "plugins" / "uno", fuera)
+    _plugin(estado / "plugins", "uno", "global")
+    for nombre in (None, "uno"):
+        resultado = cargar_declarados(cwd=proyecto, nombre=nombre)
+        assert resultado.cargados == ()
+        assert [n for n, _ in resultado.rechazados] == ["uno"]
+    assert leidas == []
 
 
 def test_a_later_alias_of_a_folder_is_one_refusal_and_no_load(estado, proyecto, leidas):
