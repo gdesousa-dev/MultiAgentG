@@ -29,6 +29,17 @@ CARPETA_DE_PROYECTO = (".opencode", "plugins")
 #: Links followed for one path at most. A cycle ends here, and it is refused.
 TOPE_DE_ENLACES = 40
 
+#: Files and folders looked at in one plugin at most. The folder is somebody
+#: else's, so its size is not a reason to keep a read waiting.
+TOPE_DE_ENTRADAS = 20_000
+
+#: Why a discovered folder is not read when a link takes it somewhere else. It
+#: does not say where: the other end is not this product's to name.
+ENLACE_FUERA = (
+    "un enlace sale de la carpeta en la que se ha descubierto: no se lee nada "
+    "de lo que hay al otro lado"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Raiz:
@@ -184,15 +195,19 @@ def _hallazgo(raiz: Path, ruta: Path) -> Hallazgo | None:
     return Hallazgo(ruta.name, ruta, destino) if destino.is_dir() else None
 
 
-def enlaza_fuera(carpeta: Path, raiz: Path) -> bool:
-    """True when some link under `carpeta` leaves `raiz`.
+def impedimento(carpeta: Path, raiz: Path) -> str:
+    """Why what is under `carpeta` must not be read, or ''.
+
+    Either some link leaves `raiz`, or there is more than can be checked.
 
     The loader opens the files of a plugin by name and follows what it finds, so
     a `skills/` that is a link reads whatever it points at. What a link inside
-    the root reaches is walked too: it may hold the link that leaves.
+    the root reaches is walked too: it may hold the link that leaves. Each real
+    folder is walked once, however many links lead to it.
     """
     vistas = {carpeta}
     pendientes = [carpeta]
+    contadas = 0
     while pendientes:
         try:
             entradas = os.scandir(pendientes.pop())
@@ -200,11 +215,17 @@ def enlaza_fuera(carpeta: Path, raiz: Path) -> bool:
             continue
         with entradas:
             for entrada in entradas:
+                contadas += 1
+                if contadas > TOPE_DE_ENTRADAS:
+                    return (
+                        f"tiene más de {TOPE_DE_ENTRADAS} entradas: no se lee sin "
+                        "declararlo en plugins.toml"
+                    )
                 destino = Path(entrada.path)
                 if entrada.is_symlink() or entrada.is_junction():
                     dentro = destino_dentro(destino, raiz)
                     if dentro is None:
-                        return True
+                        return ENLACE_FUERA
                     if not dentro.is_dir():
                         continue
                     destino = dentro
@@ -213,4 +234,4 @@ def enlaza_fuera(carpeta: Path, raiz: Path) -> bool:
                 if destino not in vistas:
                     vistas.add(destino)
                     pendientes.append(destino)
-    return False
+    return ""

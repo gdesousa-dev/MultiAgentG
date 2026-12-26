@@ -47,10 +47,11 @@ from multiagentg.infrastructure.plugins.config import (
 from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
 from multiagentg.infrastructure.plugins.descubrimiento import (
     CARPETA_DE_PROYECTO,
+    ENLACE_FUERA,
     Hallazgo,
     Raiz,
     buscar,
-    enlaza_fuera,
+    impedimento,
     legible,
     listar,
     raiz_de_proyecto,
@@ -71,13 +72,6 @@ from multiagentg.infrastructure.plugins.terminal import reclamados
 MANIFIESTO = "manifest"
 PROYECTO = "project-discovery"
 GLOBAL = "global-discovery"
-
-#: The reason of a discovered folder that a link takes somewhere else. It does
-#: not say where: the other end is not this product's to name.
-ENLACE_FUERA = (
-    "un enlace sale de la carpeta en la que se ha descubierto: no se lee nada "
-    "de lo que hay al otro lado"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +233,7 @@ class Candidato:
     motivo: str = ""
     raiz: Path | None = None
 
-    def enlace_que_sale(self) -> str:
+    def impedimento(self) -> str:
         """Why the inside of a discovered folder must not be read, or ''.
 
         It walks the folder, so it is asked right before loading and not for a
@@ -247,7 +241,7 @@ class Candidato:
         """
         if self.ruta is None or self.raiz is None:
             return ""
-        return ENLACE_FUERA if enlaza_fuera(self.ruta, self.raiz) else ""
+        return impedimento(self.ruta, self.raiz)
 
 
 def _raices(
@@ -440,9 +434,9 @@ def cargar_declarados(
                 )
             )
             continue
-        fuera = candidato.enlace_que_sale()
-        if fuera:
-            rechazados.append((declaracion.name, fuera))
+        motivo = candidato.impedimento()
+        if motivo:
+            rechazados.append((declaracion.name, motivo))
             continue
         if registro is None:
             try:

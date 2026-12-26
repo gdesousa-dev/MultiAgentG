@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.infrastructure.plugins.cargador import PluginCargado, PluginNoCargable
+from multiagentg.infrastructure.plugins.descubrimiento import TOPE_DE_ENTRADAS
 
 #: Files of one plugin whose stamp is kept at most. A plugin folder holds a
 #: manifest and a handful of directories, so a number this large is not a
@@ -108,8 +109,14 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
     An empty tuple when the folder is not there, which is the only answer the
     registry needs to drop a plugin: no folder, no declaration. Otherwise one
     stamp per FILE of the folder —sorted by path— plus a closing stamp with the
-    number of entries seen, files and folders, so a change beyond
-    `TOPE_DE_FICHEROS` still changes the fingerprint.
+    number of entries seen, files and folders, so an entry added or removed
+    beyond `TOPE_DE_FICHEROS` still changes the fingerprint. The walk ends at
+    `TOPE_DE_ENTRADAS`, and what is past it is not noticed.
+
+    A link is stamped as itself and never entered, a Windows junction included:
+    two links back to the folder would otherwise double the paths at each step
+    and the walk would not end. A change behind a link is seen when the link
+    changes.
 
     A folder's own mtime is NOT stamped, on purpose. What changes a folder's
     mtime —an entry added, removed or renamed— already changes the two things
@@ -129,7 +136,7 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
     sellos: list[Sello] = []
     pendientes: list[Path] = [ruta]
     entradas = 0
-    while pendientes:
+    while pendientes and entradas < TOPE_DE_ENTRADAS:
         actual = pendientes.pop()
         try:
             con = os.scandir(actual)
@@ -137,8 +144,10 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
             continue
         with con:
             for entrada in con:
+                if entradas >= TOPE_DE_ENTRADAS:
+                    break
                 entradas += 1
-                if entrada.is_dir(follow_symlinks=False):
+                if entrada.is_dir(follow_symlinks=False) and not entrada.is_junction():
                     pendientes.append(Path(entrada.path))
                     continue
                 if len(sellos) >= TOPE_DE_FICHEROS:

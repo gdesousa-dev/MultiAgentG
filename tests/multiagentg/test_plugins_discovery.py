@@ -15,11 +15,12 @@ import json
 import os
 import socket
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
-from multiagentg.infrastructure.plugins import descubrimiento
+from multiagentg.infrastructure.plugins import descubrimiento, recarga
 from multiagentg.infrastructure.plugins.cargador import (
     HookCargado,
     PluginCargado,
@@ -27,7 +28,7 @@ from multiagentg.infrastructure.plugins.cargador import (
 )
 from multiagentg.infrastructure.plugins.manifiesto import PluginDeclarado
 from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
-from multiagentg.infrastructure.plugins.recarga import Registro
+from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
 from multiagentg.infrastructure.plugins.registro import Cargado, cargar_declarados
 
 #: The form in which Windows reads back a link to another machine.
@@ -376,6 +377,99 @@ def test_a_project_folder_that_links_out_of_the_project_is_refused(
     _declarar(estado, ("uno", str(tmp_path / "ajeno" / "uno")))
     assert cargar_declarados(cwd=otro, nombre="uno").cargados == ()
     assert leidas == []
+
+
+def _con_ciclos(raiz: Path) -> Path:
+    """A plugin whose inside links back to itself twice, all of it in the root."""
+    ruta = _plugin(raiz, "uno")
+    (ruta / "comun").mkdir()
+    _enlazar(ruta / "skills", ruta / "comun")
+    _enlazar(ruta / "comun" / "ciclo", ruta)
+    _enlazar(ruta / "comun" / "otro", ruta)
+    return ruta
+
+
+def _contar_carpetas(monkeypatch, tope: int) -> list[str]:
+    """Every folder that is listed; past `tope` the walk is not going to end."""
+    abiertas: list[str] = []
+    original = os.scandir
+
+    def _contada(ruta):
+        abiertas.append(str(ruta))
+        assert len(abiertas) <= tope, "the walk follows the links"
+        return original(ruta)
+
+    monkeypatch.setattr(os, "scandir", _contada)
+    return abiertas
+
+
+def test_the_reload_registry_does_not_walk_through_links(estado, leidas, monkeypatch):
+    """The fingerprint lists each real folder once, whatever links to what."""
+    ruta = _con_ciclos(estado / "plugins")
+    huella = None
+    _contar_carpetas(monkeypatch, 60)
+    registro = Registro()
+    for _ in range(2):
+        assert _origenes(cargar_declarados(registro=registro)) == [
+            ("uno", "global-discovery")
+        ]
+        huella = huella_de(ruta)
+    assert len(leidas) == 1
+    assert huella is not None
+    # The links are part of the declaration, and what is behind them is not.
+    assert [s.ruta for s in huella] == [
+        "comun/ciclo",
+        "comun/otro",
+        "plugin.json",
+        "skills",
+        "#",
+    ]
+
+
+def test_a_link_that_appears_changes_the_fingerprint(estado, monkeypatch):
+    ruta = _con_ciclos(estado / "plugins")
+    _contar_carpetas(monkeypatch, 60)
+    antes = huella_de(ruta)
+    _enlazar(ruta / "nuevo", ruta / "comun")
+    assert huella_de(ruta) != antes
+
+
+def test_a_chain_of_double_links_is_walked_once_per_folder(estado, leidas, monkeypatch):
+    """Without a cycle, two links per folder still double the paths at each step."""
+    ruta = _plugin(estado / "plugins", "uno")
+    carpetas = [ruta / f"n{i:02}" for i in range(17)]
+    for carpeta in carpetas:
+        carpeta.mkdir()
+    for carpeta, siguiente in pairwise(carpetas):
+        _enlazar(carpeta / "a", siguiente)
+        _enlazar(carpeta / "b", siguiente)
+    _contar_carpetas(monkeypatch, 60)
+    assert cargar_declarados(registro=Registro()).cargados
+
+
+def test_a_plugin_with_too_many_entries_is_refused_before_loading(
+    estado, leidas, monkeypatch
+):
+    monkeypatch.setattr(descubrimiento, "TOPE_DE_ENTRADAS", 5)
+    _plugin(estado / "plugins", "chico")
+    grande = _plugin(estado / "plugins", "grande")
+    for i in range(6):
+        (grande / f"f{i}").write_text("", encoding="utf-8")
+    resultado = cargar_declarados()
+    assert _origenes(resultado) == [("chico", "global-discovery")]
+    ((nombre, motivo),) = resultado.rechazados
+    assert nombre == "grande"
+    assert "más de 5 entradas" in motivo
+
+
+def test_the_fingerprint_stops_at_its_own_bound(estado, monkeypatch):
+    monkeypatch.setattr(recarga, "TOPE_DE_ENTRADAS", 5)
+    ruta = _plugin(estado / "plugins", "uno")
+    for i in range(9):
+        (ruta / f"d{i}").mkdir()
+    abiertas = _contar_carpetas(monkeypatch, 5)
+    assert huella_de(ruta)[-1].mtime_ns == 5
+    assert abiertas == [str(ruta)]
 
 
 @pytest.mark.parametrize(

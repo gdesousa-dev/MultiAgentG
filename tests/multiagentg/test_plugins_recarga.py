@@ -15,7 +15,10 @@ kept. What is being measured is the reload, and not the SDK.
 """
 
 import json
+import os
 import shutil
+import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -450,6 +453,18 @@ def _con_proyecto(tmp_path: Path, monkeypatch) -> Path:
     return proyecto
 
 
+def _enlazar(enlace: Path, objetivo: Path) -> None:
+    """A directory link the way each platform allows it (a junction on Windows)."""
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(enlace), str(objetivo)],
+            capture_output=True,
+            check=True,
+        )
+    else:
+        os.symlink(objetivo, enlace, target_is_directory=True)
+
+
 def _origenes(cliente: TestClient, **parametros: str) -> dict[str, str]:
     respuesta = cliente.get("/api/plugins", headers=CABECERAS, params=parametros)
     assert respuesta.status_code == 200
@@ -477,6 +492,49 @@ def test_the_route_discovers_the_live_workspace_and_nothing_else(
     _plugin_en_disco(otro / ".opencode", "ajeno")
     for clave in ("cwd", "workspace", "path", "espacio"):
         assert _origenes(cliente, **{clave: str(otro)}) == esperado
+
+
+def test_the_route_reads_the_disk_off_the_event_loop(tmp_path: Path, monkeypatch):
+    """A slow folder delays its own answer and not the other ones of the server."""
+    _con_proyecto(tmp_path, monkeypatch)
+    hilos: dict[str, int] = {}
+
+    def _cargar_y_anotar(ruta: Path) -> PluginCargado:
+        hilos["lectura"] = threading.get_ident()
+        return _cargar(ruta)
+
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_y_anotar
+    )
+
+    def _autenticar(_peticion, _token: str) -> None:
+        hilos["bucle"] = threading.get_ident()
+
+    app = FastAPI()
+    registrar_rutas(app, "t", _autenticar, None)
+    assert _origenes(TestClient(app)) == {"comun": "global-discovery"}
+    assert hilos["lectura"] != hilos["bucle"]
+
+
+def test_the_route_answers_a_plugin_whose_links_go_round(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin_en_disco(estado, "ciclico")
+    _enlazar(ruta / "uno", ruta)
+    _enlazar(ruta / "dos", ruta)
+    _con_cargador_falso(monkeypatch)
+    _registro_de_la_prueba(monkeypatch, Registro())
+    abiertas: list[str] = []
+    original = os.scandir
+
+    def _contada(carpeta):
+        abiertas.append(str(carpeta))
+        assert len(abiertas) <= 60, "the walk follows the links"
+        return original(carpeta)
+
+    monkeypatch.setattr(os, "scandir", _contada)
+    app = FastAPI()
+    registrar_rutas(app, "t", lambda _peticion, _token: None, None)
+    assert _origenes(TestClient(app)) == {"ciclico": "global-discovery"}
 
 
 def test_the_mounted_route_reads_the_workspace_of_the_server_session(

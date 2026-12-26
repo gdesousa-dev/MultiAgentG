@@ -28,12 +28,16 @@ it does not hang by itself: `tests/multiagentg/test_vendor_plugins.py` walks
 that cable on the app the product mounts, so a deleted call is not silent.
 """
 
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
+
+#: One read at a time: the registry of the process is not shared between threads.
+_LECTURA = threading.Lock()
 
 
 class ConEspacio(Protocol):
@@ -67,7 +71,8 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
     booted with. `avisos` says the same about a plugin that could not be read
     again and is still running with its last good declaration.
     """
-    resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
+    with _LECTURA:
+        resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
     if not resultado.encendido:
         return {"on": False}
     plugins = [
@@ -103,7 +108,8 @@ def registrar_rutas(
 
     `sesion` is the live session of the server, and the only place the project
     comes from: a caller cannot name a folder to look at. With no session, or
-    with no workspace in it, no project is discovered.
+    with no workspace in it, no project is discovered. The disk is read in a
+    worker thread, so a slow folder does not stop the rest of the server.
 
     `autenticar` is the credential check of the product —`autenticar_peticion`
     of `agent_server.gate_ejecucion`, the one the conversation surface uses
@@ -121,12 +127,13 @@ def registrar_rutas(
     nothing here that stops working either.
     """
     from fastapi import HTTPException, Request
+    from fastapi.concurrency import run_in_threadpool
 
     @app.get("/api/plugins")
     async def get_plugins(request: Request):
         autenticar(request, token)
         try:
             cwd = sesion.espacio() if sesion is not None else None
-            return estado_de_plugins(cwd=cwd)
+            return await run_in_threadpool(estado_de_plugins, cwd)
         except ValueError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e

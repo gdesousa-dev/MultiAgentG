@@ -490,7 +490,7 @@ def comprobar(
     codigo = 0
     for candidato in candidatos:
         declaracion = candidato.declaracion
-        motivo = candidato.motivo or candidato.enlace_que_sale()
+        motivo = candidato.motivo or candidato.impedimento()
         if candidato.ruta is None or motivo:
             lineas.append(
                 f"{declaracion.name}\t{declaracion.source}\t"
