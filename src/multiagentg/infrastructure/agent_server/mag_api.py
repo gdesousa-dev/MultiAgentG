@@ -792,6 +792,42 @@ def con_capa_de_sistema(escritas: dict) -> dict:
     return escritas
 
 
+def modos_en_vigor() -> dict[str, object]:
+    """The modes the execution gate enforces, which may not be the stored ones.
+
+    A declared agent runs with the modes of its definition, and the system caps
+    them. Where the gate denies everything —a file it cannot read, an agent that
+    is not declared— the stored modes are named with `motivo`, and nothing is
+    said to be executable.
+    """
+    from multiagentg.application.command_gate import motivo_de_rechazo
+    from multiagentg.domain.risk.modes import (
+        PermissionMode,
+        politica_vendor,
+        puede_ejecutar,
+    )
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+    guardados = leer_prefs()
+    _validar_prefs(guardados)
+    contexto = gate_ejecucion.leer_contexto()
+    motivo = motivo_de_rechazo(contexto)
+    if motivo is not None:
+        return {
+            "agent": guardados["agent"]["mode"],
+            "permission": guardados["agent"]["permission"],
+            "puede_ejecutar": False,
+            "politica_vendor": politica_vendor(PermissionMode.PREGUNTAR),
+            "motivo": motivo,
+        }
+    return {
+        "agent": contexto.agente.value,
+        "permission": contexto.permiso.value,
+        "puede_ejecutar": puede_ejecutar(contexto.agente),
+        "politica_vendor": politica_vendor(contexto.permiso),
+    }
+
+
 def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> dict:
     """Write a patch over the state preferences, validated before it lands.
 
@@ -2318,21 +2354,8 @@ def register_mag_api(app, token) -> None:
 
     @app.get("/api/modos")
     async def modos_get(request: Request):
-        from multiagentg.domain.risk.modes import (
-            AgentMode,
-            PermissionMode,
-            politica_vendor,
-            puede_ejecutar,
-        )
-
         _autorizar_modos(request)
-        actual = _o_400(leer_prefs)["agent"]
-        return {
-            "agent": actual["mode"],
-            "permission": actual["permission"],
-            "puede_ejecutar": puede_ejecutar(AgentMode(actual["mode"])),
-            "politica_vendor": politica_vendor(PermissionMode(actual["permission"])),
-        }
+        return _o_400(modos_en_vigor)
 
     @app.put("/api/modos")
     async def modos_put(request: Request, body: ModosBody):
@@ -2345,10 +2368,15 @@ def register_mag_api(app, token) -> None:
                 **parche.get("agent", {}),
                 "permission": body.permission,
             }
-        actual = _o_400(leer_prefs)["agent"]
+        _o_400(leer_prefs)
         if parche:
-            actual = con_capa_de_sistema(_o_400(guardar_prefs, parche))["agent"]
-        return {"agent": actual["mode"], "permission": actual["permission"]}
+            _o_400(guardar_prefs, parche)
+        en_vigor = _o_400(modos_en_vigor)
+        return {
+            clave: en_vigor[clave]
+            for clave in ("agent", "permission", "motivo")
+            if clave in en_vigor
+        }
 
     # --- MCP: servidores remotos configurados desde el producto (P-126) -------
     #

@@ -86,8 +86,16 @@ of `prefs.toml` that other modules model (`presupuesto`, `websearch`,
 `code_mode`, `image_gen`, `server`).
 
 The readers that are not the gate still degrade, with what the system declares
-in force over the defaults. `PUT /api/prefs` and `PUT /api/modos` answer the
-values in force, not only what they stored.
+in force over the defaults.
+
+A write answers what is in force, not only what it stored:
+
+- `PUT /api/prefs` answers the preferences with the system's keys over them;
+- `PATCH /api/hooks/<name>` answers the system's mode when it declares one;
+- `GET` and `PUT /api/modos` answer the two modes the gate enforces: those of
+  the agent's definition when `agent.definition` names one, capped by the
+  system's. When the gate denies everything they carry `motivo`, the reason, and
+  `GET` says `puede_ejecutar: false`.
 
 ## Checking it
 

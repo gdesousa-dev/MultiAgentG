@@ -135,6 +135,7 @@ __all__ = [
     "decidir_recursos",
     "decidir_shell",
     "directorio_de_trabajo",
+    "motivo_de_rechazo",
 ]
 
 _HERRAMIENTA_SHELL = "bash"
@@ -621,6 +622,12 @@ def _negativa_de_agente(
         f"el agente {contexto.agente_no_declarado!r} no está declarado en "
         "agents.toml: no se ejecuta nada sin su definición",
     )
+
+
+def motivo_de_rechazo(contexto: ContextoDePuerta) -> str | None:
+    """Why this context runs nothing at all, or None when it decides per action."""
+    negativa = _negativa_de_agente(contexto, SecurityRisk.UNKNOWN)
+    return None if negativa is None else negativa.motivo
 
 
 #: What the system says of a path outside the project when it declares no rule

@@ -1185,3 +1185,51 @@ def test_a_hook_write_answers_the_mode_in_force(layers):
     # The write itself lands in the state folder, as declared.
     written = (layers.state / "hooks.toml").read_text(encoding="utf-8")
     assert 'pre_tool = "allow"' in written
+
+
+def test_the_modes_answered_are_those_of_the_definition_in_force(layers):
+    layers.write_state("prefs.toml", '[agent]\ndefinition = "builder"\n')
+    layers.write_state(
+        "agents.toml", declared("builder").replace('"preguntar"', '"bypass"')
+    )
+    client = _client()
+
+    written = client.put(
+        "/api/modos",
+        json={"agent": "plan", "permission": "preguntar"},
+        headers=HEADERS,
+    )
+    read = client.get("/api/modos", headers=HEADERS)
+
+    context = gate_ejecucion.leer_contexto()
+    assert (context.agente, context.permiso) == ("build", "bypass")
+    assert written.json() == {"agent": "build", "permission": "bypass"}
+    assert read.json() == {
+        "agent": "build",
+        "permission": "bypass",
+        "puede_ejecutar": True,
+        "politica_vendor": "NeverConfirm",
+    }
+
+
+@pytest.mark.parametrize(
+    "name, text, reason",
+    [
+        ("prefs.toml", '[agent]\ndefinition = "ghost"\n', "ghost"),
+        ("permisos.toml", "reglas = = 1\n", "permisos.toml"),
+        ("hooks.toml", "pre_tool = = 1\n", "hooks.toml"),
+    ],
+)
+def test_the_modes_say_when_the_gate_denies_everything(layers, name, text, reason):
+    layers.write_state(name, text)
+    client = _client()
+
+    read = client.get("/api/modos", headers=HEADERS).json()
+    written = client.put(
+        "/api/modos", json={"permission": "bypass"}, headers=HEADERS
+    ).json()
+
+    assert read["puede_ejecutar"] is False
+    assert read["politica_vendor"] == "AlwaysConfirm"
+    assert reason in read["motivo"]
+    assert reason in written["motivo"]
