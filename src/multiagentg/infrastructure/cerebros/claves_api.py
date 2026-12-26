@@ -124,7 +124,7 @@ def listar(estado: Path | None = None) -> list[ClaveApi]:
 
     A registry that cannot be read answers no keys and says so in the log: a
     hand-edited file must not stop the server from starting, exactly as
-    `presupuesto.section_of_file` reads its own two layers.
+    `mag_api.seccion_de_fichero` reads its own two layers.
     """
     return list(_leer(estado).values())
 
@@ -151,7 +151,7 @@ def _leer(estado: Path | None) -> dict[str, ClaveApi]:
 
     A file that is missing, unreadable, not TOML or not a table contributes no
     keys: the product starts with no permissioned key rather than refusing to
-    start, which is the same rule `presupuesto.section_of_file` follows.
+    start, which is the same rule `mag_api.seccion_de_fichero` follows.
     """
     ruta = _ruta(estado)
     try:

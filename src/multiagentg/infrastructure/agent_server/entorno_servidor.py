@@ -12,11 +12,10 @@ keys of this section are chosen by whoever writes them —an environment variabl
 is named by the person who needs it, and an origin belongs to whichever tool
 opens the browser— so they cannot be announced there: a second declaration of a
 key would be a second meaning for it. The product already has this shape of
-knob and reads it out of the same file with the two layers and the same
-precedence: `[presupuesto]` (B-34) and `[websearch]` (B-41), whose shared reader
-is `presupuesto.section_in_force` (`presupuesto.py:106`). That is the reader
-here, so a key keeps one meaning in both layers and there is no second
-configuration store.
+knob and reads it out of the same file with the same layers and precedence:
+`[presupuesto]` (B-34) and `[websearch]` (B-41), whose shared reader is
+`mag_api.seccion_en_capas`. That is the reader here, so a key keeps one meaning
+in every layer and there is no second configuration store.
 
 What this module adds on top of that read is the product's own policy:
 
@@ -51,6 +50,8 @@ from multiagentg.domain.server_env import (
     ServerEnv,
     ServerEnvError,
 )
+from multiagentg.infrastructure import managed_config
+from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
@@ -105,51 +106,19 @@ def _guardar_documento(ruta: Path, doc) -> None:
         raise EntornoServidorError(f"no se puede escribir {ruta.name}: {exc}") from exc
 
 
-def _seccion_de_fichero(ruta: Path, seccion: str) -> dict[str, Any]:
-    """The section of one file, or {} when the file declares none.
+def seccion_en_fuerza(
+    cwd: str | None = None, carpeta: str | Path | None = None
+) -> dict[str, Any]:
+    """The section as the layers declare it, merged per key.
 
-    The two reads of `presupuesto.section_of_file` (`presupuesto.py:130`) are
-    the ones this function makes, with the same tolerance: a file that is not
-    there, a section that is not a table, contributes nothing and says so in the
-    log, because a hand-edited file must not stop the product.
+    A nested table (`[server.env]`, a list of origins) is ONE key, so a layer
+    that declares it declares all of it: the same rule the flat sections have.
     """
-    if not ruta.is_file():
-        return {}
-    try:
-        bloque = _leer_documento(ruta).get(seccion)
-    except EntornoServidorError as exc:
-        _REGISTRO.warning("%s: %s (the section contributes nothing)", ruta, exc)
-        return {}
-    if bloque is None:
-        return {}
-    if not isinstance(bloque, Mapping):
-        _REGISTRO.warning(
-            "%s: [%s] is not a table (%s): the section contributes nothing",
-            ruta,
-            seccion,
-            type(bloque).__name__,
-        )
-        return {}
-    return dict(bloque)
+    from multiagentg.infrastructure.agent_server import mag_api
 
-
-def seccion_en_fuerza(cwd: str | None = None) -> dict[str, Any]:
-    """The section as the two layers declare it, with the project's layer winning.
-
-    Exactly `presupuesto.section_in_force`'s precedence —the project layer wins,
-    per key, for the keys it declares, and a key it does not declare keeps the
-    value of the state folder— read through the same two files. A nested table
-    (`[server.env]`, a list of origins) is ONE key, so a project that declares
-    it declares all of it: the same rule the flat sections have.
-    """
-    from multiagentg.infrastructure import doctor
-    from multiagentg.infrastructure.agent_server.mag_api import CARPETA_MAG
-
-    estado = _seccion_de_fichero(doctor.default_state_dir() / FICHERO, SECCION)
-    capa = (
-        _seccion_de_fichero(Path(cwd) / CARPETA_MAG / FICHERO, SECCION) if cwd else {}
-    )
-    return {**estado, **capa}
+    return mag_api.seccion_en_capas(
+        SECCION, cwd, base=_carpeta_de_estado(carpeta)
+    ).fusion
 
 
 def _sin_credenciales(estado: ServerEnv, donde: str) -> ServerEnv:
@@ -183,15 +152,60 @@ def _sin_credenciales(estado: ServerEnv, donde: str) -> ServerEnv:
 def leer(cwd: str | None = None, carpeta: str | Path | None = None) -> ServerEnv:
     """The knobs in force, with nothing invented where no file says anything.
 
-    A value that cannot be read leaves the documented state in force —no
-    hostname, no extra origin, no variable— and says so in the log, which is the
-    contract `budget_in_force` already has (B-34): a file that cannot be read is
-    not a reason to stop working.
+    A value of the user's files that cannot be read leaves the documented state
+    in force —no hostname, no extra origin, no variable— and says so in the log,
+    which is the contract `budget_in_force` already has (B-34): a file that
+    cannot be read is not a reason to stop working. What the system declares
+    stays in force, and a value of it the product refuses is an error.
     """
     from multiagentg.domain.server_env import from_dict
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    capas = mag_api.seccion_en_capas(SECCION, cwd, base=_carpeta_de_estado(carpeta))
+    _exigir_politica_del_sistema(capas.sistema)
+    estado = capas.modelo(from_dict, ServerEnvError, ServerEnv)
+    return _sin_credenciales(estado, "prefs.toml")
+
+
+def _exigir_politica_del_sistema(declarado: Mapping[str, Any]) -> None:
+    """A hostname or origin of the system that this product refuses is an error,
+    not a knob quietly left out."""
+    if not declarado:
+        return
+    from multiagentg.domain.server_env import from_dict
+    from multiagentg.infrastructure.agent_server.agent_server import resolve_bind_host
+    from multiagentg.infrastructure.api.security import origin_allowed
 
     try:
-        estado = from_dict(seccion_en_fuerza(cwd))
+        propio = from_dict(declarado)
+        if propio.hostname:
+            resolve_bind_host(propio.hostname, auth_enabled=True)
+    except ValueError as exc:
+        raise ManagedConfigError(
+            f"[{SECCION}] invalid in the system configuration: {exc}"
+        ) from exc
+    ajenos = [origen for origen in propio.cors if not origin_allowed(origen)]
+    if ajenos:
+        raise ManagedConfigError(
+            f"[{SECCION}].cors in the system configuration: "
+            f"{', '.join(ajenos)} is not an origin of this machine"
+        )
+
+
+def _leer_del_estado(carpeta: str | Path | None) -> ServerEnv:
+    """The state file's own knobs: what a write starts from.
+
+    A write stores in the state file, so it must not start from what another
+    layer declares.
+    """
+    from multiagentg.domain.server_env import from_dict
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    declarado = mag_api.seccion_de_fichero(
+        managed_config.STATE, _ruta_del_estado(carpeta), SECCION
+    )
+    try:
+        estado = from_dict(declarado)
     except ServerEnvError as exc:
         _REGISTRO.warning("[%s] invalid (%s): defaults in force", SECCION, exc)
         return ServerEnv()
@@ -234,7 +248,7 @@ def _transicion(nueva: ServerEnv, carpeta: str | Path | None) -> tuple[bool, Ser
     byte for byte as it was —which is also what makes the restart that follows
     a change the only restart there is (B-15).
     """
-    if nueva == leer(carpeta=carpeta):
+    if nueva == _leer_del_estado(carpeta):
         return False, nueva
     _escribir_seccion(nueva.documento(), carpeta)
     return True, nueva
@@ -244,7 +258,7 @@ def fijar_variable(
     nombre: str, valor: str, carpeta: str | Path | None = None
 ) -> tuple[bool, ServerEnv]:
     """Store one variable in the state file."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.con_variable(nombre, valor), carpeta)
 
 
@@ -252,7 +266,7 @@ def quitar_variable(
     nombre: str, carpeta: str | Path | None = None
 ) -> tuple[bool, ServerEnv]:
     """Take one variable out of the state file; an absent one changes nothing."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.sin_variable(nombre), carpeta)
 
 
@@ -260,13 +274,13 @@ def fijar_hostname(
     hostname: str, carpeta: str | Path | None = None
 ) -> tuple[bool, ServerEnv]:
     """Store the loopback name the server binds."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.con_hostname(_hostname_admitido(hostname)), carpeta)
 
 
 def quitar_hostname(carpeta: str | Path | None = None) -> tuple[bool, ServerEnv]:
     """Forget the stored name: the bind's own default comes back."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.con_hostname(""), carpeta)
 
 
@@ -274,7 +288,7 @@ def fijar_origen(
     origen: str, carpeta: str | Path | None = None
 ) -> tuple[bool, ServerEnv]:
     """Admit one more origin in the CORS policy."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.con_origen(_origen_admitido(origen)), carpeta)
 
 
@@ -282,7 +296,7 @@ def quitar_origen(
     origen: str, carpeta: str | Path | None = None
 ) -> tuple[bool, ServerEnv]:
     """Stop admitting one origin; an absent one changes nothing."""
-    estado = leer(carpeta=carpeta)
+    estado = _leer_del_estado(carpeta)
     return _transicion(estado.sin_origen(origen), carpeta)
 
 

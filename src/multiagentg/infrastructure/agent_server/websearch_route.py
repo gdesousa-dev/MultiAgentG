@@ -55,29 +55,23 @@ _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
 
 def politica_de_busqueda(cwd: str | None = None) -> WebsearchPolicy:
-    """The policy in force for a working directory: state layer, then the project's.
+    """The policy in force for a working directory: the state's, then the
+    project's, then the system's.
 
-    A file that cannot be read, a section that is not a table, or a value that
-    is not a knob leaves the DEFAULTS in force and says so in the log, because a
-    policy that cannot be read is not a reason to stop searching —the same side
-    the caps of `media.image` fall to. Writing goes through `mag_api`'s own
-    validation, so this is only the read side of a rule the product has.
+    A file of the user that cannot be read, a section that is not a table, or a
+    value that is not a knob leaves the DEFAULTS in force and says so in the
+    log, because a policy that cannot be read is not a reason to stop searching
+    —the same side the caps of `media.image` fall to. What the system declares
+    stays in force, and a wrong value of it is an error.
 
-    The section is read from its two files with the reader `[presupuesto]` (B-34)
-    uses, not through `mag_api.leer_prefs`: that reader projects only the
-    sections `PREFS_DEFECTO` announces, and `websearch` is not one of them, so
-    nothing the user writes in the file the product points him at would ever
-    come back from it.
+    The section is read with the reader every section `mag_api.leer_prefs` does
+    not project shares (`mag_api.seccion_en_capas`).
     """
-    from multiagentg.infrastructure.agent_server import presupuesto
+    from multiagentg.infrastructure.agent_server import mag_api
 
-    try:
-        return WebsearchPolicy.from_dict(
-            presupuesto.section_in_force(SECCION_BUSQUEDA, cwd)
-        )
-    except WebsearchPolicyError as exc:
-        _REGISTRO.warning("websearch invalid (%s): defaults in force", exc)
-        return WebsearchPolicy()
+    return mag_api.seccion_en_capas(SECCION_BUSQUEDA, cwd).modelo(
+        WebsearchPolicy.from_dict, WebsearchPolicyError, WebsearchPolicy
+    )
 
 
 def autorizar_busqueda(consulta: str, cwd: str | None = None) -> None:

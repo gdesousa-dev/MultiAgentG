@@ -88,8 +88,13 @@ def test_the_published_schema_is_json_ready_and_carries_no_user_value():
     # A key valid without an announced default is published WITHOUT a default,
     # which is how a consumer reads "absent is its value" (P-125).
     assert "defecto" not in esquema["secciones"]["agent"]["claves"]["definition"]
-    # The two layers and their precedence are part of the publication.
-    assert [capa["nombre"] for capa in esquema["capas"]] == ["estado", "proyecto"]
+    # The layers and their precedence are part of the publication.
+    assert [capa["nombre"] for capa in esquema["capas"]] == [
+        "estado",
+        "proyecto",
+        "system",
+        "managed",
+    ]
     assert "project layer wins" in esquema["precedencia"]
     # A reference is only accepted where the value IS text.
     assert esquema["secciones"]["notifications"]["claves"]["enabled"][

@@ -41,7 +41,8 @@ _REGISTRO = logging.getLogger("multiagentg.agent_server")
 
 
 def read_limits(cwd: str | None = None) -> ImageCaps:
-    """The caps in force for a working directory: state layer, then the project's.
+    """The caps in force for a working directory: the state's, then the
+    project's, then the system's.
 
     A hand-edited file with a value that is not a positive whole number is not
     a reason to refuse to read images: the defaults stay in force and the log
@@ -54,8 +55,14 @@ def read_limits(cwd: str | None = None) -> ImageCaps:
     try:
         return ImageCaps.from_dict(bloque)
     except ImageCapsError as exc:
-        _REGISTRO.warning("media.image invalid (%s): defaults in force", exc)
-        return ImageCaps()
+        _REGISTRO.warning(
+            "media.image invalid (%s): defaults and system values in force", exc
+        )
+        return mag_api.de_reserva(
+            "media",
+            lambda media: ImageCaps.from_dict(media.get("image", {})),
+            ImageCapsError,
+        )
 
 
 def cap_content(content: list, cwd: str) -> tuple[list | None, list[str]]:

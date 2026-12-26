@@ -187,6 +187,10 @@ class ContextoDePuerta:
     #: with the conversation, whose steps are counted where the gate is applied
     #: (`gate_ejecucion.pasar_por_la_puerta`).
     steps_maximo: int | None = None
+    #: Why the configuration in force cannot be read, or None. With it NOTHING is
+    #: allowed, ahead of every other reason: a default standing in for what the
+    #: user or the administrator declared could allow what they forbade.
+    configuracion_ilegible: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -575,6 +579,8 @@ def _negativa_de_agente(
 ) -> Decision | None:
     """La negativa de todo, o None, si el contexto no es de un agente ausente.
 
+    A configuration that cannot be read refuses everything too.
+
     Un agente que se quiere usar pero no está declarado en `agents.toml` no corre
     con nada: ni con los permisos por defecto, que serían más de lo que su
     definición habría declarado. Es la razón más alta de la puerta (P-125). Uno
@@ -582,6 +588,13 @@ def _negativa_de_agente(
     configuración lo retiró, y el motivo lo dice con su palabra para que
     «deshabilitado» no se lea como «no existe».
     """
+    if contexto.configuracion_ilegible is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "the configuration cannot be read, so nothing runs: "
+            f"{contexto.configuracion_ilegible}",
+        )
     if contexto.agente_deshabilitado is not None:
         return Decision(
             Accion.DENEGAR,

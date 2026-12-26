@@ -2,7 +2,7 @@
 
 Lo que hace falta del servidor vendido se prueba en `test_vendor_confirmacion.py`
 (proceso aparte). Aquí: las confirmaciones pendientes, la lectura de la
-configuración —que ante un fichero roto falla hacia pedir confirmación— y el
+configuración —que ante un fichero roto lo deniega todo— y el
 error que sale por el socket.
 """
 
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.application.command_gate import Accion, decidir_comando
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
@@ -225,15 +226,14 @@ def test_se_lee_lo_que_dice_la_configuracion(estado):
     assert contexto.pre_tool == "deny"
 
 
-def test_una_config_corrupta_falla_hacia_pedir_confirmacion(estado):
+def test_a_corrupt_configuration_denies_everything(estado):
     (estado / "prefs.toml").write_text("esto no es [toml", encoding="utf-8")
     (estado / "permisos.toml").write_text("esto no es [toml", encoding="utf-8")
     (estado / "hooks.toml").write_text("esto no es [toml", encoding="utf-8")
     contexto = leer_contexto()
-    assert contexto.agente is AgentMode.BUILD
-    assert contexto.permiso is PermissionMode.PREGUNTAR
-    assert contexto.reglas == REGLAS_DEFECTO
-    assert contexto.pre_tool == "ask"
+    assert "prefs.toml" in (contexto.configuracion_ilegible or "")
+    decision = decidir_comando("ls", contexto)
+    assert decision.accion is Accion.DENEGAR
 
 
 def test_un_modo_inexistente_a_mano_no_abre_la_puerta(estado):

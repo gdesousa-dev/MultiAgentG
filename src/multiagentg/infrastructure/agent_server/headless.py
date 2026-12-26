@@ -215,7 +215,7 @@ def _stored_permission() -> str:
     try:
         return str(mag_api.leer_prefs()["agent"]["permission"])
     except mag_api.MagApiError, KeyError, TypeError, ValueError:
-        return "preguntar"
+        return str(mag_api.prefs_de_reserva()["agent"]["permission"])
 
 
 def _agente_declarado(

@@ -365,9 +365,10 @@ def config_de_tui(
             },
         )
     except mag_api.MagApiError, OSError:
+        reserva = mag_api.prefs_de_reserva()
         return ConfigTui(
-            tema=str(mag_api.PREFS_DEFECTO["appearance"]["theme"]),
-            atajos=dict(mag_api.PREFS_DEFECTO["shortcuts"]),
+            tema=str(reserva["appearance"]["theme"]),
+            atajos=dict(reserva["shortcuts"]),
         )
 
 
