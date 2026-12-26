@@ -97,6 +97,11 @@ defaults, with a line in the log.
 The readers that are not the gate still degrade, with what the system declares
 in force over the defaults.
 
+While the system declares `reglas`, `PUT /api/permisos` answers `409` and stores
+nothing: the list an editor sends back is the system's, and it would replace the
+user's own rules. Those stay in the state file and hold again when the system
+stops declaring `reglas`.
+
 A write answers what is in force, not only what it stored:
 
 - `PUT /api/prefs` answers the preferences with the system's keys over them;

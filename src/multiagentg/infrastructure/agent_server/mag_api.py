@@ -84,6 +84,10 @@ class MagApiError(ValueError):
     """Error 4xx con mensaje para la UI."""
 
 
+class SystemRulesError(MagApiError):
+    """The rules in force are the system's, so the state's cannot be edited (409)."""
+
+
 def _base():
     from multiagentg.infrastructure import doctor
 
@@ -1228,10 +1232,21 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
 
 
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
+    """Store the whole rule list of the state, and answer the one in force.
+
+    An editor sends back the list it was shown, with its change. While the
+    system declares `reglas` that list is the system's, so storing it would
+    erase the user's own rules for an edit that has no effect: it is refused.
+    """
     import tomlkit
 
     if not isinstance(reglas, list):
         raise MagApiError("reglas debe ser lista")
+    if reglas_de_sistema() is not None:
+        raise SystemRulesError(
+            "the rules in force are those of the system's permisos.toml, so nothing "
+            "was stored: the state's own rules are kept as they are"
+        )
     doc = _leer_toml(_base() / "permisos.toml", {})
     lista = tomlkit.aot()
     for item in reglas:
@@ -2023,6 +2038,8 @@ def register_mag_api(app, token) -> None:
     def _o_400(fn, *args):
         try:
             return fn(*args)
+        except SystemRulesError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 

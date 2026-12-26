@@ -514,9 +514,10 @@ def test_every_write_touches_only_the_state_folder(layers):
 
     mag_api.guardar_prefs({"general": {"tabs": "vertical"}})
     mag_api.fijar_hook("post_tool", "ask")
-    mag_api.guardar_permisos(
-        [{"herramienta": "bash", "patron": "ls", "veredicto": "allow"}]
-    )
+    with pytest.raises(mag_api.SystemRulesError):
+        mag_api.guardar_permisos(
+            [{"herramienta": "bash", "patron": "ls", "veredicto": "allow"}]
+        )
     mag_api.recordar_operacion("0" * 32, "operation")
     mag_api.olvidar_recordada("0" * 32)
     mag_api.guardar_agentes(
@@ -1288,3 +1289,20 @@ def test_what_the_product_itself_stores_is_no_mistake(layers):
     entorno_servidor.fijar_variable("NAME", "value")
 
     assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible is None
+
+
+def test_the_rules_of_the_state_survive_an_edit_while_the_system_governs(layers):
+    state = layers.write_state("permisos.toml", rule("bash", "terraform*", "deny"))
+    system = layers.write_system("permisos.toml", rule("bash", "curl*", "deny"))
+    before = state.read_bytes()
+    client = _client()
+    shown = client.get("/api/permisos", headers=HEADERS).json()["reglas"]
+    new = {"herramienta": "bash", "patron": "make*", "veredicto": "deny"}
+
+    answer = client.put("/api/permisos", json=[*shown, new], headers=HEADERS)
+
+    assert answer.status_code == 409
+    assert "system" in answer.json()["detail"]
+    assert state.read_bytes() == before
+    system.unlink()
+    assert client.put("/api/permisos", json=[new], headers=HEADERS).status_code == 200
