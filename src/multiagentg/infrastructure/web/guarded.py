@@ -29,6 +29,10 @@ from multiagentg.infrastructure.brain_health import destinos, sonda
 #: How long a cut read is given to end. With its sockets cut it ends at once; one
 #: still resolving a name is left behind rather than waited for.
 _GRACE_S = 1.0
+#: How long past the deadline a socket's own timer is set. The wall is what ends a
+#: read: a timer for the very same moment may fire first, a few milliseconds early
+#: on Windows, and report itself instead of the deadline.
+_SOCKET_SLACK_S = 0.25
 
 
 class RefusedDestination(OSError):
@@ -77,17 +81,23 @@ def run_within[T](seconds: float, work: Callable[[Deadline], T], *, name: str) -
 
     It runs in a thread the deadline can abandon, and its sockets are cut when it
     does: the resolution of a name has no timeout of its own, and a server that
-    drips never trips a socket's.
+    drips never trips a socket's. What ends once the time is spent is
+    `DeadlineReached` whatever it says, also when the thread ended by itself
+    before this one woke to cut it.
     """
     deadline = Deadline(seconds)
     outcome: list[T] = []
     failure: list[Exception] = []
+    spent = threading.Event()
 
     def target() -> None:
         try:
             outcome.append(work(deadline))
         except Exception as exc:
             failure.append(exc)
+        # Judged here, when the work ends: the caller may wake much later.
+        if deadline.restante() <= 0:
+            spent.set()
 
     thread = threading.Thread(target=target, name=name, daemon=True)
     thread.start()
@@ -95,6 +105,8 @@ def run_within[T](seconds: float, work: Callable[[Deadline], T], *, name: str) -
     if thread.is_alive():
         deadline.cortar()
         thread.join(_GRACE_S)
+        raise DeadlineReached
+    if spent.is_set():
         raise DeadlineReached
     if failure:
         raise failure[0]
@@ -127,10 +139,10 @@ def _connect(
         if not destinos.direcciones_de([answer]):
             continue
         deadline.comprobar()
+        left = max(deadline.restante(), sonda._TIMEOUT_MINIMO_S)
         try:
             sock = socket.create_connection(
-                (answer, port),
-                timeout=max(deadline.restante(), sonda._TIMEOUT_MINIMO_S),
+                (answer, port), timeout=left + _SOCKET_SLACK_S
             )
         except OSError as exc:
             last = exc

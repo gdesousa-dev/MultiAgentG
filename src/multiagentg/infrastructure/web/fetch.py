@@ -253,15 +253,18 @@ def _get(url: str, form: str, cap: int, deadline: guarded.Deadline) -> Page:
         exc.close()
         raise FetchError(_status_reason(int(exc.code))) from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
-        refused = getattr(exc, "reason", None)
-        if isinstance(refused, guarded.RefusedDestination):
-            raise FetchError(str(refused)) from exc
+        cause = getattr(exc, "reason", None)
+        if isinstance(cause, guarded.RefusedDestination):
+            raise FetchError(str(cause)) from exc
         # `_describir` phrases a timeout in Spanish because it is the probe's
         # own message; the tool speaks English, so its reason is translated
         # here rather than reformulated in the probe.
         reason = sonda._describir(exc)
         if isinstance(exc, TimeoutError):
             reason = "deadline reached"
+        elif isinstance(cause, TimeoutError):
+            # urllib wraps it; with the budget spent, `run_within` says so.
+            reason = "the connection timed out"
         raise FetchError(f"the page did not answer: {reason}") from exc
     return Page(
         url=url,

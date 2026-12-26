@@ -130,6 +130,60 @@ def test_a_server_that_drips_is_cut_at_the_deadline(
 
 
 @pytest.mark.parametrize("etapa", GOTEOS)
+@pytest.mark.parametrize("lector", LECTORES)
+def test_a_caller_that_wakes_late_still_says_the_deadline(
+    red, monkeypatch, tmp_path, lector, etapa
+):
+    """A socket's timer and the wait for the reader end at about the same moment.
+    On a loaded machine the waiting thread runs after the read has already failed
+    by its socket: what ran out is still the budget."""
+    esquema, antes = GOTEOS[etapa]
+    pem = None
+    if esquema == "https" and etapa != "tls-handshake":
+        pem = certificado(tmp_path, "pagina.test")
+        monkeypatch.setenv("SSL_CERT_FILE", str(pem))
+    esperar = threading.Thread.join
+
+    def esperar_y_despertar_tarde(hilo, timeout=None):
+        if hilo.name in ("webfetch", "instruccion"):
+            time.sleep(PLAZO_S + 1.0)
+        esperar(hilo, timeout)
+
+    with servidor(callar(antes, threading.Event()), pem=pem) as puerto:
+        desviar(monkeypatch, puerto)
+        monkeypatch.setattr(threading.Thread, "join", esperar_y_despertar_tarde)
+        texto = LECTORES[lector](f"{esquema}://pagina.test/", monkeypatch)
+    assert "deadline reached" in texto
+
+
+def test_a_socket_timer_cannot_beat_the_deadline(red, monkeypatch):
+    """A socket's timeout is given past the deadline: Windows may fire a timer a
+    few milliseconds early, and the deadline must be what ends the read."""
+    dados: list[float] = []
+
+    def anotar(direccion, *args, timeout: float, **kwargs):
+        dados.append(timeout)
+        raise OSError("nothing leaves")
+
+    monkeypatch.setattr(socket, "create_connection", anotar)
+    deadline = guarded.Deadline(60)
+    with pytest.raises(OSError, match="nothing leaves"):
+        guarded._connect(("pagina.test", 80), deadline, judged=True)
+    assert dados[0] - deadline.restante() > 0.1
+
+
+def test_a_timeout_before_the_deadline_is_said_in_english(red, monkeypatch):
+    """The system gives up on a connection by itself, long before the budget."""
+
+    def rendirse(direccion, *args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", rendirse)
+    with pytest.raises(FetchError, match="did not answer: the connection timed out"):
+        read("http://pagina.test/")
+
+
+@pytest.mark.parametrize("etapa", GOTEOS)
 def test_the_cut_releases_a_reader_blocked_on_a_silent_server(
     red, monkeypatch, tmp_path, etapa
 ):
