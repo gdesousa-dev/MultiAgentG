@@ -91,7 +91,6 @@ from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
 
-from multiagentg.domain import secretos
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.infrastructure.mcp import configuracion
 from multiagentg.infrastructure.plugins import terminal
@@ -194,11 +193,6 @@ def _linea_de_terminal(plugin: PluginTerminal) -> str:
     return f"{plugin.nombre} [{situacion}]"
 
 
-#: How much of one argument of an action is shown, the command aside: a file to
-#: be written may be any size. What is left out is said, and the end is shown.
-TOPE_ARGUMENTO = 2000
-
-
 def _visible(texto: str) -> str:
     """`texto` with nothing that could move, erase or reorder what is read."""
     return "".join(
@@ -211,21 +205,16 @@ def _visible(texto: str) -> str:
 
 def _linea_de_accion(accion: tui_client.AccionPendiente) -> str:
     """An action as it is read before it is allowed: the tool and every one of
-    its arguments, with the credentials covered."""
-    lineas = [f"  {_visible(accion.herramienta)}"]
+    its arguments, whole and as they are.
+
+    Nothing is covered or cut: a span taken for a secret, or the middle of a
+    long argument, may be what would run.
+    """
+    # Indented, so that no line of the action passes for one of the screen.
+    lineas = [f"  {_visible(accion.herramienta)}".replace("\n", "\n      ")]
     for nombre, valor in accion.argumentos:
-        # Covered together with its name, which says what the value is.
-        tapado = secretos.enmascarar_para_mostrar(f"{nombre}={valor}")
-        texto = _visible(tapado.removeprefix(f"{nombre}="))
-        if nombre != "command" and len(texto) > TOPE_ARGUMENTO:
-            cola = TOPE_ARGUMENTO // 4
-            texto = (
-                f"{texto[: TOPE_ARGUMENTO - cola]} … "
-                f"[{len(texto) - TOPE_ARGUMENTO} caracteres sin mostrar] … "
-                f"{texto[-cola:]}"
-            )
-        # Indented, so that no line of an argument passes for one of the screen.
-        lineas.append(f"    {_visible(nombre)}: " + texto.replace("\n", "\n      "))
+        linea = f"    {_visible(nombre)}: {_visible(valor)}"
+        lineas.append(linea.replace("\n", "\n      "))
     return "\n".join(lineas)
 
 
@@ -234,11 +223,10 @@ def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
 
     A question of the agent (P-123) is not a yes/no: it carries its options,
     so the line ends with one number per option —the key that answers it—
-    instead of the origin a gate confirmation carries.
+    instead of the origin a gate confirmation carries. The operation and the
+    options are whole, as they are: this is what a key allows.
     """
-    operacion = str(pendiente.get("operacion") or "").strip()
-    if len(operacion) > 70:
-        operacion = operacion[:67] + "..."
+    operacion = str(pendiente.get("operacion") or "")
     origen = str(pendiente.get("origen") or "")
     riesgo = str(pendiente.get("riesgo") or "")
     queda = pendiente.get("caduca_en_s")
@@ -248,8 +236,10 @@ def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
     opciones = [str(opcion) for opcion in pendiente.get("opciones") or []]
     if opciones:
         teclas = "  ".join(f"[{i + 1}] {opcion}" for i, opcion in enumerate(opciones))
-        return f"? {operacion or '(sin pregunta)'} — {teclas}"
-    return f"{operacion or '(sin operación)'} ({', '.join(partes)})"
+        linea = f"? {operacion or '(sin pregunta)'} — {teclas}"
+    else:
+        linea = f"{operacion or '(sin operación)'} ({', '.join(partes)})"
+    return _visible(linea).replace("\n", "\n  ")
 
 
 def _opciones_de(pendiente: Mapping[str, Any] | None) -> list[str]:
@@ -645,7 +635,7 @@ class TuiApp(App):
                 yield Static("Conversaciones", classes="etiqueta")
                 yield OptionList(id="conversaciones")
                 yield Static("Bandeja de confirmaciones", classes="etiqueta")
-                yield OptionList(id="bandeja")
+                yield OptionList(id="bandeja", markup=False)
                 # The MCP servers are the server's own configuration (P-126):
                 # this list is a route of the server, like every other line.
                 yield Static("Servidores MCP", classes="etiqueta")
@@ -933,11 +923,15 @@ class TuiApp(App):
     ) -> None:
         """Say what a key would allow before any key may allow it."""
         transcripcion = self.query_one("#transcripcion", RichLog)
+        # Wrapped to what is in view, not to the log's minimum width: a line
+        # that runs off the side is one not read.
+        ancho = transcripcion.scrollable_content_region.width or None
         transcripcion.write(
-            f"(la conversación {conversacion[:8]} espera tu respuesta para:)"
+            f"(la conversación {conversacion[:8]} espera tu respuesta para:)",
+            width=ancho,
         )
         for accion in acciones:
-            transcripcion.write(_linea_de_accion(accion))
+            transcripcion.write(_linea_de_accion(accion), width=ancho)
 
     async def _ver_bandeja(self) -> None:
         """The single tray, with each pending one and its seconds left."""
@@ -1340,7 +1334,8 @@ class TuiApp(App):
             finally:
                 self._en_vuelo.discard(clave)
             transcripcion.write(
-                f"(confirmación {'aprobada' if aceptar else 'denegada'}: {operacion})"
+                f"(confirmación {'aprobada' if aceptar else 'denegada'}: "
+                f"{_visible(operacion)})"
             )
             await self._refrescar()
             return
@@ -1444,7 +1439,9 @@ class TuiApp(App):
         finally:
             self._en_vuelo.discard(clave)
         transcripcion.write(
-            f"(respondido «{opciones[numero - 1]}» a: {pendiente.get('operacion')})"
+            _visible(
+                f"(respondido «{opciones[numero - 1]}» a: {pendiente.get('operacion')})"
+            )
         )
         await self._refrescar()
 

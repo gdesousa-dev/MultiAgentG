@@ -156,11 +156,11 @@ class _Caso:
 
 
 @asynccontextmanager
-async def _interfaz():
+async def _interfaz(size: tuple[int, int] = (200, 40)):
     cliente = ClienteFalso()
     app = TuiApp(cliente, directorio=".")
     try:
-        async with app.run_test(size=(200, 40)) as piloto:
+        async with app.run_test(size=size) as piloto:
             await piloto.pause()
             yield _Caso(app, piloto, cliente)
     finally:

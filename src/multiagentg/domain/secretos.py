@@ -91,29 +91,3 @@ def hallazgos(texto: str) -> tuple[str, ...]:
 def contiene_secreto(texto: str) -> bool:
     """True if `texto` carries any of the credential shapes."""
     return bool(hallazgos(texto))
-
-
-#: The same shapes narrowed to the secret itself, for what a person reads before
-#: allowing it. The name of an assignment and the host of an address stay, and
-#: nothing a shell would run is ever covered: a span stops at the first
-#: character of one, and a value that starts like a path is left as it is. The
-#: path of a file that stores credentials is not a secret and stays too.
-_DE_UN_SECRETO = r"[A-Za-z0-9_\-./+=~!@#%^*,:]"
-_ASIGNACION_A_TAPAR = re.compile(
-    r"(?i)((?:api[_-]?key|token|secret|password|passwd|clave)"
-    r"[a-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?)(?![/.~])" + _DE_UN_SECRETO + "{8,}"
-)
-_CLAVE_DE_URL_A_TAPAR = re.compile(
-    r"([a-z][a-z0-9+.-]*://[^/\s:@<>\"']+:)"
-    + _DE_UN_SECRETO.replace("@", "")
-    + "+(?=@)"
-)
-#: What takes the place of a covered secret.
-TAPADO = "[redacted]"
-
-
-def enmascarar_para_mostrar(texto: str) -> str:
-    """`texto` with its credentials covered and the rest as it is."""
-    texto = dict(_PATRONES)[CLAVE_DE_PROVEEDOR].sub(TAPADO, texto)
-    texto = _ASIGNACION_A_TAPAR.sub(r"\1" + TAPADO, texto)
-    return _CLAVE_DE_URL_A_TAPAR.sub(r"\1" + TAPADO, texto)

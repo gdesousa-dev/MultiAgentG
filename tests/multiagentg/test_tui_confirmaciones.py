@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from textual.widgets import OptionList
+from textual.widgets import OptionList, RichLog
 
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation.tui import TuiApp
@@ -432,29 +432,128 @@ def test_lo_que_espera_se_ensena_antes_de_poder_contestarlo(
     asyncio.run(paso())
 
 
-def test_las_credenciales_se_tapan_y_la_orden_se_sigue_viendo(
+def _sin_espacios(texto: str) -> str:
+    """Wrapping splits and indents lines: what is compared is every other sign."""
+    return "".join(texto.split())
+
+
+@pytest.mark.parametrize(
+    ("herramienta", "nombre", "valor"),
+    [
+        # What looks like a credential may be what runs.
+        ("terminal", "command", "TOKEN= programa --borra"),
+        ("terminal", "command", "token=\nprograma --borra"),
+        ("terminal", "command", "$token=Remove-Item datos"),
+        ("terminal", "command", "echo token=x;rm${IFS}-rf${IFS}datos"),
+        (
+            "terminal",
+            "command",
+            "curl https://yo:contrasena123@api.test -H token=abcdefgh12345",
+        ),
+        ("file_editor", "path", "C:/claves/secret=produccion.yaml"),
+        ("browser", "url", "http://api_key:8080/token=abcdefgh12345"),
+        # However long, and whatever the argument is called.
+        ("python", "code", "x = 1; " * 600 + "borra_todo(); " + "y = 2; " * 600),
+        ("apply_patch", "patch", "+a\n" * 900 + "+borra_todo()\n" + "+b\n" * 900),
+        ("mcp_sql", "consulta", "select 1; " * 400 + "drop table t; " + "-- " * 900),
+    ],
+    ids=[
+        "asignacion-y-orden",
+        "asignacion-y-otra-linea",
+        "variable-y-cmdlet",
+        "orden-escondida",
+        "url-con-clave",
+        "ruta",
+        "host-y-puerto",
+        "code-largo",
+        "patch-largo",
+        "mcp-largo",
+    ],
+)
+def test_lo_que_se_va_a_permitir_se_ensena_entero_y_tal_cual(
+    herramienta: str, nombre: str, valor: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            servidor.acciones = (_accion("a1", herramienta, **{nombre: valor}),)
+            await _pintado(caso, servidor)
+
+            visto = _sin_espacios(caso.texto())
+            assert _sin_espacios(f"{nombre}: {valor}") in visto
+
+    asyncio.run(paso())
+
+
+def test_las_secuencias_de_control_y_el_marcado_se_ven_y_no_se_interpretan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def paso() -> None:
         async with _interfaz() as caso:
             servidor = _Servidor(caso, monkeypatch)
             servidor.acciones = (
-                _accion(
-                    "a1",
-                    command="curl https://yo:contrasena123@api.test "
-                    "-H token=abcdefgh12345",
-                ),
-                # What looks like a secret never hides what would run.
-                _accion("a2", command="echo token=x;rm${IFS}-rf${IFS}datos"),
-                _accion("a3", command="echo \x1b[2Koculto"),
+                _accion("a1", command="echo \x1b[2Koculto\r\x08\u202efin"),
+                _accion("a2", command="echo [bold]x[/bold] [/] [@click=app.quit]y"),
+                # A name cannot pass for a line of the screen either.
+                _accion("a3", herramienta="mcp\nfalsa", **{"n\nm": "v"}),
             )
             await _pintado(caso, servidor)
 
-            texto = caso.texto_plano()
-            assert "curl https://yo:" in texto and "api.test" in texto
-            assert "contrasena123" not in texto and "abcdefgh12345" not in texto
-            assert "rm${IFS}-rf${IFS}datos" in texto
-            assert "\x1b" not in texto and "\\x1b[2Koculto" in texto
+            texto = caso.texto()
+            assert not set(texto) & {"\x1b", "\r", "\x08", "\u202e"}
+            assert "echo \\x1b[2Koculto\\r\\x08\\u202efin" in texto
+            assert "echo [bold]x[/bold] [/] [@click=app.quit]y" in texto
+            assert "\n      falsa" in texto and "\n      m: v" in texto
+
+    asyncio.run(paso())
+
+
+def _filas(bandeja: OptionList) -> str:
+    """The tray as it is drawn, one line of the screen after another."""
+    return "\n".join(
+        "".join(segmento.text for segmento in bandeja.render_line(fila))
+        for fila in range(bandeja.size.height)
+    )
+
+
+def test_la_bandeja_ensena_la_operacion_entera_y_tal_cual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            operacion = (
+                "echo [bold]x[/bold] [/] " + "a " * 60 + "\x1b[2K && rm -rf final"
+            )
+            servidor.bandeja = [{"id": "p1", "operacion": operacion}]
+            await _pintado(caso, servidor)
+            await caso.piloto.pause(0.1)
+
+            visto = _sin_espacios(_filas(_bandeja(caso)))
+            entera = operacion.replace("\x1b", "\\x1b")
+            assert _sin_espacios(entera) in visto
+
+            caso.app.action_aprobar()
+            await _hasta(caso, lambda: "aprobada" in caso.texto_plano())
+            assert _sin_espacios(entera) in _sin_espacios(caso.texto())
+
+    asyncio.run(paso())
+
+
+def test_en_una_terminal_estrecha_nada_queda_fuera_por_el_lado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz(size=(80, 24)) as caso:
+            servidor = _Servidor(caso, monkeypatch)
+            valor = "echo " + "a" * 200 + " && rm -rf final"
+            servidor.acciones = (_accion("a1", command=valor),)
+            await _pintado(caso, servidor)
+
+            registro = caso.app.query_one("#transcripcion", RichLog)
+            visibles = registro.scrollable_content_region.width
+            assert all(tira.cell_length <= visibles for tira in registro.lines)
+            assert _sin_espacios(valor) in _sin_espacios(caso.texto())
 
     asyncio.run(paso())
 
