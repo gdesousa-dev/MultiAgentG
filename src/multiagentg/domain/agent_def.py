@@ -329,6 +329,44 @@ def _request(crudas: object) -> RequestOverlay:
     )
 
 
+#: The tags a subagent's conversation carries: that it is one, which declared
+#: agent it is, and which conversation asked for it. They are persisted with the
+#: conversation, whose tag keys take lowercase letters and digits only.
+TAG_INVOCATION = "maginvocation"
+TAG_AGENT = "magagentid"
+TAG_PARENT = "magparentid"
+
+
+@dataclass(frozen=True, slots=True)
+class ChildIdentity:
+    """Who a subagent's conversation is, as its tags say it."""
+
+    agent_id: str
+    parent_id: str
+
+
+def child_identity(tags: object) -> ChildIdentity | None:
+    """The identity a conversation's tags declare, or None for a primary one.
+
+    A conversation with none of the three tags is an ordinary primary. One with
+    any of them is a child and must carry all three, or it is refused with an
+    `AgentDefinitionError`: a half-written child never becomes a primary.
+    """
+    if not isinstance(tags, dict):
+        return None
+    if not any(key in tags for key in (TAG_INVOCATION, TAG_AGENT, TAG_PARENT)):
+        return None
+    for key in (TAG_INVOCATION, TAG_AGENT, TAG_PARENT):
+        value = tags.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise AgentDefinitionError(f"a subagent conversation without its {key} tag")
+    if tags[TAG_INVOCATION] != AgentInvocation.SUBAGENT:
+        raise AgentDefinitionError(
+            f"unknown {TAG_INVOCATION} tag {tags[TAG_INVOCATION]!r}"
+        )
+    return ChildIdentity(tags[TAG_AGENT], tags[TAG_PARENT])
+
+
 def legacy_mode_alias(table: object) -> str | None:
     """The `plan`/`build` a table still declares as its `mode`, or None.
 

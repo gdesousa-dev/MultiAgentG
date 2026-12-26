@@ -57,3 +57,14 @@ With no `agent.definition` nothing changes.
 
 `hidden` removes an agent from the listings and from the catalog the model sees; it is not a
 permission, so a hidden agent is still callable by its id. `disabled` removes it from both.
+
+## Subagent conversations at the gate
+
+A subagent's conversation carries three tags: `maginvocation=subagent`, `magagentid` (the declared
+agent) and `magparentid` (the conversation that asked for it). The gate, and every tool that reads
+the gate again while it runs, decides it with that agent's own definition and never with the
+parent's. A conversation with some of the three tags and not all of them runs nothing.
+
+A subagent has nobody to confirm with, so what would ask for a confirmation is refused. With
+`permission = "preguntar"` a subagent can only do what needs none; `automatico` lets it act within
+its rules.

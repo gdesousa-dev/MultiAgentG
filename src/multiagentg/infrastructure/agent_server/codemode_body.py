@@ -231,7 +231,7 @@ def autorizar(cwd: str | None = None) -> Decision:
     """
     from multiagentg.infrastructure.agent_server import gate_ejecucion
 
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     return decidir_herramienta(
         solo_lectura=False,
         riesgo=SecurityRisk.MEDIUM,
@@ -782,7 +782,7 @@ def _decision_de_llamada(
         politica as politica_de_corridas,
     )
 
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     decision = gate_ejecucion.decidir_accion(herramientas, accion, contexto, cwd)
     if decision.accion is Accion.DENEGAR:
         return decision.motivo
@@ -840,7 +840,7 @@ def _leer_pagina(args: Any, cwd: str | None) -> Any:
     from multiagentg.domain.risk import SecurityRisk as Riesgo
     from multiagentg.infrastructure.agent_server import gate_ejecucion
 
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     decision = decidir_herramienta(
         solo_lectura=True,
         riesgo=Riesgo.MEDIUM,
@@ -930,7 +930,7 @@ def _renombrar_sesion(destino: str, titulo: Any, cwd: str | None) -> Any:
         raise ValueError("the title cannot pass 200 characters")
     if not id_de_conversacion_valido(destino):
         raise ValueError(f"{destino!r} does not name a conversation of this server")
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     decision = decidir_herramienta(
         solo_lectura=False,
         riesgo=SecurityRisk.MEDIUM,
@@ -962,7 +962,7 @@ def _mover_sesion(destino: str, directorio: Any, cwd: str | None) -> Any:
         raise ValueError(f"{destino!r} does not name a conversation of this server")
     if not Path(directorio).is_dir():
         raise ValueError(f"{directorio!r} is not a directory of this machine")
-    contexto = gate_ejecucion.leer_contexto(cwd)
+    contexto = gate_ejecucion.current_context(cwd)
     decision = decidir_herramienta(
         solo_lectura=False,
         riesgo=SecurityRisk.MEDIUM,

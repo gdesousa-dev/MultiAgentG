@@ -1213,7 +1213,9 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
     return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
 
 
-def modelo_de_agente(nombre: str, destino=None, base=None, cwd=None) -> dict:
+def modelo_de_agente(
+    nombre: str, destino=None, base=None, cwd=None, invocation: str = "primary"
+) -> dict:
     """The LLM fields of a declared agent: its brain's model, from the registry.
 
     The model is not stored in the agent: it is the profile `defn.brain` of
@@ -1222,17 +1224,11 @@ def modelo_de_agente(nombre: str, destino=None, base=None, cwd=None) -> dict:
     the model declares, and with its `request` overlay, which is what its calls
     carry and another agent's do not. `destino` is `(puerto, token)` of our own
     server to route the call through `/v1`, or None for the direct profile (as in
-    a headless run). An undeclared agent —and a disabled one— is refused with its
-    reason.
+    a headless run). `invocation` is the kind of call, `primary` or `subagent`.
+    An undeclared agent, a disabled one and one whose mode does not accept that
+    call are refused with their reason before any model is resolved.
     """
-    defn = leer_agentes(base, cwd).get(nombre)
-    if defn is None:
-        raise MagApiError(f"agente {nombre!r} no está declarado en agents.toml")
-    if defn.disabled:
-        raise MagApiError(
-            f"agente {nombre!r} está deshabilitado en su definición: "
-            "no tiene modelo con el que correr"
-        )
+    defn = eligible_agent(nombre, invocation, base, cwd)
     perfil = _almacen_de_cerebros(base).profiles[defn.brain]
     from multiagentg.infrastructure.agent_server.llm_agente import (
         llm_del_perfil,

@@ -84,12 +84,14 @@ exacta, así que la misma operación con otros argumentos tiene otra huella y
 vuelve a preguntar.
 """
 
+import contextlib
 import functools
 import json
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -113,8 +115,10 @@ from multiagentg.application.hooks import (
 )
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
+    AgentDefinitionError,
     AgentInvocation,
     can_be_invoked,
+    child_identity,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
@@ -183,6 +187,7 @@ ORIGENES = (
 )
 
 _MARCA = "_mag_puerta_de_ejecucion"
+_MARCA_EJECUCION = "_mag_caller_identity"
 
 
 def _call_refusal(agent_id: object, invocation: str) -> str | None:
@@ -247,9 +252,7 @@ def leer_contexto(
     protegidas, variables = _rutas_y_variables()
 
     def refused(**reason) -> ContextoDePuerta:
-        return ContextoDePuerta(
-            rutas_protegidas=protegidas, variables=variables, **reason
-        )
+        return _refused_context(**reason)
 
     refusal = _call_refusal(agent_id, invocation)
     if refusal is not None:
@@ -301,6 +304,51 @@ def leer_contexto(
         rutas_protegidas=protegidas,
         variables=variables,
     )
+
+
+def _refused_context(**reason) -> ContextoDePuerta:
+    """A context that runs nothing, carrying why, with the protected paths."""
+    protegidas, variables = _rutas_y_variables()
+    return ContextoDePuerta(rutas_protegidas=protegidas, variables=variables, **reason)
+
+
+def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
+    """The context of the conversation carrying these tags.
+
+    Without identity tags it is the ordinary primary. A subagent's conversation
+    is decided with the agent its tags name, and one whose tags are incomplete
+    or unknown runs nothing.
+    """
+    try:
+        identity = child_identity(tags)
+    except AgentDefinitionError as exc:
+        return _refused_context(invocation_refusal=f"{exc}: nothing runs")
+    if identity is None:
+        return leer_contexto(cwd)
+    return leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+
+
+#: The tags of the conversation whose tool is running, set around each tool.
+_CALLER_TAGS: ContextVar[object] = ContextVar("mag_caller_tags", default=None)
+
+
+@contextlib.contextmanager
+def on_behalf_of(tags: object) -> Iterator[None]:
+    """Every gate reading inside answers for the conversation with these tags."""
+    token = _CALLER_TAGS.set(tags)
+    try:
+        yield
+    finally:
+        _CALLER_TAGS.reset(token)
+
+
+def current_context(cwd: str | None = None) -> ContextoDePuerta:
+    """The context a tool body decides with: that of the conversation calling it.
+
+    A tool body only knows a directory. Reading the gate by directory alone
+    would hand a subagent the parent's global definition.
+    """
+    return leer_contexto_de(_CALLER_TAGS.get(), cwd)
 
 
 def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
@@ -1580,6 +1628,40 @@ def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
     return _motivo_del_tope(maximo) if alcanzado else ""
 
 
+MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
+    "a subagent has nobody to confirm with, so what would ask for a confirmation "
+    "is refused"
+)
+
+
+def contexto_de_un_hijo(tags: object) -> bool:
+    """Whether these tags are those of a subagent, complete or not."""
+    try:
+        return child_identity(tags) is not None
+    except AgentDefinitionError:
+        return True
+
+
+def _envolver_ejecucion(agente) -> None:
+    """Each tool runs on behalf of its conversation (idempotent).
+
+    A tool body re-reads the gate from its own thread with a directory and
+    nothing else; the identity is installed here, in that same thread.
+    """
+    original = getattr(agente, "_execute_action_event", None)
+    if original is None or getattr(original, _MARCA_EJECUCION, False):
+        return
+
+    @functools.wraps(original)
+    def _execute_action_event(self, conversation, action_event):
+        state = getattr(conversation, "state", None)
+        with on_behalf_of(getattr(state, "tags", None)):
+            return original(self, conversation, action_event)
+
+    setattr(_execute_action_event, _MARCA_EJECUCION, True)
+    agente._execute_action_event = _execute_action_event
+
+
 def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     """Aplica la puerta a las acciones que el agente acaba de pedir.
 
@@ -1605,7 +1687,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
-    contexto = leer_contexto(cwd)
+    tags = getattr(state, "tags", None)
+    contexto = leer_contexto_de(tags, cwd)
+    # A subagent's conversation has nobody who can accept: what would be asked
+    # is refused, because its runner accepts a pending action on its own.
+    de_un_hijo = contexto_de_un_hijo(tags)
     paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
     if paso:
         for accion in acciones:
@@ -1619,7 +1705,9 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
-            if sin_nadie:
+            if de_un_hijo:
+                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
+            elif sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
                 # supervisión), y la conversación no se queda esperando.
@@ -1643,6 +1731,7 @@ def _envolver_agente(agente) -> None:
     conversación sea `NeverConfirm`, que es lo que traen las conversaciones de
     la API y las de la interfaz por defecto.
     """
+    _envolver_ejecucion(agente)
     original = agente._requires_user_confirmation
     if getattr(original, _MARCA, False):
         return
