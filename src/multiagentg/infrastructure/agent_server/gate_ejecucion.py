@@ -121,6 +121,7 @@ from multiagentg.domain.agent_def import (
     CALL_KINDS,
     AgentDefinitionError,
     AgentInvocation,
+    RequestOverlay,
     can_be_invoked,
     child_identity,
 )
@@ -148,7 +149,7 @@ from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import mag_api
+from multiagentg.infrastructure.agent_server import callers, mag_api
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.websearch_body import (
     ACCION as _WEBSEARCH_ACCION,
@@ -375,10 +376,18 @@ def _refused_context(**reason) -> ContextoDePuerta:
 def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
     """The context of the conversation carrying these tags.
 
-    Without identity tags it is the ordinary primary. A subagent's conversation
+    They are the ones `callers.believed_tags` answers, never those of a conversation
+    as they are: any client of the API writes tags. Without identity tags it is the ordinary primary. A subagent's conversation
     is decided with the agent its tags name, and one whose tags are incomplete
     or unknown runs nothing.
     """
+    if tags == callers.UNRECORDED:
+        return _refused_context(
+            invocation_refusal=(
+                "this conversation says it is a subagent and this server did not "
+                "open it as one: nothing runs"
+            )
+        )
     try:
         identity = child_identity(tags)
     except AgentDefinitionError as exc:
@@ -1822,7 +1831,7 @@ MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
 
 
 def contexto_de_un_hijo(tags: object) -> bool:
-    """Whether these tags are those of a subagent, complete or not."""
+    """Whether these believed tags are those of a subagent, complete or not."""
     try:
         return child_identity(tags) is not None
     except AgentDefinitionError:
@@ -1842,7 +1851,7 @@ def _envolver_ejecucion(agente) -> None:
     @functools.wraps(original)
     def _execute_action_event(self, conversation, action_event):
         state = getattr(conversation, "state", None)
-        with on_behalf_of(getattr(state, "tags", None)):
+        with on_behalf_of(callers.believed_tags(state)):
             return original(self, conversation, action_event)
 
     setattr(_execute_action_event, _MARCA_EJECUCION, True)
@@ -1874,7 +1883,7 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
-    tags = getattr(state, "tags", None)
+    tags = callers.believed_tags(state)
     contexto = leer_contexto_de(tags, cwd)
     # A subagent's conversation has nobody who can accept: what would be asked
     # is refused, because its runner accepts a pending action on its own.
@@ -1983,6 +1992,26 @@ def _implicit_primary(agent_prefs: dict, cwd: str | None):
     )
 
 
+def primary_overlay(cwd: str | None) -> RequestOverlay:
+    """The `request` overlay of the agent in force where a conversation is.
+
+    An unreadable declaration carries nothing: the gate refuses it by its own path.
+    """
+    try:
+        try:
+            prefs = mag_api.leer_prefs(cwd)
+        except mag_api.MagApiError:
+            prefs = mag_api.prefs_de_reserva()
+        definicion = str(prefs["agent"].get("definition", "") or "")
+        if definicion:
+            defn = mag_api.leer_agentes(None, cwd)[definicion]
+        else:
+            defn = _implicit_primary(prefs["agent"], cwd)
+    except mag_api.MagApiError, ManagedConfigError, KeyError, ValueError:
+        return RequestOverlay()
+    return RequestOverlay() if defn is None else defn.request
+
+
 def _aplicar_superposicion_al_llm(request, carpeta):
     """Apply the selected agent's request overlay to the conversation's real LLM.
 
@@ -1992,19 +2021,8 @@ def _aplicar_superposicion_al_llm(request, carpeta):
     """
     if not carpeta:
         return request
-    try:
-        try:
-            prefs = mag_api.leer_prefs(str(carpeta))
-        except mag_api.MagApiError:
-            prefs = mag_api.prefs_de_reserva()
-        definicion = str(prefs["agent"].get("definition", "") or "")
-        if definicion:
-            defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
-        else:
-            defn = _implicit_primary(prefs["agent"], str(carpeta))
-    except mag_api.MagApiError, KeyError, ValueError:
-        return request
-    if defn is None or defn.request.vacio():
+    superposicion = primary_overlay(str(carpeta))
+    if superposicion.vacio():
         return request
     agente = getattr(request, "agent", None)
     if agente is None:
@@ -2016,7 +2034,7 @@ def _aplicar_superposicion_al_llm(request, carpeta):
         _aplicar_superposicion,
     )
 
-    campos = _aplicar_superposicion({}, defn.request)
+    campos = _aplicar_superposicion({}, superposicion)
     agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
     return request.model_copy(update={"agent": agente})
 
@@ -2096,6 +2114,59 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
         ) from None
 
 
+def _refuse_reserved_tags(tags: object) -> None:
+    """Refuse the tags that say a conversation is a subagent's.
+
+    Only this server writes them, on the children it opens. The gate would run
+    nothing in a conversation that carries them, and saying it here says why.
+    """
+    if callers.claims_identity(tags):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "reserved_tags",
+                "motivo": "these tags are written by the server: "
+                + ", ".join(sorted(callers.RESERVED_TAGS)),
+            },
+        )
+
+
+async def _directory_of(servicio, conversation_id) -> str | None:
+    """Where a conversation works, or None when there is no such conversation."""
+    event_service = await servicio.get_event_service(conversation_id)
+    espacio = getattr(getattr(event_service, "stored", None), "workspace", None)
+    ruta = getattr(espacio, "working_dir", None)
+    return str(ruta) if ruta else None
+
+
+def _envolver_cambios(servicio) -> None:
+    """Changing and forking a conversation take no more than creating one does."""
+    cambiar = getattr(servicio, "update_conversation", None)
+    if cambiar is not None and not getattr(cambiar, _MARCA, False):
+
+        @functools.wraps(cambiar)
+        async def update_conversation(self, conversation_id, request):
+            _refuse_reserved_tags(getattr(request, "tags", None))
+            return await cambiar(self, conversation_id, request)
+
+        setattr(update_conversation, _MARCA, True)
+        servicio.update_conversation = update_conversation
+
+    bifurcar = getattr(servicio, "fork_conversation", None)
+    if bifurcar is not None and not getattr(bifurcar, _MARCA, False):
+
+        @functools.wraps(bifurcar)
+        async def fork_conversation(self, source_id, **options):
+            _refuse_reserved_tags(options.get("tags"))
+            carpeta = await _directory_of(self, source_id)
+            if carpeta is not None:
+                refuse_ineligible_primary(carpeta)
+            return await bifurcar(self, source_id, **options)
+
+        setattr(fork_conversation, _MARCA, True)
+        servicio.fork_conversation = fork_conversation
+
+
 def _envolver_conversaciones(servicio) -> None:
     """Las conversaciones nuevas heredan del modo activo la política mínima.
 
@@ -2120,6 +2191,7 @@ def _envolver_conversaciones(servicio) -> None:
                 carpeta = getattr(
                     getattr(request, "workspace", None), "working_dir", None
                 )
+                _refuse_reserved_tags(getattr(request, "tags", None))
                 refuse_ineligible_primary(str(carpeta) if carpeta else None)
                 # El comando ACP de la petición se decide ANTES de crear nada: si
                 # no está en la lista cerrada (`acp_permitidos`) pasa por esta
@@ -2189,6 +2261,7 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)
+    _envolver_cambios(ConversationService)
     _registrar_rutas(app, token)
 
     from multiagentg.infrastructure.agent_server.gate_mensajes import (

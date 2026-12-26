@@ -176,12 +176,21 @@ def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
         valor = getattr(options, campo)
         if valor is not None:
             kwargs[campo] = valor
+    overlay = options.overlay_for(perfil.name)
+    if overlay is not None:
+        if overlay.headers:
+            kwargs["extra_headers"] = dict(overlay.headers)
+        if overlay.body:
+            kwargs["extra_body"] = dict(overlay.body)
     if options.session_id is not None:
         # `litellm_session_id` is the session the library reads (it fills a
         # provider's own affinity header from it); the explicit header is what
         # reaches every other backend, the one the websocket handshake sends.
         kwargs["litellm_session_id"] = options.session_id
-        kwargs["extra_headers"] = {"x-litellm-session-id": options.session_id}
+        kwargs["extra_headers"] = {
+            **kwargs.get("extra_headers", {}),
+            "x-litellm-session-id": options.session_id,
+        }
 
 
 def _finish_of(choice) -> str | None:

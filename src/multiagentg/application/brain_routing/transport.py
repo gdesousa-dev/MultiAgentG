@@ -116,6 +116,19 @@ class Completion:
 
 
 @dataclass(frozen=True, slots=True)
+class ProfileOverlay:
+    """The headers and body fields one agent adds to its calls to one profile.
+
+    It names the profile because a router may answer from another, and what an agent
+    adds for one provider is not for the next.
+    """
+
+    profile: str
+    headers: tuple[tuple[str, str], ...] = ()
+    body: tuple[tuple[str, str | int | float | bool], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class RequestOptions:
     """Optional, request-scoped inputs of one brain call (spec 039).
 
@@ -139,6 +152,13 @@ class RequestOptions:
     tool_choice: object | None = None
     parallel_tool_calls: bool | None = None
     session_id: str | None = None
+    overlay: ProfileOverlay | None = None
+
+    def overlay_for(self, profile: str) -> ProfileOverlay | None:
+        """The overlay of this call, if it is for this profile."""
+        if self.overlay is None or self.overlay.profile != profile:
+            return None
+        return self.overlay
 
     def is_empty(self) -> bool:
         """Whether nothing was requested, so the legacy call is the call."""
@@ -152,6 +172,7 @@ class RequestOptions:
                 self.tool_choice,
                 self.parallel_tool_calls,
                 self.session_id,
+                self.overlay,
             )
         )
 

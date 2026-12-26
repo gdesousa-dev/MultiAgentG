@@ -29,22 +29,20 @@ from typing import Final
 
 from multiagentg.application.command_gate import Accion
 from multiagentg.domain.agent_def import (
-    TAG_AGENT,
-    TAG_INVOCATION,
-    TAG_PARENT,
     AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
     child_identity,
 )
-from multiagentg.domain.agent_profiles import PLAN, PURPOSE
+from multiagentg.domain.agent_profiles import PLAN, PURPOSE, is_builtin
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure.agent_server import (
+    callers,
     gate_ejecucion,
     mag_api,
-    presupuesto,
 )
 from multiagentg.infrastructure.agent_server.headless import TOOLS
+from multiagentg.infrastructure.agent_server.llm_agente import LOOPBACK
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 #: The destination of a server without a port of its own: there is no `/v1` to
@@ -168,8 +166,6 @@ def _builder(agent_id: str):
             cwd=cwd,
             invocation=AgentInvocation.SUBAGENT,
         )
-        if destination != DIRECT:
-            _charge_to(fields, agent_id)
         from openhands.sdk import LLM, Agent, AgentContext, Tool
         from openhands.sdk.context.condenser import default_condenser
 
@@ -190,20 +186,6 @@ def _builder(agent_id: str):
         )
 
     return build
-
-
-def _charge_to(fields: dict, agent_id: str) -> None:
-    """Make the calls of these LLM fields spend this agent's budget at `/v1`.
-
-    An overlay header of the same name, in any case, is dropped: two of them
-    would leave the choice to whichever the server read first.
-    """
-    name = presupuesto.AGENT_HEADER
-    overlay = fields.get("extra_headers") or {}
-    fields["extra_headers"] = {
-        key: value for key, value in overlay.items() if key.lower() != name.lower()
-    }
-    fields["extra_headers"][name] = presupuesto.agent_mark(agent_id)
 
 
 def ensure_registered(defn: AgentDefinition) -> None:
@@ -286,7 +268,7 @@ def _task_description() -> str:
 
 def check_parent_rules(parent, agent_id) -> None:
     """Refuse a call its parent's own agent may not make, before any factory."""
-    tags = getattr(getattr(parent, "state", None), "tags", None)
+    tags = callers.believed_tags(getattr(parent, "state", None))
     if gate_ejecucion.contexto_de_un_hijo(tags):
         raise SubagentRefused("a subagent cannot start another subagent")
     decision = gate_ejecucion.decide_subagent_call(
@@ -363,6 +345,18 @@ def bind_service(service, destination) -> None:
         _bind(event_service, destination)
 
 
+def _record_opened(child, agent_id: str, parent_id: str) -> None:
+    """Leave the record that makes this conversation a subagent's, while it is open."""
+    cwd, destination = current_invocation()
+    caller = callers.Caller(
+        agent=agent_id,
+        base_url=_own_v1(destination),
+        overlay=subagent_definition(agent_id, cwd).request,
+        child=True,
+    )
+    callers.record_child(child.state, parent_id, caller)
+
+
 def _wrap_manager() -> None:
     from openhands.tools.task import manager as vendor_manager
 
@@ -371,6 +365,7 @@ def _wrap_manager() -> None:
     start = task_manager.start_task
     create = task_manager._get_conversation
     resume_task = task_manager._resume_task
+    evict = task_manager._evict_task
 
     def start_task(
         self,
@@ -390,14 +385,22 @@ def _wrap_manager() -> None:
         # Without its parent's analyzer a child's actions carry no declared
         # risk, and `automatico` would treat every one of them as unknown.
         child.set_security_analyzer(self.parent_conversation.state.security_analyzer)
+        agent_id = kwargs["subagent_type"]
+        parent_id = str(self.parent_conversation.state.id)
         with child.state:
             child.state.tags = {
                 **child.state.tags,
-                TAG_INVOCATION: AgentInvocation.SUBAGENT.value,
-                TAG_AGENT: kwargs["subagent_type"],
-                TAG_PARENT: str(self.parent_conversation.state.id),
+                **callers.tags_of_child(agent_id, parent_id),
             }
+        _record_opened(child, agent_id, parent_id)
         return child
+
+    def _evict_task(self, task):
+        try:
+            return evict(self, task)
+        finally:
+            if task.conversation is not None:
+                callers.forget_child(task.conversation.state)
 
     def _resume_task(self, resume, subagent_type):
         task = self._tasks.get(resume)
@@ -407,6 +410,7 @@ def _wrap_manager() -> None:
         # The vendor opens it again without the limits of a run, so a child that
         # is continued would lose the ones it was created with.
         parent = self.parent_conversation
+        _record_opened(resumed.conversation, subagent_type, str(parent.state.id))
         resumed.conversation.max_iteration_per_run = parent.max_iteration_per_run
         resumed.conversation.max_budget_per_run = parent.max_budget_per_run
         return resumed
@@ -414,6 +418,7 @@ def _wrap_manager() -> None:
     task_manager.start_task = start_task
     task_manager._get_conversation = _get_conversation
     task_manager._resume_task = _resume_task
+    task_manager._evict_task = _evict_task
 
 
 def _without_delegation(tools: list) -> list:
@@ -427,6 +432,10 @@ def _without_delegation(tools: list) -> list:
         if close is not None:
             close()
     return kept
+
+
+def _is_child(state) -> bool:
+    return gate_ejecucion.contexto_de_un_hijo(callers.believed_tags(state))
 
 
 def _wrap_final_tools() -> None:
@@ -446,14 +455,14 @@ def _wrap_final_tools() -> None:
     def _initialize(self, state):
         first = not self._initialized
         initialize(self, state)
-        if first and gate_ejecucion.contexto_de_un_hijo(state.tags):
+        if first and _is_child(state):
             kept = _without_delegation(list(self._tools.values()))
             self._tools = {tool.name: tool for tool in kept}
 
     @functools.wraps(runtime_tools)
     def _runtime_mcp_tools_for_agent(self):
         tools = runtime_tools(self)
-        if not gate_ejecucion.contexto_de_un_hijo(self._state.tags):
+        if not _is_child(self._state):
             return tools
         # Left out and not closed: the tools of an MCP server share one client.
         return [tool for tool in tools if tool.name not in DELEGATION_TOOLS]
@@ -508,6 +517,101 @@ def _wrap_task_tool() -> None:
         setattr(task_tool.TaskTool, name, current(getattr(task_tool.TaskTool, name)))
 
 
+def _own_v1(destination) -> str:
+    """The `/v1` the agents of a server with this destination call, or ''."""
+    if destination is None or destination == DIRECT:
+        return ""
+    port, _ = destination
+    return f"http://{LOOPBACK}:{port}/v1"
+
+
+def _caller_of(conversation) -> callers.Caller | None:
+    """Who calls the brain when this conversation takes a step."""
+    child = callers.child_caller(getattr(conversation, "state", None))
+    if child is not None:
+        return child
+    base_url = _own_v1(getattr(conversation, _BOUND, None))
+    if not base_url:
+        return None
+    overlay = gate_ejecucion.primary_overlay(_working_dir(conversation))
+    return callers.Caller(agent="", base_url=base_url, overlay=overlay)
+
+
+def _wrap_calls() -> None:
+    """Each call an agent makes to our own `/v1` says whose it is.
+
+    The step knows the conversation and the transport knows the call, so the first
+    leaves who is acting and the second takes a ticket for as long as it lasts.
+    """
+    from openhands.sdk.agent import Agent
+    from openhands.sdk.llm import LLM
+
+    step, astep = Agent.step, Agent.astep
+    call, acall = LLM._transport_call, LLM._atransport_call
+
+    @functools.wraps(step)
+    def acting_step(self, conversation, *args, **kwargs):
+        with callers.acting(_caller_of(conversation)):
+            return step(self, conversation, *args, **kwargs)
+
+    @functools.wraps(astep)
+    async def acting_astep(self, conversation, *args, **kwargs):
+        with callers.acting(_caller_of(conversation)):
+            return await astep(self, conversation, *args, **kwargs)
+
+    @functools.wraps(call)
+    def _transport_call(self, **kwargs):
+        with callers.ticket(self.base_url) as value:
+            if value is not None:
+                headers = callers.with_ticket(kwargs.get("extra_headers"), value)
+                kwargs["extra_headers"] = headers
+            return call(self, **kwargs)
+
+    @functools.wraps(acall)
+    async def _atransport_call(self, **kwargs):
+        with callers.ticket(self.base_url) as value:
+            if value is not None:
+                headers = callers.with_ticket(kwargs.get("extra_headers"), value)
+                kwargs["extra_headers"] = headers
+            return await acall(self, **kwargs)
+
+    Agent.step, Agent.astep = acting_step, acting_astep
+    LLM._transport_call = _transport_call
+    LLM._atransport_call = _atransport_call
+
+
+#: The directory the listing in progress was asked for.
+_LISTED_CWD: ContextVar[str | None] = ContextVar("mag_listed_cwd", default=None)
+
+
+def _wrap_listing() -> None:
+    """`POST /api/sub-agents` lists the agents that run, and no other.
+
+    The route asks for the declared ones and then for the built-in ones, in one
+    call; the project it names is needed for both, because it may override either.
+    """
+    from openhands.agent_server import sub_agents_router as route
+
+    def discover_agents(project_dir=None, include_project=True, include_user=True):
+        cwd = str(project_dir) if project_dir and include_project else None
+        _LISTED_CWD.set(cwd)
+        with catalog_of(cwd):
+            declared = [d for d in registered_definitions() if not is_builtin(d.name)]
+        if include_user:
+            return declared
+        with catalog_of(None):
+            of_the_state = {d.name for d in registered_definitions()}
+        return [d for d in declared if d.name not in of_the_state]
+
+    def discover_builtin_agents(**_):
+        with catalog_of(_LISTED_CWD.get()):
+            shipped = [d for d in registered_definitions() if is_builtin(d.name)]
+        return [d.model_copy(update={"level": "builtin"}) for d in shipped]
+
+    route.discover_agents = discover_agents
+    route.discover_builtin_agents = discover_builtin_agents
+
+
 def _wrap_service() -> None:
     from openhands.agent_server.conversation_service import ConversationService
 
@@ -545,6 +649,8 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
         _wrap_manager()
         _wrap_task_tool()
         _wrap_final_tools()
+        _wrap_calls()
+        _wrap_listing()
         _wrap_service()
         setattr(vendor_manager.TaskManager, _MARK, True)
     _register_state_layer()

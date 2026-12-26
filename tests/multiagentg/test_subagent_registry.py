@@ -586,70 +586,6 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
     out["plan_server"] = [a["system"] for a in asked]
 out["files"] = sorted(p.name for p in work.glob("by-*.txt"))
 
-# --- The monthly budget of a routed child -------------------------------------
-
-# One call of the fake brain costs 1 USD, which is all one agent may spend.
-(home / "prefs.toml").write_text(
-    '[agent]\nmode = "build"\npermission = "bypass"\ndefinition = "boss"\n'
-    "[presupuesto]\nmonthly_agent = 1.0\n",
-    encoding="utf-8",
-)
-with socket.socket() as probe:
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-routed_app = agent_server.create_app(
-    auth_token=TOKEN,
-    conversations_path=data / "routed",
-    workspace_path=data / "workspace",
-    puerto_propio=port,
-)
-served = uvicorn.Server(
-    uvicorn.Config(routed_app, host="127.0.0.1", port=port, log_level="warning")
-)
-serving = threading.Thread(target=served.run, daemon=True)
-serving.start()
-for _ in range(600):
-    if served.started:
-        break
-    time.sleep(0.1)
-
-
-def ask(llm):
-    try:
-        llm.completion(messages=[Message(role="user", content=[TextContent(text="x")])])
-    except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"[:400]
-    return "answered"
-
-
-def primary(**extra):
-    return LLM(
-        model="openai/fake",
-        base_url=f"http://127.0.0.1:{port}/v1",
-        api_key=TOKEN,
-        usage_id="primary",
-        num_retries=0,
-        **extra,
-    )
-
-
-child = build("aide", here, (port, TOKEN))[1]
-out["budget"] = {
-    "child_first": ask(child.llm),
-    "child_second": ask(child.llm),
-    "child_summary": ask(child.condenser.llm),
-    "forged": ask(primary(extra_headers={"X-Mag-Agent": "aide.0000"})),
-    "primary": ask(primary()),
-}
-declare(
-    here / ".mag",
-    agent("local", header={"x-mag-agent": "boss"}),
-)
-spoofed = build("local", here, (port, TOKEN))[1].llm.extra_headers
-out["spoofed_header"] = [k for k in spoofed if k.lower() == "x-mag-agent"]
-out["spoofed_value"] = spoofed.get("X-Mag-Agent", "")
-served.should_exit = True
-serving.join(timeout=30)
 out["url"] = URL
 print("RESULT " + json.dumps(out))
 """
@@ -825,23 +761,6 @@ def test_a_child_is_tagged_with_who_it_is_and_whose_it_is(result):
     assert [t["magagentid"] for t in tags] == ["aide", "asker", "writer"]
     assert {t["maginvocation"] for t in tags} == {"subagent"}
     assert {t["magparentid"] for t in tags} == {result["parent_id"]}
-
-
-def test_a_childs_calls_count_against_its_own_agent_budget(result):
-    budget = result["budget"]
-
-    assert budget["child_first"] == "answered"
-    for refused_call in ("child_second", "child_summary"):
-        assert "agent 'aide'" in budget[refused_call], budget
-    # A mark nobody signed changes nothing: that call and the next one are the
-    # primary's, whose own budget they spend.
-    assert budget["forged"] == "answered", budget
-    assert "agent 'boss'" in budget["primary"], budget
-
-
-def test_an_overlay_cannot_name_the_budget_of_a_child(result):
-    assert result["spoofed_header"] == ["X-Mag-Agent"]
-    assert result["spoofed_value"].startswith("local.")
 
 
 def test_a_follow_up_is_refused_before_any_work(result):

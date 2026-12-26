@@ -94,7 +94,9 @@ class TransporteWebsocket(LLMTransport):
             with self._conectar(
                 _uri_de_websocket(profile.base_url),
                 cabeceras=_cabeceras(
-                    api_key, options.session_id if options is not None else None
+                    api_key,
+                    options.session_id if options is not None else None,
+                    options.overlay_for(profile.name) if options is not None else None,
                 ),
                 timeout_s=profile.timeout_s,
             ) as conexion:
@@ -148,6 +150,10 @@ def _aplicar_opciones(cuerpo: dict, perfil, options) -> None:
         valor = getattr(options, campo)
         if valor is not None:
             cuerpo[campo] = valor
+    overlay = options.overlay_for(perfil.name)
+    if overlay is not None:
+        for campo, valor in overlay.body:
+            cuerpo.setdefault(campo, valor)
 
 
 def _abrir(uri, *, cabeceras, timeout_s):
@@ -163,16 +169,23 @@ def _abrir(uri, *, cabeceras, timeout_s):
     )
 
 
-def _cabeceras(api_key, session_id=None):
+def _cabeceras(api_key, session_id=None, overlay=None):
     """Las cabeceras del apretón: la clave y la afinidad de sesión, si hay.
 
     Sin clave no se manda `Authorization` inventada: el centinela del camino
     HTTP (`ollama`) es una convención de litellm para sus clientes, no algo
     que se le pueda mandar a un servidor en una cabecera. La sesión (spec 039)
     viaja como `x-litellm-session-id`, la misma cabecera que manda el camino
-    HTTP, y solo cuando la petición la trae.
+    HTTP, y solo cuando la petición la trae. Las de la superposición del agente
+    que llama van también aquí, sin tocar la clave.
     """
     cabeceras = []
+    if overlay is not None:
+        cabeceras += [
+            (nombre, valor)
+            for nombre, valor in overlay.headers
+            if nombre.lower() != "authorization"
+        ]
     if api_key:
         cabeceras.append(("Authorization", f"Bearer {api_key}"))
     if session_id is not None:

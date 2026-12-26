@@ -197,6 +197,7 @@ responsibility:
 | Package | Layer | What it does |
 |---|---|---|
 | `domain/agent_profiles.py` | domain | the agents the product ships (`build`, `plan`, `general`, `explore`) as raw tables of `agents.toml`: data without a brain of its own, seeded before the user's layers |
+| `infrastructure/agent_server/callers.py` | infrastructure | who is calling: the server's record of the conversations it opened as subagents, and the ticket each call to our own `/v1` holds while it lasts |
 | `infrastructure/agent_server/subagent_body.py`, `subagent_tool.py` | infrastructure | the `subagent` tool: the rounds of a conversation's children (who runs one, who waits, who is told, what closing means) behind a port, and that port over the vendored task manager |
 | `domain/risk/` | domain | orderable risk, confirmation policies, permission rules and agent modes |
 | `domain/commands/` | domain | classifying a shell command without running it (LOW, HIGH or UNKNOWN) and reading what it launches (`analisis`: unquoted program and words, what is inside `sh -c`, `pwsh -Command`, `eval` and `sudo`/`env`/`xargs`, redirections, and whether a program is only known at run time; `escrituras`: which files a command writes, moves or deletes without redirecting anything, `cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`…; `git_riesgo`: the `git` forms that run a program or destroy, which no `allow` rule waives) |

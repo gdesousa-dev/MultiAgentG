@@ -49,7 +49,7 @@ legacy `mode`.
 | Where | What happens with an unknown, disabled or `subagent` agent |
 |---|---|
 | `PUT /api/prefs` | 400, nothing written. It judges the state registry only: an agent that only a project declares is selected from that project's `.mag/prefs.toml` |
-| Starting a conversation (server, ACP) | 403 `agente_no_invocable` before anything is created, judged on the state and project layers merged |
+| Starting or forking a conversation (server, ACP) | 403 `agente_no_invocable` before anything is created, judged on the state and project layers merged |
 | `mag run --agent`, `mag acp --agent` | refused before a model is resolved |
 | The execution gate, in a conversation already open | everything is denied, with the reason |
 
@@ -130,7 +130,10 @@ A rule names a tool as in `permisos.toml`. Two forms are worth knowing:
 ## Subagent conversations at the gate
 
 A subagent's conversation carries three tags: `maginvocation=subagent`, `magagentid` (the declared
-agent) and `magparentid` (the conversation that asked for it). The gate, and every tool that reads
+agent) and `magparentid` (the conversation that asked for it). Only the server writes them: the API
+answers 400 `reserved_tags` to a request that creates, changes or forks a conversation with any of
+them, and a conversation that carries them without the server having opened it as a subagent runs
+nothing. The gate, and every tool that reads
 the gate again while it runs, decides it with that agent's own definition and never with the
 parent's. A conversation with some of the three tags and not all of them runs nothing.
 
@@ -157,6 +160,9 @@ Each child takes from its own declaration, read again on every call:
 | `tools` | those tools; with none declared, `terminal`, `file_editor` and `task_tracker` |
 | `permission`, `execution`, `reglas`, `steps` | the gate's decision, as above |
 | `name` | its own `monthly_agent` budget: its calls through `/v1` are not the primary agent's ([monthly budget](monthly-budget.md)) |
+
+The `request` overlay of any agent, primary or subagent, reaches the brain its call names. When that
+brain fails and another answers, the overlay stays behind: it may carry a credential of the first.
 
 The parent's directory decides which project layer applies, so two projects may declare the same
 name differently. The child keeps the parent's run limits and security analyzer.
