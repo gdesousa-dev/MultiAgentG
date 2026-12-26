@@ -625,3 +625,48 @@ def test_crear_y_enviar_esperan_a_que_el_servidor_monte_el_agente() -> None:
     finally:
         servidor.shutdown()
         servidor.server_close()
+
+
+def test_las_acciones_pendientes_son_las_que_nada_ha_contestado() -> None:
+    """Read newest first, where the pending ones are: an observation, a
+    rejection or an error of the agent answers the action it names."""
+    pedidas: list[str] = []
+    eventos = [
+        {"kind": "ActionEvent", "id": "a4", "tool_call_id": "t4", "action": {}},
+        {"kind": "AgentErrorEvent", "id": "e3", "tool_call_id": "t3"},
+        {"kind": "ActionEvent", "id": "a3", "tool_call_id": "t3", "action": {}},
+        {"kind": "UserRejectObservation", "id": "r2", "action_id": "a2"},
+        {"kind": "ActionEvent", "id": "a2", "tool_call_id": "t2", "action": {}},
+        {"kind": "ObservationEvent", "id": "o1", "action_id": "a1"},
+        {"kind": "ActionEvent", "id": "a1", "tool_call_id": "t1", "action": {}},
+        # One the agent could not make valid never waits for anybody.
+        {"kind": "ActionEvent", "id": "a0", "tool_call_id": "t0", "action": None},
+    ]
+
+    class Historial(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self):
+            pedidas.append(self.path)
+            cuerpo = json.dumps({"items": eventos}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Historial)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            assert cliente.acciones_pendientes("conv-1") == ("a4",)
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert pedidas == [
+        "/api/conversations/conv-1/events/search?limit=100&sort_order=TIMESTAMP_DESC"
+    ]

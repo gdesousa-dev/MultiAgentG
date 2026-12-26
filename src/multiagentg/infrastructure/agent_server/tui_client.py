@@ -293,6 +293,39 @@ class ClienteTui:
         """
         return mensajes_de_eventos(self.eventos(conversacion))
 
+    def acciones_pendientes(self, conversacion: str) -> tuple[str, ...]:
+        """The ids of the actions of the agent that nothing has answered yet.
+
+        They are what a conversation waiting for confirmation waits about. The
+        route that answers it takes no id of its own, so the terminal compares
+        these before sending. Newest first: the pending ones are at the end of
+        the history, past the first page of a long one.
+        """
+        pagina = self._get(
+            f"/api/conversations/{conversacion}/events/search",
+            params={"limit": 100, "sort_order": "TIMESTAMP_DESC"},
+        )
+        items = pagina.get("items") if isinstance(pagina, Mapping) else None
+        contestadas: set[object] = set()
+        llamadas: set[object] = set()
+        pendientes: list[str] = []
+        for evento in items or []:
+            if not isinstance(evento, Mapping):
+                continue
+            tipo = evento.get("kind")
+            if tipo in ("ObservationEvent", "UserRejectObservation"):
+                contestadas.add(evento.get("action_id"))
+            elif tipo == "AgentErrorEvent":
+                llamadas.add(evento.get("tool_call_id"))
+            elif (
+                tipo == "ActionEvent"
+                and evento.get("action") is not None
+                and evento.get("id") not in contestadas
+                and evento.get("tool_call_id") not in llamadas
+            ):
+                pendientes.append(str(evento.get("id")))
+        return tuple(pendientes)
+
     def sesion_viva(self) -> dict[str, Any]:
         """`GET /api/sesion`: where the server left the user (P-118)."""
         datos = self._get("/api/sesion")
