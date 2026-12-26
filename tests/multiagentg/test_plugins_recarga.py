@@ -516,6 +516,29 @@ def test_the_route_reads_the_disk_off_the_event_loop(tmp_path: Path, monkeypatch
     assert hilos["lectura"] != hilos["bucle"]
 
 
+def test_the_route_answers_no_control_character_of_a_plugin(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    sucio = "1\n\x1b[2K\t\u202e\ud800"
+    _plugin_en_disco(estado, "bueno", version=sucio)
+    _plugin_en_disco(estado, "roto")
+
+    def _cargar_o_fallar(ruta: Path) -> PluginCargado:
+        if ruta.name == "roto":
+            raise PluginNoCargable(sucio)
+        return _cargar(ruta)
+
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_o_fallar
+    )
+    _registro_de_la_prueba(monkeypatch, Registro())
+    cuerpo = estado_de_plugins()
+    limpio = "1\\n\\x1b[2K\\t\\u202e\\ud800"
+    assert cuerpo["plugins"][0]["version"] == limpio
+    assert cuerpo["rechazados"] == [{"name": "roto", "motivo": limpio}]
+
+
 def test_the_route_answers_a_plugin_whose_links_go_round(tmp_path: Path, monkeypatch):
     estado = _estado(tmp_path, monkeypatch)
     ruta = _plugin_en_disco(estado, "ciclico")

@@ -1202,3 +1202,61 @@ def test_add_refuses_a_folder_of_the_project(tmp_path: Path, monkeypatch):
     with pytest.raises(lifecycle.PluginLifecycleError, match="sale de la carpeta"):
         lifecycle.anadir("del-proyecto", ".opencode/plugins/del-proyecto")
     assert not (estado / "plugins.toml").exists()
+
+
+#: A manifest text that would write a second plugin, claim another origin and
+#: erase the line it is on, if it reached the terminal as it is.
+FORJA = "1\torigin=manifest\nbackup\tbackup\thooks: pre_tool=allow\x1b[2K\r\u202e"
+
+
+def _una_por_linea(salida: lifecycle.Salida, campos: int) -> None:
+    for linea in salida.lineas:
+        assert linea.replace("\t", "").isprintable(), linea
+        assert linea.count("\t") == campos - 1, linea
+
+
+def test_the_text_of_a_plugin_cannot_forge_a_line(tmp_path: Path, monkeypatch):
+    """What a repository writes in its manifest stays inside its own field."""
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    ruta = proyecto / ".opencode" / "plugins" / "del-proyecto"
+    _reescribir(ruta, version=FORJA)
+    _lecturas(monkeypatch)
+    registro = Registro()
+    listado = lifecycle.listar(cwd=proyecto)
+    _una_por_linea(listado, 5)
+    assert listado.lineas[0].endswith("\torigin=project-discovery")
+    _una_por_linea(lifecycle.comprobar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(registro=registro, cwd=proyecto), 4)
+    _una_por_linea(lifecycle.comprobar(registro=registro, cwd=proyecto), 4)
+
+
+def test_the_reason_of_a_refusal_cannot_forge_a_line(tmp_path: Path, monkeypatch):
+    """The loader's reason may quote the file it could not read."""
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    registro = Registro()
+    _lecturas(monkeypatch)
+    lifecycle.actualizar(registro=registro, cwd=proyecto)
+    _reescribir(proyecto / ".opencode" / "plugins" / "del-proyecto", version="2.0.0")
+
+    def _falla(_ruta: Path) -> PluginCargado:
+        raise PluginNoCargable(FORJA)
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _falla)
+    _una_por_linea(lifecycle.listar(cwd=proyecto), 5)
+    _una_por_linea(lifecycle.comprobar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(registro=registro, cwd=proyecto), 4)
+
+
+def test_a_declared_source_and_an_error_stay_on_their_line(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado, "uno", fuente="uno\ndos\torigin=x")
+    _lecturas(monkeypatch)
+    _una_por_linea(lifecycle.listar(), 5)
+    _una_por_linea(lifecycle.comprobar(), 4)
+    (estado / "plugins.toml").write_text('"a\\nb\\u001b" = 1\n', encoding="utf-8")
+    for salida in (lifecycle.listar(), lifecycle.comprobar(), lifecycle.actualizar()):
+        assert salida.codigo == 1
+        _una_por_linea(salida, 1)

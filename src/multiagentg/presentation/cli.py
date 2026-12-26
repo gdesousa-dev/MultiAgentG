@@ -3701,6 +3701,7 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
     """
     from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.plugins import terminal
+    from multiagentg.infrastructure.plugins.descubrimiento import legible
 
     estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
     resultado = terminal.resolver(
@@ -3723,11 +3724,11 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
             opciones = ", ".join(
                 f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
             )
-            linea += f"\topciones: {opciones}"
-        linea += f"\t({plugin.motivo})"
+            linea += f"\topciones: {legible(opciones)}"
+        linea += f"\t({legible(plugin.motivo)})"
         stream.write(linea + "\n")
     for entrada, motivo in resultado.rechazados:
-        stream.write(f"rechazado: {entrada} — {motivo}\n")
+        stream.write(f"rechazado: {legible(entrada)} — {legible(motivo)}\n")
     return 0
 
 
@@ -3741,20 +3742,21 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
     other three discover the plugins of the project the command runs in.
     """
     from multiagentg.infrastructure.plugins import lifecycle
+    from multiagentg.infrastructure.plugins.descubrimiento import legible
 
     if args.plugin_cmd == "add":
         try:
             fuente = lifecycle.anadir(args.nombre, args.ruta)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {exc}\n")
+            stream.write(f"Error: {legible(str(exc))}\n")
             return 1
-        stream.write(f"plugin {args.nombre.strip()} añadido: {fuente}\n")
+        stream.write(f"plugin {args.nombre.strip()} añadido: {legible(fuente)}\n")
         return 0
     if args.plugin_cmd == "remove":
         try:
             lifecycle.quitar(args.nombre)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {exc}\n")
+            stream.write(f"Error: {legible(str(exc))}\n")
             return 1
         stream.write(f"plugin {args.nombre.strip()} quitado\n")
         return 0

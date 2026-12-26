@@ -53,6 +53,7 @@ from multiagentg.infrastructure.plugins.config import (
     activado,
     desde_entorno,
 )
+from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.manifiesto import (
     PluginDeclarado,
     PluginNoDeclarado,
@@ -350,16 +351,34 @@ def _hooks_texto(declaracion: PluginDeclarado) -> str:
     return ", ".join(f"{hook}={modo}" for hook, modo in declaracion.hooks)
 
 
-def _linea_base(declaracion: PluginDeclarado) -> str:
+def _linea(*campos: str) -> str:
+    """One output line: its fields, none of which can add a field or a line.
+
+    A version, a source or a reason carries text of the plugin's files, and a
+    discovered plugin's files are a repository's.
+    """
+    return "\t".join(legible(campo) for campo in campos)
+
+
+def _fallo(motivo: object) -> Salida:
+    return Salida((_linea(f"Error: {motivo}"),), 1)
+
+
+def _campos_base(declaracion: PluginDeclarado) -> tuple[str, str, str]:
     return (
-        f"{declaracion.name}\t{declaracion.source}\thooks: {_hooks_texto(declaracion)}"
+        declaracion.name,
+        declaracion.source,
+        f"hooks: {_hooks_texto(declaracion)}",
     )
 
 
 def _desactivadas(
-    declaraciones: tuple[PluginDeclarado, ...],
+    declaraciones: tuple[PluginDeclarado, ...], *resto: str
 ) -> tuple[str, ...]:
-    return tuple(f"{_linea_base(d)}\tdisabled by MAG_PLUGINS" for d in declaraciones)
+    return tuple(
+        _linea(*_campos_base(d), "disabled by MAG_PLUGINS", *resto)
+        for d in declaraciones
+    )
 
 
 def _seleccion(
@@ -397,8 +416,8 @@ def _error_del_manifiesto(resultado: registro_declarado.Resultado) -> str:
     return dict(resultado.rechazados).get("plugins.toml", "")
 
 
-def _con_origen(linea: str, origen: str) -> str:
-    return f"{linea}\torigin={origen}"
+def _origen(candidato: registro_declarado.Candidato) -> str:
+    return f"origin={candidato.origin}"
 
 
 def listar(
@@ -424,23 +443,22 @@ def listar(
     try:
         declaraciones = _declaraciones(entorno, ruta_manifiesto)
     except PluginLifecycleError as exc:
-        return Salida((f"Error: {exc}",), 1)
+        return _fallo(exc)
     if not activado(entorno):
         lineas.extend(
-            _con_origen(linea, registro_declarado.MANIFIESTO)
-            for linea in _desactivadas(declaraciones)
+            _desactivadas(declaraciones, f"origin={registro_declarado.MANIFIESTO}")
         )
         return Salida(tuple(lineas), 0)
     try:
         desde_entorno(entorno)
     except PluginsConfigInvalida as exc:
-        return Salida((f"Error: {exc}",), 1)
+        return _fallo(exc)
     resultado = registro_declarado.cargar_declarados(
         ruta_manifiesto, entorno, registro, cwd=cwd
     )
     error = _error_del_manifiesto(resultado)
     if error:
-        return Salida((f"Error: {error}",), 1)
+        return _fallo(error)
     rechazados = dict(resultado.rechazados)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
@@ -453,9 +471,7 @@ def listar(
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
             estado = f"rechazado: {motivo}"
-        lineas.append(
-            _con_origen(f"{_linea_base(declaracion)}\t{estado}", candidato.origin)
-        )
+        lineas.append(_linea(*_campos_base(declaracion), estado, _origen(candidato)))
     return Salida(tuple(lineas), 0)
 
 
@@ -484,7 +500,7 @@ def comprobar(
         if nombre is not None and not candidatos:
             raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
     except (PluginLifecycleError, PluginsConfigInvalida) as exc:
-        return Salida((f"Error: {exc}",), 1)
+        return _fallo(exc)
     registro = Registro() if registro is None else registro
     lineas: list[str] = []
     codigo = 0
@@ -493,8 +509,12 @@ def comprobar(
         motivo = candidato.motivo or candidato.impedimento()
         if candidato.ruta is None or motivo:
             lineas.append(
-                f"{declaracion.name}\t{declaracion.source}\t"
-                f"baseline=unknown\terror: {motivo}"
+                _linea(
+                    declaracion.name,
+                    declaracion.source,
+                    "baseline=unknown",
+                    f"error: {motivo}",
+                )
             )
             codigo = 1
             continue
@@ -507,8 +527,12 @@ def comprobar(
             detalle = f"error: {inspeccion.motivo}"
             codigo = 1
         lineas.append(
-            f"{declaracion.name}\t{declaracion.source}\t"
-            f"baseline={inspeccion.base}\t{detalle}"
+            _linea(
+                declaracion.name,
+                declaracion.source,
+                f"baseline={inspeccion.base}",
+                detalle,
+            )
         )
     return Salida(tuple(lineas), codigo)
 
@@ -542,7 +566,7 @@ def actualizar(
         if nombre is not None and not resultado.candidatos:
             raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
     except (PluginLifecycleError, PluginsConfigInvalida) as exc:
-        return Salida((f"Error: {exc}",), 1)
+        return _fallo(exc)
     rechazados = dict(resultado.rechazados)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
@@ -551,18 +575,13 @@ def actualizar(
     for candidato in resultado.candidatos:
         declaracion = candidato.declaracion
         if declaracion.name in avisos:
-            lineas.append(
-                f"{_linea_base(declaracion)}\t"
-                f"última versión válida mantenida: {avisos[declaracion.name]}"
-            )
+            detalle = f"última versión válida mantenida: {avisos[declaracion.name]}"
             codigo = 1
         elif declaracion.name in cargados:
-            lineas.append(
-                f"{_linea_base(declaracion)}\t"
-                f"cargado: {_version(cargados[declaracion.name].cargado)}"
-            )
+            detalle = f"cargado: {_version(cargados[declaracion.name].cargado)}"
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
-            lineas.append(f"{_linea_base(declaracion)}\tsin versión anterior: {motivo}")
+            detalle = f"sin versión anterior: {motivo}"
             codigo = 1
+        lineas.append(_linea(*_campos_base(declaracion), detalle))
     return Salida(tuple(lineas), codigo)

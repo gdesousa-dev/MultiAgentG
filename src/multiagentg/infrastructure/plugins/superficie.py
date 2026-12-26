@@ -33,6 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
 
@@ -50,7 +51,7 @@ def _decision(decision) -> dict:
     return {
         "punto": decision.punto,
         "veredicto": decision.veredicto.value,
-        "motivo": decision.motivo,
+        "motivo": legible(decision.motivo),
         "efecto": decision.sentido.efecto.value if decision.sentido else None,
     }
 
@@ -70,6 +71,9 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
     disk: a plugin that changed is the one that answers, not the one the server
     booted with. `avisos` says the same about a plugin that could not be read
     again and is still running with its last good declaration.
+
+    No control character of a plugin's files travels: an interface that prints
+    the answer as it is does not have to clean it.
     """
     with _LECTURA:
         resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
@@ -77,9 +81,9 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
         return {"on": False}
     plugins = [
         {
-            "name": cargado.cargado.name,
-            "version": cargado.cargado.version,
-            "source": cargado.declaracion.source,
+            "name": legible(cargado.cargado.name),
+            "version": legible(cargado.cargado.version),
+            "source": legible(cargado.declaracion.source),
             "hooks": [_decision(d) for d in cargado.decisiones],
             "origin": cargado.origin,
         }
@@ -89,11 +93,12 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
         "on": True,
         "plugins": plugins,
         "rechazados": [
-            {"name": nombre, "motivo": motivo}
+            {"name": nombre, "motivo": legible(motivo)}
             for nombre, motivo in resultado.rechazados
         ],
         "avisos": [
-            {"name": nombre, "motivo": motivo} for nombre, motivo in resultado.avisos
+            {"name": nombre, "motivo": legible(motivo)}
+            for nombre, motivo in resultado.avisos
         ],
     }
 

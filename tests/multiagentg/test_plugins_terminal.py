@@ -435,6 +435,24 @@ def test_the_cli_says_it_when_the_switch_is_off(capsys, estado_cli, monkeypatch)
     assert "apagado" in capsys.readouterr().out
 
 
+def test_the_text_of_the_terminal_manifest_stays_on_its_line(capsys, tmp_path):
+    """An option name is any text the file quotes: it cannot write a line."""
+    from multiagentg.presentation import cli
+    from multiagentg.presentation.tui import _linea_de_terminal
+
+    _plugin(tmp_path / "plugins" / "uno")
+    _manifiesto(
+        tmp_path,
+        'plugins = [{ name = "uno", options = { "a\\nb\\u001b[2K" = 1 } }]\n',
+    )
+    assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
+    (linea,) = _lineas(capsys)
+    assert linea.replace("\t", "").isprintable()
+    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=1\t")
+    (plugin,) = resolver(entorno={"MULTIAGENTG_HOME": str(tmp_path)}).plugins
+    assert _linea_de_terminal(plugin).isprintable()
+
+
 def test_the_cli_lists_a_refusal_with_its_reason(capsys, tmp_path):
     from multiagentg.presentation import cli
 
