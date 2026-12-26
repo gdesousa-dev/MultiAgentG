@@ -786,3 +786,358 @@ def test_nada_de_lo_pedido_antes_del_primer_turno_se_pierde(
             assert caso.cliente.historial == historial
 
     asyncio.run(paso())
+
+
+# --- What a pending creation may and may not hold up -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("orden", "ruta"), [("/undo", "deshacer"), ("/redo", "rehacer")]
+)
+def test_el_historial_pedido_mientras_se_crea_va_a_la_nueva(
+    orden: str, ruta: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is written then is for the conversation on its way: the one still on
+    screen is not rolled back in its place."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida("conv-nueva")
+            monkeypatch.setattr(caso.cliente, "crear", retenida)
+
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            _escribir(caso, orden)
+            await caso.piloto.pause()
+
+            assert caso.cliente.historial == []
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(caso.cliente.historial))
+            assert caso.cliente.historial == [(ruta, "conv-nueva")]
+
+    asyncio.run(paso())
+
+
+def test_con_nada_abierto_lo_escrito_tras_ctrl_n_va_a_la_nueva(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            retenida = _Retenida("conv-nueva")
+            monkeypatch.setattr(caso.cliente, "crear", retenida)
+
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            _escribir(caso, "hola")
+            await caso.piloto.pause()
+
+            # A second ctrl+n would create a second conversation.
+            assert "ctrl+n crea una" not in caso.texto_plano()
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(caso.cliente.enviados))
+            assert caso.cliente.enviados == [("conv-nueva", "hola")]
+
+    asyncio.run(paso())
+
+
+@pytest.mark.parametrize("retenido", ["crear", "enviar"])
+def test_lo_que_espera_una_conversacion_no_detiene_a_las_demas(
+    retenido: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}, {"id": "conv-B"}]
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-A")
+            retenida = _Retenida("conv-nueva")
+            if retenido == "crear":
+                monkeypatch.setattr(caso.cliente, "crear", retenida)
+                caso.app.action_nueva()
+                _escribir(caso, "para la nueva")
+            else:
+                enviar = caso.cliente.enviar
+
+                def enviar_a(conversacion: str, texto: str) -> None:
+                    if conversacion == "conv-A":
+                        retenida(conversacion, texto)
+                    enviar(conversacion, texto)
+
+                monkeypatch.setattr(caso.cliente, "enviar", enviar_a)
+                _escribir(caso, "para la primera")
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-B")
+            _escribir(caso, "para B")
+            await _hasta(caso, lambda: ("conv-B", "para B") in caso.cliente.enviados)
+            _escribir(caso, "/undo")
+            await _hasta(caso, lambda: bool(caso.cliente.historial))
+
+            assert caso.cliente.historial == [("deshacer", "conv-B")]
+            assert retenida.sueltas == []  # the other one is still waiting
+            retenida.soltar.set()
+            await _hasta(caso, lambda: len(caso.cliente.enviados) == 2)
+
+    asyncio.run(paso())
+
+
+@pytest.mark.parametrize(
+    ("orden", "ruta"), [("/undo", "deshacer"), ("/redo", "rehacer")]
+)
+def test_una_orden_de_historial_sin_contestar_queda_sin_confirmar(
+    orden: str, ruta: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`run` says what is left unconfirmed when the terminal is closed."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida(dict(_RESPUESTA_OK, sentido=ruta))
+            monkeypatch.setattr(caso.cliente, ruta, retenida)
+
+            _escribir(caso, orden)
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+
+            assert caso.app.sin_confirmar == [orden]
+            retenida.soltar.set()
+            await _hasta(caso, lambda: caso.app.sin_confirmar == [])
+
+    asyncio.run(paso())
+
+
+# --- Reading and answering, off the screen's loop ----------------------------------
+
+_PREGUNTA = {"id": "p1", "operacion": "¿A o B?", "opciones": ["A", "B"]}
+
+
+@pytest.mark.parametrize(
+    "ruta",
+    [
+        "informacion",
+        "conversaciones",
+        "sesion_viva",
+        "transcripcion",
+        "conversacion",
+        "bandeja",
+        "servidores_mcp",
+    ],
+)
+def test_la_pantalla_contesta_mientras_se_lee_el_servidor(
+    ruta: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "" if ruta == "sesion_viva" else "conv-A"
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}]
+            vacio: Any = {} if ruta in ("informacion", "sesion_viva") else []
+            retenida = _Retenida({} if ruta == "conversacion" else vacio)
+            monkeypatch.setattr(caso.cliente, ruta, retenida)
+
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            await caso.piloto.press("o", "k")
+
+            assert caso.entrada().value == "ok"
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(retenida.sueltas))
+            assert retenida.sueltas[0] is True
+
+    asyncio.run(paso())
+
+
+@pytest.mark.parametrize(
+    ("ruta", "pendientes", "pedir"),
+    [
+        ("aprobar", [{"id": "p1"}], lambda app: app.action_aprobar()),
+        ("denegar", [{"id": "p1"}], lambda app: app.action_denegar()),
+        ("responder_pregunta", [_PREGUNTA], lambda app: app.action_opcion("1")),
+        ("responder", [], lambda app: app.action_aprobar()),
+    ],
+)
+def test_la_pantalla_contesta_mientras_se_resuelve_una_confirmacion(
+    ruta: str,
+    pendientes: list[dict[str, Any]],
+    pedir: Callable[[TuiApp], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}]
+            monkeypatch.setattr(caso.cliente, "bandeja", lambda: pendientes)
+            monkeypatch.setattr(
+                caso.cliente,
+                "conversacion",
+                lambda _c: {"execution_status": "waiting_for_confirmation"},
+            )
+            retenida = _Retenida()
+            monkeypatch.setattr(caso.cliente, ruta, retenida)
+            caso.app.action_refrescar()
+            await _hasta(
+                caso,
+                lambda: (
+                    len(caso.app.pendientes) == len(pendientes)
+                    and caso.app._estado_de_abierta == "waiting_for_confirmation"
+                ),
+            )
+
+            pedir(caso.app)
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            await caso.piloto.press("o", "k")
+
+            assert caso.entrada().value == "ok"
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(retenida.sueltas))
+            assert retenida.sueltas == [True]
+
+    asyncio.run(paso())
+
+
+_DE_B = {"role": "user", "text": "de B"}
+
+
+def test_lo_leido_de_una_conversacion_no_se_pinta_en_la_que_se_eligio_despues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}, {"id": "conv-B"}]
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-A")
+            retenida = _Retenida([{"role": "user", "text": "solo de A"}])
+            monkeypatch.setattr(
+                caso.cliente,
+                "transcripcion",
+                lambda c: retenida(c) if c == "conv-A" else [_DE_B],
+            )
+            monkeypatch.setattr(
+                caso.cliente,
+                "conversacion",
+                lambda c: (
+                    {"execution_status": "waiting_for_confirmation"}
+                    if c == "conv-A"
+                    else {}
+                ),
+            )
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-B")
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(retenida.sueltas))
+            await caso.piloto.pause(0.2)
+
+            await _hasta(caso, lambda: "de B" in caso.texto_plano())
+            assert "solo de A" not in caso.texto_plano()
+            assert caso.app._estado_de_abierta != "waiting_for_confirmation"
+
+    asyncio.run(paso())
+
+
+def test_lo_que_esperaba_en_una_conversacion_no_se_aprueba_en_otra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status on screen is of the one before until the next read: ctrl+a
+    pressed in between must not approve what the person has not seen."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}, {"id": "conv-B"}]
+            monkeypatch.setattr(
+                caso.cliente,
+                "conversacion",
+                lambda _c: {"execution_status": "waiting_for_confirmation"},
+            )
+            respuestas: list[str] = []
+            monkeypatch.setattr(
+                caso.cliente,
+                "responder",
+                lambda c, _aceptar: respuestas.append(c),
+            )
+            caso.app.action_refrescar()
+            await _hasta(
+                caso,
+                lambda: caso.app._estado_de_abierta == "waiting_for_confirmation",
+            )
+            retenida = _Retenida({})
+            monkeypatch.setattr(caso.cliente, "informacion", retenida)
+
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-B")
+            caso.app.action_aprobar()
+            await caso.piloto.pause(0.2)
+            retenida.soltar.set()
+
+            assert respuestas == []
+
+    asyncio.run(paso())
+
+
+def test_una_lista_leida_antes_de_crear_no_quita_la_conversacion_nueva(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}]
+            caso.app.abierta = ""
+            anterior = _Retenida([{"id": "conv-A"}])
+            completa = [{"id": "conv-A"}, {"id": "conv-nueva"}]
+            monkeypatch.setattr(
+                caso.cliente,
+                "conversaciones",
+                lambda: anterior() if not anterior.llamadas else completa,
+            )
+            monkeypatch.setattr(caso.cliente, "crear", lambda _d: "conv-nueva")
+
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: bool(anterior.llamadas))
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-nueva")
+            anterior.soltar.set()
+            await _hasta(caso, lambda: len(caso.app.conversaciones) == 2)
+
+            assert caso.app.abierta == "conv-nueva"
+
+    asyncio.run(paso())
+
+
+def test_una_confirmacion_no_se_contesta_dos_veces_mientras_sale_la_primera(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the screen answering, a second ctrl+a arrives while the first answer
+    is out: it could reach what the agent asks next, which nobody has seen."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}]
+            monkeypatch.setattr(
+                caso.cliente,
+                "conversacion",
+                lambda _c: {"execution_status": "waiting_for_confirmation"},
+            )
+            retenida = _Retenida()
+            monkeypatch.setattr(caso.cliente, "responder", retenida)
+            caso.app.action_refrescar()
+            await _hasta(
+                caso,
+                lambda: caso.app._estado_de_abierta == "waiting_for_confirmation",
+            )
+
+            caso.app.action_aprobar()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            caso.app.action_aprobar()
+            await caso.piloto.pause(0.2)
+
+            assert retenida.llamadas == [("conv-A", True)]
+            assert "aún no ha llegado" in caso.texto_plano()
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(retenida.sueltas))
+
+    asyncio.run(paso())
