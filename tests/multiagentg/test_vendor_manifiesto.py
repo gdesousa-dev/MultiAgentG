@@ -212,6 +212,9 @@ CANVAS_PROPIOS = frozenset(
         "src/services/canvas-ui.test.ts",
         # Test de la exportacion contra nuestra ruta (PC-09, spec 006 r3).
         "src/components/features/conversation/transcript-export-modal.test.tsx",
+        # Independent decoder of the pairing QR matrix (spec 038): reads the
+        # production fixture at the repository root with jsQR, dev-only.
+        "src/fixtures/pair-qr/pair-qr.test.ts",
         "src/utils/conversation-local-storage.test.ts",
         # Tests de la telemetría apagada.
         "src/components/features/analytics/telemetry-consent-banner.test.tsx",

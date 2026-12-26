@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "multiagentg"
-version = "6.2.222"
+version = "6.2.238"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -71,6 +71,10 @@ dependencies = [
     # transport tests decide whether the schema warning still fires.
     "litellm==1.114.2",
     "Pillow>=12.3.0,<14.0.0",
+    # The pairing QR (spec 038): the maintained encoder the owner approved
+    # (ADR-0082). No `pil` extra: the terminal text comes from `print_ascii`
+    # and no image factory is used, so Pillow is not needed for this.
+    "qrcode==8.2",
     "python-frontmatter>=1.1.0,<2.0.0",
     # The ceiling is 5.0.0 and not 4.0.0: the lock resolves 4.2.0, so
     # major 4 has to stay inside the range.

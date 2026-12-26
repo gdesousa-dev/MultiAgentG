@@ -23,12 +23,13 @@ folder and no second notion of project appears.
 
 What this module does NOT do:
 
-- it does not fetch a URL that the destination gate refuses. A URL is a destination,
-  and the ONE rule for that is `brain_health.destinos.motivo_de_bloqueo_web`
-  (`infrastructure/agent_server/references.py:136` applies the very same one to a
-  reference, and `infrastructure/web/fetch.py:321` to the agent's `webfetch`): a
-  private link and loopback are refused here too, so the instruction layer has no
-  more reach than the agent has. No second copy of that rule;
+- it does not fetch a URL that the destination gate refuses, neither the declared
+  one nor any it redirects to. A URL is a destination, and the ONE rule for that
+  is `brain_health.destinos.motivo_de_bloqueo_web`
+  (`infrastructure/agent_server/references.py` applies the very same one to a
+  reference, and `infrastructure/web/fetch.py` to the agent's `webfetch`): a
+  link-local address and loopback are refused here too, so the instruction layer
+  has no more reach than the agent has. No second copy of that rule;
 - it does not accept a credential: `domain.secretos.hallazgos` (P-121), the rule the
   memories and the MCP writes obey, and it is applied before anything is read;
 - it does not render, patch or otherwise touch the text it reads: it reads it and
@@ -40,6 +41,7 @@ destination gate has accepted the address— so it lives here and not in the dom
 
 import fnmatch
 import ipaddress
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,8 @@ from multiagentg.domain.instrucciones import (
     declaraciones,
 )
 from multiagentg.domain.secretos import hallazgos
+from multiagentg.infrastructure.brain_health import sonda
+from multiagentg.infrastructure.web import guarded
 
 #: How much a single file read for an instruction may be. The header goes into the
 #: prompt, so one instruction cannot carry a whole repository.
@@ -124,6 +128,15 @@ def motivo_de_url(url: str) -> str:
     visto = hallazgos(url)
     if visto:
         return "the address carries a credential: " + ", ".join(visto)
+    return _motivo_de_destino(url)
+
+
+def _motivo_de_destino(url: str) -> str:
+    """Why no request goes to this address, or '' when one may.
+
+    The half of `motivo_de_url` that also holds for where a redirect points: a
+    signed address there is the server's own, not a credential of the user.
+    """
     try:
         import urllib.parse
 
@@ -190,19 +203,65 @@ def _texto_de_fichero(ruta: Path) -> str:
         return f"(the instruction {ruta.name} cannot be read: {e})"
 
 
+class _PuertaEnCadaSalto(urllib.request.HTTPRedirectHandler):
+    """The destination gate on every address a read is sent on to, not only the
+    first: whoever answers a redirect chooses where the next request goes."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        motivo = _motivo_de_destino(newurl)
+        if motivo:
+            fp.close()
+            raise InstruccionesError(f"it redirects to a refused address: {motivo}")
+        nueva = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nueva is not None:
+            # urllib copies it from the request before, and this hop may not go
+            # through that proxy. The proxy handler adds it again when it does.
+            nueva.remove_header("Proxy-authorization")
+        return nueva
+
+
+def _no_leida(url: str, motivo: object) -> str:
+    return f"(the instruction at {url} cannot be read: {motivo})"
+
+
 def _texto_de_url(url: str) -> str:
     """The answer of an address, or the reason it could not be read.
 
-    Only http(s), already accepted by `motivo_de_url`. The request carries no key,
-    no cookie and no `Authorization` of anyone: an instruction reads a page, it does
-    not act as the user anywhere.
+    The whole read, resolutions and redirects included, has `TIMEOUT_S` seconds
+    (`web.guarded.run_within`): a server that drips does not park the start of a
+    conversation.
     """
+    try:
+        return guarded.run_within(
+            TIMEOUT_S, lambda plazo: _leer_url(url, plazo), name="instruccion"
+        )
+    except guarded.DeadlineReached:
+        return _no_leida(url, f"deadline reached ({TIMEOUT_S:g} s)")
+
+
+def _leer_url(url: str, plazo: guarded.Deadline) -> str:
+    """One read of an address inside its deadline.
+
+    No request is made to an address `motivo_de_url` refuses, to one it redirects
+    to that the gate refuses, or to a refused address the name resolves to when
+    connecting (`web.guarded`). The request carries no key, no cookie and no
+    `Authorization` of anyone: an instruction reads a page, it does not act as the
+    user anywhere.
+    """
+    motivo = motivo_de_url(url)
+    if motivo:
+        return _no_leida(url, motivo)
     peticion = urllib.request.Request(url, headers={"Accept": "text/plain, */*"})
     try:
-        with urllib.request.urlopen(peticion, timeout=TIMEOUT_S) as respuesta:
-            crudo = respuesta.read(TOPE_RESPUESTA + 1)
-    except Exception as e:  # URLError, HTTPError, socket.timeout, ValueError
-        return f"(the instruction at {url} cannot be read: {e})"
+        abridor = guarded.opener(_PuertaEnCadaSalto, deadline=plazo)
+        restante = max(plazo.restante(), sonda._TIMEOUT_MINIMO_S)
+        with abridor.open(peticion, timeout=restante) as respuesta:
+            crudo = sonda._leer_acotado(respuesta, TOPE_RESPUESTA, plazo)
+    except urllib.error.HTTPError as e:
+        e.close()  # it holds the response of the server open
+        return _no_leida(url, e)
+    except Exception as e:  # URLError, socket.timeout, ValueError
+        return _no_leida(url, e)
     texto = crudo[:TOPE_RESPUESTA].decode("utf-8", errors="replace")
     if len(crudo) > TOPE_RESPUESTA:
         texto += "\n[cut at the size cap of an instruction]"
@@ -212,9 +271,10 @@ def _texto_de_url(url: str) -> str:
 def texto_de(instruccion: Instruccion, base: Path) -> str:
     """What one instruction contributes to the header, as text.
 
-    A URL is read only after `motivo_de_url` has accepted it; the refusal travels
-    in place of the content, and it names the instruction's own reason so the
-    prompt says why a block is missing instead of silently dropping it.
+    A URL is read only after `motivo_de_url` has accepted it (`_texto_de_url`); the
+    refusal travels in place of the content, and it names the instruction's own
+    reason so the prompt says why a block is missing instead of silently dropping
+    it.
     """
     if instruccion.forma == URL:
         return _texto_de_url(instruccion.objetivo)

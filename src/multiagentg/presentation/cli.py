@@ -5,6 +5,7 @@ secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
 import argparse
 import asyncio
+import contextlib
 import csv
 import difflib
 import io
@@ -915,9 +916,11 @@ def build_parser() -> argparse.ArgumentParser:
             "`plugins_terminal.toml` de la carpeta de estado, no "
             "`plugins.toml`. La lista es la de esta terminal: se lee de la "
             "carpeta de estado que se nombre y nunca del servidor, así que un "
-            "servidor que corre con otra carpeta de estado no se la lleva. No "
-            "escribe nada: el manifiesto se escribe a mano, como `plugins.toml` "
-            "y el resto del estado."
+            "servidor que corre con otra carpeta de estado no se la lleva. "
+            "La lista no escribe nada: `plugins_terminal.toml` se escribe a "
+            "mano. El manifiesto aparte `plugins.toml` puede escribirse a mano "
+            "o cambiarse con `mag plugin add` y `mag plugin remove`; consulta "
+            "`docs/guides/plugins.md`."
         ),
     )
     plugins_terminal_parser.add_argument(
@@ -932,7 +935,67 @@ def build_parser() -> argparse.ArgumentParser:
     plugins_terminal_sub.add_parser(
         "list",
         help="Los plugins en uso, en el orden del manifiesto, con sus opciones.",
+        description=(
+            "Los plugins en uso, en el orden del manifiesto, con sus opciones. "
+            "La lista no escribe nada: `plugins_terminal.toml` se escribe a "
+            "mano. El manifiesto aparte `plugins.toml` puede escribirse a mano "
+            "o cambiarse con `mag plugin add` y `mag plugin remove`; consulta "
+            "`docs/guides/plugins.md`."
+        ),
     )
+
+    plugin_parser = subparsers.add_parser(
+        "plugin",
+        help="Plugins locales de `plugins.toml`: añadir, listar, comprobar, "
+        "actualizar y quitar (P-122).",
+        description=(
+            "Gestiona los plugins locales que declara `plugins.toml` de la "
+            "carpeta de estado: añade una carpeta que ya está dentro de la "
+            "carpeta de plugins, lista lo declarado con su carga, comprueba o "
+            "actualiza su carga y quita una declaración. No copia ni borra "
+            "código, no descarga nada, no ejecuta hooks y no toca "
+            "`plugins_terminal.toml`, que se escribe a mano."
+        ),
+    )
+    plugin_sub = plugin_parser.add_subparsers(dest="plugin_cmd", required=True)
+    anadir_plugin = plugin_sub.add_parser(
+        "add", help="Declara NAME con la carpeta PATH, que debe existir dentro."
+    )
+    anadir_plugin.add_argument("nombre", help="Nombre del plugin (a-z, 0-9, _ o -).")
+    anadir_plugin.add_argument(
+        "ruta", help="Carpeta del plugin: relativa al directorio actual o absoluta."
+    )
+    listar_plugin = plugin_sub.add_parser(
+        "list", help="Lo declarado, con sus hooks y su estado de carga."
+    )
+    listar_plugin.add_argument(
+        "--builtin",
+        action="store_true",
+        help="Incluye el inventario de plugins integrados, que está vacío.",
+    )
+    comprobar_plugin = plugin_sub.add_parser(
+        "check",
+        help="Comprueba sin guardar nada: no cambia el registro ni las fuentes.",
+    )
+    comprobar_plugin.add_argument(
+        "nombre",
+        nargs="?",
+        default=None,
+        help="Un plugin declarado (por defecto, todos).",
+    )
+    actualizar_plugin = plugin_sub.add_parser(
+        "update", help="Recarga en el registro de esta ejecución lo declarado."
+    )
+    actualizar_plugin.add_argument(
+        "nombre",
+        nargs="?",
+        default=None,
+        help="Un plugin declarado (por defecto, todos).",
+    )
+    quitar_plugin = plugin_sub.add_parser(
+        "remove", help="Quita la declaración NAME; su carpeta no se toca."
+    )
+    quitar_plugin.add_argument("nombre")
 
     conversacion_parser = subparsers.add_parser(
         "conversacion",
@@ -1527,12 +1590,17 @@ def _credenciales_del_canal(
 def _imprimir_enlace_de_emparejamiento(
     args: argparse.Namespace, app, mount, stream
 ) -> None:
-    """El enlace de un solo uso de `mag pair`, en la terminal que arrancó el servidor.
+    """The one-time link of `mag pair`, on the terminal that started the server.
 
-    Lo emite el registro que vive en el estado de la app (`emparejamiento.py`),
-    con el puerto por el que este servidor se sirve de verdad: el código no lo
-    inventa la CLI ni viaja por ningún sitio que no sea la memoria del proceso.
-    Un solo uso, cinco minutos, y solo desde esta máquina.
+    The registry in the app's state issues it (`emparejamiento.py`), with the
+    port this server is really served on: the CLI does not make up the code, and
+    the code travels nowhere but through the memory of the process. One use,
+    five minutes, and only from this machine.
+
+    The QR comes first and is dispensable (`pair_qr.py`): if the encoder or the
+    terminal cannot cope with it, the text link stays with its warning and the
+    server starts all the same. So nothing written here may escape: starting
+    does not depend on a terminal knowing how to draw.
     """
     from multiagentg.infrastructure.agent_server.emparejamiento import (
         Emparejamiento,
@@ -1541,19 +1609,57 @@ def _imprimir_enlace_de_emparejamiento(
 
     pareja = getattr(app.state, "emparejamiento", None)
     if not isinstance(pareja, Emparejamiento):
-        stream.write(
+        _escribir_sin_fallar(
+            stream,
             "Aviso: el emparejamiento no quedó montado: el servidor arrancó sin "
-            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n"
+            "la superficie de emparejamiento (B-37) y no hay enlace que emitir.\n",
         )
         return
     enlace = pareja.emitir(f"http://{mount.host}:{mount.port}")
-    stream.write("  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n")
-    for linea in lineas_del_enlace(enlace):
-        stream.write(f"    {linea}\n")
-    stream.write(
-        "    ábrelo en esta máquina; no hay codificador de QR vendido, así que el "
-        "enlace se imprime como texto.\n"
-    )
+    # The header once: the fallback repeats it only if writing it failed.
+    cabecera = False
+    try:
+        # Imported here: a missing encoder is one more way of having no QR.
+        from multiagentg.infrastructure.agent_server import pair_qr
+
+        stream.write(_CABECERA_ENLACE)
+        cabecera = True
+        pair_qr.escribir(enlace.url, stream)
+        for linea in lineas_del_enlace(enlace):
+            stream.write(f"    {linea}\n")
+        stream.write(_INSTRUCCION_QR)
+    except Exception:
+        # The warning is constant and never carries the error: not its text, not
+        # the URL outside the usual link, not the code, not a stack trace.
+        _cerrar_fila(stream)
+        _escribir_sin_fallar(stream, AVISO_SIN_QR)
+        if not cabecera:
+            _escribir_sin_fallar(stream, _CABECERA_ENLACE)
+        for linea in lineas_del_enlace(enlace):
+            _escribir_sin_fallar(stream, f"    {linea}\n")
+        _escribir_sin_fallar(stream, _INSTRUCCION_TEXTO)
+
+
+#: The pairing output when the QR cannot be drawn: constant, and never the error.
+AVISO_SIN_QR = "Aviso: QR no disponible; se conserva el enlace textual.\n"
+_CABECERA_ENLACE = "  enlace de emparejamiento (un solo uso, caduca en 5 minutos):\n"
+_INSTRUCCION_QR = "    escanea el QR o abre el enlace en esta máquina.\n"
+_INSTRUCCION_TEXTO = "    abre el enlace en esta máquina.\n"
+
+
+def _escribir_sin_fallar(stream, texto: str) -> None:
+    """Best effort: a terminal that cannot be written to does not stop the start."""
+    with contextlib.suppress(Exception):
+        stream.write(texto)
+
+
+def _cerrar_fila(stream) -> None:
+    """Close what a failed drawing left half written, best effort: a terminal's
+    colours first, then the line, so that the warning starts on its own."""
+    with contextlib.suppress(Exception):
+        if stream.isatty():
+            stream.write("\x1b[0m")
+    _escribir_sin_fallar(stream, "\n")
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
@@ -3509,8 +3615,10 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
 
     The list is the terminal's own: it is read from the state directory this
     command names and never from the server, so a server that runs with
-    another state directory does not take it away. It writes nothing: the
-    manifest is written by hand, like `plugins.toml` and the rest of the state.
+    another state directory does not take it away. It writes nothing:
+    `plugins_terminal.toml` is written by hand. The separate `plugins.toml`
+    manifest may be written by hand or changed with `mag plugin add` and
+    `mag plugin remove` (`docs/guides/plugins.md`).
     """
     from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.plugins import terminal
@@ -3542,6 +3650,43 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
     for entrada, motivo in resultado.rechazados:
         stream.write(f"rechazado: {entrada} — {motivo}\n")
     return 0
+
+
+def _run_plugin(args: argparse.Namespace, stream) -> int:
+    """`mag plugin`: the local lifecycle of `plugins.toml`, printed as it comes.
+
+    The grammar, the output and the exit codes live here; what each command
+    means (strict reads, atomic writes, registry lifetime) lives in
+    `infrastructure.plugins.lifecycle`, which answers lines and a code.
+    `add` and `remove` never load a source, not even with the switch off.
+    """
+    from multiagentg.infrastructure.plugins import lifecycle
+
+    if args.plugin_cmd == "add":
+        try:
+            fuente = lifecycle.anadir(args.nombre, args.ruta)
+        except lifecycle.PluginLifecycleError as exc:
+            stream.write(f"Error: {exc}\n")
+            return 1
+        stream.write(f"plugin {args.nombre.strip()} añadido: {fuente}\n")
+        return 0
+    if args.plugin_cmd == "remove":
+        try:
+            lifecycle.quitar(args.nombre)
+        except lifecycle.PluginLifecycleError as exc:
+            stream.write(f"Error: {exc}\n")
+            return 1
+        stream.write(f"plugin {args.nombre.strip()} quitado\n")
+        return 0
+    if args.plugin_cmd == "list":
+        salida = lifecycle.listar(con_builtin=args.builtin)
+    elif args.plugin_cmd == "check":
+        salida = lifecycle.comprobar(args.nombre)
+    else:
+        salida = lifecycle.actualizar(args.nombre)
+    for linea in salida.lineas:
+        stream.write(linea + "\n")
+    return salida.codigo
 
 
 def _secreto_de_stdin(autorizacion: str) -> str:
@@ -4671,6 +4816,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_mcp(args, sys.stdout)
     if args.command == "plugins-terminal":
         return _run_plugins_terminal(args, sys.stdout)
+    if args.command == "plugin":
+        return _run_plugin(args, sys.stdout)
     if args.command == "conversacion":
         return _run_conversacion(args, sys.stdout)
     if args.command == "logs":

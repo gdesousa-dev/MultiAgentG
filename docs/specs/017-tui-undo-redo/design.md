@@ -19,6 +19,8 @@ The existing `_linea_pedida` branch remains first and unchanged. Only when no MC
 
 The recognized command clears the composer immediately. If no conversation is open, it renders `(sin conversación abierta: ctrl+n crea una)` with no route, worker, model send or refresh. Otherwise `on_input_submitted` captures `conversacion = self.abierta` and passes `partial(self._historial, sentido, conversacion)` to `run_worker(name="enviar", exclusive=True)`. Textual creates and awaits the coroutine. A later selection change cannot retarget an already-submitted operation.
 
+A send, `/undo` or `/redo` written while `ctrl+n` is pending waits for that creation and acts on the new conversation, never on the one still on screen; sends and history take turns per conversation, so one never waits for another's.
+
 The `enviar` group coordinates only `_enviar` and `_historial`; no mutual-exclusion claim is made about `crear`, `resolver`, `mcp` or `refresco`. `_historial` calls `self.cliente.deshacer(conversacion)` or `rehacer(conversacion)` and never `self.cliente.enviar`. Success renders only validated `sentido`, `paso.id`, `punto`, `resguardo` and `aviso`, then awaits `_refrescar()` for the conversation open at refresh time without reassigning `self.abierta`.
 
 The client wrappers pass the captured id as JSON `conversation`, not a query parameter. Existing `_post` supplies both token headers, loopback refusal, `trust_env=False`, the finite timeout and HTTP/transport `ErrorTui` conversion. No route or backend source changes.

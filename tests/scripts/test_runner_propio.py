@@ -1,4 +1,6 @@
-"""El CI corre en el runner propio y no deja abierta una puerta al código ajeno."""
+"""El CI principal corre en runners alojados por GitHub; el runner propio queda
+para el loop post-PR y el trabajo local, y ningún workflow deja abierta una
+puerta al código ajeno."""
 
 import os
 import re
@@ -30,12 +32,18 @@ def test_hay_workflows():
     assert {p.name for p in WORKFLOWS} == {"loop-post-pr.yml", "tests.yml"}
 
 
-@pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
-def test_todos_los_jobs_corren_en_el_runner_propio(ruta):
-    for nombre, job in _cargar(ruta)["jobs"].items():
+def test_los_jobs_de_tests_corren_en_runners_alojados_por_github():
+    flujo = _cargar(RAIZ / ".github" / "workflows" / "tests.yml")
+    for nombre, job in flujo["jobs"].items():
+        assert job["runs-on"] == "windows-latest", nombre
+        assert "self-hosted" not in str(job["runs-on"]), nombre
+
+
+def test_loop_post_pr_corre_en_el_runner_propio():
+    flujo = _cargar(RAIZ / ".github" / "workflows" / "loop-post-pr.yml")
+    for nombre, job in flujo["jobs"].items():
         etiquetas = job["runs-on"]
-        assert isinstance(etiquetas, list), f"{nombre}: runs-on debe ser una lista"
-        assert "self-hosted" in etiquetas and "mag-ci" in etiquetas, nombre
+        assert etiquetas == ["self-hosted", "windows", "x64", "mag-ci"], nombre
 
 
 @pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
@@ -206,3 +214,16 @@ def test_la_documentacion_del_runner_nombra_el_script_y_la_etiqueta():
     assert "scripts\\instalar-runner.ps1" in doc
     assert "mag-ci" in doc
     assert "MAG_RUNNER_TOKEN" in doc
+
+
+def test_el_adr_pone_las_condiciones_previas_a_publicar_el_repo():
+    """A `pull_request` run takes the workflow file from the PR itself, so the
+    fork guard of `tests.yml` does not protect the self-hosted runner: a fork
+    can delete it and ask for the runner's labels. The ADR has to say what is
+    done before the repository goes public."""
+    adr = RAIZ / "docs" / "adr" / "0014-self-hosted-github-actions-runner.md"
+    texto = " ".join(adr.read_text(encoding="utf-8").split())
+    assert "no fork code reaches either runner" not in texto
+    assert "Before the repository goes public" in texto
+    assert "the self-hosted runner is unregistered" in texto
+    assert "Require approval for all external contributors" in texto

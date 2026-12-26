@@ -9,9 +9,7 @@ que el ejecutor dice de sí mismo. Son iguales en Linux y en Windows.
 
 import contextlib
 import json
-import os
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -26,29 +24,11 @@ from multiagentg.infrastructure.ejecutor_python import (
     _rutas_negadas,
 )
 from tests.multiagentg.plazos import MARGEN_S, PLAZO_HOLGADO_S
+from tests.multiagentg.process_probe import is_running
 
 
 def _ejecutar(programa: str, plazo_s: float = PLAZO_HOLGADO_S):
     return EjecutorPythonLocal().ejecutar(programa, plazo_s)
-
-
-def _proceso_vivo(pid: int) -> bool:
-    if os.name == "nt":
-        listado = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            check=False,
-        ).stdout
-        return str(pid) in listado.split()
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 def test_cumple_el_puerto() -> None:
@@ -113,18 +93,19 @@ def test_un_bucle_infinito_se_corta_por_plazo_y_el_proceso_muere() -> None:
     plazo_s = 1.0
     inicio = time.monotonic()
     resultado = _ejecutar(
-        "import os, sys\nprint(os.getpid(), flush=True)\nwhile True:\n    pass",
+        "import os, time\nprint(os.getpid(), time.time(), flush=True)\n"
+        "while True:\n    pass",
         plazo_s=plazo_s,
     )
     espera = time.monotonic() - inicio
     assert resultado.agotado and not resultado.correcto
     assert resultado.codigo is None
     assert 0.9 * plazo_s <= espera < plazo_s + MARGEN_S
-    pid = int(resultado.salida.split()[0])
+    pid, visto_vivo = resultado.salida.split()[:2]
     hasta = time.monotonic() + MARGEN_S
-    while _proceso_vivo(pid) and time.monotonic() < hasta:
+    while is_running(int(pid), float(visto_vivo)) and time.monotonic() < hasta:
         time.sleep(0.05)
-    assert not _proceso_vivo(pid)
+    assert not is_running(int(pid), float(visto_vivo))
 
 
 def test_un_bucle_que_imprime_sin_parar_se_corta_por_tope_de_salida() -> None:

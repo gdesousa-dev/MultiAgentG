@@ -24,9 +24,11 @@ Everything else here is pure.
 
 import json
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, ClassVar
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -575,3 +577,256 @@ def test_un_fallo_de_transporte_del_historial_no_lleva_la_clave() -> None:
     assert exc.value.status_code == 0
     assert "/api/deshacer/deshacer" in exc.value.detalle
     assert "clave-de-la-prueba" not in exc.value.detalle
+
+
+# --- The routes that build the agent ----------------------------------------------
+
+
+def test_crear_y_enviar_esperan_a_que_el_servidor_monte_el_agente() -> None:
+    """Both routes answer once the server has built the agent's tools.
+
+    On Windows that is git and a PowerShell session, which on a loaded machine
+    takes longer than the time of the ordinary routes: the terminal said the
+    conversation could not be created while the server was creating it.
+    """
+    plazo_ordinario_s = 0.2
+    montaje_s = plazo_ordinario_s * 5
+
+    class Lento(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def _contestar(self, datos: dict[str, Any]) -> None:
+            cuerpo = json.dumps(datos).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def do_GET(self):
+            self._contestar({"active_agent_profile_id": "perfil-1"})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            time.sleep(montaje_s)
+            self._contestar({"id": "conv-1"})
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Lento)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(
+            base, "clave-de-la-prueba", timeout_s=plazo_ordinario_s
+        ) as cliente:
+            assert cliente.crear("repo") == "conv-1"
+            cliente.enviar("conv-1", "hola")
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def test_las_acciones_pendientes_son_las_que_nada_ha_contestado() -> None:
+    """Read newest first, where the pending ones are: an observation, a
+    rejection or an error of the agent answers the action it names."""
+    pedidas: list[str] = []
+    eventos = [
+        {
+            "kind": "ActionEvent",
+            "id": "a4",
+            "tool_name": "terminal",
+            "tool_call_id": "t4",
+            "action": {},
+        },
+        {"kind": "AgentErrorEvent", "id": "e3", "tool_call_id": "t3"},
+        {
+            "kind": "ActionEvent",
+            "id": "a3",
+            "tool_name": "terminal",
+            "tool_call_id": "t3",
+            "action": {},
+        },
+        {"kind": "UserRejectObservation", "id": "r2", "action_id": "a2"},
+        {
+            "kind": "ActionEvent",
+            "id": "a2",
+            "tool_name": "terminal",
+            "tool_call_id": "t2",
+            "action": {},
+        },
+        {"kind": "ObservationEvent", "id": "o1", "action_id": "a1"},
+        {
+            "kind": "ActionEvent",
+            "id": "a1",
+            "tool_name": "terminal",
+            "tool_call_id": "t1",
+            "action": {},
+        },
+        # One the agent could not make valid never waits for anybody.
+        {
+            "kind": "ActionEvent",
+            "id": "a0",
+            "tool_name": "terminal",
+            "tool_call_id": "t0",
+            "action": None,
+        },
+    ]
+
+    class Historial(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self):
+            pedidas.append(self.path)
+            cuerpo = json.dumps({"items": eventos}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Historial)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            [pendiente] = cliente.acciones_pendientes("conv-1")
+            assert (pendiente.id, pendiente.herramienta) == ("a4", "terminal")
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+    assert pedidas == [
+        "/api/conversations/conv-1/events/search?limit=100&sort_order=TIMESTAMP_DESC"
+    ]
+
+
+# --- The events, however many there are --------------------------------------------
+
+
+@contextmanager
+def _historial_paginado(eventos: list[dict[str, Any]], respuesta: Any = None):
+    """The events route as the server pages it: oldest or newest first, from
+    `page_id` on, at most `limit`, and the id the next page starts at."""
+    pedidas: list[dict[str, str]] = []
+
+    class Paginas(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self):
+            consulta = dict(parse_qsl(urlsplit(self.path).query))
+            pedidas.append(consulta)
+            orden = list(eventos)
+            if consulta.get("sort_order") == "TIMESTAMP_DESC":
+                orden.reverse()
+            ids = [e["id"] for e in orden]
+            desde = ids.index(consulta["page_id"]) if "page_id" in consulta else 0
+            hasta = desde + int(consulta.get("limit", "100"))
+            datos = {
+                "items": orden[desde:hasta],
+                "next_page_id": ids[hasta] if hasta < len(ids) else None,
+            }
+            cuerpo = json.dumps(datos if respuesta is None else respuesta).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Paginas)
+    servidor.daemon_threads = True
+    hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
+    hilo.start()
+    try:
+        base = f"http://127.0.0.1:{servidor.server_address[1]}"
+        with tui_client.ClienteTui(base, "clave-de-la-prueba") as cliente:
+            yield cliente, pedidas
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+def _mensaje(numero: int) -> dict[str, Any]:
+    return {
+        "kind": "MessageEvent",
+        "id": f"m{numero}",
+        "llm_message": {
+            "role": "user",
+            "content": [{"type": "text", "text": f"linea {numero}"}],
+        },
+    }
+
+
+def test_la_transcripcion_llega_a_lo_mas_nuevo_y_solo_lee_lo_que_falta() -> None:
+    eventos = [_mensaje(n) for n in range(250)]
+    with _historial_paginado(eventos) as (cliente, pedidas):
+        assert cliente.transcripcion("conv-1")[-1]["text"] == "linea 249"
+        assert len(pedidas) == 3
+
+        eventos.append(_mensaje(250))
+        mensajes = cliente.transcripcion("conv-1")
+        assert [m["text"] for m in mensajes] == [f"linea {n}" for n in range(251)]
+        assert pedidas[3:] == [
+            {"limit": "100", "sort_order": "TIMESTAMP", "page_id": "m249"}
+        ]
+
+
+def test_las_acciones_pendientes_se_buscan_en_todas_las_paginas() -> None:
+    eventos = [_mensaje(n) for n in range(250)]
+    eventos[5] = {
+        "kind": "ActionEvent",
+        "id": "vieja",
+        "tool_name": "terminal",
+        "tool_call_id": "t",
+        "action": {
+            "command": "ls",
+            "reset": False,
+            "input": "",
+            "timeout": None,
+            "kind": "TerminalAction",
+        },
+    }
+    with _historial_paginado(eventos) as (cliente, pedidas):
+        [pendiente] = cliente.acciones_pendientes("conv-1")
+    assert pendiente.id == "vieja"
+    assert pendiente.argumentos == (
+        ("command", "ls"),
+        ("reset", "false"),
+        ("input", ""),
+        ("timeout", "null"),
+    )
+    assert len(pedidas) == 3
+
+
+@pytest.mark.parametrize(
+    "respuesta",
+    [
+        [],
+        {"otra": "cosa"},
+        {"items": "x"},
+        {"items": [1]},
+        {"items": [], "next_page_id": 7},
+        # A page that points at itself would be read for ever.
+        {"items": [], "next_page_id": "m0"},
+        {"items": [{"kind": "ActionEvent", "action": {}}]},
+    ],
+)
+def test_una_pagina_de_eventos_mal_formada_es_un_error(respuesta: Any) -> None:
+    with (
+        _historial_paginado([_mensaje(0)], respuesta) as (cliente, _pedidas),
+        pytest.raises(tui_client.ErrorTui),
+    ):
+        cliente.acciones_pendientes("conv-1")
+
+
+@pytest.mark.parametrize("respuesta", [[], {}, {"pendientes": "x"}])
+def test_una_bandeja_mal_formada_es_un_error_y_no_una_vacia(respuesta: Any) -> None:
+    with (
+        _historial_paginado([_mensaje(0)], respuesta) as (cliente, _pedidas),
+        pytest.raises(tui_client.ErrorTui),
+    ):
+        cliente.bandeja()

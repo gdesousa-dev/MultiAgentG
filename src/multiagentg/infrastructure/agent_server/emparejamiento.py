@@ -34,11 +34,10 @@ Three properties, one per row of the audit:
   127.0.0.1 exists —B-38, the public bind, is still the owner's decision— so
   there is nothing here to reach from outside and nothing to tunnel through.
 
-No QR is rendered here: no encoder is vendored —checked in `pyproject.toml`, in
-`uv.lock` and in the vendored tree— and adding one is a dependency decision
-that belongs to the owner (P-035), not a detail of this fix. What the launcher
-prints is what a QR would encode: the URL, alone, so that the text on the
-terminal never carries the token.
+The drawing of the link lives in `pair_qr.py`, a sibling of this module, and it
+encodes this URL and nothing else. What the launcher prints as text is the same
+payload, so neither the drawing nor the text on the terminal ever carries the
+token.
 """
 
 import secrets
@@ -223,12 +222,9 @@ _DETALLES = {
 
 
 def lineas_del_enlace(enlace: Enlace) -> list[str]:
-    """The link as the launcher's terminal writes it.
+    """The link as the launcher's terminal writes it: the URL, line by line.
 
-    The URL, and nothing else: what a QR would encode is this string, and the
-    code never travels inside the session token's place. No encoder is vendored
-    (see the module's docstring), so a terminal link is the honest
-    representation rather than a drawing that is not a QR.
+    It is also what the QR encodes (`pair_qr.py`): one payload, one source.
     """
     return [enlace.url]
 

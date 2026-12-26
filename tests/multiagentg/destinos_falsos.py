@@ -58,6 +58,33 @@ def resolver_nombres(
     monkeypatch.setattr(destinos, "_resolver", resolver)
 
 
+#: A name whose answer changes between the lookup of the gate and the lookup of the
+#: connection: what each of the two says, in order.
+RESPUESTAS_QUE_CAMBIAN = {
+    "falla-y-luego-loopback": (None, ["127.0.0.1"]),
+    "rebinding-a-loopback": ([PUBLICO], ["127.0.0.1"]),
+    "rebinding-a-loopback-ipv6": ([PUBLICO], ["::1"]),
+    "rebinding-a-metadatos-por-nat64": ([PUBLICO], ["64:ff9b::a9fe:a9fe"]),
+    "una-de-las-dos-es-loopback": ([PUBLICO], [PUBLICO, "127.0.0.1"]),
+}
+
+
+def resolver_por_turnos(
+    monkeypatch: pytest.MonkeyPatch, *respuestas: list[str] | None
+) -> None:
+    """Un DNS que contesta distinto cada vez: cada consulta toma la respuesta
+    siguiente, la última para siempre; `None` es una consulta que falla."""
+    pendientes = list(respuestas)
+
+    def resolver(host, puerto):
+        respuesta = pendientes.pop(0) if len(pendientes) > 1 else pendientes[0]
+        if respuesta is None:
+            raise socket.gaierror(f"sin resolver: {host}")
+        return respuesta
+
+    monkeypatch.setattr(destinos, "_resolver", resolver)
+
+
 @contextlib.contextmanager
 def servidor_que_anota(
     monkeypatch: pytest.MonkeyPatch, *, exigir_clave: bool = False

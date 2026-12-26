@@ -1,8 +1,9 @@
 """The web search providers the product can be configured with (B-41).
 
 One registry and one client per provider: `investigar.py` already speaks to
-Tavily over HTTPS with the key from the protected store, and it is not rewritten
-here. What a provider IS —where it answers, which secret names its key, how many
+Tavily over HTTPS with the key from the protected store, and `providers_http.py`
+speaks the four direct ones (Exa, Firecrawl, Parallel, TinyFish) with the same
+key rule. What a provider IS —where it answers, which secret names its key, how many
 results a query returns— is `domain.websearch.SearchProvider`, pure data, and
 this module is the closed list of them: a policy names one by name and this is
 the only place that says what that name means.
@@ -30,9 +31,51 @@ TAVILY = SearchProvider(
     max_results=MAX_RESULTS,
 )
 
+#: Exa: its own search endpoint, keyed by `x-api-key`.
+EXA = SearchProvider(
+    name="exa",
+    label="Exa",
+    endpoint="https://api.exa.ai/search",
+    secret_name="EXA_API_KEY",
+    max_results=MAX_RESULTS,
+)
+
+#: Firecrawl: its v2 search endpoint, keyed by a Bearer token.
+FIRECRAWL = SearchProvider(
+    name="firecrawl",
+    label="Firecrawl",
+    endpoint="https://api.firecrawl.dev/v2/search",
+    secret_name="FIRECRAWL_API_KEY",
+    max_results=MAX_RESULTS,
+)
+
+#: Parallel: its v1 search endpoint, keyed by `x-api-key`.
+PARALLEL = SearchProvider(
+    name="parallel",
+    label="Parallel",
+    endpoint="https://api.parallel.ai/v1/search",
+    secret_name="PARALLEL_API_KEY",
+    max_results=MAX_RESULTS,
+)
+
+#: TinyFish: TinySearch, the one provider whose key is optional.
+TINYFISH = SearchProvider(
+    name="tinyfish",
+    label="TinyFish",
+    endpoint="https://api.search.tinyfish.ai",
+    secret_name="TINYFISH_API_KEY",
+    max_results=MAX_RESULTS,
+)
+
 #: Every provider a policy may name, by the name a policy writes. A new provider
 #: is a new entry here plus its own client, never a change to the pipeline.
-PROVIDERS: dict[str, SearchProvider] = {"tavily": TAVILY}
+PROVIDERS: dict[str, SearchProvider] = {
+    "exa": EXA,
+    "firecrawl": FIRECRAWL,
+    "parallel": PARALLEL,
+    "tavily": TAVILY,
+    "tinyfish": TINYFISH,
+}
 
 
 def names() -> tuple[str, ...]:
@@ -54,12 +97,23 @@ def ask_of(provider: SearchProvider) -> Callable[[str, str], list[dict[str, str]
     """The call that puts one query to `provider`, with its key.
 
     It is the client the product already has for that provider —`investigar`
-    for Tavily, which speaks its protocol, its timeout and its answer shape— so
-    the pipeline never learns a provider's URL or its JSON. A provider without a
-    client here is not a provider the product can use yet.
+    for Tavily, `providers_http` for the four direct ones, each speaking its
+    protocol, its timeout and its answer shape— so the pipeline never learns a
+    provider's URL or its JSON. A provider without a client here is not a
+    provider the product can use yet.
     """
     if provider.name == "tavily":
         from multiagentg.infrastructure.web.investigar import investigar
 
         return lambda consulta, clave: investigar(consulta, clave, provider.max_results)
-    raise ValueError(f"el proveedor {provider.name!r} no tiene cliente de búsqueda")
+    from multiagentg.infrastructure.web import providers_http
+
+    cliente = {
+        "exa": providers_http.exa,
+        "firecrawl": providers_http.firecrawl,
+        "parallel": providers_http.parallel,
+        "tinyfish": providers_http.tinyfish,
+    }.get(provider.name)
+    if cliente is None:
+        raise ValueError(f"el proveedor {provider.name!r} no tiene cliente de búsqueda")
+    return lambda consulta, clave: cliente(provider, consulta, clave)

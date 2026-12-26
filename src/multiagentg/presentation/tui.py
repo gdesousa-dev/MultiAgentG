@@ -74,9 +74,12 @@ deny, option— are the ones a chat in a terminal has always had, and the map
 re-keys them only when the schema publishes them, which today it does not.
 """
 
+import asyncio
+import contextlib
 import os
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from shlex import split as separar
@@ -112,6 +115,60 @@ PLACEHOLDER_MCP = (
 #: trimming: anything else, `/undo anything` included, is still a message.
 COMANDOS_DE_HISTORIAL = {"/undo": "deshacer", "/redo": "rehacer"}
 
+#: The status of a conversation stopped on an action the person has to answer.
+ESPERA_RESPUESTA = "waiting_for_confirmation"
+
+
+@dataclass
+class _Nueva:
+    """A conversation the person asked for: its id once the server answers."""
+
+    contestada: asyncio.Event = field(default_factory=asyncio.Event)
+    conversacion: str = ""
+
+
+@dataclass(frozen=True)
+class _Visto:
+    """What was on screen when a key that answers was pressed."""
+
+    #: The entry of the tray that was chosen, if one was.
+    entrada: Mapping[str, Any] | None = None
+    hay_bandeja: bool = False
+    bandeja_leida: bool = False
+    #: Whether that entry, as it was then, had been written whole.
+    entrada_dicha: bool = False
+    #: The open conversation when it was waiting, and for which actions.
+    conversacion: str = ""
+    acciones: tuple[tui_client.AccionPendiente, ...] = ()
+
+
+def _sin_retener_la_salida[T](
+    llamada: Callable[..., T], *argumentos: object
+) -> asyncio.Future[T]:
+    """`llamada` in a thread that nobody waits for when the terminal is closed.
+
+    The loop's own pool is joined on the way out, so leaving would wait for a
+    server that may take minutes to answer.
+    """
+    bucle = asyncio.get_running_loop()
+    futuro: asyncio.Future[T] = bucle.create_future()
+
+    def entregar(dar: Callable[[], None]) -> None:
+        if not futuro.done():
+            dar()
+
+    def correr() -> None:
+        try:
+            dar = partial(futuro.set_result, llamada(*argumentos))
+        except Exception as e:
+            dar = partial(futuro.set_exception, e)
+        # A closed loop is a closed terminal: there is nobody left to tell.
+        with contextlib.suppress(RuntimeError):
+            bucle.call_soon_threadsafe(entregar, dar)
+
+    threading.Thread(target=correr, daemon=True).start()
+    return futuro
+
 
 def _linea_de_conversacion(info: Mapping[str, Any]) -> str:
     """One line for the conversation list: its title, or its id if it has none."""
@@ -138,16 +195,72 @@ def _linea_de_terminal(plugin: PluginTerminal) -> str:
     return f"{plugin.nombre} [{situacion}]"
 
 
+def _visible(texto: str) -> str:
+    """`texto` with nothing that could move, erase or reorder what is read."""
+    return "".join(
+        caracter
+        if caracter.isprintable() or caracter == "\n"
+        else caracter.encode("unicode_escape").decode("ascii")
+        for caracter in texto
+    )
+
+
+def _linea_de_accion(accion: tui_client.AccionPendiente) -> str:
+    """An action as it is read before it is allowed: the tool and every one of
+    its arguments, whole and as they are.
+
+    Nothing is covered or cut: a span taken for a secret, or the middle of a
+    long argument, may be what would run.
+    """
+    # Indented, so that no line of the action passes for one of the screen.
+    lineas = [f"  {_visible(accion.herramienta)}".replace("\n", "\n      ")]
+    for nombre, valor in accion.argumentos:
+        linea = f"    {_visible(nombre)}: {_visible(valor)}"
+        lineas.append(linea.replace("\n", "\n      "))
+    return "\n".join(lineas)
+
+
+#: How much of the text of an entry its row carries. The rest is not lost: the
+#: chosen entry is written whole to the transcript before a key answers it.
+TOPE_FILA = 70
+SIGUE = " … (entera en la transcripción al elegirla)"
+
+
+def _resumen(texto: str) -> str:
+    """`texto` as a row of the tray holds it, saying when there is more."""
+    visible = _visible(texto).replace("\n", " ")
+    if len(visible) <= TOPE_FILA and "\n" not in texto:
+        return visible
+    return visible[:TOPE_FILA] + SIGUE
+
+
+def _texto_de_entrada(pendiente: Mapping[str, Any]) -> tuple[str, str, str]:
+    """What the transcript says of a tray entry: its id, a heading, and the
+    operation and options whole. The countdown is left out: it changes by
+    itself and what a key allows does not."""
+    partes = [str(pendiente.get(campo) or "") for campo in ("origen", "riesgo")]
+    origen = ", ".join(parte for parte in partes if parte)
+    cabecera = f"(la bandeja pide respuesta{f' · {origen}' if origen else ''}:)"
+    lineas = [("  ", str(pendiente.get("operacion") or "(sin operación)"))]
+    lineas += [
+        (f"  [{numero}] ", opcion)
+        for numero, opcion in enumerate(_opciones_de(pendiente), 1)
+    ]
+    cuerpo = "\n".join(
+        margen + _visible(texto).replace("\n", "\n      ") for margen, texto in lineas
+    )
+    return str(pendiente.get("id") or ""), _visible(cabecera), cuerpo
+
+
 def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
     """One line for the tray: what is being confirmed, and from where.
 
     A question of the agent (P-123) is not a yes/no: it carries its options,
     so the line ends with one number per option —the key that answers it—
-    instead of the origin a gate confirmation carries.
+    instead of the origin a gate confirmation carries. A long one is cut and
+    says so.
     """
-    operacion = str(pendiente.get("operacion") or "").strip()
-    if len(operacion) > 70:
-        operacion = operacion[:67] + "..."
+    operacion = str(pendiente.get("operacion") or "")
     origen = str(pendiente.get("origen") or "")
     riesgo = str(pendiente.get("riesgo") or "")
     queda = pendiente.get("caduca_en_s")
@@ -157,8 +270,9 @@ def _linea_de_bandeja(pendiente: Mapping[str, Any]) -> str:
     opciones = [str(opcion) for opcion in pendiente.get("opciones") or []]
     if opciones:
         teclas = "  ".join(f"[{i + 1}] {opcion}" for i, opcion in enumerate(opciones))
-        return f"? {operacion or '(sin pregunta)'} — {teclas}"
-    return f"{operacion or '(sin operación)'} ({', '.join(partes)})"
+        return _resumen(f"? {operacion or '(sin pregunta)'} — {teclas}")
+    origen_y_plazo = _visible(", ".join(partes))
+    return f"{_resumen(operacion or '(sin operación)')} ({origen_y_plazo})"
 
 
 def _opciones_de(pendiente: Mapping[str, Any] | None) -> list[str]:
@@ -518,6 +632,34 @@ class TuiApp(App):
         # How many messages are already on screen: the refresh appends what is
         # new instead of redrawing the whole transcript on every second.
         self._mensajes_en_pantalla = 0
+        # What is asked of the server leaves the loop, so the screen keeps
+        # drawing and reading keys. The messages and history of a conversation
+        # keep their order by taking turns; `_creacion` is the conversation on
+        # its way while the person has not chosen another one.
+        self._turnos: dict[str, asyncio.Lock] = {}
+        self._creacion: _Nueva | None = None
+        # One paint at a time: another asked for meanwhile is made after it.
+        self._pintando = False
+        self._repintar = False
+        # The confirmation gate (P-021). What waits in the open conversation as
+        # read for the screen; the answers on their way, by tray id or by
+        # conversation; and the conversations that take no other answer until
+        # read again, with how many answers each has had and what was answered.
+        self._acciones: tuple[tui_client.AccionPendiente, ...] = ()
+        self._en_vuelo: set[str] = set()
+        self._releer: set[str] = set()
+        self._generacion: dict[str, int] = {}
+        self._contestado: dict[str, tuple[tui_client.AccionPendiente, ...]] = {}
+        #: Whether the last read of the tray succeeded: until one does, no key
+        #: answers anything.
+        self._bandeja_leida = False
+        #: The tray entry last written to the transcript, as it was then.
+        self._entrada_dicha: tuple[str, str, str] | None = None
+        self._escritos: list[Callable[[], Coroutine[Any, Any, None]]] = []
+        self._pedidos: set[asyncio.Future[list[None]]] = set()
+        #: The messages the server has not confirmed yet: `run` says them when
+        #: the terminal is closed with some left.
+        self.sin_confirmar: list[str] = []
 
     # --- The screen -------------------------------------------------------------
 
@@ -528,7 +670,7 @@ class TuiApp(App):
                 yield Static("Conversaciones", classes="etiqueta")
                 yield OptionList(id="conversaciones")
                 yield Static("Bandeja de confirmaciones", classes="etiqueta")
-                yield OptionList(id="bandeja")
+                yield OptionList(id="bandeja", markup=False)
                 # The MCP servers are the server's own configuration (P-126):
                 # this list is a route of the server, like every other line.
                 yield Static("Servidores MCP", classes="etiqueta")
@@ -547,7 +689,10 @@ class TuiApp(App):
     def on_mount(self) -> None:
         self.query_one("#entrada", Input).focus()
         self.set_interval(REFRESCO_S, self.action_refrescar)
-        self.run_worker(self._refrescar, name="refresco", exclusive=True)
+        # Every worker names its group: `exclusive` cancels the whole group, and
+        # in the shared default one the refresh of the timer —always due on a
+        # loaded machine— cancelled a key the person had just pressed.
+        self.action_refrescar()
 
     # --- Reading the server ------------------------------------------------------
 
@@ -561,10 +706,21 @@ class TuiApp(App):
         nothing and dying there would be a worker error with nobody left to
         read it.
         """
+        if self._pintando:
+            # The one under way is not cancelled to start over: with a server
+            # slower than the timer the screen would never be painted.
+            self._repintar = True
+            return
+        self._pintando = True
         try:
             await self._pintar()
         except NoMatches:
             return
+        finally:
+            self._pintando = False
+        if self._repintar:
+            self._repintar = False
+            self.action_refrescar()
 
     async def _pintar(self) -> None:
         """The paint itself: read the server and leave the screen as it is.
@@ -578,15 +734,19 @@ class TuiApp(App):
         # the list is the terminal's own, so a server that does not answer
         # must not leave it unpainted.
         self._ver_plugins()
+        # What is in view as the reading starts. Each answer takes a while, and
+        # one about another conversation is not applied to the one the person,
+        # or a creation, put there meanwhile.
+        antes = self.abierta
         try:
-            info = self.cliente.informacion()
+            info = await _sin_retener_la_salida(self.cliente.informacion)
             version = str(info.get("version") or "")
             self.sub_title = self.cliente.base + (f" · {version}" if version else "")
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(el servidor no contesta: {e.detalle})")
             return
         try:
-            conversaciones = self.cliente.conversaciones()
+            conversaciones = await _sin_retener_la_salida(self.cliente.conversaciones)
         except tui_client.ErrorTui as e:
             conversaciones = []
             transcripcion.write(f"(no se pudo leer la lista: {e.detalle})")
@@ -599,17 +759,25 @@ class TuiApp(App):
         if conversaciones:
             lista.highlighted = min(seleccion or 0, len(conversaciones) - 1)
 
-        if not self.abierta or not any(
-            str(c.get("id")) == self.abierta for c in conversaciones
+        if self.abierta == antes and (
+            not antes or not any(str(c.get("id")) == antes for c in conversaciones)
         ):
-            self.abierta = await self._elegir_abierta(conversaciones)
-            self._mensajes_en_pantalla = 0
+            elegida = await self._elegir_abierta(conversaciones)
+            if self.abierta == antes:
+                self._abrir(elegida)
         await self._ver_transcripcion(transcripcion)
         await self._ver_estado()
-        self._ver_bandeja()
-        self._ver_mcps()
+        await self._ver_bandeja()
+        await self._ver_mcps()
 
-    def _ver_mcps(self) -> None:
+    def _abrir(self, conversacion: str) -> None:
+        """Put `conversacion` in view: nothing read of the one before is its."""
+        self.abierta = conversacion
+        self._mensajes_en_pantalla = 0
+        self._estado_de_abierta = ""
+        self._acciones = ()
+
+    async def _ver_mcps(self) -> None:
         """The MCP servers the server has configured, as the surfaces show them.
 
         Read through `GET /api/mcp` and never from a file of ours: the manifest
@@ -619,15 +787,15 @@ class TuiApp(App):
         discipline the tray follows— because an empty screen would be a lie
         about what is configured.
         """
-        lista = self.query_one("#mcps", OptionList)
-        seleccion = lista.highlighted
         try:
-            servidores = self.cliente.servidores_mcp()
+            servidores = await _sin_retener_la_salida(self.cliente.servidores_mcp)
         except tui_client.ErrorTui as e:
             self.query_one("#transcripcion", RichLog).write(
                 f"(no se pudo leer la lista de servidores MCP: {e.detalle})"
             )
             return
+        lista = self.query_one("#mcps", OptionList)
+        seleccion = lista.highlighted
         lista.clear_options()
         for servidor in servidores:
             lista.add_option(_linea_de_mcp(servidor))
@@ -671,11 +839,15 @@ class TuiApp(App):
         if not 0 <= indice < len(self.conversaciones):
             return
         elegida = str(self.conversaciones[indice].get("id") or "")
-        if not elegida or elegida == self.abierta:
+        if not elegida:
             return
-        self.abierta = elegida
-        self._mensajes_en_pantalla = 0
-        self.run_worker(self._refrescar, name="refresco", exclusive=True)
+        # The person chose: a conversation still on its way no longer takes the
+        # screen, nor what is written from here on.
+        self._creacion = None
+        if elegida == self.abierta:
+            return
+        self._abrir(elegida)
+        self.action_refrescar()
 
     async def _elegir_abierta(self, conversaciones: Sequence[Mapping[str, Any]]) -> str:
         """Which conversation opens: the live one, or the most recent one.
@@ -686,7 +858,7 @@ class TuiApp(App):
         """
         viva = ""
         try:
-            sesion = self.cliente.sesion_viva()
+            sesion = await _sin_retener_la_salida(self.cliente.sesion_viva)
             conversacion = sesion.get("conversation")
             if isinstance(conversacion, Mapping):
                 viva = str(conversacion.get("id") or "")
@@ -699,18 +871,26 @@ class TuiApp(App):
 
     async def _ver_transcripcion(self, transcripcion: RichLog) -> None:
         """The transcript of the open conversation, appending what is new."""
-        if not self.abierta:
+        conversacion = self.abierta
+        if not conversacion:
             return
         try:
-            mensajes = self.cliente.transcripcion(self.abierta)
+            mensajes = await _sin_retener_la_salida(
+                self.cliente.transcripcion, conversacion
+            )
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo leer la conversación: {e.detalle})")
+            return
+        if conversacion != self.abierta:
             return
         if len(mensajes) < self._mensajes_en_pantalla:
             # The conversation changed under our feet (navigated or compacted):
             # redraw it whole instead of leaving half of another one there.
             transcripcion.clear()
             self._mensajes_en_pantalla = 0
+            # What was said to be waiting went with it.
+            self._acciones = ()
+            self._entrada_dicha = None
         for mensaje in mensajes[self._mensajes_en_pantalla :]:
             quien = "tú" if mensaje["role"] == "user" else "agente"
             transcripcion.write(f"{quien}: {mensaje['text']}")
@@ -719,38 +899,167 @@ class TuiApp(App):
     async def _ver_estado(self) -> None:
         """The status of the open conversation, with what it is waiting for."""
         estado = self.query_one("#estado", Static)
-        if not self.abierta:
-            estado.update("sin conversación abierta · ctrl+n crea una")
+        conversacion = self.abierta
+        if not conversacion:
+            estado.update(
+                "creando la conversación…"
+                if self._creacion
+                else "sin conversación abierta · ctrl+n crea una"
+            )
             self._estado_de_abierta = ""
             return
+        generacion = self._generacion.get(conversacion, 0)
+        acciones: tuple[tui_client.AccionPendiente, ...] = ()
         try:
-            info = self.cliente.conversacion(self.abierta)
+            info = await _sin_retener_la_salida(self.cliente.conversacion, conversacion)
+            leido = str(info.get("execution_status") or "")
+            if leido == ESPERA_RESPUESTA:
+                acciones = await _sin_retener_la_salida(
+                    self.cliente.acciones_pendientes, conversacion
+                )
         except tui_client.ErrorTui as e:
-            estado.update(f"conversación {self.abierta[:8]}: {e.detalle}")
+            if conversacion == self.abierta:
+                # Without knowing what waits, no key answers it.
+                self._estado_de_abierta = ""
+                estado.update(f"conversación {conversacion[:8]}: {e.detalle}")
             return
-        self._estado_de_abierta = str(info.get("execution_status") or "")
-        texto = f"conversación {self.abierta[:8]} · {self._estado_de_abierta}"
-        if self._estado_de_abierta == "waiting_for_confirmation":
+        if (
+            conversacion != self.abierta
+            or conversacion in self._en_vuelo
+            or generacion != self._generacion.get(conversacion, 0)
+        ):
+            # Another one is in view, or this was read before an answer of the
+            # person had been applied.
+            return
+        if acciones and acciones == self._contestado.get(conversacion):
+            # The agent is not running yet: what waits is what was answered.
+            self._estado_de_abierta = ""
+            estado.update(f"conversación {conversacion[:8]} · respuesta enviada")
+            return
+        self._releer.discard(conversacion)
+        self._contestado.pop(conversacion, None)
+        if leido == ESPERA_RESPUESTA and not acciones:
+            # Nothing to show, so nothing a key may answer.
+            self._estado_de_abierta = ""
+            estado.update(
+                f"conversación {conversacion[:8]} · {leido}: sin acciones que mostrar"
+            )
+            return
+        if leido == ESPERA_RESPUESTA and acciones != self._acciones:
+            self._anunciar(conversacion, acciones)
+        self._estado_de_abierta = leido
+        self._acciones = acciones
+        texto = f"conversación {conversacion[:8]} · {leido}"
+        if leido == ESPERA_RESPUESTA:
             texto += " · esperando tu respuesta: ctrl+a aceptar, ctrl+d rechazar"
         estado.update(texto)
 
-    def _ver_bandeja(self) -> None:
+    def _anunciar(
+        self, conversacion: str, acciones: Sequence[tui_client.AccionPendiente]
+    ) -> None:
+        """Say what a key would allow before any key may allow it."""
+        self._escribir_a_la_vista(
+            f"(la conversación {conversacion[:8]} espera tu respuesta para:)",
+            *map(_linea_de_accion, acciones),
+        )
+
+    def _escribir_a_la_vista(self, *textos: str) -> None:
+        """Write what has to be read before a key allows it."""
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        # Wrapped to what is in view, not to the log's minimum width: a line
+        # that runs off the side is one not read.
+        ancho = transcripcion.scrollable_content_region.width or None
+        for texto in textos:
+            transcripcion.write(texto, width=ancho)
+
+    def _entrada_elegida(self) -> Mapping[str, Any] | None:
+        """The entry of the tray that is highlighted, if one is."""
+        indice = self.query_one("#bandeja", OptionList).highlighted
+        if indice is None or not 0 <= indice < len(self.pendientes):
+            return None
+        return self.pendientes[indice]
+
+    def _anunciar_entrada(self) -> None:
+        """Write the chosen entry whole, unless that is what was last written."""
+        entrada = self._entrada_elegida()
+        if entrada is None:
+            return
+        texto = _texto_de_entrada(entrada)
+        if texto != self._entrada_dicha:
+            self._escribir_a_la_vista(*texto[1:])
+            self._entrada_dicha = texto
+
+    def on_option_list_option_highlighted(
+        self, evento: OptionList.OptionHighlighted
+    ) -> None:
+        if evento.option_list.id == "bandeja":
+            self._anunciar_entrada()
+
+    def _sin_escribir(self, visto: _Visto) -> bool:
+        """Whether the key was pressed on an entry not yet written whole; it is
+        written now, and nothing is answered."""
+        if visto.entrada_dicha:
+            return False
+        self.query_one("#transcripcion", RichLog).write(
+            "(esa entrada aún no estaba entera en la transcripción: "
+            "léela y vuelve a pulsar)"
+        )
+        self._anunciar_entrada()
+        return True
+
+    async def _ver_bandeja(self) -> None:
         """The single tray, with each pending one and its seconds left."""
-        bandeja = self.query_one("#bandeja", OptionList)
-        seleccion = bandeja.highlighted
-        bandeja.clear_options()
         try:
-            pendientes = self.cliente.bandeja()
+            pendientes = await _sin_retener_la_salida(self.cliente.bandeja)
         except tui_client.ErrorTui as e:
-            pendientes = []
+            # What waits there is not known: the last read stays on screen, and
+            # no key answers anything until one succeeds.
+            self._bandeja_leida = False
             self.query_one("#transcripcion", RichLog).write(
                 f"(no se pudo leer la bandeja: {e.detalle})"
             )
-        for pendiente in pendientes:
-            bandeja.add_option(_linea_de_bandeja(pendiente))
+            return
+        self._bandeja_leida = True
+        # Cleared only once there is something to put: a key pressed while it
+        # was read acts on what is still on screen.
+        bandeja = self.query_one("#bandeja", OptionList)
+        indice = bandeja.highlighted
+        elegida = (
+            str(self.pendientes[indice].get("id"))
+            if indice is not None and 0 <= indice < len(self.pendientes)
+            else None
+        )
+        habia = bool(self.pendientes)
+        filas = [_linea_de_bandeja(pendiente) for pendiente in pendientes]
+        if bandeja.option_count == len(filas) and [
+            str(pendiente.get("id")) for pendiente in pendientes
+        ] == [str(pendiente.get("id")) for pendiente in self.pendientes]:
+            # The same entries: rebuilding the list would lose where it was
+            # scrolled to. Only the rows that read differently are replaced.
+            for posicion, fila in enumerate(filas):
+                if bandeja.get_option_at_index(posicion).prompt != fila:
+                    bandeja.replace_option_prompt_at_index(posicion, fila)
+            self.pendientes = pendientes
+            self._anunciar_entrada()
+            return
+        bandeja.clear_options()
+        bandeja.add_options(filas)
         self.pendientes = pendientes
-        if pendientes:
-            bandeja.highlighted = min(seleccion or 0, len(pendientes) - 1)
+        # The selection stays on its entry, wherever it moved. When that one is
+        # gone nothing is chosen in its place: the next key would answer what
+        # the person has not looked at.
+        if elegida is not None:
+            bandeja.highlighted = next(
+                (
+                    posicion
+                    for posicion, pendiente in enumerate(pendientes)
+                    if str(pendiente.get("id")) == elegida
+                ),
+                None,
+            )
+        elif pendientes and not habia:
+            bandeja.highlighted = 0
+        self._anunciar_entrada()
 
     # --- What the person does ------------------------------------------------------
 
@@ -759,13 +1068,13 @@ class TuiApp(App):
     # its own or walks the OAuth exchange by itself.
 
     def action_probar_mcp(self) -> None:
-        self.run_worker(self._probar_mcp, name="mcp", exclusive=True)
+        self.run_worker(self._probar_mcp, name="mcp", group="mcp", exclusive=True)
 
     def action_oauth_mcp(self) -> None:
-        self.run_worker(self._oauth_mcp, name="mcp", exclusive=True)
+        self.run_worker(self._oauth_mcp, name="mcp", group="mcp", exclusive=True)
 
     def action_quitar_mcp(self) -> None:
-        self.run_worker(self._quitar_mcp, name="mcp", exclusive=True)
+        self.run_worker(self._quitar_mcp, name="mcp", group="mcp", exclusive=True)
 
     def action_conectar_mcp(self) -> None:
         self._pedir_linea_mcp()
@@ -979,13 +1288,32 @@ class TuiApp(App):
         self.theme = TEMA_CLARO if self.theme == TEMA_OSCURO else TEMA_OSCURO
 
     def action_refrescar(self) -> None:
-        self.run_worker(self._refrescar, name="refresco", exclusive=True)
+        self.run_worker(self._refrescar, name="refresco", group="refresco")
 
     def action_nueva(self) -> None:
         """A new conversation in `--repo`, over the brain the server has."""
-        self.run_worker(self._crear, name="crear", exclusive=True)
+        # Noted here and not when the worker starts: a line written right after
+        # the key belongs to this conversation. Not exclusive, so that every
+        # one asked for is answered and nothing waits on it for ever.
+        self._creacion = _Nueva()
+        self.run_worker(
+            partial(self._crear, self._creacion), name="crear", group="crear"
+        )
 
-    async def _crear(self) -> None:
+    async def _crear(self, nueva: _Nueva) -> None:
+        # Cancelled only when the terminal is closed: then nothing is said to
+        # those waiting, and their lines stay unconfirmed.
+        nueva.conversacion = await self._pedir_conversacion()
+        nueva.contestada.set()
+        vigente = self._creacion is nueva
+        if vigente:
+            self._creacion = None
+        if vigente and nueva.conversacion not in ("", self.abierta):
+            self._abrir(nueva.conversacion)
+            await self._refrescar()
+
+    async def _pedir_conversacion(self) -> str:
+        """The id of a new conversation, or "" once the screen has said why not."""
         transcripcion = self.query_one("#transcripcion", RichLog)
         directorio = Path(self.directorio).expanduser()
         if not directorio.is_dir():
@@ -993,24 +1321,66 @@ class TuiApp(App):
                 f"(no se puede crear la conversación: {directorio} no es un "
                 "directorio; arranca `mag tui --repo <carpeta>`)"
             )
-            return
+            return ""
         try:
-            conversacion = self.cliente.crear(str(directorio.resolve()))
+            conversacion = await _sin_retener_la_salida(
+                self.cliente.crear, str(directorio.resolve())
+            )
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo crear la conversación: {e.detalle})")
-            return
-        self.abierta = conversacion
-        self._mensajes_en_pantalla = 0
+            return ""
         transcripcion.write(f"(conversación nueva en {directorio.resolve()})")
-        await self._refrescar()
+        return conversacion
+
+    # Not exclusive: a second key must not cancel the wait for the first answer,
+    # whose outcome would then never be said.
+
+    def _lo_visto(self) -> _Visto:
+        """What is on screen as a key is pressed. The key answers that and
+        nothing that arrives between the press and the send."""
+        if not self.screen_stack:
+            return _Visto()
+        entrada = self._entrada_elegida()
+        espera = (
+            self._estado_de_abierta == ESPERA_RESPUESTA or self.abierta in self._releer
+        )
+        return _Visto(
+            entrada=entrada,
+            entrada_dicha=(
+                entrada is not None
+                and _texto_de_entrada(entrada) == self._entrada_dicha
+            ),
+            hay_bandeja=bool(self.pendientes),
+            bandeja_leida=self._bandeja_leida,
+            conversacion=self.abierta if espera else "",
+            acciones=self._acciones,
+        )
 
     def action_aprobar(self) -> None:
-        self.run_worker(partial(self._resolver, True), name="resolver", exclusive=True)
+        self.run_worker(
+            partial(self._resolver, True, self._lo_visto()),
+            name="resolver",
+            group="resolver",
+        )
 
     def action_denegar(self) -> None:
-        self.run_worker(partial(self._resolver, False), name="resolver", exclusive=True)
+        self.run_worker(
+            partial(self._resolver, False, self._lo_visto()),
+            name="resolver",
+            group="resolver",
+        )
 
-    async def _resolver(self, aceptar: bool) -> None:
+    def _reclamar(self, clave: str) -> bool:
+        """One answer at a time for what `clave` names; a second one is said."""
+        if clave in self._en_vuelo:
+            self.query_one("#transcripcion", RichLog).write(
+                "(la respuesta anterior aún no ha llegado)"
+            )
+            return False
+        self._en_vuelo.add(clave)
+        return True
+
+    async def _resolver(self, aceptar: bool, visto: _Visto) -> None:
         """Approve or deny: the tray entry in view, or the open turn's ask.
 
         The tray entry is the confirmation a route got a 409 with: approving
@@ -1019,13 +1389,17 @@ class TuiApp(App):
         the vendor's confirmation, answered the way the canvas answers its
         buttons. Both are the gate's machinery: one list, one id, one use.
         """
-        bandeja = self.query_one("#bandeja", OptionList)
-        indice = bandeja.highlighted
         transcripcion = self.query_one("#transcripcion", RichLog)
-        if indice is not None and 0 <= indice < len(self.pendientes):
-            clave = str(self.pendientes[indice].get("id") or "")
-            operacion = str(self.pendientes[indice].get("operacion") or "")
-            if aceptar and _opciones_de(self.pendientes[indice]):
+        if not visto.bandeja_leida:
+            transcripcion.write("(nada que resolver: la bandeja no se pudo leer)")
+            return
+        entrada = visto.entrada
+        if entrada is not None:
+            if self._sin_escribir(visto):
+                return
+            clave = str(entrada.get("id") or "")
+            operacion = str(entrada.get("operacion") or "")
+            if aceptar and _opciones_de(entrada):
                 # A question is not approved: it is answered with one of its
                 # options, and an approval with no option is refused by the
                 # server (P-123). Saying so is the honest answer to ctrl+a.
@@ -1034,44 +1408,91 @@ class TuiApp(App):
                     "pulsa el número de la opción elegida)"
                 )
                 return
+            if not self._reclamar(clave):
+                return
             try:
-                if aceptar:
-                    self.cliente.aprobar(clave)
-                else:
-                    self.cliente.denegar(clave)
+                await _sin_retener_la_salida(
+                    self.cliente.aprobar if aceptar else self.cliente.denegar, clave
+                )
             except tui_client.ErrorTui as e:
                 transcripcion.write(
                     f"(la confirmación no se pudo resolver: {e.detalle})"
                 )
                 return
+            finally:
+                self._en_vuelo.discard(clave)
             transcripcion.write(
-                f"(confirmación {'aprobada' if aceptar else 'denegada'}: {operacion})"
+                f"(confirmación {'aprobada' if aceptar else 'denegada'}: "
+                f"{_visible(operacion)})"
             )
             await self._refrescar()
             return
-        if self.abierta and self._estado_de_abierta == "waiting_for_confirmation":
-            try:
-                self.cliente.responder(self.abierta, aceptar)
-            except tui_client.ErrorTui as e:
-                transcripcion.write(f"(la respuesta no se pudo enviar: {e.detalle})")
-                return
-            transcripcion.write(f"(respuesta {'aceptada' if aceptar else 'rechazada'})")
-            await self._refrescar()
+        # With entries in the tray and none chosen, the key is not taken as an
+        # answer to the conversation instead.
+        if not visto.hay_bandeja and visto.conversacion:
+            await self._contestar(visto.conversacion, visto.acciones, aceptar)
             return
         transcripcion.write(
             "(nada que resolver: elige una entrada de la bandeja con el ratón "
             "o las flechas, o espera a que una conversación pida confirmación)"
         )
 
+    async def _contestar(
+        self,
+        conversacion: str,
+        acciones: tuple[tui_client.AccionPendiente, ...],
+        aceptar: bool,
+    ) -> None:
+        """Answer what `conversacion` waited for when the key was pressed.
+
+        The route takes no id, so what waits is compared just before sending.
+        After it the conversation takes no other answer until a read started
+        once this one was applied says what it waits for now.
+        """
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        if conversacion in self._releer:
+            transcripcion.write(
+                "(la respuesta anterior aún no ha llegado o no se ha aplicado)"
+            )
+            return
+        self._releer.add(conversacion)
+        self._en_vuelo.add(conversacion)
+        self._generacion[conversacion] = self._generacion.get(conversacion, 0) + 1
+        if conversacion == self.abierta:
+            # Said again when read again: what was shown is being answered.
+            self._estado_de_abierta = ""
+            self._acciones = ()
+        try:
+            ahora = await _sin_retener_la_salida(
+                self.cliente.acciones_pendientes, conversacion
+            )
+            if not acciones or ahora != acciones:
+                dicho = (
+                    "(lo que esperaba tu respuesta ha cambiado: no se ha enviado nada)"
+                )
+            else:
+                await _sin_retener_la_salida(
+                    self.cliente.responder, conversacion, aceptar
+                )
+                self._contestado[conversacion] = acciones
+                dicho = f"(respuesta {'aceptada' if aceptar else 'rechazada'})"
+        except tui_client.ErrorTui as e:
+            dicho = f"(la respuesta no se pudo enviar: {e.detalle})"
+        finally:
+            self._en_vuelo.discard(conversacion)
+            self._generacion[conversacion] += 1
+        transcripcion.write(dicho)
+        await self._refrescar()
+
     def action_opcion(self, indice: str) -> None:
         """Answer the question in view with its option number `indice` (P-123)."""
         self.run_worker(
-            partial(self._responder_opcion, int(indice)),
+            partial(self._responder_opcion, int(indice), self._lo_visto()),
             name="resolver",
-            exclusive=True,
+            group="resolver",
         )
 
-    async def _responder_opcion(self, numero: int) -> None:
+    async def _responder_opcion(self, numero: int, visto: _Visto) -> None:
         """The chosen option travels through the SAME tray (P-123).
 
         The route is the one the canvas answers its buttons with
@@ -1079,28 +1500,38 @@ class TuiApp(App):
         is no second mechanism, so what the terminal chooses is what the
         agent that asked reads afterwards.
         """
-        bandeja = self.query_one("#bandeja", OptionList)
-        indice = bandeja.highlighted
         transcripcion = self.query_one("#transcripcion", RichLog)
-        if indice is None or not 0 <= indice < len(self.pendientes):
+        if not visto.bandeja_leida:
+            transcripcion.write("(nada que responder: la bandeja no se pudo leer)")
+            return
+        pendiente = visto.entrada
+        if pendiente is None:
             transcripcion.write(
                 "(nada que responder: elige una pregunta de la bandeja)"
             )
             return
-        pendiente = self.pendientes[indice]
         opciones = _opciones_de(pendiente)
         if not opciones or not 1 <= numero <= len(opciones):
             transcripcion.write("(ese número no es una opción de la pregunta en vista)")
             return
+        if self._sin_escribir(visto):
+            return
+        clave = str(pendiente.get("id") or "")
+        if not self._reclamar(clave):
+            return
         try:
-            self.cliente.responder_pregunta(
-                str(pendiente.get("id") or ""), opciones[numero - 1]
+            await _sin_retener_la_salida(
+                self.cliente.responder_pregunta, clave, opciones[numero - 1]
             )
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(la respuesta no se pudo enviar: {e.detalle})")
             return
+        finally:
+            self._en_vuelo.discard(clave)
         transcripcion.write(
-            f"(respondido «{opciones[numero - 1]}» a: {pendiente.get('operacion')})"
+            _visible(
+                f"(respondido «{opciones[numero - 1]}» a: {pendiente.get('operacion')})"
+            )
         )
         await self._refrescar()
 
@@ -1119,8 +1550,10 @@ class TuiApp(App):
             evento.input.value = ""
             self._cerrar_linea_mcp()
             if texto and pedida == "agregar":
+                # A group of its own and not exclusive: a typed line is not
+                # given up for a key that arrives behind it.
                 self.run_worker(
-                    partial(self._agregar_mcp, texto), name="mcp", exclusive=True
+                    partial(self._agregar_mcp, texto), name="mcp", group="mcp-agregar"
                 )
             return
         if not texto:
@@ -1130,30 +1563,49 @@ class TuiApp(App):
             # A history command of the product, not a message: the box is
             # cleared at once and the operation never waits in the composer.
             evento.input.value = ""
-            if not self.abierta:
+            if not self.abierta and self._creacion is None:
                 self.query_one("#transcripcion", RichLog).write(
                     "(sin conversación abierta: ctrl+n crea una)"
                 )
                 return
             # The conversation is captured HERE, at submission: a selection
-            # change while the worker runs cannot retarget the operation.
+            # change while the worker runs cannot retarget the operation. One
+            # being created at this moment is the one written to, so the one
+            # still on screen is never rolled back in its place.
             conversacion = self.abierta
+            self.sin_confirmar.append(texto)
+            self._escritos.append(
+                partial(
+                    self._mover_historial,
+                    sentido,
+                    conversacion,
+                    texto,
+                    self._creacion,
+                )
+            )
             self.run_worker(
                 partial(self._historial, sentido, conversacion),
                 name="enviar",
+                group="enviar",
                 exclusive=True,
             )
             return
-        if not self.abierta:
+        if not self.abierta and self._creacion is None:
             self.query_one("#transcripcion", RichLog).write(
                 "(sin conversación abierta: ctrl+n crea una)"
             )
             return
         evento.input.value = ""
-        self.run_worker(partial(self._enviar, texto), name="enviar", exclusive=True)
+        self.sin_confirmar.append(texto)
+        self._escritos.append(
+            partial(self._entregar, texto, self.abierta, self._creacion)
+        )
+        self.run_worker(
+            partial(self._enviar, texto), name="enviar", group="enviar", exclusive=True
+        )
 
     async def _historial(self, sentido: str, conversacion: str) -> None:
-        """Undo or redo one step of the conversation that was open at submission.
+        """Undo or redo one step of the conversation the command was written to.
 
         The backend owns the pointer, the tree and the record (P-114): this
         terminal only names the conversation and paints the validated answer.
@@ -1162,14 +1614,53 @@ class TuiApp(App):
         for the person. The whole step is never painted, because its
         snapshots are internal names of the history.
         """
+        await self._salir(partial(self._mover_historial, sentido, conversacion))
+
+    async def _salir(self, propio: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Run what was written and has not left yet, in the order written.
+
+        The group is exclusive (spec 017): a newer line cancels the worker of
+        the one before, which may not have had its first turn, so the worker
+        that does run takes them all. Once taken they are not given up: the
+        cancellation reaches the wait, not the requests.
+        """
+        pendientes, self._escritos = self._escritos or [propio], []
+        salida = asyncio.gather(*(pedido() for pedido in pendientes))
+        self._pedidos.add(salida)
+        salida.add_done_callback(self._pedidos.discard)
+        await asyncio.shield(salida)
+
+    def _turno_de(self, conversacion: str) -> asyncio.Lock:
+        """The turn of one conversation: nothing waits for another one's."""
+        return self._turnos.setdefault(conversacion, asyncio.Lock())
+
+    def _dar_por_dicho(self, escrito: str) -> None:
+        """The screen said what became of it: nothing to say on the way out."""
+        with contextlib.suppress(ValueError):
+            self.sin_confirmar.remove(escrito)
+
+    async def _mover_historial(
+        self,
+        sentido: str,
+        conversacion: str,
+        escrito: str = "",
+        creacion: _Nueva | None = None,
+    ) -> None:
         transcripcion = self.query_one("#transcripcion", RichLog)
+        if creacion:
+            await creacion.contestada.wait()
+            conversacion = creacion.conversacion
+        if not conversacion:
+            transcripcion.write(f"(no se pudo {sentido}: la conversación no se creó)")
+            self._dar_por_dicho(escrito)
+            return
+        mover = self.cliente.deshacer if sentido == "deshacer" else self.cliente.rehacer
         try:
-            if sentido == "deshacer":
-                respuesta = self.cliente.deshacer(conversacion)
-            else:
-                respuesta = self.cliente.rehacer(conversacion)
+            async with self._turno_de(conversacion):
+                respuesta = await _sin_retener_la_salida(mover, conversacion)
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo {sentido}: {e.detalle})")
+            self._dar_por_dicho(escrito)
             return
         paso = respuesta["paso"]
         resguardo = (
@@ -1179,6 +1670,7 @@ class TuiApp(App):
             f"(historial: {respuesta['sentido']} · paso {paso['id']} · "
             f"punto {respuesta['punto']}{resguardo} · {respuesta['aviso']})"
         )
+        self._dar_por_dicho(escrito)
         await self._refrescar()
 
     async def _enviar(self, texto: str) -> None:
@@ -1189,11 +1681,37 @@ class TuiApp(App):
         server every second, so the message and its answer are what the
         server says, not what this client hopes it said.
         """
+        await self._salir(partial(self._entregar, texto, self.abierta, self._creacion))
+
+    async def _entregar(
+        self, texto: str, abierta: str, creacion: _Nueva | None
+    ) -> None:
+        """Send one message where it was written to, or say that it did not go.
+
+        `abierta` and `creacion` are what was there when the line was written:
+        the open conversation, or the one being created at that moment.
+        """
         transcripcion = self.query_one("#transcripcion", RichLog)
-        try:
-            self.cliente.enviar(self.abierta, texto)
-        except tui_client.ErrorTui as e:
-            transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
+        destino = abierta
+        if creacion:
+            # Waited for outside any turn, which is the conversation's own.
+            await creacion.contestada.wait()
+            destino = creacion.conversacion
+        if not destino:
+            # The one it was written to does not exist: the one that was open
+            # is not where the person meant to say it.
+            transcripcion.write(
+                f"(el mensaje no se pudo enviar, la conversación no se creó: {texto})"
+            )
+        else:
+            async with self._turno_de(destino):
+                try:
+                    await _sin_retener_la_salida(self.cliente.enviar, destino, texto)
+                except tui_client.ErrorTui as e:
+                    transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
+        # A wait cut by closing the terminal never gets here, and the line stays
+        # to be said on the way out.
+        self._dar_por_dicho(texto)
 
 
 def run(base_url: str, token: str, carpeta: str = ".") -> int:
@@ -1204,4 +1722,6 @@ def run(base_url: str, token: str, carpeta: str = ".") -> int:
         app.run()
     finally:
         cliente.close()
+    for texto in app.sin_confirmar:
+        print(f"(mensaje sin confirmar al salir: {texto})")
     return 0
