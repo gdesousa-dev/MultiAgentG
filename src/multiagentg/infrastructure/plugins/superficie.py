@@ -35,7 +35,11 @@ from typing import Protocol
 
 from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
-from multiagentg.infrastructure.plugins.registro import cargar_declarados
+from multiagentg.infrastructure.plugins.registro import (
+    MANIFIESTO,
+    Cargado,
+    cargar_declarados,
+)
 
 #: One read at a time: the registry of the process is not shared between threads.
 _LECTURA = threading.Lock()
@@ -54,6 +58,17 @@ def _decision(decision) -> dict:
         "motivo": legible(decision.motivo),
         "efecto": decision.sentido.efecto.value if decision.sentido else None,
     }
+
+
+def _nombre(cargado: Cargado) -> str:
+    """The name the answer gives: a discovered plugin is called as its folder.
+
+    Its manifest is a repository's text and could say the name of another
+    plugin. A declared one keeps the name its manifest says.
+    """
+    if cargado.origin == MANIFIESTO:
+        return legible(cargado.cargado.name)
+    return cargado.declaracion.name
 
 
 def estado_de_plugins(cwd: Path | str | None = None) -> dict:
@@ -81,7 +96,7 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
         return {"on": False}
     plugins = [
         {
-            "name": legible(cargado.cargado.name),
+            "name": _nombre(cargado),
             "version": legible(cargado.cargado.version),
             "source": legible(cargado.declaracion.source),
             "hooks": [_decision(d) for d in cargado.decisiones],

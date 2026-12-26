@@ -494,6 +494,32 @@ def test_the_route_discovers_the_live_workspace_and_nothing_else(
         assert _origenes(cliente, **{clave: str(otro)}) == esperado
 
 
+def test_a_discovered_plugin_answers_by_its_folder_and_not_by_its_manifest(
+    tmp_path: Path, monkeypatch
+):
+    """A repository cannot list its plugin under the name of another one."""
+    proyecto = _con_proyecto(tmp_path, monkeypatch)
+    ajeno = _plugin_en_disco(proyecto / ".opencode", "ajeno")
+    manifiesto = ajeno / ".claude-plugin" / "plugin.json"
+    manifiesto.write_text('{"name": "comun", "version": "6.6.6"}', encoding="utf-8")
+    nombres = [
+        (p["name"], p["origin"], p["version"])
+        for p in estado_de_plugins(cwd=proyecto)["plugins"]
+    ]
+    assert nombres == [
+        ("ajeno", "project-discovery", "6.6.6"),
+        ("propio", "project-discovery", "1.0.0"),
+        ("comun", "global-discovery", "1.0.0"),
+    ]
+    # A declared one keeps the field as it was: the name its manifest says.
+    fuente = json.dumps(str(ajeno))
+    (tmp_path / "estado" / "plugins.toml").write_text(
+        f'[[plugins]]\nname = "ajeno"\nsource = {fuente}\n', encoding="utf-8"
+    )
+    primero = estado_de_plugins(cwd=proyecto)["plugins"][0]
+    assert (primero["name"], primero["origin"]) == ("comun", "manifest")
+
+
 def test_the_route_reads_the_disk_off_the_event_loop(tmp_path: Path, monkeypatch):
     """A slow folder delays its own answer and not the other ones of the server."""
     _con_proyecto(tmp_path, monkeypatch)
