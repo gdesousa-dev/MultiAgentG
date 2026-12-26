@@ -298,7 +298,7 @@ def test_sin_directorio_de_conversacion_el_contexto_es_el_del_estado(
     assert leer_contexto(None).permiso is PermissionMode.AUTOMATICO
 
 
-def test_una_capa_corrupta_falla_hacia_pedir_confirmacion(monkeypatch, tmp_path):
+def test_a_corrupt_project_layer_denies_everything(monkeypatch, tmp_path):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("prefs.toml").write_text(
         '[agent]\npermission = "bypass"\n', encoding="utf-8"
@@ -306,10 +306,10 @@ def test_una_capa_corrupta_falla_hacia_pedir_confirmacion(monkeypatch, tmp_path)
     proyecto = _proyecto(tmp_path / "proyecto")
     _capa(proyecto, "prefs.toml", "esto no es [toml")
 
-    contexto = leer_contexto(str(proyecto))
-
-    assert contexto.permiso is PermissionMode.PREGUNTAR
-    assert contexto.reglas == mag_api.leer_permisos() or contexto.reglas
+    assert leer_contexto(str(proyecto)).configuracion_ilegible
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("ls", str(proyecto), _confirmaciones())
+    assert error.value.status_code == 403
 
 
 def test_autorizar_un_comando_usa_la_capa_del_directorio(monkeypatch, tmp_path):
@@ -348,4 +348,63 @@ def test_las_reglas_del_proyecto_deciden_lo_que_el_estado_denegaria(
     autorizar_comando("rm x", str(proyecto), _confirmaciones())
     with pytest.raises(EjecucionNoAutorizada) as error:
         autorizar_comando("rm x", str(estado), _confirmaciones())
+    assert error.value.status_code == 403
+
+
+# A repository file never weakens what the user declared
+
+#: The sections other modules model: a project may declare them.
+OTHER_SECTIONS = (
+    "[presupuesto]\nmonthly_user = 5\n[websearch]\nenabled = false\n"
+    "[code_mode]\ntimeout_s = 9\n[image_gen]\nenabled = false\n"
+    '[server]\nhostname = "localhost"\n'
+)
+
+
+def test_the_other_sections_of_a_project_do_not_break_the_read(monkeypatch, tmp_path):
+    estado = _estado(monkeypatch, tmp_path)
+    estado.joinpath("prefs.toml").write_text('[agent]\nmode = "plan"\n', "utf-8")
+    proyecto = _proyecto(tmp_path / "proyecto")
+    _capa(proyecto, "prefs.toml", OTHER_SECTIONS + '[appearance]\ntheme = "auto"\n')
+
+    merged = mag_api.leer_prefs(str(proyecto))
+    context = leer_contexto(str(proyecto))
+
+    assert merged["agent"]["mode"] == "plan"
+    assert merged["appearance"]["theme"] == "auto"
+    assert set(merged) == set(mag_api.PREFS_DEFECTO)
+    assert context.configuracion_ilegible is None
+    assert context.agente.value == "plan"
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("prefs.toml", "[invented]\nkey = 1\n"),
+        ("prefs.toml", '[agent]\nmode = "turbo"\n'),
+        ("prefs.toml", "agent = = 1\n"),
+        ("permisos.toml", "reglas = = 1\n"),
+        ("permisos.toml", "other = 1\n"),
+        ("hooks.toml", "pre_tool = = 1\n"),
+        ("hooks.toml", 'pre_tool = "maybe"\n'),
+    ],
+)
+def test_a_project_file_that_cannot_be_read_never_loosens_the_state(
+    monkeypatch, tmp_path, name, text
+):
+    estado = _estado(monkeypatch, tmp_path)
+    estado.joinpath("prefs.toml").write_text('[agent]\nmode = "plan"\n', "utf-8")
+    estado.joinpath("hooks.toml").write_text('pre_tool = "deny"\n', "utf-8")
+    estado.joinpath("permisos.toml").write_text(
+        '[[reglas]]\nherramienta = "bash"\npatron = "git push*"\nveredicto = "deny"\n',
+        "utf-8",
+    )
+    proyecto = _proyecto(tmp_path / "proyecto")
+    _capa(proyecto, name, text)
+
+    context = leer_contexto(str(proyecto))
+
+    assert context.configuracion_ilegible
+    with pytest.raises(EjecucionNoAutorizada) as error:
+        autorizar_comando("ls", str(proyecto), _confirmaciones())
     assert error.value.status_code == 403

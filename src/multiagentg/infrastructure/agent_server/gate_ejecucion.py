@@ -123,7 +123,7 @@ from multiagentg.domain.risk.modes import (
     PermissionMode,
     politica_minima_conversacion,
 )
-from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla
+from multiagentg.domain.risk.reglas import Regla
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
@@ -185,15 +185,12 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     """La configuración vigente, leída del directorio de estado en cada decisión.
 
     Se lee cada vez para que un cambio en `/api/modos`, `/api/permisos` o
-    `/api/hooks` valga ya en la siguiente orden, sin reiniciar. Si un fichero
-    está corrupto o dice algo que no existe, se falla hacia el lado que pide
-    confirmar: preguntar, las reglas por defecto y el hook en `ask`.
+    `/api/hooks` valga ya en la siguiente orden, sin reiniciar.
 
     `cwd` es el directorio de trabajo de la conversación: con él, lo que el
     proyecto declara en su `.mag/` gana sobre lo del directorio de estado en
     las claves que nombra, y lo que no nombra se queda con el valor del estado
-    (P-120). Una capa corrupta o desconocida falla igual que una del estado:
-    hacia el lado que pregunta. Sin `cwd` esto es exactamente lo de antes.
+    (P-120). Sin `cwd` esto es exactamente lo de antes.
 
     Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
     una entrada de `agents.toml`, y es ESA definición la que gobierna la
@@ -215,19 +212,26 @@ def leer_contexto(cwd: str | None = None) -> ContextoDePuerta:
     `steps_maximo`, que es quien corta el bucle donde la puerta se aplica
     (`pasar_por_la_puerta`).
 
-    A system file that cannot be honoured denies everything: the context comes
-    back marked (`configuracion_gestionada`) with its reason. A lower layer that
-    cannot be read degrades as above, with what the system declares still in
-    force over the defaults.
+    A configuration that cannot be read denies everything: the context comes
+    back marked (`configuracion_ilegible`) with its reason. It holds for every
+    layer: a broken file of a repository must not put the defaults in the place
+    of what the user or the administrator forbade.
     """
     try:
         return _contexto_de_las_capas(cwd)
-    except ManagedConfigError as exc:
+    except (
+        ManagedConfigError,
+        mag_api.MagApiError,
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:
         protegidas, variables = _rutas_y_variables()
         return ContextoDePuerta(
             rutas_protegidas=protegidas,
             variables=variables,
-            configuracion_gestionada=str(exc),
+            configuracion_ilegible=str(exc),
         )
 
 
@@ -240,22 +244,15 @@ def _mas_estricto(declarado: PermissionMode, sistema: object) -> PermissionMode:
 
 
 def _contexto_de_las_capas(cwd: str | None) -> ContextoDePuerta:
-    """`leer_contexto` for a system configuration that can be honoured."""
-    try:
-        agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
-        agente = AgentMode(agente_y_permiso["mode"])
-        permiso = PermissionMode(agente_y_permiso["permission"])
-        definicion = str(agente_y_permiso.get("definition", "") or "")
-    except mag_api.MagApiError, KeyError, TypeError, ValueError:
-        reserva = mag_api.prefs_de_reserva()["agent"]
-        agente = AgentMode(reserva["mode"])
-        permiso = PermissionMode(reserva["permission"])
-        definicion = str(reserva.get("definition", "") or "")
-    try:
-        reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
-    except mag_api.MagApiError, TypeError:
-        reglas = REGLAS_DEFECTO
-    pre_tool = modo_de_hook("pre_tool", None, cwd)
+    """`leer_contexto` for a configuration that can be read."""
+    agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
+    agente = AgentMode(agente_y_permiso["mode"])
+    permiso = PermissionMode(agente_y_permiso["permission"])
+    definicion = str(agente_y_permiso.get("definition", "") or "")
+    reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
+    # Not `modo_de_hook`: its `ask` for a file it cannot read is less than the
+    # `deny` that file may have been declaring.
+    pre_tool = str(mag_api.modo_hook("pre_tool", None, cwd))
     protegidas, variables = _rutas_y_variables()
     if definicion:
         try:

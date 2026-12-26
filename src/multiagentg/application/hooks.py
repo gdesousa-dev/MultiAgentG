@@ -58,8 +58,8 @@ def sentido_de_hook(hook: str, modo: str) -> Sentido:
 
     Un modo que no es `allow`/`deny`/`ask` se lee del lado que frena: en un hook
     anterior se pregunta (como `ask`, que es lo más conservador que todavía deja
-    seguir) y en uno posterior se detiene. Lo mismo hace
-    `gate_ejecucion.leer_contexto` cuando `hooks.toml` no se puede leer.
+    seguir) y en uno posterior se detiene. Con un `hooks.toml` que no se puede
+    leer, `gate_ejecucion.leer_contexto` va más lejos y lo deniega todo.
     """
     if hook in HOOKS_POSTERIORES:
         if modo == "allow":

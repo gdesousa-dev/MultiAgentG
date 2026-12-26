@@ -730,8 +730,7 @@ def test_the_gate_denies_everything_on_a_broken_system_file(layers, name):
 
     context = gate_ejecucion.leer_contexto(layers.cwd)
 
-    assert context.configuracion_gestionada
-    assert name in context.configuracion_gestionada
+    assert name in (context.configuracion_ilegible or "")
     with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as refused:
         gate_ejecucion.autorizar_comando("ls", layers.cwd)
     assert refused.value.status_code == 403
@@ -758,7 +757,7 @@ def test_a_remembered_approval_in_a_system_file_authorizes_nothing(layers):
         '[[recordadas]]\nhuella = "' + "0" * 32 + '"\noperacion = "x"\n',
     )
 
-    assert gate_ejecucion.leer_contexto().configuracion_gestionada
+    assert gate_ejecucion.leer_contexto().configuracion_ilegible
     assert gate_ejecucion._MemoriaEnPermisos().recordadas() == []
 
 
@@ -792,26 +791,20 @@ def test_a_project_agent_does_not_lift_what_the_system_restricts(layers):
     assert context.reglas[-1].veredicto == "deny"
 
 
-def test_a_corrupt_project_file_does_not_drop_the_system_values(layers):
+def test_a_corrupt_project_file_denies_with_or_without_a_system_file(layers):
     layers.write_project("prefs.toml", "agent = = 1\n")
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible
+
     layers.write_system("prefs.toml", '[agent]\nmode = "plan"\n')
-
-    context = gate_ejecucion.leer_contexto(layers.cwd)
-
-    assert context.agente is AgentMode.PLAN
-    assert context.permiso is PermissionMode.PREGUNTAR
-    assert context.configuracion_gestionada is None
-    assert headless._stored_permission() == "preguntar"
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible
 
 
-def test_without_a_system_file_the_gate_is_what_it_was(layers):
-    layers.write_project("prefs.toml", "agent = = 1\n")
+def test_a_lower_file_that_cannot_be_read_keeps_the_system_values(layers):
+    """The readers that degrade do it over the system layer, not the defaults."""
+    layers.write_state("prefs.toml", "agent = = 1\n")
+    layers.write_system("prefs.toml", '[agent]\npermission = "bypass"\n')
 
-    context = gate_ejecucion.leer_contexto(layers.cwd)
-
-    assert context.configuracion_gestionada is None
-    assert context.agente is AgentMode.BUILD
-    assert context.permiso is PermissionMode.PREGUNTAR
+    assert headless._stored_permission() == "bypass"
 
 
 # --- The surfaces -------------------------------------------------------------
@@ -837,3 +830,33 @@ def test_the_command_line_says_the_refusal_and_fails(layers, capsys):
 
     assert cli.main(["server", "get"]) == 1
     assert "prefs.toml" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/api/modos", {"agent": "build", "permission": "bypass"}),
+        ("/api/prefs", {"agent": {"mode": "build", "permission": "bypass"}}),
+    ],
+)
+def test_a_write_answers_the_value_in_force(layers, path, body):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    layers.write_system(
+        "prefs.toml", '[agent]\nmode = "plan"\npermission = "preguntar"\n'
+    )
+    app = FastAPI()
+    mag_api.register_mag_api(app, "token")
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 5000))
+
+    answer = client.put(path, json=body, headers={"Authorization": "Bearer token"})
+
+    assert answer.status_code == 200
+    agent = answer.json()["agent"]
+    # `/api/modos` answers the mode itself; `/api/prefs`, the whole section.
+    assert (agent if path == "/api/modos" else agent["mode"]) == "plan"
+    assert "bypass" not in answer.text
+    # The write itself lands in the state folder, as declared.
+    written = (layers.state / "prefs.toml").read_text(encoding="utf-8")
+    assert 'permission = "bypass"' in written

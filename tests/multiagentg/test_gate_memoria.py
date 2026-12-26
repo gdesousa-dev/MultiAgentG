@@ -126,7 +126,10 @@ def test_un_permisos_corrupto_no_recuerda_nada_en_silencio(estado):
     confirmaciones = bandeja()
     assert confirmaciones.recordadas() == []
     assert confirmaciones.consumir(COMANDO, CWD, huella_de()) is False
-    pedir(confirmaciones)
+    # The gate cannot read its rules: nothing is asked and nothing runs.
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as error:
+        autorizar_comando(COMANDO, CWD, confirmaciones)
+    assert error.value.status_code == 403
 
 
 # Lo que la bandeja enseña y cómo se olvida.
@@ -255,13 +258,14 @@ def test_aprobar_una_confirmacion_desconocida_sigue_siendo_404(estado, bandeja_v
 
 
 def test_si_no_se_puede_guardar_no_se_aprueba_a_medias(estado, bandeja_viva):
-    (estado / "permisos.toml").write_text("esto no es [toml", encoding="utf-8")
     with TestClient(
         app_con_bandeja(),
         base_url="http://127.0.0.1",
         client=("127.0.0.1", 50000),
     ) as cliente:
         clave = pedir(gate_ejecucion.CONFIRMACIONES)
+        # The file breaks while the confirmation is pending.
+        (estado / "permisos.toml").write_text("esto no es [toml", encoding="utf-8")
         respuesta = cliente.post(
             f"/api/confirmaciones/{clave}", headers=CABECERAS, json={"recordar": True}
         )

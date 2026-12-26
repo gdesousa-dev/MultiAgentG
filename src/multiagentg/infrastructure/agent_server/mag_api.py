@@ -425,7 +425,13 @@ def _capa_de_prefs(cwd: str | None) -> dict:
     if not len(doc):
         return {}
     _rechazar_secretos(doc, "prefs.toml")
-    return doc
+    # The sections other modules model are their readers' (`seccion_en_capas`):
+    # a project that declares one is not declaring an unknown section.
+    return {
+        seccion: valores
+        for seccion, valores in doc.items()
+        if seccion not in config.SECCIONES_EXTERNAS
+    }
 
 
 def _validar_hook(nombre: str, modo: str) -> None:
@@ -677,6 +683,18 @@ def leer_prefs(cwd: str | None = None) -> dict:
     if capa:
         _validar_prefs(nuevo)
     return nuevo
+
+
+def con_capa_de_sistema(escritas: dict) -> dict:
+    """What a write stored, with the system's keys over it: the values in force.
+
+    A write lands in the state folder even where the system decides, so what a
+    route answers after it is what the product will honor, not what was stored.
+    """
+    proyectadas, _ = _prefs_de_sistema()
+    for seccion, valores in proyectadas.items():
+        escritas[seccion] = {**escritas.get(seccion, {}), **valores}
+    return escritas
 
 
 def guardar_prefs(parche: dict) -> dict:
@@ -1725,7 +1743,7 @@ def register_mag_api(app, token) -> None:
     @app.put("/api/prefs")
     async def prefs_put(request: Request, body: dict):
         _check_bearer_or_401(request, token)
-        return _o_400(guardar_prefs, body)
+        return con_capa_de_sistema(_o_400(guardar_prefs, body))
 
     @app.get("/api/hooks")
     async def hooks_get(request: Request):
@@ -2117,7 +2135,7 @@ def register_mag_api(app, token) -> None:
             }
         actual = _o_400(leer_prefs)["agent"]
         if parche:
-            actual = _o_400(guardar_prefs, parche)["agent"]
+            actual = con_capa_de_sistema(_o_400(guardar_prefs, parche))["agent"]
         return {"agent": actual["mode"], "permission": actual["permission"]}
 
     # --- MCP: servidores remotos configurados desde el producto (P-126) -------

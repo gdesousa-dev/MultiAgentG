@@ -87,7 +87,8 @@ Readings taken while developing, for the audit to accept or refuse:
 4. **Server-section writers** (`mag server set`/`unset`) start from the state file only. They also read the folder they are given, which `entorno_servidor.leer` ignored before.
 5. **The published schema already names `managed`**, as the design asks; r2 is what reads it. Until then `mag doctor` on macOS says it is not read by this version.
 6. **Files beyond the table's list:** `application/command_gate.py` (the deny-everything mark of the context), `presentation/cli.py` in T2 (the refusal at the command line), a comment in `infrastructure/cerebros/claves_api.py`.
-7. **Versions** are 6.2.240 to 6.2.242 (assigned at the start of the work), not the next patch after 6.2.209; the branch is cut from `0f034288`.
+7. **Versions** are 6.2.240 to 6.2.243 (assigned at the start of the work), not the next patch after 6.2.209; the branch is cut from `0f034288`.
+8. **The gate no longer degrades** (orchestrator, 2026-12-26; replaces "existing state/project degradation" of R3 for the gate): a `prefs.toml`, `permisos.toml` or `hooks.toml` of any layer that cannot be read denies everything. A project's external sections are skipped by `leer_prefs` instead of refused, and `PUT /api/prefs`/`/api/modos` answer the values in force. Point 2 still holds for the readers that are not the gate. Not changed: a valid project layer still overrides the state per key (P-120).
 
 ## Deviations accepted in the audit
 

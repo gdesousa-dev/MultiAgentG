@@ -62,8 +62,16 @@ default takes its place:
 - `mag server` and the other commands that need the setting stop with the reason;
 - the routes of the server answer `500` with the reason.
 
-A file of the state folder or of a project that cannot be read still degrades as
-before, and what the system declares stays in force over the defaults.
+A file of the state folder or of a project that the gate cannot read
+(`prefs.toml`, `permisos.toml`, `hooks.toml`: broken, an unknown key, an invalid
+value) makes the gate deny everything too: a default in its place could allow
+what the user or the administrator forbade. A project may declare the sections
+of `prefs.toml` that other modules model (`presupuesto`, `websearch`,
+`code_mode`, `image_gen`, `server`).
+
+The readers that are not the gate still degrade, with what the system declares
+in force over the defaults. `PUT /api/prefs` and `PUT /api/modos` answer the
+values in force, not only what they stored.
 
 ## Checking it
 

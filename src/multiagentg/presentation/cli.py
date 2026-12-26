@@ -1437,10 +1437,10 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         VALOR_SUSTITUIDO if "agent.permission" in ocultas else contexto.permiso.value
     )
     salida.append(f"    agent     mode={modo}, permission={permiso}")
-    if contexto.configuracion_gestionada:
+    if contexto.configuracion_ilegible:
         salida.append(
             "    agent     the gate denies everything: "
-            f"{contexto.configuracion_gestionada}"
+            f"{contexto.configuracion_ilegible}"
         )
     if contexto.agente_no_declarado:
         salida.append(
