@@ -13,8 +13,9 @@ prepended to the prompt— only with two shapes next to the path:
   as a file named directly, so it reads the same way and no rule decides it again.
 - **url**: an address to read the instruction FROM. It is a destination, so it goes
   through the very same destination gate the agent's `webfetch` goes through
-  (`brain_health.destinos.motivo_de_bloqueo_web`, P-117): loopback and a private
-  link are refused, because the instruction layer has no more reach than the agent.
+  (`brain_health.destinos.motivo_de_bloqueo_web`, P-117): loopback and link-local
+  addresses are refused, because the instruction layer has no more reach than the
+  agent.
 
 What an instruction NEVER carries is a credential: the rule is
 `domain.secretos.hallazgos` (P-121), the one the memories and the MCP writes obey,

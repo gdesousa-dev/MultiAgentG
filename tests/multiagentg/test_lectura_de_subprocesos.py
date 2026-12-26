@@ -33,7 +33,6 @@ LANZA = {"run", "Popen", "call", "check_output"}
 #: Por fichero, los hijos que escriben la pagina de codigos de la consola.
 #: Se identifica al hijo por su expresion (no por linea: los numeros se mueven).
 LECTURA_LOCAL = {
-    "tests/multiagentg/test_ejecutor_python.py": ("tasklist",),
     "tests/scripts/test_ci_scripts.py": (
         "_shell_interpreter()",
         "_powershell_interpreter()",

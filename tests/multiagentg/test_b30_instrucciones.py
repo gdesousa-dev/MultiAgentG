@@ -9,8 +9,17 @@ the agent could not reach either (P-117,
 
 What is measured here is the extension and the refusals, with the real functions —
 no fake destination gate and no fake secret scan— so a change in either shows up
-here. The private-link refusal is the one the acceptance criterion names.
+here. The private-link refusal is the one the acceptance criterion names, and it is
+measured by what was NOT asked of the network, not by the words of the answer.
 """
+
+import contextlib
+import gc
+import socket
+import threading
+import warnings
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -33,6 +42,13 @@ from multiagentg.infrastructure.agent_server.instrucciones import (
     motivo_de_url,
     texto_de,
 )
+from tests.multiagentg.destinos_falsos import (
+    PUBLICO,
+    RESPUESTAS_QUE_CAMBIAN,
+    resolver_nombres,
+    resolver_por_turnos,
+    sin_salida,
+)
 
 #: A link that only this machine answers, the one the destination gate refuses.
 LOOPBACK = [
@@ -46,10 +62,87 @@ ENLACE_LOCAL = [
     "http://169.254.169.254/GUIDELINES.md",
     "http://[fe80::1]/GUIDELINES.md",
 ]
+#: The same destinations written so that whoever reads the text sees another one, or
+#: none: urllib connects to this machine or to the metadata service all the same.
+DE_OTRA_FORMA = [
+    "http://%31%32%37.0.0.1/GUIDELINES.md",
+    "http://127.0.0.1%3A8000/GUIDELINES.md",
+    "http://127.0.0.1:+80/GUIDELINES.md",
+    "http://%5B127.0.0.1%5D/GUIDELINES.md",
+    "http://%31%36%39.254.169.254/GUIDELINES.md",
+    "http://0.0.0.0:8000/GUIDELINES.md",
+    "http://[::]/GUIDELINES.md",
+]
+VETADAS = [*LOOPBACK, *ENLACE_LOCAL, *DE_OTRA_FORMA]
 
 
 def _declarar(**campos):
     return declaracion(campos)
+
+
+@pytest.fixture
+def conexiones(monkeypatch):
+    """Every connection asked for, and none of them leaves."""
+    resolver_nombres(monkeypatch, {"localhost": ["127.0.0.1"]})
+    monkeypatch.setenv("NO_PROXY", "*")
+    return sin_salida(monkeypatch)
+
+
+@contextlib.contextmanager
+def _servidor(rutas: dict[str, tuple[int, str]]) -> Iterator[tuple[list[str], int]]:
+    """A server on this machine: `rutas` maps a path to its status and its body,
+    or its `Location` for a redirect. It yields the paths asked of it and its
+    port."""
+    pedidas: list[str] = []
+
+    class Pagina(BaseHTTPRequestHandler):
+        def do_GET(self):
+            pedidas.append(self.path)
+            estado, valor = rutas[self.path]
+            cuerpo = valor.encode()
+            self.send_response(estado)
+            if 300 <= estado < 400:
+                self.send_header("Location", valor)
+            self.send_header("Content-Length", str(len(cuerpo)))
+            self.end_headers()
+            self.wfile.write(cuerpo)
+
+        def log_message(self, format, *args):
+            pass
+
+    servidor = ThreadingHTTPServer(("127.0.0.1", 0), Pagina)
+    servidor.daemon_threads = True
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+    try:
+        yield pedidas, servidor.server_port
+    finally:
+        servidor.shutdown()
+        servidor.server_close()
+
+
+@contextlib.contextmanager
+def _web(
+    monkeypatch, rutas: dict[str, tuple[int, str]]
+) -> Iterator[tuple[list[str], list[tuple]]]:
+    """`_servidor` playing `guia.example`, a public host. It yields the paths
+    asked of it and every address a connection was asked for: only the address of
+    `guia.example` reaches the server, the rest does not leave."""
+    conexiones: list[tuple] = []
+    real = socket.create_connection
+    with _servidor(rutas) as (pedidas, puerto):
+
+        def solo_la_publica(direccion, *args, **kwargs):
+            conexiones.append(direccion)
+            if direccion[0] != PUBLICO:
+                raise OSError("el test no deja salir nada")
+            return real(("127.0.0.1", puerto), *args, **kwargs)
+
+        resolver_nombres(
+            monkeypatch, {"guia.example": [PUBLICO], "localhost": ["127.0.0.1"]}
+        )
+        monkeypatch.setattr(socket, "create_connection", solo_la_publica)
+        monkeypatch.setenv("NO_PROXY", "*")
+        yield pedidas, conexiones
 
 
 # --- The two shapes -----------------------------------------------------------
@@ -172,10 +265,125 @@ def test_el_texto_de_un_fichero_se_lee(tmp_path):
     assert texto_de(_declarar(objetivo="*.md"), tmp_path) == "contenido"
 
 
-def test_la_lectura_de_una_url_privada_no_se_intenta(tmp_path):
+@pytest.mark.parametrize("vetada", VETADAS)
+def test_la_lectura_de_una_url_vetada_no_se_intenta(vetada, conexiones, tmp_path):
     """The refusal travels in place of the content: nothing is fetched."""
-    texto = texto_de(_declarar(objetivo=LOOPBACK[0]), tmp_path)
-    assert LOOPBACK[0] in texto and "http" not in texto.split(LOOPBACK[0], 1)[0]
+    texto = texto_de(_declarar(objetivo=vetada), tmp_path)
+    assert conexiones == []
+    assert texto.startswith(f"(the instruction at {vetada} cannot be read: ")
+
+
+def test_el_encabezado_de_un_proyecto_no_pide_una_url_vetada(conexiones, tmp_path):
+    """The path a run takes: a repository's own file names the address."""
+    (tmp_path / ".mag").mkdir()
+    (tmp_path / ".mag" / "instrucciones.toml").write_text(
+        '[[instrucciones]]\nobjetivo = "http://169.254.169.254/latest/meta-data"\n',
+        encoding="utf-8",
+    )
+    assert "cannot be read" in encabezado(tmp_path)
+    assert conexiones == []
+
+
+# --- The address connected to is the one that was checked ----------------------
+
+
+@pytest.mark.parametrize("esquema", ["http", "https"])
+@pytest.mark.parametrize("caso", RESPUESTAS_QUE_CAMBIAN)
+def test_un_nombre_que_al_conectar_contesta_otra_cosa_no_se_alcanza(
+    monkeypatch, conexiones, tmp_path, caso, esquema
+):
+    resolver_por_turnos(monkeypatch, *RESPUESTAS_QUE_CAMBIAN[caso])
+    url = f"{esquema}://hostil.test/GUIDELINES.md"
+    texto = texto_de(_declarar(objetivo=url), tmp_path)
+    assert conexiones == []
+    assert "cannot be read" in texto and "destino no permitido" in texto
+
+
+def test_un_proxy_del_entorno_en_esta_maquina_se_sigue_usando(monkeypatch, tmp_path):
+    """The proxy is the environment's and not the destination: it is not vetoed."""
+    url = "http://guia.example/guia"
+    resolver_nombres(monkeypatch, {"guia.example": [PUBLICO]})
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with _servidor({url: (200, "REGLAS")}) as (pedidas, puerto):
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{puerto}")
+        texto = texto_de(_declarar(objetivo=url), tmp_path)
+    assert texto == "REGLAS"
+    assert pedidas == [url]
+
+
+# --- Every address a read is sent to is a destination too ----------------------
+
+
+@pytest.mark.parametrize("codigo", [302, 307, 308])
+@pytest.mark.parametrize(
+    "destino",
+    [
+        "http://127.0.0.1:8000/secreto",
+        "//127.0.0.1/secreto",
+        "http://localhost/secreto",
+        "http://169.254.169.254/latest/meta-data",
+        "http://%31%32%37.0.0.1/secreto",
+        "ftp://127.0.0.1/secreto",
+    ],
+)
+def test_una_redireccion_a_una_direccion_vetada_no_se_sigue(
+    monkeypatch, tmp_path, destino, codigo
+):
+    with _web(monkeypatch, {"/guia": (codigo, destino)}) as (pedidas, conexiones):
+        texto = texto_de(_declarar(objetivo="http://guia.example/guia"), tmp_path)
+    assert conexiones == [(PUBLICO, 80)]
+    assert pedidas == ["/guia"]
+    assert "cannot be read: it redirects to a refused address" in texto
+
+
+@pytest.mark.parametrize("codigo", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "destino",
+    ["http://guia.example/docs/nueva", "//guia.example/docs/nueva", "nueva"],
+)
+def test_una_redireccion_a_una_direccion_permitida_se_sigue(
+    monkeypatch, tmp_path, destino, codigo
+):
+    rutas = {"/docs/guia": (codigo, destino), "/docs/nueva": (200, "REGLAS")}
+    with _web(monkeypatch, rutas) as (pedidas, _):
+        texto = texto_de(_declarar(objetivo="http://guia.example/docs/guia"), tmp_path)
+    assert texto == "REGLAS"
+    assert pedidas == ["/docs/guia", "/docs/nueva"]
+
+
+@pytest.mark.parametrize(
+    "firma",
+    [
+        "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261226&X-Amz-Signature=0a1b2c3d",
+        "jwt=eyJhbGciOiJub25lIn0.eyJzdWIiOiJwcnVlYmEifQ.c2luLWZpcm1h",
+        "token=una-firma-de-un-solo-uso",
+    ],
+)
+def test_una_redireccion_firmada_se_sigue(monkeypatch, tmp_path, firma):
+    """The signature of a redirect is the server's, not a credential of the user:
+    the same address declared in the user's file is still refused."""
+    destino = f"http://guia.example/descarga?{firma}"
+    assert "credential" in motivo_de_url(destino)
+    rutas = {
+        "/guia": (302, destino),
+        f"/descarga?{firma}": (200, "REGLAS"),
+    }
+    with _web(monkeypatch, rutas) as (pedidas, _):
+        texto = texto_de(_declarar(objetivo="http://guia.example/guia"), tmp_path)
+    assert texto == "REGLAS"
+    assert pedidas == ["/guia", f"/descarga?{firma}"]
+
+
+def test_un_error_del_servidor_se_dice_y_no_queda_abierto(monkeypatch, tmp_path):
+    with (
+        _web(monkeypatch, {"/guia": (404, "no hay nada")}),
+        warnings.catch_warnings(record=True) as avisos,
+    ):
+        warnings.simplefilter("always")
+        texto = texto_de(_declarar(objetivo="http://guia.example/guia"), tmp_path)
+        gc.collect()
+    assert "404" in texto
+    assert [str(a.message) for a in avisos if a.category is ResourceWarning] == []
 
 
 # --- The header, and a project that declares nothing --------------------------
@@ -204,7 +412,7 @@ def test_un_toml_roto_no_se_inventa_un_encabezado(tmp_path):
         declaradas(tmp_path)
 
 
-def test_una_declaracion_invalida_se_dice_con_su_motivo(tmp_path):
+def test_una_declaracion_invalida_se_dice_con_su_motivo(conexiones, tmp_path):
     (tmp_path / ".mag").mkdir()
     (tmp_path / ".mag" / "instrucciones.toml").write_text(
         '[[instrucciones]]\nobjetivo = "http://127.0.0.1/x"\n', encoding="utf-8"
@@ -212,7 +420,8 @@ def test_una_declaracion_invalida_se_dice_con_su_motivo(tmp_path):
     # A loopback URL is not a credential, so the declaration is valid: it is the
     # READ, not the declaration, that the destination gate refuses.
     assert len(declaradas(tmp_path)) == 1
-    assert "127.0.0.1" in texto_de(declaradas(tmp_path)[0], tmp_path)
+    assert "loopback" in texto_de(declaradas(tmp_path)[0], tmp_path)
+    assert conexiones == []
 
 
 def test_comprobar_ensena_las_formas_y_los_ficheros(tmp_path):

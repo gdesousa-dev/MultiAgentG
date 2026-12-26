@@ -33,7 +33,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 #: channel, measures with the key, revokes it and measures again. The value is
 #: born and dies inside this process: it is in no argv of anyone.
 SONDA = r"""
-import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
+import json, os, subprocess, sys, time, urllib.error, urllib.request
 from datetime import timedelta
 from datetime import datetime, UTC
 from pathlib import Path
@@ -41,6 +41,8 @@ from pathlib import Path
 sys.path.insert(0, os.environ["PYTHONPATH"])
 from multiagentg.domain.clave_api import SOLO_LECTURA, RESTRINGIDO
 from multiagentg.infrastructure.cerebros import claves_api
+sys.path.insert(0, sys.argv[6])
+from tests.multiagentg.process_probe import command_line
 
 datos = Path(sys.argv[1])
 puerto = int(sys.argv[2])
@@ -103,16 +105,8 @@ def pedir(ruta, credencial=None, metodo="GET", cuerpo=None):
         return e.code, e.read().decode("utf-8", "replace")
 
 TURNO = {"messages": [{"role": "user", "content": "hola"}]}
-linea = ""
-shell = shutil.which("powershell") or shutil.which("pwsh")
-if shell:
-    vista = subprocess.run(
-        [shell, "-NoProfile", "-Command",
-         "Get-CimInstance Win32_Process -Filter 'ProcessId=%d' "
-         "| Select-Object -ExpandProperty CommandLine" % proceso.pid],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
-    )
-    linea = vista.stdout
+# Read with the server alive; it raises rather than answer an empty line.
+linea = command_line(proceso.pid)
 
 medido = {
     "argv": proceso.args,
@@ -166,6 +160,7 @@ def sonda(tmp_path_factory: pytest.TempPathFactory) -> dict:
             TOKEN,
             str(estado),
             str(registro),
+            str(RAIZ),
         ],
         cwd=cwd,
         env=entorno,
@@ -230,8 +225,6 @@ def test_el_valor_no_viaja_en_argv_ni_en_el_entorno_del_servidor(sonda: dict) ->
 
 
 def test_la_linea_de_procesos_no_lleva_el_valor(sonda: dict) -> None:
-    if not sonda["linea_de_procesos"]:
-        pytest.skip("sin PowerShell: no hay quien lea la lista de procesos")
     assert "magpk_" not in sonda["linea_de_procesos"]
     assert TOKEN not in sonda["linea_de_procesos"]
     assert "multiagentg.presentation.cli" in sonda["linea_de_procesos"]
