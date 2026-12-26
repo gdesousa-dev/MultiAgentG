@@ -971,11 +971,13 @@ def leer_hooks(
 
 
 def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
+    """Store a hook's mode and answer the one in force: the system's, if any."""
     _validar_hook(nombre, modo)
+    sistema = _hooks_de_sistema()
     doc = _leer_toml(_base() / "hooks.toml", {})
     doc[nombre] = modo
     _guardar_toml(_base() / "hooks.toml", doc)
-    return {"name": nombre, "mode": modo}
+    return {"name": nombre, "mode": sistema.get(nombre, modo)}
 
 
 def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:

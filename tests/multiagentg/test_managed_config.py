@@ -1153,3 +1153,35 @@ def test_the_diagnosis_refuses_what_the_reader_of_a_section_refuses(
 
     assert source.status == managed_config.PRESENT
     assert text.split("]")[0] in problem
+
+
+# --- What a route answers and what it writes ----------------------------------
+
+HEADERS = {"Authorization": "Bearer token"}
+
+
+def _client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    mag_api.register_mag_api(app, "token")
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 5000))
+
+
+def test_a_hook_write_answers_the_mode_in_force(layers):
+    layers.write_system("hooks.toml", 'pre_tool = "deny"\n')
+    client = _client()
+
+    def patched(name: str) -> dict:
+        answer = client.patch(
+            f"/api/hooks/{name}", json={"mode": "allow"}, headers=HEADERS
+        )
+        assert answer.status_code == 200
+        return answer.json()
+
+    assert patched("pre_tool") == {"name": "pre_tool", "mode": "deny"}
+    assert patched("post_tool") == {"name": "post_tool", "mode": "allow"}
+    # The write itself lands in the state folder, as declared.
+    written = (layers.state / "hooks.toml").read_text(encoding="utf-8")
+    assert 'pre_tool = "allow"' in written
