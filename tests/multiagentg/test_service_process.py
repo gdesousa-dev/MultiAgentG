@@ -1,0 +1,362 @@
+"""Who a pid is, and the only sequence that may stop it (spec 028, R6 and R7).
+
+The matrix runs on a fake system, for both platforms on either of them; the
+real half asks and stops short-lived children this file starts.
+"""
+
+import dataclasses
+import os
+import signal
+import subprocess
+import sys
+import uuid
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from multiagentg.infrastructure.agent_server import relevo
+from multiagentg.infrastructure.service import process, state
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S
+
+INSTANCE = "0e4e2f8e-5a0f-4a53-9b5e-3f1f6d1f0a11"
+PID = 4242
+COMMAND = (
+    "python -m multiagentg.presentation.cli server --host 127.0.0.1 "
+    f"--port 8082 --data-dir /state --daemon-instance {INSTANCE}"
+)
+OURS = process.ProcessInfo(start="start:1", command=COMMAND)
+RECORD = state.ServiceRecord(
+    instance=INSTANCE,
+    pid=PID,
+    host="127.0.0.1",
+    port=8082,
+    created_at="2026-12-26T10:00:00+00:00",
+    started_at="2026-12-26T10:00:05+00:00",
+    start_identity="start:1",
+)
+
+GRACEFUL = {
+    "win32": ("taskkill", "/PID", "4242", "/T"),
+    "linux": ("killpg", 4242, 15),
+}
+FORCED = {
+    "win32": ("taskkill", "/PID", "4242", "/T", "/F"),
+    "linux": ("killpg", 4242, 9),
+}
+
+
+class FakeSystem(process.System):
+    """A system whose only process is `now`, with a clock that `sleep` moves."""
+
+    def __init__(self, platform: str, now: process.ProcessInfo | None = OURS) -> None:
+        super().__init__(platform)
+        self.now = now
+        self.time = 0.0
+        self.signals: list[tuple] = []
+        self.signal_times: list[float] = []
+        self.on_signal: Callable[[tuple], None] = lambda _signal: None
+        self.on_sleep: Callable[[float], None] = lambda _time: None
+        self.unreadable = False
+
+    def inspect(self, pid: int) -> process.ProcessInfo | None:
+        assert pid == PID
+        if self.unreadable:
+            raise process.IdentityError("access denied")
+        return self.now
+
+    def _signal(self, sent: tuple) -> None:
+        self.signals.append(sent)
+        self.signal_times.append(self.time)
+        self.on_signal(sent)
+
+    def taskkill(self, *arguments: str) -> None:
+        self._signal(("taskkill", *arguments))
+
+    def killpg(self, pid: int, number: int) -> None:
+        self._signal(("killpg", pid, number))
+
+    def clock(self) -> float:
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        self.time += seconds
+        self.on_sleep(self.time)
+
+
+@pytest.fixture(params=["win32", "linux"])
+def system(request: pytest.FixtureRequest) -> FakeSystem:
+    return FakeSystem(request.param)
+
+
+# --- Identity ----------------------------------------------------------------
+
+
+def test_the_recorded_process_is_recognised() -> None:
+    assert process.identify(RECORD, OURS) is process.Identity.MATCH
+
+
+def test_no_process_is_absent() -> None:
+    assert process.identify(RECORD, None) is process.Identity.ABSENT
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        dataclasses.replace(OURS, start="start:2"),
+        dataclasses.replace(OURS, command="notepad.exe"),
+        dataclasses.replace(OURS, command=COMMAND.replace("0e4e2f8e", "ffffffff")),
+        dataclasses.replace(OURS, command=COMMAND.replace("--daemon-instance ", "")),
+        dataclasses.replace(OURS, command=f"grep --daemon-instance {INSTANCE}"),
+        dataclasses.replace(OURS, command=COMMAND + "0"),
+    ],
+    ids=["start", "command", "uuid", "no-flag", "another-program", "longer-uuid"],
+)
+def test_a_live_pid_alone_is_never_the_worker(found: process.ProcessInfo) -> None:
+    assert process.identify(RECORD, found) is process.Identity.FOREIGN
+
+
+# --- The stop sequence -------------------------------------------------------
+
+
+def test_the_wait_is_the_one_of_the_relay() -> None:
+    assert process.STOP_WAIT_S == relevo.ESPERA_S == 60.0
+
+
+@pytest.mark.parametrize(
+    "found", [None, dataclasses.replace(OURS, start="start:2")], ids=["gone", "reused"]
+)
+def test_a_mismatch_sends_no_signal(
+    system: FakeSystem, found: process.ProcessInfo | None
+) -> None:
+    system.now = found
+    with pytest.raises(process.StopError):
+        process.stop(RECORD, system)
+    assert system.signals == []
+
+
+def test_an_unreadable_process_sends_no_signal(system: FakeSystem) -> None:
+    system.unreadable = True
+    with pytest.raises(process.IdentityError):
+        process.stop(RECORD, system)
+    assert system.signals == []
+
+
+def test_a_graceful_exit_needs_no_force(system: FakeSystem) -> None:
+    def leaves_at_ten(time: float) -> None:
+        if time >= 10:
+            system.now = None
+
+    system.on_sleep = leaves_at_ten
+    process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform]]
+
+
+def test_force_comes_only_after_the_whole_wait(system: FakeSystem) -> None:
+    def dies_by_force(sent: tuple) -> None:
+        if sent == FORCED[system.platform]:
+            system.now = None
+
+    system.on_signal = dies_by_force
+    process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform], FORCED[system.platform]]
+    assert system.signal_times[1] - system.signal_times[0] >= 60.0
+
+
+def test_the_wait_can_be_shortened(system: FakeSystem) -> None:
+    system.on_signal = lambda sent: (
+        setattr(system, "now", None) if sent == FORCED[system.platform] else None
+    )
+    process.stop(RECORD, system, wait_s=1.0)
+    assert 1.0 <= system.signal_times[1] < 2.0
+
+
+def test_a_pid_reused_during_the_wait_is_not_forced(system: FakeSystem) -> None:
+    """The recorded process left, and its number belongs to somebody else now."""
+    system.on_signal = lambda _sent: setattr(
+        system, "now", process.ProcessInfo("start:2", "notepad.exe")
+    )
+    process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform]]
+
+
+def test_an_identity_that_stops_matching_is_not_forced(system: FakeSystem) -> None:
+    """The same process under another command: nobody can say it left."""
+    system.on_signal = lambda _sent: setattr(
+        system, "now", dataclasses.replace(OURS, command="something else")
+    )
+    with pytest.raises(process.StopError):
+        process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform]]
+
+
+def test_an_identity_that_cannot_be_read_again_is_not_forced(
+    system: FakeSystem,
+) -> None:
+    system.on_signal = lambda _sent: setattr(system, "unreadable", True)
+    with pytest.raises(process.IdentityError):
+        process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform]]
+
+
+def test_a_refused_request_is_not_a_success(system: FakeSystem) -> None:
+    def refused(sent: tuple) -> None:
+        if sent == GRACEFUL[system.platform]:
+            raise OSError("refused")
+        system.now = None
+
+    system.on_signal = refused
+    process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform], FORCED[system.platform]]
+    assert system.signal_times[1] >= 60.0
+
+
+def test_a_survivor_is_an_error(system: FakeSystem) -> None:
+    with pytest.raises(process.StopError, match="still running"):
+        process.stop(RECORD, system)
+    assert system.signals == [GRACEFUL[system.platform], FORCED[system.platform]]
+
+
+# --- The real system ---------------------------------------------------------
+
+#: A child that answers nothing: its arguments are the ones of a worker.
+SLEEPER = "import sys, time; print('up', flush=True); time.sleep(600)"
+
+
+@pytest.fixture
+def child() -> Iterator[subprocess.Popen[bytes]]:
+    options: dict = (
+        {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        if sys.platform == "win32"
+        else {"start_new_session": True}
+    )
+    started = subprocess.Popen(
+        [
+            getattr(sys, "_base_executable", sys.executable),
+            "-c",
+            SLEEPER,
+            "multiagentg.presentation.cli",
+            "--daemon-instance",
+            INSTANCE,
+        ],
+        stdout=subprocess.PIPE,
+        **options,
+    )
+    try:
+        assert started.stdout is not None
+        assert started.stdout.readline().strip() == b"up"
+        yield started
+    finally:
+        started.kill()
+        started.communicate(timeout=PLAZO_HOLGADO_S)
+
+
+def _record_of(pid: int) -> state.ServiceRecord:
+    info = process.System().inspect(pid)
+    assert info is not None
+    return dataclasses.replace(RECORD, pid=pid, start_identity=info.start)
+
+
+def test_a_real_process_keeps_its_identity(child: subprocess.Popen[bytes]) -> None:
+    record = _record_of(child.pid)
+    again = process.System().inspect(child.pid)
+    assert process.identify(record, again) is process.Identity.MATCH
+    other = dataclasses.replace(record, instance=str(uuid.uuid4()))
+    assert process.identify(other, again) is process.Identity.FOREIGN
+
+
+def test_the_query_of_a_system_without_proc_also_tells_them_apart(
+    child: subprocess.Popen[bytes],
+) -> None:
+    query = process._inspect_windows if sys.platform == "win32" else process._ask_ps
+    found = query(child.pid)
+    assert found is not None
+    record = dataclasses.replace(RECORD, pid=child.pid, start_identity=found.start)
+    assert process.identify(record, query(child.pid)) is process.Identity.MATCH
+
+
+def test_two_real_processes_have_different_identities(
+    child: subprocess.Popen[bytes],
+) -> None:
+    own, other = (process.System().inspect(pid) for pid in (os.getpid(), child.pid))
+    assert own is not None
+    assert other is not None
+    assert own.start != other.start
+
+
+def test_a_real_process_that_ended_is_absent(child: subprocess.Popen[bytes]) -> None:
+    """Also before its parent collects it: a zombie holds nothing."""
+    record = _record_of(child.pid)
+    child.kill()
+    system = process.System()
+    limit = system.clock() + PLAZO_HOLGADO_S
+    while system.inspect(child.pid) is not None and system.clock() < limit:
+        system.sleep(0.05)
+    assert process.identify(record, system.inspect(child.pid)) is (
+        process.Identity.ABSENT
+    )
+
+
+def test_a_real_process_is_stopped(child: subprocess.Popen[bytes]) -> None:
+    process.stop(_record_of(child.pid), process.System(), wait_s=2.0)
+    assert child.wait(timeout=PLAZO_HOLGADO_S) != 0
+
+
+def test_a_real_process_of_another_instance_survives(
+    child: subprocess.Popen[bytes],
+) -> None:
+    foreign = dataclasses.replace(_record_of(child.pid), instance=str(uuid.uuid4()))
+    with pytest.raises(process.StopError):
+        process.stop(foreign, process.System(), wait_s=0.0)
+    assert child.poll() is None
+
+
+# --- The two POSIX queries, on text ------------------------------------------
+
+
+def _proc(tmp_path: Path, stat: str, cmdline: bytes) -> Path:
+    folder = tmp_path / "proc"
+    (folder / "sys/kernel/random").mkdir(parents=True)
+    (folder / "sys/kernel/random/boot_id").write_text("boot-1\n")
+    (folder / str(PID)).mkdir()
+    (folder / str(PID) / "stat").write_text(stat)
+    (folder / str(PID) / "cmdline").write_bytes(cmdline)
+    return folder
+
+
+def _stat(state_letter: str = "S") -> str:
+    """The 52 fields of `stat`; the 22nd is the start, and a name may hold `) S`."""
+    return f"{PID} (py) S thon) {state_letter} " + " ".join(map(str, range(4, 53)))
+
+
+def test_the_kernel_answers_with_boot_and_ticks(tmp_path: Path) -> None:
+    folder = _proc(tmp_path, _stat(), b"python\0-m\0multiagentg.presentation.cli\0")
+    assert process.from_proc(PID, folder) == process.ProcessInfo(
+        start="proc:boot-1:22", command="python -m multiagentg.presentation.cli"
+    )
+
+
+def test_the_kernel_answers_a_zombie_as_absent(tmp_path: Path) -> None:
+    assert process.from_proc(PID, _proc(tmp_path, _stat("Z"), b"")) is None
+    assert process.from_proc(PID + 1, tmp_path / "proc") is None
+
+
+def test_ps_answers_where_there_is_no_proc() -> None:
+    line = f"Ss   Sat Dec 26 10:00:00 2026 {COMMAND}\n"
+    assert process.from_ps(0, line, "") == process.ProcessInfo(
+        start="ps:Sat Dec 26 10:00:00 2026", command=COMMAND
+    )
+    assert process.from_ps(0, "Z+ Sat Dec 26 10:00:00 2026 <defunct>\n", "") is None
+    assert process.from_ps(1, "", "") is None
+
+
+@pytest.mark.parametrize("answer", [(1, "", "ps: denied"), (0, "S garbage", "")])
+def test_an_answer_of_ps_that_says_nothing_is_an_error(
+    answer: tuple[int, str, str],
+) -> None:
+    with pytest.raises(process.IdentityError):
+        process.from_ps(*answer)
+
+
+def test_the_signals_are_the_ones_of_posix() -> None:
+    assert getattr(signal, "SIGKILL", 9) == process.SIGKILL
