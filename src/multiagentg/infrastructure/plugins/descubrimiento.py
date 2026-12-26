@@ -164,6 +164,21 @@ def _nombre_en_disco(ruta: Path) -> str:
     return datos.cFileName
 
 
+def escrita_asi(ruta: Path, raiz: Path) -> bool:
+    """True if every component of `ruta` under `raiz` is spelled as on disk.
+
+    Only Windows can answer False for a path that opens: it ignores the case and
+    a final dot. The links on the way are followed, so `destino_dentro` goes
+    first.
+    """
+    actual = raiz
+    for parte in ruta.relative_to(raiz).parts:
+        actual = actual / parte
+        if _nombre_en_disco(actual) != parte:
+            return False
+    return True
+
+
 def raiz_global(carpeta: Path, exacta: bool) -> Raiz | None:
     """The plugins folder of the product, or None when there is none.
 
