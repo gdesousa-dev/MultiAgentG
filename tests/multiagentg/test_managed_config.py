@@ -906,12 +906,12 @@ def test_the_system_rules_cap_the_tools_of_a_definition(layers):
     )
     context = gate_ejecucion.leer_contexto(layers.cwd)
 
-    def verdict(*resource: str) -> str:
+    def verdict(tool: str, operand: str) -> str:
         return command_gate.decidir_herramienta(
             solo_lectura=False,
             riesgo=SecurityRisk.MEDIUM,
             contexto=context,
-            recurso=resource,
+            recurso=(tool, operand),
         ).accion.value
 
     assert verdict("webfetch", "https://example.org/") == "confirmar"
