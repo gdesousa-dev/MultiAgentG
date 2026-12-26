@@ -78,12 +78,21 @@ default takes its place:
 - `mag server` and the other commands that need the setting stop with the reason;
 - the routes of the server answer `500` with the reason.
 
-A file of the state folder or of a project that the gate cannot read
-(`prefs.toml`, `permisos.toml`, `hooks.toml`: broken, an unknown key, an invalid
-value) makes the gate deny everything too: a default in its place could allow
-what the user or the administrator forbade. A project may declare the sections
-of `prefs.toml` that other modules model (`presupuesto`, `websearch`,
-`code_mode`, `image_gen`, `server`).
+A `prefs.toml`, `permisos.toml` or `hooks.toml` of the state folder or of a
+project makes the gate deny everything too, whichever layer decides in the end,
+when it:
+
+- is there and cannot be opened (a lock, an access rule) or parsed; only a file
+  that is not there declares nothing;
+- has an unknown section, key, hook or hook mode, so a mistyped restriction does
+  not pass for one that is applied;
+- has an invalid value. The reason names the key, never a substituted value.
+
+A default in its place could allow what the user or the administrator forbade.
+The sections of `prefs.toml` that other modules model (`presupuesto`,
+`websearch`, `code_mode`, `image_gen`, `server`) are left to them in these two
+layers: an unknown key of theirs is ignored and an invalid value leaves their
+defaults, with a line in the log.
 
 The readers that are not the gate still degrade, with what the system declares
 in force over the defaults.

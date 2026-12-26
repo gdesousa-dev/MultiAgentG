@@ -780,13 +780,48 @@ def leer_prefs(cwd: str | None = None) -> dict:
     return nuevo
 
 
+def _exigir_claves_del_estado() -> None:
+    """Refuse an unknown section, key, hook or hook mode in the state files.
+
+    The sections other modules model are theirs, and a key the product renamed
+    keeps its migration warning.
+    """
+    for seccion, valores in _leer_toml(_base() / "prefs.toml", {}).items():
+        if seccion in config.SECCIONES_EXTERNAS or config.renombre(seccion):
+            continue
+        if seccion not in PREFS_DEFECTO:
+            raise MagApiError(f"prefs.toml: sección desconocida: {seccion!r}")
+        if not isinstance(valores, Mapping):
+            raise MagApiError(f"prefs.toml: {seccion} debe ser objeto")
+        for clave in valores:
+            nombre = f"{seccion}.{clave}"
+            if clave not in _claves_validas(seccion) and not config.renombre(nombre):
+                raise MagApiError(f"prefs.toml: clave desconocida: {nombre}")
+    hooks = _leer_toml(_base() / "hooks.toml", {})
+    for nombre in hooks:
+        try:
+            _validar_hook(nombre, hooks[nombre])
+        except MagApiError as exc:
+            raise MagApiError(f"hooks.toml: {exc}") from exc
+    for clave in _leer_toml(_base() / "permisos.toml", {}):
+        if clave not in ("reglas", "recordadas"):
+            raise MagApiError(f"permisos.toml: clave desconocida: {clave!r}")
+
+
 def prefs_de_la_puerta(cwd: str | None = None) -> dict:
     """`leer_prefs` for the execution gate, which does not tolerate a mistake.
 
     The merged values are validated against the schema whichever layer they come
     from. The refusal names the key and never the value, which a reference may
     have resolved from the environment or from a file.
+
+    The other readers drop a key of the state files that they do not know. Here
+    it is refused, in the three files the gate reads: a mistyped restriction is
+    one that is not applied.
     """
+    _exigir_claves_del_estado()
+    _capa_de_hooks(cwd)
+    _capa_de_permisos(cwd)
     prefs = leer_prefs(cwd)
     _validar_prefs(prefs)
     return prefs

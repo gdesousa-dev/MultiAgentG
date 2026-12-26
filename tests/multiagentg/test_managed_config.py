@@ -1251,3 +1251,40 @@ def test_an_invalid_substituted_value_never_reaches_a_reason(layers, monkeypatch
         gate_ejecucion.autorizar_comando("ls", layers.cwd)
     assert "sentinel" not in str(refused.value.detail)
     assert "sentinel" not in _client().get("/api/modos", headers=HEADERS).text
+
+
+@pytest.mark.parametrize("governed", [False, True])
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize(
+    "name, text, reason",
+    [
+        ("hooks.toml", 'pretool = "deny"\n', "pretool"),
+        ("hooks.toml", 'pre_tool = "denny"\n', "mode"),
+        ("permisos.toml", rule("bash", "git log*", "deny").replace("s]", "]"), "regla"),
+        ("prefs.toml", '[agent]\nmod = "plan"\n', "agent.mod"),
+        ("prefs.toml", '[agnt]\nmode = "plan"\n', "agnt"),
+        ("prefs.toml", "agent = 1\n", "agent"),
+    ],
+)
+def test_a_mistyped_restriction_of_a_lower_layer_denies_everything(
+    layers, governed, layer, name, text, reason
+):
+    getattr(layers, f"write_{layer}")(name, text)
+    if governed:
+        layers.write_system("hooks.toml", 'pre_tool = "allow"\n')
+        layers.write_system("permisos.toml", rule("bash", "*", "allow"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert reason in (context.configuracion_ilegible or "")
+    _every_decision_is_a_refusal(context)
+
+
+def test_what_the_product_itself_stores_is_no_mistake(layers):
+    mag_api.guardar_prefs({"agent": {"permission": "bypass"}})
+    mag_api.fijar_hook("post_tool", "ask")
+    mag_api.guardar_permisos([])
+    mag_api.recordar_operacion("0" * 32, "operation")
+    entorno_servidor.fijar_variable("NAME", "value")
+
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible is None
