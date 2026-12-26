@@ -29,6 +29,7 @@ from multiagentg.infrastructure.plugins.cargador import (
     PluginNoCargable,
     _imprimible,
 )
+from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
 from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
 from multiagentg.infrastructure.plugins.superficie import estado_de_plugins
@@ -301,23 +302,38 @@ def test_what_stops_being_declared_stops_running_cache_or_no_cache(
     """The manifest is read on every call: the cache only decides about the disk.
 
     The declaration leaves `plugins.toml` while the plugin's folder —and its
-    fingerprint— stay exactly where they were. What stops being declared stops
-    running, and the folder is refused as undeclared, which is the answer the
-    product already gave without any cache.
+    fingerprint— stay exactly where they were. The folder is discovered now, and
+    the cached plugin may answer for it, but the hook it had is refused: what
+    stops being declared stops running.
     """
     estado = _estado(tmp_path, monkeypatch)
     _declarar(estado)
     ruta = _plugin_en_disco(estado)
     _con_cargador_falso(monkeypatch)
     registro = Registro()
-    assert cargar_declarados(registro=registro).cargados
+    (antes,) = cargar_declarados(registro=registro).cargados
+    assert (antes.origin, len(antes.admitidos)) == ("manifest", 1)
+    entrada = registro.entrada(ruta)
 
     (estado / "plugins.toml").write_text("", encoding="utf-8")
 
-    resultado = cargar_declarados(registro=registro)
-    assert resultado.cargados == ()
-    assert "no está declarado" in dict(resultado.rechazados)["falso"]
-    assert huella_de(ruta)  # the fingerprint is not what decided this
+    (cargado,) = cargar_declarados(registro=registro).cargados
+    assert cargado.origin == "global-discovery"
+    assert cargado.declaracion.hooks == ()
+    assert cargado.admitidos == ()
+    (decision,) = cargado.rechazados
+    assert "no está declarado" in decision.motivo
+    (hook,) = cargado.cargado.hooks
+    autorizados: list[str] = []
+    hecho = ejecutar_hook(
+        decision, hook, autorizar=lambda comando, _cwd: autorizados.append(comando)
+    )
+    assert hecho.ejecutado is False
+    assert autorizados == []
+    # The fingerprint is not what decided this: it is the same folder, unread.
+    assert huella_de(ruta)
+    assert registro.entrada(ruta) is entrada
+    assert cargado.cargado is antes.cargado
 
 
 # --- The same door the product reads by (no second path) ---------------------

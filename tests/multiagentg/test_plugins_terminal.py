@@ -25,6 +25,7 @@ from multiagentg.infrastructure.plugins.registro import (
 from multiagentg.infrastructure.plugins.terminal import (
     ids_declarados,
     leer_manifiesto,
+    reclamados,
     resolver,
 )
 
@@ -284,16 +285,11 @@ def test_the_list_is_the_terminals_own_and_a_server_somewhere_else_keeps_its(
     ]
 
 
-# --- What the general family's sweep asks --------------------------------------
+# --- What the general family's discovery asks ----------------------------------
 
 
 def test_the_family_names_every_id_it_declares(tmp_path, monkeypatch):
-    """The sweep of the general family asks which ids this manifest claims.
-
-    A folder the terminal manifest names —including through a wildcard— is a
-    declared plugin, so the general sweep does not refuse it as undeclared: a
-    plugin can carry both families in one directory.
-    """
+    """Every folder the terminal manifest names, on or off, wildcards included."""
     estado = _estado(tmp_path, monkeypatch)
     _tres_plugins(estado)
     _manifiesto(estado, 'plugins = ["-equipo.estado", "a-uno"]\n')
@@ -312,16 +308,30 @@ def test_a_manifest_that_names_nothing_claims_nothing(tmp_path, monkeypatch):
     assert ids_declarados() == frozenset()
 
 
-def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declares(
-    tmp_path, monkeypatch
-):
+def test_the_names_are_the_callers_and_no_folder_is_looked_at(tmp_path, monkeypatch):
+    """`reclamados` answers about the names it is given, found or not."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "a-uno")
+    _manifiesto(estado, 'plugins = ["-equipo.*", "del-proyecto"]\n')
+    assert reclamados(("a-uno", "equipo.estado", "del-proyecto")) == {
+        "equipo.estado",
+        "del-proyecto",
+    }
+    _manifiesto(estado, 'plugins = ["\n')
+    assert reclamados(("a-uno",)) == frozenset()
+
+
+def test_a_folder_of_the_terminal_is_not_discovered_for_the_turn(tmp_path, monkeypatch):
     """One plugins folder, two families: a directory carries both entries together.
 
-    A folder declared only in the terminal manifest is not an undeclared
-    plugin for the general family, so the sweep of `plugins.toml` does not
-    report it —and it still runs no hook of the turn, because declaring it in
-    `plugins.toml` remains the only way to give it hooks.
+    A folder declared only in the terminal manifest is the terminal's, so the
+    discovery of the turn leaves it out without a word —and it still runs no
+    hook of the turn, because declaring it in `plugins.toml` remains the only
+    way to give it hooks.
     """
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_falso
+    )
     estado = _estado(tmp_path, monkeypatch)
     _plugin(estado / "plugins" / "falso-de-b33")
     _manifiesto(estado, 'plugins = ["falso-de-b33"]\n')
@@ -329,14 +339,11 @@ def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declar
     assert resultado.cargados == ()
     assert resultado.rechazados == ()
 
-    # Declared in NEITHER file, the same folder is refused with that fact:
+    # Declared in NEITHER file, the same folder is discovered, with no hooks:
     (estado / "plugins_terminal.toml").unlink()
-    assert cargar_declarados().rechazados == (
-        (
-            "falso-de-b33",
-            "no está declarado en plugins.toml: un plugin que no se declara no corre",
-        ),
-    )
+    (cargado,) = cargar_declarados().cargados
+    assert cargado.origin == "global-discovery"
+    assert cargado.declaracion.hooks == ()
 
 
 # --- The CLI surface, where the order stays visible ----------------------------

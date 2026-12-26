@@ -1,0 +1,216 @@
+"""Where a plugin folder is found without being declared, and what a link may reach.
+
+Two folders are looked at, and only their immediate children: the plugins
+folder of the product (`config.carpeta`) and `.opencode/plugins/` of the project
+the caller names. The second one is content of a repository, so this module
+treats every name and every link in it as data somebody else wrote:
+
+- finding is not permission. What comes out of here is a name and a folder; the
+  hooks of a found plugin are refused by the gate until `plugins.toml` declares
+  them (`registro`);
+- a link is followed by hand, one step at a time, and only while it stays inside
+  the folder it was found in (`destino_dentro`). Asking the system to resolve it
+  would already touch the other end, which on Windows can be another machine;
+- the spelling is exact also on a filesystem that ignores the case, so the same
+  project gives the same plugins on every platform.
+
+Nothing here opens a file, loads a plugin or knows what a manifest is.
+
+Layer: infrastructure (2). It imports nothing of the product.
+"""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+#: The folder of a project that is discovered, component by component.
+CARPETA_DE_PROYECTO = (".opencode", "plugins")
+
+#: Links followed for one path at most. A cycle ends here, and it is refused.
+TOPE_DE_ENLACES = 40
+
+
+@dataclass(frozen=True, slots=True)
+class Raiz:
+    """One discovery folder. `ruta` is None when a link takes it out of its project."""
+
+    ruta: Path | None
+
+
+@dataclass(frozen=True, slots=True)
+class Hallazgo:
+    """One child folder of a root, before anything about it is decided.
+
+    `ruta` is where it was found and `destino` the folder it really is, with
+    every link followed; None when a link leaves the root, and then nobody has
+    looked at what is on the other side.
+    """
+
+    nombre: str
+    ruta: Path
+    destino: Path | None
+
+
+def legible(texto: str) -> str:
+    """`texto` with what cannot be printed escaped, so it stays on its line."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in texto
+    )
+
+
+def es_enlace(ruta: Path) -> bool:
+    """True for a symbolic link and for a Windows junction."""
+    return ruta.is_symlink() or ruta.is_junction()
+
+
+def destino_dentro(ruta: Path, raiz: Path) -> Path | None:
+    """The folder or file `ruta` really is, or None if a link leaves `raiz`.
+
+    `raiz` is already resolved and `ruta` is written under it. Each component is
+    looked at only after the previous ones are known to be inside, and a `..` is
+    applied to where the path really is and not to its text: `enlace/..` is the
+    parent of what the link points at. Leaving is refused even if the path comes
+    back in later.
+    """
+    actual = raiz
+    pendientes = list(ruta.relative_to(raiz).parts)
+    enlaces = 0
+    while pendientes:
+        parte = pendientes.pop(0)
+        if parte == "..":
+            if actual == raiz:
+                return None
+            actual = actual.parent
+            continue
+        siguiente = actual / parte
+        if not es_enlace(siguiente):
+            actual = siguiente
+            continue
+        enlaces += 1
+        if enlaces > TOPE_DE_ENLACES:
+            return None
+        try:
+            objetivo = Path(_sin_prefijo(os.readlink(siguiente)))
+        except OSError:
+            return None
+        if objetivo.anchor:
+            if not objetivo.is_relative_to(raiz):
+                return None
+            actual = raiz
+            objetivo = objetivo.relative_to(raiz)
+        pendientes = [*objetivo.parts, *pendientes]
+    return actual
+
+
+def _sin_prefijo(objetivo: str) -> str:
+    """A link target without the `\\\\?\\` Windows writes before a local path."""
+    if objetivo.startswith("\\\\?\\") and objetivo[5:6] == ":":
+        return objetivo[4:]
+    return objetivo
+
+
+def _hijo_exacto(base: Path, nombre: str) -> Path | None:
+    """The child of `base` spelled exactly `nombre`, without listing its siblings.
+
+    A link keeps the name it was asked by: its real spelling cannot be read
+    without following it.
+    """
+    ruta = base / nombre
+    if es_enlace(ruta):
+        return ruta
+    if not ruta.exists() or ruta.resolve().name != nombre:
+        return None
+    return ruta
+
+
+def raiz_global(carpeta: Path, exacta: bool) -> Raiz | None:
+    """The plugins folder of the product, or None when there is none.
+
+    It is the owner's own configuration, so a link in its place is followed.
+    `exacta` asks for the exact spelling of its last component: it is for the
+    default folder, whose name is the product's and not the owner's.
+    """
+    if exacta and _hijo_exacto(carpeta.parent, carpeta.name) is None:
+        return None
+    resuelta = carpeta.expanduser().resolve()
+    return Raiz(resuelta) if resuelta.is_dir() else None
+
+
+def raiz_de_proyecto(cwd: Path | str | None) -> Raiz | None:
+    """`.opencode/plugins/` of the project `cwd`, or None when there is none.
+
+    A path that is not absolute names no project: resolving it would put the
+    directory of this process in its place, which nobody asked for.
+    """
+    if cwd is None or not Path(cwd).is_absolute():
+        return None
+    proyecto = Path(cwd).resolve()
+    actual = proyecto
+    for parte in CARPETA_DE_PROYECTO:
+        hijo = _hijo_exacto(actual, parte)
+        if hijo is None:
+            return None
+        destino = destino_dentro(hijo, proyecto)
+        if destino is None:
+            return Raiz(None)
+        actual = destino
+    return Raiz(actual) if actual.is_dir() else None
+
+
+def listar(raiz: Path) -> tuple[Hallazgo, ...]:
+    """The immediate child folders of `raiz`, sorted by name. Files are not read."""
+    try:
+        nombres = sorted(os.listdir(raiz))
+    except OSError:
+        return ()
+    hallazgos = (_hallazgo(raiz, raiz / nombre) for nombre in nombres)
+    return tuple(h for h in hallazgos if h is not None)
+
+
+def buscar(raiz: Path, nombre: str) -> Hallazgo | None:
+    """The child folder of `raiz` called exactly `nombre`; its siblings are not listed.
+
+    `nombre` is a validated plugin name, so it cannot carry a separator.
+    """
+    ruta = _hijo_exacto(raiz, nombre)
+    return None if ruta is None else _hallazgo(raiz, ruta)
+
+
+def _hallazgo(raiz: Path, ruta: Path) -> Hallazgo | None:
+    destino = destino_dentro(ruta, raiz)
+    if destino is None or destino == raiz:
+        return Hallazgo(ruta.name, ruta, None)
+    return Hallazgo(ruta.name, ruta, destino) if destino.is_dir() else None
+
+
+def enlaza_fuera(carpeta: Path, raiz: Path) -> bool:
+    """True when some link under `carpeta` leaves `raiz`.
+
+    The loader opens the files of a plugin by name and follows what it finds, so
+    a `skills/` that is a link reads whatever it points at. What a link inside
+    the root reaches is walked too: it may hold the link that leaves.
+    """
+    vistas = {carpeta}
+    pendientes = [carpeta]
+    while pendientes:
+        try:
+            entradas = os.scandir(pendientes.pop())
+        except OSError:  # pragma: no cover — a folder nobody can list, nor load
+            continue
+        with entradas:
+            for entrada in entradas:
+                destino = Path(entrada.path)
+                if entrada.is_symlink() or entrada.is_junction():
+                    dentro = destino_dentro(destino, raiz)
+                    if dentro is None:
+                        return True
+                    if not dentro.is_dir():
+                        continue
+                    destino = dentro
+                elif not entrada.is_dir(follow_symlinks=False):
+                    continue
+                if destino not in vistas:
+                    vistas.add(destino)
+                    pendientes.append(destino)
+    return False

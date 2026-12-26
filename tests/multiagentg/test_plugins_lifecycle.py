@@ -614,15 +614,18 @@ def test_a_selected_read_does_not_evict_or_reload_a_sibling(
     assert registro.entrada(estado / "plugins" / "dos") is hermano
 
 
-def test_with_no_selector_every_declaration_and_the_sweep_still_run(
+def test_with_no_selector_every_declaration_and_every_folder_are_read(
     tmp_path: Path, monkeypatch
 ):
     estado = _dos_declarados(tmp_path, monkeypatch)
-    (estado / "plugins" / "suelto").mkdir()
+    _plugin(estado, "suelto")
     _lecturas(monkeypatch)
     resultado = cargar_declarados()
-    assert {c.declaracion.name for c in resultado.cargados} == {"uno", "dos"}
-    assert dict(resultado.rechazados)["suelto"].startswith("no está declarado")
+    assert [(c.declaracion.name, c.origin) for c in resultado.cargados] == [
+        ("uno", "manifest"),
+        ("dos", "manifest"),
+        ("suelto", "global-discovery"),
+    ]
 
 
 def test_a_multi_item_update_is_per_plugin_and_not_transactional(

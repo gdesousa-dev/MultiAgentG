@@ -10,12 +10,13 @@ P-122 asked for:
 - the declared plugin runs its hook through the same execution gate every
   other command surface goes through, and the hook of a point the manifest does
   not declare is refused with its reason;
-- a folder that no `[[plugins]]` entry declares is refused with that fact, and
-  its manifest is never opened.
+- a folder that no `[[plugins]]` entry declares is discovered by the real
+  loader, and none of its hooks is admitted or runs.
 
-Everything false in this file is the plugin: one directory with a manifest and
-two command hooks, one of them undeclared. The manifest, the gate, the route and
-the hook semantics are the product's own.
+Everything false in this file is the plugins: one declared directory with a
+manifest and two command hooks, one of them undeclared, and another one with the
+same hooks that nobody declares. The manifest, the gate, the route and the hook
+semantics are the product's own.
 """
 
 import json
@@ -96,8 +97,16 @@ falso = estado / "plugins" / "falso-de-la-prueba-p122"
     ),
     encoding="utf-8",
 )
-# A folder nobody declares: what it says inside is never read.
-(estado / "plugins" / "sueltito").mkdir(parents=True)
+# A folder nobody declares, with a hook that would leave its own marker.
+marcador_suelto = estado / "marco-suelto.txt"
+suelto = estado / "plugins" / "sueltito"
+(suelto / "hooks").mkdir(parents=True)
+(suelto / "hooks" / "hooks.json").write_text(
+    (falso / "hooks" / "hooks.json")
+    .read_text(encoding="utf-8")
+    .replace("marco.txt", "marco-suelto.txt"),
+    encoding="utf-8",
+)
 
 (estado / "plugins.toml").write_text(
     '[[plugins]]\nname = "falso-de-la-prueba-p122"\n'
@@ -162,6 +171,17 @@ salida["sin_puerta"] = {
     "ejecutado": sin_puerta.ejecutado,
     "motivo": sin_puerta.motivo,
 }
+descubierto = next(c for c in resultado.cargados if c.declaracion.name == "sueltito")
+salida["suelto"] = {
+    "origin": descubierto.origin,
+    "hooks": len(descubierto.cargado.hooks),
+    "admitidos": len(descubierto.admitidos),
+    "ejecutados": [
+        ejecutar_hook(d, h, cwd=str(estado), autorizar=autorizar_comando).ejecutado
+        for d, h in zip(descubierto.decisiones, descubierto.cargado.hooks, strict=True)
+    ],
+    "marco": marcador_suelto.exists(),
+}
 salida["marco"] = (
     marcador.read_text(encoding="utf-8") if marcador.exists() else None
 )
@@ -217,10 +237,18 @@ def test_the_declared_plugin_appears_with_its_admitted_hook(sonda):
     assert "no está declarado" in rechazados[0]["motivo"]
 
 
-def test_a_folder_nobody_declares_is_refused_with_its_reason(sonda):
-    rechazados = {r["name"]: r["motivo"] for r in sonda["cuerpo"]["rechazados"]}
-    assert "sueltito" in rechazados
-    assert "no está declarado en plugins.toml" in rechazados["sueltito"]
+def test_a_folder_nobody_declares_is_discovered_and_runs_nothing(sonda):
+    assert sonda["suelto"] == {
+        "origin": "global-discovery",
+        "hooks": 2,
+        "admitidos": 0,
+        "ejecutados": [False, False],
+        "marco": False,
+    }
+    plugins = {p["name"]: p for p in sonda["cuerpo"]["plugins"]}
+    hooks = plugins["sueltito"]["hooks"]
+    assert [h["veredicto"] for h in hooks] == ["rechazado", "rechazado"]
+    assert all("no está declarado en plugins.toml" in h["motivo"] for h in hooks)
 
 
 def test_the_declared_hook_runs_and_the_marker_is_written(sonda):
