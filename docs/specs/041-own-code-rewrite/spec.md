@@ -291,12 +291,16 @@ Callers: `classify.py`, `analisis.py`, `escrituras.py`, `git_riesgo.py`, `applic
 **F2 · Commands.** One per grammar node `command`, wherever it is nested (lists, subshells, functions, loops, substitutions), in source order. An assignment alone, a redirection alone and `[ … ]` are not commands.
 
 **F3 · Parts.** `assignments` are the assignments before the name; `words` everything after it except redirections of any kind and comments. A word keeps its source text and grammar type (`word`, `number`, `string`, …); the name's type is `command_name`.
+- The words written behind a redirection (`rm x >log -rf`, `>f rm x`) belong to the command, as the shell reads them, although the
+  grammar puts them under the redirection. The first of them is the name when nothing before it is; its `node` is then the word.
+- A number, or `{name}`, that touches a redirection operator is its descriptor and not a word: `0<f rm x` is the command `rm`, and
+  `0<f` alone is no command. `{name}` also sets `has_error`, because not every shell reads it so.
 
 **F4 · Opaque** means that the text may not be the value. A word is transparent only if it is a plain `word`, or an assignment whose value is a plain `word` or nothing, and its text is not empty and has no white space, quotes, backslash, or any of `` ` $ * ? [ ] { } ( ) < > | & ; ! ~ ``. Everything else is opaque: numbers too, which the grammar types apart. The name follows the same rule.
 
-**F5 · Doubt.** `has_error` is true on a command or pipeline whose node contains an error node or a token the parser had to invent.
+**F5 · Doubt.** `has_error` is true on a command or pipeline whose node contains an error node or a token the parser had to invent, and on a command with text around its words that no node holds (`zz - 2>f`: the grammar drops the `-`).
 
-**F6 · Pipelines.** One per grammar node `pipeline`. `commands` are its stages that are a simple command, seen through redirections; `complete` is true only if there is one at least and every stage is one. A subshell, a group or an assignment is not.
+**F6 · Pipelines.** One per grammar node `pipeline`. `commands` are its stages that are a simple command, seen through redirections; `complete` is true only if there is one at least and every stage is one. A subshell, a group or an assignment is not. A pipeline whose first stage hangs from a here-document (`cat <<E | sh`) is not complete, because its node does not hold that stage.
 
 ## G. `domain/risk/risk.py` and `policy.py`
 
