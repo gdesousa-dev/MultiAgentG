@@ -54,9 +54,10 @@ an API— when you need what the page SAYS and not a search for it. It answers w
 the page as markdown by default, as plain text (`format: "text"`) or with the raw
 HTML (`format: "html"`).
 
-Only public addresses: it does not reach the services of the machine the agent
-runs on. Redirects are not followed, the answer is cut at 2 MiB and no credential
-of the user is sent. If the page cannot be read, the answer says why.
+It does not reach the services of the machine the agent runs on, nor link-local
+addresses such as a cloud's metadata service. Redirects are not followed, the
+answer is cut at 2 MiB and no credential of the user is sent. If the page cannot
+be read, the answer says why.
 """
 
 

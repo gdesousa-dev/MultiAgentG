@@ -24,6 +24,7 @@ distintas sobre la misma dirección.
 import ipaddress
 import socket
 import urllib.parse
+import urllib.request
 
 Direccion = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -39,15 +40,21 @@ _ENLACE_LOCAL = (
 # loopback, `mag health` contra un servidor local, es el caso normal del producto.
 # Una herramienta que sale a la web en nombre del agente, no: lo que escucha en el
 # loopback habla con quien está sentado en la máquina, y el puerto que tiene
-# abierto otra aplicación —la base de datos del proyecto, el panel de un router—
-# no es la web.
+# abierto otra aplicación —la base de datos del proyecto— no es la web.
 _LOOPBACK = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("::1/128"),
 )
 
+# The "unspecified" addresses: on Linux and macOS a connection to them reaches
+# this machine, so for the web they are the loopback.
+_SIN_ESPECIFICAR = (
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("::/128"),
+)
+
 # Lo que no alcanza la herramienta web del agente (P-117).
-_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK)
+_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK, *_SIN_ESPECIFICAR)
 
 
 def _resolver(host: str, puerto: int) -> list[str]:
@@ -61,41 +68,97 @@ def _resolver(host: str, puerto: int) -> list[str]:
     ]
 
 
+def _anfitrion(netloc: str) -> str:
+    """The host `urllib` connects to, worked out the way it works it out.
+
+    `netloc` is `Request.host`, already percent-decoded, and the port is split off
+    as `http.client` does it. `urlsplit(url).hostname` is not that host: it keeps
+    the percent escapes, and its `port` refuses one such as `+80` that
+    `http.client` reads. Read that way, the gate saw a name that resolves to
+    nothing, let it through, and the request reached this machine.
+    """
+    anfitrion = netloc.rpartition("@")[2]
+    if anfitrion.rfind(":") > anfitrion.rfind("]"):
+        anfitrion = anfitrion[: anfitrion.rfind(":")]
+    return anfitrion.removeprefix("[").removesuffix("]")
+
+
 def direcciones(url: str) -> list[Direccion]:
     """Las direcciones a las que apunta el host de `url` ([] si no resuelve).
 
     Se resuelve el host y no se mira el texto de la URL: un nombre puede apuntar
     a una dirección de enlace local, y una dirección puede escribirse de formas
     que no parecen una IP (`http://2852039166` es 169.254.169.254). Una dirección
-    IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4.
+    IPv4 incrustada en IPv6 (`::ffff:169.254.169.254`) cuenta como la IPv4
+    (`direcciones_de`).
     """
     try:
-        partes = urllib.parse.urlsplit(url)
-        host = partes.hostname
+        peticion = urllib.request.Request(url)
+        host = _anfitrion(peticion.host or "")
         if not host:
             return []
-        puerto = partes.port or (443 if partes.scheme == "https" else 80)
-        crudas = _resolver(host, puerto)
+        # The port of the address changes nothing in which addresses a host has,
+        # and one that is written oddly must not stop the host from being resolved.
+        crudas = _resolver(host, 443 if peticion.type == "https" else 80)
     except OSError, ValueError, UnicodeError:
         return []
+    return direcciones_de(crudas)
+
+
+#: Prefixes whose last 32 bits are the IPv4 address reached: NAT64 (the well-known
+#: one and the local-use block) and the IPv4-translated form.
+_CON_IPV4_AL_FINAL = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+)
+#: What precedes the IPv4 address in an ISATAP interface identifier, whatever the
+#: prefix of the address is.
+_ISATAP = (0x00005EFE, 0x02005EFE)
+
+
+def _como_se_juzga(ip: ipaddress.IPv6Address) -> list[Direccion]:
+    """What the gate judges of an IPv6 address: the IPv4 address it carries in its
+    place, or the address itself when it carries none."""
+    if ip.ipv4_mapped is not None:
+        return [ip.ipv4_mapped]
+    valor = int(ip)
+    final = ipaddress.IPv4Address(valor & 0xFFFFFFFF)
+    juzgadas: list[Direccion] = []
+    if ip.sixtofour is not None:
+        juzgadas.append(ip.sixtofour)
+    # The compatible form is `::a.b.c.d`; `::` and `::1` are addresses of their own.
+    elif any(ip in red for red in _CON_IPV4_AL_FINAL) or 1 < valor < 2**32:
+        juzgadas.append(final)
+    if (valor >> 32) & 0xFFFFFFFF in _ISATAP:
+        # An ISATAP address also is where its prefix says: `fe80::` is link-local.
+        juzgadas += [ip, final]
+    return juzgadas or [ip]
+
+
+def direcciones_de(crudas: list[str]) -> list[Direccion]:
+    """The addresses a resolver answered, as the gate judges them: an IPv6 form
+    that carries an IPv4 address counts as that IPv4 address. What is not an
+    address is left out."""
     encontradas: list[Direccion] = []
     for cruda in crudas:
         try:
             ip = ipaddress.ip_address(cruda.split("%")[0])
         except ValueError:
             continue
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        encontradas.append(ip)
+        if isinstance(ip, ipaddress.IPv6Address):
+            encontradas += _como_se_juzga(ip)
+        else:
+            encontradas.append(ip)
     return encontradas
 
 
 def _frase(ip: Direccion) -> str:
     """El porqué de una dirección vetada, con su dirección."""
-    if any(ip in red for red in _LOOPBACK):
+    if any(ip in red for red in (*_LOOPBACK, *_SIN_ESPECIFICAR)):
         return (
             f"{ip} es una dirección de esta máquina (loopback): la herramienta web "
-            "del agente no sale a servicios locales, solo a direcciones públicas"
+            "del agente no sale a los servicios de esta máquina"
         )
     return (
         f"{ip} es una dirección de enlace local (en la nube, el servicio de "
@@ -140,15 +203,22 @@ def es_loopback(destinos: list[Direccion]) -> bool:
     return any(ip in red for ip in destinos for red in _LOOPBACK)
 
 
+def bloqueo_web(destinos: list[Direccion]) -> str:
+    """Why the agent does not go to these addresses ('' when it does): the web's
+    list, for the gate of before a request and for the connection itself."""
+    return bloqueo_de(destinos, redes=_DEL_AGENTE)
+
+
 def motivo_de_bloqueo_web(url: str) -> str:
     """Por qué el agente no sale a esta URL ('' si se puede).
 
     Es `motivo_de_bloqueo` con el loopback también vetado (P-117): lo que escucha
     en esta máquina no es la web. Se resuelve el host, no se lee el texto de la
     URL, así que un nombre que apunte al loopback se veta igual que la dirección
-    escrita.
+    escrita. A name that does not resolve here passes: what the connection then
+    resolves is checked again (`web.guarded`).
     """
-    return bloqueo_de(direcciones(url), redes=_DEL_AGENTE)
+    return bloqueo_web(direcciones(url))
 
 
 def clave_iria_en_claro(base_url: str, destinos: list[Direccion]) -> bool:
