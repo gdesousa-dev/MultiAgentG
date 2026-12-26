@@ -28,15 +28,19 @@ app is the real one, run headless through textual's Pilot.
 import asyncio
 import functools
 import inspect
+import threading
+import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from textual.widgets import Input, RichLog
+from textual.widgets import Input, OptionList, RichLog
 
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.presentation.tui import TuiApp
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S, RETENCION_S
 
 #: What the route answers for a successful undo, with the fields the screen
 #: may render and extra ones it never may.
@@ -543,5 +547,196 @@ def test_aprobar_no_cancela_el_mensaje_que_aun_no_salio(
 
             assert caso.cliente.enviados == [("conv-A", "hola")]
             assert hechos == ["aprobar"]
+
+    asyncio.run(paso())
+
+
+# --- The requests that take long: off the screen's loop ---------------------------
+
+
+class _Retenida:
+    """A route of the server that answers when the test lets it go."""
+
+    def __init__(self, respuesta: Any = None, fallo: str = "") -> None:
+        self.respuesta = respuesta
+        self.fallo = fallo
+        self.llamadas: list[tuple[Any, ...]] = []
+        self.soltar = threading.Event()
+        #: Whether each call was let go by the test and not by the retention: a
+        #: call held on the screen's loop keeps the test from ever letting go.
+        self.sueltas: list[bool] = []
+
+    def __call__(self, *argumentos: Any) -> Any:
+        self.llamadas.append(argumentos)
+        self.sueltas.append(self.soltar.wait(RETENCION_S))
+        if self.fallo:
+            raise tui_client.ErrorTui(0, self.fallo)
+        return self.respuesta
+
+
+async def _hasta(caso: _Caso, condicion: Callable[[], bool]) -> None:
+    limite = time.monotonic() + PLAZO_HOLGADO_S
+    while not condicion() and time.monotonic() < limite:
+        await caso.piloto.pause(0.01)
+    assert condicion()
+
+
+def _escribir(caso: _Caso, linea: str) -> None:
+    caso.app.on_input_submitted(_evento(caso.entrada(), linea))
+
+
+@pytest.mark.parametrize(
+    ("ruta", "pedir"),
+    [
+        ("crear", lambda caso: caso.app.action_nueva()),
+        ("enviar", lambda caso: _escribir(caso, "hola")),
+    ],
+)
+def test_la_pantalla_contesta_mientras_el_servidor_monta_el_agente(
+    ruta: str,
+    pedir: Callable[[_Caso], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida("conv-nueva")
+            monkeypatch.setattr(caso.cliente, ruta, retenida)
+
+            pedir(caso)
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            await caso.piloto.press("o", "k")
+
+            assert caso.entrada().value == "ok"
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(retenida.sueltas))
+            assert retenida.sueltas == [True]
+
+    asyncio.run(paso())
+
+
+def test_los_mensajes_salen_de_uno_en_uno_y_en_orden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida()
+            monkeypatch.setattr(caso.cliente, "enviar", retenida)
+
+            for linea in ("uno", "dos", "tres"):
+                _escribir(caso, linea)
+                await caso.piloto.pause()
+            _escribir(caso, "/undo")
+            await caso.piloto.pause()
+
+            # One on its way; the rest, the history included, wait their turn.
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            assert retenida.llamadas == [("conv-A", "uno")]
+            assert caso.cliente.historial == []
+            retenida.soltar.set()
+            await _hasta(caso, lambda: bool(caso.cliente.historial))
+            assert retenida.llamadas == [
+                ("conv-A", "uno"),
+                ("conv-A", "dos"),
+                ("conv-A", "tres"),
+            ]
+
+    asyncio.run(paso())
+
+
+def test_el_fallo_de_un_envio_que_otro_adelanto_se_dice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida(fallo="el servidor se fue")
+            monkeypatch.setattr(caso.cliente, "enviar", retenida)
+
+            _escribir(caso, "uno")
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            _escribir(caso, "dos")
+            await caso.piloto.pause()
+            retenida.soltar.set()
+
+            await _hasta(
+                caso,
+                lambda: caso.texto_plano().count("el servidor se fue") == 2,
+            )
+
+    asyncio.run(paso())
+
+
+def test_lo_escrito_mientras_se_crea_va_a_la_conversacion_nueva(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida("conv-nueva")
+            monkeypatch.setattr(caso.cliente, "crear", retenida)
+
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            assert retenida.sueltas == []  # still on its way
+            _escribir(caso, "hola")
+            await caso.piloto.pause()
+            assert caso.cliente.enviados == []
+            retenida.soltar.set()
+
+            await _hasta(caso, lambda: bool(caso.cliente.enviados))
+            assert caso.cliente.enviados == [("conv-nueva", "hola")]
+
+    asyncio.run(paso())
+
+
+def test_elegir_otra_mientras_se_crea_manda_sobre_la_nueva(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-A"}, {"id": "conv-B"}]
+            caso.app.action_refrescar()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-A")
+            retenida = _Retenida("conv-nueva")
+            monkeypatch.setattr(caso.cliente, "crear", retenida)
+
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            assert retenida.sueltas == []  # still on its way
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _hasta(caso, lambda: caso.app.abierta == "conv-B")
+            _escribir(caso, "hola")
+            await _hasta(caso, lambda: bool(caso.cliente.enviados))
+            assert caso.cliente.enviados == [("conv-B", "hola")]
+            retenida.soltar.set()
+
+            await _hasta(caso, lambda: "conversación nueva" in caso.texto_plano())
+            assert caso.app.abierta == "conv-B"
+
+    asyncio.run(paso())
+
+
+def test_lo_escrito_a_una_conversacion_que_no_se_creo_no_va_a_otra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.app.abierta = "conv-A"
+            retenida = _Retenida(fallo="sin cerebro")
+            monkeypatch.setattr(caso.cliente, "crear", retenida)
+
+            caso.app.action_nueva()
+            await _hasta(caso, lambda: bool(retenida.llamadas))
+            _escribir(caso, "borra los temporales")
+            await caso.piloto.pause()
+            retenida.soltar.set()
+
+            # Said, with the text, so that it can be written again.
+            await _hasta(caso, lambda: "borra los temporales" in caso.texto_plano())
+            assert caso.cliente.enviados == []
 
     asyncio.run(paso())

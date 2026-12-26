@@ -74,8 +74,9 @@ deny, option— are the ones a chat in a terminal has always had, and the map
 re-keys them only when the schema publishes them, which today it does not.
 """
 
+import asyncio
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -518,6 +519,13 @@ class TuiApp(App):
         # How many messages are already on screen: the refresh appends what is
         # new instead of redrawing the whole transcript on every second.
         self._mensajes_en_pantalla = 0
+        # The requests that take long leave the loop, so the screen keeps
+        # drawing and reading keys. Messages and history keep their order by
+        # taking turns; `_creacion` holds the id of the conversation on its way
+        # while the person has not chosen another one.
+        self._turno = asyncio.Lock()
+        self._creacion: asyncio.Future[str] | None = None
+        self._pedidos: set[asyncio.Task[None]] = set()
 
     # --- The screen -------------------------------------------------------------
 
@@ -676,7 +684,12 @@ class TuiApp(App):
         if not 0 <= indice < len(self.conversaciones):
             return
         elegida = str(self.conversaciones[indice].get("id") or "")
-        if not elegida or elegida == self.abierta:
+        if not elegida:
+            return
+        # The person chose: a conversation still on its way no longer takes the
+        # screen, nor what is written from here on.
+        self._creacion = None
+        if elegida == self.abierta:
             return
         self.abierta = elegida
         self._mensajes_en_pantalla = 0
@@ -1003,15 +1016,42 @@ class TuiApp(App):
                 "directorio; arranca `mag tui --repo <carpeta>`)"
             )
             return
+        nueva: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self._creacion = nueva
+        await self._hasta_el_final(self._abrir_nueva(directorio.resolve(), nueva))
+
+    async def _abrir_nueva(self, directorio: Path, nueva: asyncio.Future[str]) -> None:
+        transcripcion = self.query_one("#transcripcion", RichLog)
+        conversacion = ""
         try:
-            conversacion = self.cliente.crear(str(directorio.resolve()))
+            conversacion = await asyncio.to_thread(self.cliente.crear, str(directorio))
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo crear la conversación: {e.detalle})")
+        finally:
+            # Whoever waits for it gets the id, or "" when there is none.
+            nueva.set_result(conversacion)
+            vigente = self._creacion is nueva
+            if vigente:
+                self._creacion = None
+        if not conversacion:
             return
-        self.abierta = conversacion
-        self._mensajes_en_pantalla = 0
-        transcripcion.write(f"(conversación nueva en {directorio.resolve()})")
-        await self._refrescar()
+        transcripcion.write(f"(conversación nueva en {directorio})")
+        if vigente and conversacion != self.abierta:
+            self.abierta = conversacion
+            self._mensajes_en_pantalla = 0
+            await self._refrescar()
+
+    async def _hasta_el_final(self, pedido: Coroutine[Any, Any, None]) -> None:
+        """Run a request of the person to its end, whatever happens to the worker.
+
+        A newer key of the same group cancels the worker that waits here, not
+        the request: it still goes out, and what the server answers is still
+        said.
+        """
+        tarea = asyncio.create_task(pedido)
+        self._pedidos.add(tarea)
+        tarea.add_done_callback(self._pedidos.discard)
+        await asyncio.shield(tarea)
 
     def action_aprobar(self) -> None:
         self.run_worker(
@@ -1188,12 +1228,14 @@ class TuiApp(App):
         for the person. The whole step is never painted, because its
         snapshots are internal names of the history.
         """
+        await self._hasta_el_final(self._mover_historial(sentido, conversacion))
+
+    async def _mover_historial(self, sentido: str, conversacion: str) -> None:
         transcripcion = self.query_one("#transcripcion", RichLog)
+        mover = self.cliente.deshacer if sentido == "deshacer" else self.cliente.rehacer
         try:
-            if sentido == "deshacer":
-                respuesta = self.cliente.deshacer(conversacion)
-            else:
-                respuesta = self.cliente.rehacer(conversacion)
+            async with self._turno:
+                respuesta = await asyncio.to_thread(mover, conversacion)
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(no se pudo {sentido}: {e.detalle})")
             return
@@ -1215,11 +1257,28 @@ class TuiApp(App):
         server every second, so the message and its answer are what the
         server says, not what this client hopes it said.
         """
+        # Read now, before any wait: what was open when the line was written, or
+        # the conversation that was being created at that moment.
+        await self._hasta_el_final(self._entregar(texto, self.abierta, self._creacion))
+
+    async def _entregar(
+        self, texto: str, abierta: str, creacion: asyncio.Future[str] | None
+    ) -> None:
         transcripcion = self.query_one("#transcripcion", RichLog)
-        try:
-            self.cliente.enviar(self.abierta, texto)
-        except tui_client.ErrorTui as e:
-            transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
+        async with self._turno:
+            destino = await creacion if creacion else abierta
+            if not destino:
+                # The one it was written to does not exist: the one that was
+                # open is not where the person meant to say it.
+                transcripcion.write(
+                    "(el mensaje no se pudo enviar, la conversación no se creó: "
+                    f"{texto})"
+                )
+                return
+            try:
+                await asyncio.to_thread(self.cliente.enviar, destino, texto)
+            except tui_client.ErrorTui as e:
+                transcripcion.write(f"(el mensaje no se pudo enviar: {e.detalle})")
 
 
 def run(base_url: str, token: str, carpeta: str = ".") -> int:
