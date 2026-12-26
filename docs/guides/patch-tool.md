@@ -104,5 +104,6 @@ of credential it saw and never repeats the credential itself, and no file of tha
 patch is written.
 
 After a write, the same formatter `mag formato` uses formats what the patch
-changed —each written file, one by one, silently— so an agent edit does not leave
+changed —each written file inside the conversation's workspace, one by one,
+silently— so an agent edit does not leave
 the repository dirty (P-116).
