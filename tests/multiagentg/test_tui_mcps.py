@@ -799,3 +799,39 @@ def test_las_teclas_de_los_servidores_mcp_estan_en_la_interfaz() -> None:
     for binding in TuiApp.BINDINGS:
         if "mcp" in binding.action:
             assert binding.priority is False
+
+
+@pytest.mark.parametrize(
+    "despues",
+    ["action_probar_mcp", "action_oauth_mcp", "action_quitar_mcp", "otra_linea"],
+)
+def test_la_linea_tecleada_no_la_cancela_la_tecla_que_llega_detras(
+    despues: str,
+) -> None:
+    """Keys that pile up are handled before the worker of the line had a turn,
+    and the actions of the list are an exclusive group."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            await caso.elegir(0)
+
+            def teclear(linea: str) -> None:
+                caso.app.action_conectar_mcp()
+                entrada = caso.app.query_one("#entrada", Input)
+                caso.app.on_input_submitted(Input.Submitted(entrada, linea))
+
+            teclear("calendario https://cal.ejemplo.test/mcp oauth2")
+            if despues == "otra_linea":
+                teclear("correo https://correo.ejemplo.test/mcp none")
+            else:
+                getattr(caso.app, despues)()
+
+            conectados = {"calendario"}
+            if despues == "otra_linea":
+                conectados.add("correo")
+            await caso.esperar(
+                lambda: conectados <= {s["nombre"] for s in caso.estado["servidores"]}
+            )
+            assert conectados <= {s["nombre"] for s in caso.estado["servidores"]}
+
+    _correr(paso())

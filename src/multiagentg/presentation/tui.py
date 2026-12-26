@@ -1214,11 +1214,10 @@ class TuiApp(App):
             evento.input.value = ""
             self._cerrar_linea_mcp()
             if texto and pedida == "agregar":
+                # A group of its own and not exclusive: a typed line is not
+                # given up for a key that arrives behind it.
                 self.run_worker(
-                    partial(self._agregar_mcp, texto),
-                    name="mcp",
-                    group="mcp",
-                    exclusive=True,
+                    partial(self._agregar_mcp, texto), name="mcp", group="mcp-agregar"
                 )
             return
         if not texto:
