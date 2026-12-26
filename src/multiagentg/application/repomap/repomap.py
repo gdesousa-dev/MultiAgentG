@@ -139,7 +139,7 @@ def _is_descriptive(name: str) -> bool:
     return camel or "_" in name.strip("_") or "-" in name.strip("-")
 
 
-def _name_weight(name: str, mentioned: set[str], definers: int) -> float:
+def _name_weight(name: str, mentioned: set[str], owners: int) -> float:
     weight = 1.0
     if name in mentioned:
         weight *= _MENTIONED_NAME
@@ -147,14 +147,14 @@ def _name_weight(name: str, mentioned: set[str], definers: int) -> float:
         weight *= _DESCRIPTIVE_NAME
     if name.startswith("_"):
         weight *= _PRIVATE_NAME
-    if definers >= _COMMON_FROM:
+    if owners >= _COMMON_FROM:
         weight *= _COMMON_NAME
     return weight
 
 
-def _is_mentioned(rel: str, fnames: set[str], idents: set[str]) -> bool:
+def _is_mentioned(rel: str, fnames: set[str], words: set[str]) -> bool:
     path = Path(rel)
-    return rel in fnames or not idents.isdisjoint((*path.parts, path.stem))
+    return rel in fnames or not words.isdisjoint((*path.parts, path.stem))
 
 
 def _rank(
@@ -164,18 +164,18 @@ def _rank(
     mentioned_idents: set[str],
 ) -> list[_Item]:
     """The definitions outside the chat, best first, then the other files."""
-    defines: defaultdict[str, set[str]] = defaultdict(set)
+    declared_in: defaultdict[str, set[str]] = defaultdict(set)
     lines: defaultdict[tuple[str, str], set[int]] = defaultdict(set)
     uses: defaultdict[str, Counter[str]] = defaultdict(Counter)
     for rel in sorted(tags):
         for tag in tags[rel]:
             if tag.kind == "def":
-                defines[tag.name].add(rel)
+                declared_in[tag.name].add(rel)
                 lines[rel, tag.name].add(tag.line)
             else:
                 uses[tag.name][rel] += 1
     if not uses:
-        for name, files in defines.items():
+        for name, files in declared_in.items():
             uses[name].update(files)
 
     favoured = {
@@ -185,19 +185,19 @@ def _rank(
     # Who uses which name of whom, and how much that says about the name.
     edges: list[tuple[str, str, str, float]] = []
     weights: dict[str, float] = {}
-    for name in sorted(defines):
-        definers = sorted(defines[name])
-        weight = _name_weight(name, mentioned_idents, len(definers))
+    for name in sorted(declared_in):
+        owners = sorted(declared_in[name])
+        weight = _name_weight(name, mentioned_idents, len(owners))
         users = uses.get(name)
         if users:
             edges += [
                 (source, target, name, weight * math.sqrt(users[source]))
                 for source in sorted(users)
-                for target in definers
+                for target in owners
             ]
         else:
             weight *= _UNUSED_NAME
-            edges += [(target, target, name, weight) for target in definers]
+            edges += [(target, target, name, weight) for target in owners]
         weights[name] = weight
 
     links: defaultdict[tuple[str, str], float] = defaultdict(float)
@@ -369,10 +369,10 @@ class RepoMap:
 
         budget = self._budget(bool(chat))
         fnames = sorted(os.path.normpath(name) for name in mentioned_fnames or ())
-        idents = sorted(mentioned_idents or ())
+        words = sorted(mentioned_idents or ())
         request: tuple = (tuple(chat), tuple(others), budget)
         if self.refresh == "auto":
-            request = (*request, tuple(fnames), tuple(idents))
+            request = (*request, tuple(fnames), tuple(words))
 
         if not force_refresh:
             if self.refresh == "manual" and self._last is not None:
@@ -387,7 +387,7 @@ class RepoMap:
             self.io.tool_output(UPDATING_REPO_MAP_MESSAGE)
         started = time.monotonic()
         try:
-            text = self._build(chat, others, budget, set(fnames), set(idents))
+            text = self._build(chat, others, budget, set(fnames), set(words))
         except RecursionError:
             self.io.tool_error("Repo map disabled: the repository is too deep.")
             self._disabled = True
