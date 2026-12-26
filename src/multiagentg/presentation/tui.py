@@ -745,11 +745,26 @@ class TuiApp(App):
         except tui_client.ErrorTui as e:
             transcripcion.write(f"(el servidor no contesta: {e.detalle})")
             return
+        await self._ver_conversaciones(transcripcion, antes)
+        await self._ver_transcripcion(transcripcion)
+        await self._ver_estado()
+        await self._ver_bandeja()
+        await self._ver_mcps()
+
+    async def _ver_conversaciones(self, transcripcion: RichLog, antes: str) -> None:
+        """The list of conversations, and which one is open: `antes`, the one in
+        view as the reading started, unless the whole list says it is gone.
+
+        A list that could not be read says nothing: the last one stays and the
+        person stays where they were, so that what is typed goes there.
+        """
         try:
-            conversaciones = await _sin_retener_la_salida(self.cliente.conversaciones)
+            conversaciones = await _sin_retener_la_salida(
+                self.cliente.conversaciones, antes
+            )
         except tui_client.ErrorTui as e:
-            conversaciones = []
             transcripcion.write(f"(no se pudo leer la lista: {e.detalle})")
+            return
         self.conversaciones = conversaciones
         lista = self.query_one("#conversaciones", OptionList)
         seleccion = lista.highlighted
@@ -765,10 +780,6 @@ class TuiApp(App):
             elegida = await self._elegir_abierta(conversaciones)
             if self.abierta == antes:
                 self._abrir(elegida)
-        await self._ver_transcripcion(transcripcion)
-        await self._ver_estado()
-        await self._ver_bandeja()
-        await self._ver_mcps()
 
     def _abrir(self, conversacion: str) -> None:
         """Put `conversacion` in view: nothing read of the one before is its."""

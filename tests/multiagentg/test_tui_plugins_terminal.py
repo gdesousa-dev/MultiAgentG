@@ -42,7 +42,7 @@ class ClienteMudo(ClienteTui):
     def informacion(self) -> dict:
         raise ErrorTui(503, "el servidor no contesta")
 
-    def conversaciones(self, limit: int = 50) -> list:
+    def conversaciones(self, hasta: str = "", limit: int = 50) -> list:
         raise ErrorTui(503, "el servidor no contesta")
 
     def sesion_viva(self) -> dict:

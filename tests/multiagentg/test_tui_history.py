@@ -99,7 +99,7 @@ class ClienteFalso(tui_client.ClienteTui):
         self.lecturas += 1
         return {"version": "0.0.0-prueba"}
 
-    def conversaciones(self, limit: int = 50) -> list[dict[str, Any]]:
+    def conversaciones(self, hasta: str = "", limit: int = 50) -> list[dict[str, Any]]:
         self.lecturas += 1
         return list(self.conversaciones_fijas)
 
@@ -1124,7 +1124,7 @@ def test_una_lista_leida_antes_de_crear_no_quita_la_conversacion_nueva(
             monkeypatch.setattr(
                 caso.cliente,
                 "conversaciones",
-                lambda: anterior() if not anterior.llamadas else completa,
+                lambda _hasta: anterior() if not anterior.llamadas else completa,
             )
             monkeypatch.setattr(caso.cliente, "crear", lambda _d: "conv-nueva")
 
@@ -1197,5 +1197,64 @@ def test_una_lectura_en_curso_no_se_cancela_ni_se_duplica(
             await _quieto(caso)
             assert caso.app.abierta == "conv-A"
             assert len(retenida.llamadas) == 2
+
+    asyncio.run(paso())
+
+
+def test_una_lista_que_no_se_pudo_leer_no_cierra_ni_cambia_la_conversacion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What was not read says nothing: the person stays where they were, and
+    what they type goes there."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            caso.cliente.conversaciones_fijas = [{"id": "conv-B"}, {"id": "conv-A"}]
+            caso.app.action_refrescar()
+            await _quieto(caso)
+            lista = caso.app.query_one("#conversaciones", OptionList)
+            lista.highlighted = 1
+            lista.action_select()
+            await _quieto(caso)
+            assert caso.app.abierta == "conv-A"
+
+            def rota(*_argumentos: Any) -> list[dict[str, Any]]:
+                raise tui_client.ErrorTui(503, "la lista no contesta")
+
+            monkeypatch.setattr(caso.cliente, "conversaciones", rota)
+            caso.app.action_refrescar()
+            await _quieto(caso)
+
+            assert "no se pudo leer la lista: la lista no contesta" in (
+                caso.texto_plano()
+            )
+            assert caso.app.abierta == "conv-A"
+            assert lista.option_count == 2
+            _escribir(caso, "hola")
+            await _quieto(caso)
+            assert caso.cliente.enviados == [("conv-A", "hola")]
+
+    asyncio.run(paso())
+
+
+def test_la_lista_se_pide_hasta_la_conversacion_abierta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client reads as far back as the open one, so it has to be told."""
+
+    async def paso() -> None:
+        async with _interfaz() as caso:
+            pedidas: list[tuple[Any, ...]] = []
+
+            def listar(*argumentos: Any) -> list[dict[str, Any]]:
+                pedidas.append(argumentos)
+                return [{"id": "conv-A"}]
+
+            monkeypatch.setattr(caso.cliente, "conversaciones", listar)
+            caso.app.abierta = "conv-A"
+            caso.app.action_refrescar()
+            await _quieto(caso)
+
+            assert pedidas == [("conv-A",)]
 
     asyncio.run(paso())

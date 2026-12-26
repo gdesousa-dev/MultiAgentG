@@ -838,6 +838,46 @@ def test_una_pagina_de_eventos_mal_formada_es_un_error(respuesta: Any) -> None:
         cliente.acciones_pendientes("conv-1")
 
 
+@pytest.mark.parametrize(
+    ("hasta", "leidas", "paginas"),
+    [
+        ("", 50, 1),
+        ("c10", 50, 1),
+        # Beyond the first page: an open one that far back is not a gone one.
+        ("c120", 130, 3),
+        # Only the whole list says that one does not exist.
+        ("borrada", 130, 3),
+    ],
+)
+def test_la_lista_llega_hasta_la_conversacion_abierta(
+    hasta: str, leidas: int, paginas: int
+) -> None:
+    conversaciones = [{"id": f"c{n}"} for n in range(130)]
+    with _historial_paginado(conversaciones) as (cliente, pedidas):
+        assert cliente.conversaciones(hasta) == conversaciones[:leidas]
+        assert len(pedidas) == paginas
+
+
+@pytest.mark.parametrize(
+    "respuesta",
+    [
+        [],
+        {},
+        {"items": "x"},
+        {"items": [1]},
+        {"items": [], "next_page_id": 7},
+        # A page that points at itself would be read for ever.
+        {"items": [], "next_page_id": "m0"},
+    ],
+)
+def test_una_lista_mal_formada_o_a_medias_es_un_error(respuesta: Any) -> None:
+    with (
+        _historial_paginado([_mensaje(0)], respuesta) as (cliente, _pedidas),
+        pytest.raises(tui_client.ErrorTui),
+    ):
+        cliente.conversaciones("otra")
+
+
 @pytest.mark.parametrize("respuesta", [[], {}, {"pendientes": "x"}])
 def test_una_bandeja_mal_formada_es_un_error_y_no_una_vacia(respuesta: Any) -> None:
     with (
