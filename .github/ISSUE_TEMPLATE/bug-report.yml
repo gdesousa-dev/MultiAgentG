@@ -1,48 +1,69 @@
-name: Informe de error
-description: Algo no funciona en MultiAgentG.
-labels:
-  - bug
+name: Bug report
+description: Something does not work as documented
+title: "[Bug]: "
+labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove keys, tokens, user names and private paths from everything you paste.
   - type: input
     id: version
     attributes:
-      label: Versión
+      label: Version
+      description: Output of `mag version`.
       placeholder: "6.2.420"
-      description: Ejecuta `mag version --verbose` e incluye la versión de MultiAgentG.
     validations:
       required: true
-
   - type: dropdown
-    id: superficie
+    id: system
     attributes:
-      label: Dónde ocurre
-      description: Cómo estabas usando MultiAgentG cuando apareció el problema.
+      label: Operating system
       options:
-        - Aplicación de escritorio
-        - Interfaz web (mag server)
-        - CLI (mag ...)
-        - Instalador
-        - No lo sé
-
-  - type: input
-    id: cerebro
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: dropdown
+    id: interface
     attributes:
-      label: Cerebro y modelo
-      description: Si es relevante, indica el perfil y el modelo tal como aparecen en `mag brain list`.
-      placeholder: ollama / qwen3:8b
-
+      label: Where it happens
+      options:
+        - Installer
+        - Desktop window
+        - Web canvas
+        - Terminal interface (mag tui)
+        - Command line
+        - API
+        - Editor integration (mag acp)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps or commands that shows the problem.
+      placeholder: |
+        1. Run ...
+        2. Open ...
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what you expected
+      description: Include the exact error message.
+    validations:
+      required: true
   - type: textarea
     id: doctor
     attributes:
-      label: Salida de `mag doctor`
-      description: Pega la salida de `mag doctor`. No incluye claves.
+      label: Output of `mag doctor`
+      description: It prints paths of your machine. Replace your user name before you paste it.
       render: text
-
-  - type: textarea
-    id: problema
+  - type: input
+    id: model
     attributes:
-      label: Problema
-      description: Describe qué pasó y cómo reproducirlo. Quita claves y tokens de los registros y las capturas.
-      placeholder: Cuéntanos qué salió mal.
-    validations:
-      required: true
+      label: Model
+      description: Provider and model name, if the problem involves an answer or an action of the agent.

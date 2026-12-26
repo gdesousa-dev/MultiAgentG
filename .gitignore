@@ -1,54 +1,54 @@
-__pycache__
-.cursor
-.pytest_cache
-.ruff_cache
-.serena
-.venv
-agent_workspace
+# Secrets. Examples without values can be tracked.
 .env
 .env.*
 !.env.example
 !.env.sample
 *.pem
 *.key
-/logs/
-server.log
-/server.*.log
-debug-*.log
-.coverage
-llama_cache
-.smoke-results
-/test-results/
-.vscode
-vendor/agent-canvas/node_modules/
-vendor/agent-canvas/build/
-# Tipos de las rutas que genera `react-router typegen` (npm run typecheck).
-vendor/agent-canvas/.react-router/
-vendor/agent-canvas/.vercel/
-/workspace/
-
+*.pfx
+*.p12
 *.gitcredentials
-*.rej
-*.patch
-*.lnk
+.git-credentials
+.netrc
 
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+/.venv/
+/build/
+/dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+/htmlcov/
+/test-results/
+
+# Web canvas. Root-anchored: the vendored trees track folders with common names.
 node_modules/
-package-lock.json
-# El lock del canvas sí se versiona: el instalador hace `npm ci`, que exige lock.
-!vendor/agent-canvas/package-lock.json
-.aider*
-.superpowers/
-Microsoft/
-# Salida del setup Inno (binario local, no se commitea).
-installer/Output/
-scripts/Output/
-setup-MultiAgentG-*.exe
-# Lanzador compilado local (la fuente .cs sí se commitea).
-installer/launcher/*.exe
-# Build de Rust (gigas regenerables; el lock sí se commitea).
-desktop-tauri/target/
-desktop-tauri/gen/
-# Marca que F1 deja en la carpeta del programa que crea el instalador.
-.mag-instalado-por-el-setup
-# Salida de las pruebas en navegador (Playwright).
+*.tsbuildinfo
+/vendor/agent-canvas/.react-router/
+/vendor/agent-canvas/.vercel/
+/vendor/agent-canvas/build/
+/vendor/agent-canvas/coverage/
+
+# Desktop app and Windows setup
+/desktop-tauri/target/
+/desktop-tauri/gen/
+/installer/Output/
+
+# Written by the product, its scripts or PowerShell when run from the checkout
+/bench_results.json
+/workspace/
+/Microsoft/
+*.log
+
+# Editors, operating systems and local tools
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
 .playwright-mcp/
+.superpowers/
+/patches/
