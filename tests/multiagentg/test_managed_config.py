@@ -1363,3 +1363,24 @@ def test_a_definition_and_a_project_fix_the_permission_of_a_run_too(layers):
             "automatico",
             "the project's .mag/prefs.toml",
         )
+
+
+@pytest.mark.parametrize(
+    "method, path, body, name",
+    [
+        ("PUT", "/api/prefs", {"agent": {"permission": "bypass"}}, "prefs.toml"),
+        ("PUT", "/api/modos", {"permission": "bypass"}, "prefs.toml"),
+        ("PATCH", "/api/hooks/pre_tool", {"mode": "allow"}, "hooks.toml"),
+        ("PUT", "/api/permisos", [], "permisos.toml"),
+    ],
+)
+def test_a_write_refused_for_the_system_file_stores_nothing(
+    layers, method, path, body, name
+):
+    layers.write_system(name, "broken = = 1\n")
+
+    answer = _client().request(method, path, json=body, headers=HEADERS)
+
+    assert answer.status_code == 500
+    assert name in answer.json()["detail"]
+    assert not (layers.state / name).exists()

@@ -883,8 +883,11 @@ def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> 
     """Write a patch over the state preferences, validated before it lands.
 
     `check` judges the patch once the schema has accepted it and before the file
-    is written: whatever it raises leaves the file as it was.
+    is written: whatever it raises leaves the file as it was. So does a system
+    file that cannot be honoured: a change its caller is told has failed must not
+    be waiting for that file to be repaired.
     """
+    _prefs_de_sistema()
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
