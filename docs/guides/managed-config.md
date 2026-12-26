@@ -37,7 +37,9 @@ Each `.toml` file may instead be written as its `.jsonc` twin; with both, the
 
 The sections of `prefs.toml` accepted there are the ones of
 [config-schema.md](config-schema.md) plus `presupuesto`, `websearch`,
-`code_mode`, `image_gen` and `server`. Any other section or key is refused.
+`code_mode`, `image_gen` and `server`. Any other section or key is refused, a
+mistyped key of those five and of a nested table (`media.image`) included. The
+names under `server.env` are the administrator's own.
 
 A definition of an agent does not loosen what the system declares.
 `agent.mode = "plan"` and `agent.permission` cap the definition's. The `reglas`

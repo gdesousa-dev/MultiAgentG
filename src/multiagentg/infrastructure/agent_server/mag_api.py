@@ -220,13 +220,56 @@ def _documento_de_sistema(nombre: str):
     return fuente, fuente.data
 
 
+def _claves_externas() -> dict[str, frozenset[str]]:
+    """The keys each section other modules model accepts, told by its model."""
+    from multiagentg.domain import server_env
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+
+    return {
+        "presupuesto": frozenset(Budget.off().payload()),
+        "websearch": frozenset(WebsearchPolicy().payload()),
+        "code_mode": frozenset(CodeModePolicy().payload()),
+        "image_gen": frozenset(ImageGenPolicy().payload()),
+        "server": frozenset(
+            (server_env.CLAVE_HOSTNAME, server_env.CLAVE_CORS, server_env.CLAVE_ENV)
+        ),
+    }
+
+
+def _rechazar_claves_ignoradas(doc) -> None:
+    """Refuse the keys the models would ignore: one level below what `_aplicar`
+    checks, and the sections it does not see.
+
+    A mistyped key of the administrator is a restriction that is not applied:
+    the default would stand in for it without a word.
+    """
+    externas = _claves_externas()
+    for seccion, valores in doc.items():
+        if not isinstance(valores, Mapping):
+            continue
+        for clave, valor in valores.items():
+            if seccion in externas:
+                if clave not in externas[seccion]:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}")
+                continue
+            entrada = config.entrada(seccion, clave)
+            if entrada is None or not isinstance(valor, Mapping):
+                continue
+            for hija in valor:
+                if hija not in entrada.tabla:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}.{hija}")
+
+
 def _prefs_de_sistema() -> tuple[dict, dict]:
     """The system `prefs`: `(projected sections, external sections)`.
 
     The projected ones come out resolved against the system directory and
     validated on their own, so an invalid one is told apart from a lower layer's
-    mistake. The external ones are the readers' own and stay as declared. Any
-    other section is refused.
+    mistake. The external ones stay as declared: their keys are checked here and
+    their values by their own readers. Any other section or key is refused.
     """
     fuente, doc = _documento_de_sistema("prefs.toml")
     if doc is None:
@@ -245,6 +288,7 @@ def _prefs_de_sistema() -> tuple[dict, dict]:
                 )
             else:
                 raise MagApiError(f"sección desconocida: {seccion!r}")
+        _rechazar_claves_ignoradas(doc)
         _sustituir_en(proyectadas, fuente.folder)
         import tomlkit
 

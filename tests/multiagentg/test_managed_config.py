@@ -1085,3 +1085,47 @@ def test_no_write_starts_from_an_empty_document_after_a_failed_read(
         WRITERS[writer]()
 
     assert path.read_bytes() == before
+
+
+# --- The sections other modules model, in a system file -----------------------
+
+
+@pytest.mark.parametrize(
+    "section, text",
+    [
+        ("presupuesto", "monthly_usr = 5\n"),
+        ("websearch", "enabld = false\n"),
+        ("code_mode", "timeout = 1\n"),
+        ("image_gen", "enabld = false\n"),
+        ("server", 'hostnme = "localhost"\n'),
+        ("media.image", "max_widht = 5\n"),
+    ],
+)
+def test_a_mistyped_key_of_a_system_section_is_refused(layers, section, text):
+    layers.write_system("prefs.toml", f"[{section}]\n{text}")
+    key = f"{section}.{text.split()[0]}"
+
+    with pytest.raises(ManagedConfigError, match=re.escape(key)):
+        mag_api.leer_prefs()
+    with pytest.raises(ManagedConfigError, match=re.escape(key)):
+        mag_api.seccion_en_capas(section.partition(".")[0])
+    assert key in mag_api.revisar_fuente_de_sistema("prefs.toml")[1]
+    assert key in (gate_ejecucion.leer_contexto().configuracion_ilegible or "")
+
+
+def test_every_key_the_models_know_is_accepted_in_a_system_file(layers):
+    layers.write_system(
+        "prefs.toml",
+        "[presupuesto]\nmonthly_workspace = 1\nmonthly_user = 1\nmonthly_agent = 1\n"
+        '[websearch]\nenabled = true\nprovider = "tavily"\nmax_per_minute = 1\n'
+        "cost_per_query = 1\n"
+        "[code_mode]\nmax_code_bytes = 1\ntimeout_s = 1\ncost_per_execution = 1\n"
+        '[image_gen]\nenabled = false\nprovider = ""\nmax_references = 1\n'
+        "cost_per_image = 1\n"
+        '[server]\nhostname = "localhost"\ncors = ["http://127.0.0.1:5173"]\n'
+        '[server.env]\nANY_NAME = "value"\n',
+    )
+
+    assert mag_api.revisar_fuente_de_sistema("prefs.toml")[1] == ""
+    assert presupuesto.budget_in_force().monthly_user == 1.0
+    assert entorno_servidor.leer().env == {"ANY_NAME": "value"}
