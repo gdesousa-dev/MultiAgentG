@@ -39,10 +39,21 @@ The sections of `prefs.toml` accepted there are the ones of
 [config-schema.md](config-schema.md) plus `presupuesto`, `websearch`,
 `code_mode`, `image_gen` and `server`. Any other section or key is refused.
 
-A definition of an agent in a lower layer does not loosen what the system
-declares: `agent.mode = "plan"` and `agent.permission` cap the definition's, and
-the `deny` rules of the system's `permisos.toml` hold over the definition's own
-rules.
+A definition of an agent does not loosen what the system declares.
+`agent.mode = "plan"` and `agent.permission` cap the definition's. The `reglas`
+of the system's `permisos.toml` and the definition's own are both evaluated and
+the stricter verdict wins:
+
+| The last system rule that matches | What happens to the action |
+|---|---|
+| `deny` | denied |
+| `ask` | confirmed, also when the definition allows it or runs in `automatico` or `bypass`; a subagent, which has nobody to ask, is refused |
+| `allow` | the definition decides: an exception of the system (`deny git*`, then `allow git status*`) stays one |
+| none | the definition decides |
+
+Without a definition the system's list is the only one, and there an `ask` rule
+leaves the decision to the permission mode, as in any other `permisos.toml`:
+declare `agent.permission` too to have those actions confirmed.
 
 ## `{env:}` and `{file:}`
 

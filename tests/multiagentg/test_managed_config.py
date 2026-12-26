@@ -796,7 +796,136 @@ def test_a_project_agent_does_not_lift_what_the_system_restricts(layers):
 
     assert context.agente is AgentMode.PLAN
     assert context.permiso is PermissionMode.PREGUNTAR
-    assert context.reglas[-1].veredicto == "deny"
+    assert _verdict(context, "git push origin main") == "denegar"
+
+
+def _verdict(context, command: str, cwd: str | None = None) -> str:
+    from multiagentg.application import command_gate
+
+    return command_gate.decidir_comando(command, context, cwd).accion.value
+
+
+def _with_agent(layers, layer: str, permission: str, *rules: tuple) -> None:
+    """The agent `loose`, selected and declared by one lower layer."""
+    write = getattr(layers, f"write_{layer}")
+    write("prefs.toml", '[agent]\ndefinition = "loose"\n')
+    write(
+        "agents.toml",
+        declared("loose").replace('"preguntar"', f'"{permission}"')
+        + "".join(rule(*each) for each in rules).replace("reglas", "agents.reglas"),
+    )
+
+
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize("permission", ["preguntar", "automatico", "bypass"])
+def test_a_definition_never_allows_what_the_system_asks_about(
+    layers, layer, permission
+):
+    _with_agent(
+        layers,
+        layer,
+        permission,
+        ("bash", "terraform*", "allow"),
+        ("bash", "curl*", "allow"),
+        ("bash", "make*", "deny"),
+        ("bash", "cat*", "allow"),
+        ("read", "*", "allow"),
+    )
+    layers.write_system(
+        "permisos.toml",
+        rule("bash", "*", "ask")
+        + rule("bash", "cat*", "allow")
+        + rule("bash", "git status*", "allow")
+        + rule("bash", "curl*", "deny")
+        + rule("read", "*.key", "ask"),
+    )
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "terraform apply") == "confirmar"
+    assert _verdict(context, "git status; terraform apply") == "confirmar"
+    assert _verdict(context, "curl example.org") == "denegar"
+    # Its own denial is not turned into a question by the system's `ask`.
+    assert _verdict(context, "make all") == "denegar"
+    # The system's own exceptions stay exceptions.
+    assert _verdict(context, "cat notes.txt") == "permitir"
+    assert _verdict(context, "cat server.key") == "confirmar"
+
+
+def test_the_system_allow_exceptions_survive_a_definition(layers):
+    _with_agent(layers, "project", "preguntar", ("bash", "git*", "allow"))
+    layers.write_system(
+        "permisos.toml",
+        rule("bash", "git*", "deny") + rule("bash", "git status*", "allow"),
+    )
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "git status") == "permitir"
+    assert _verdict(context, "git push") == "denegar"
+
+
+def test_a_definition_still_decides_what_the_system_says_nothing_about(layers):
+    _with_agent(
+        layers,
+        "project",
+        "preguntar",
+        ("bash", "terraform*", "allow"),
+        ("bash", "cat*", "allow"),
+        ("external_directory", "*", "allow"),
+    )
+    layers.write_system("permisos.toml", rule("bash", "curl*", "deny"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "terraform apply", layers.cwd) == "permitir"
+    assert _verdict(context, f"cat '{layers.state.as_posix()}/a.txt'", layers.cwd) == (
+        "permitir"
+    )
+    assert _verdict(context, "$tool apply", layers.cwd) == "confirmar"
+
+
+def test_the_system_rules_cap_the_tools_of_a_definition(layers):
+    from multiagentg.application import command_gate
+    from multiagentg.domain.risk import SecurityRisk
+
+    _with_agent(
+        layers,
+        "project",
+        "bypass",
+        ("webfetch", "*", "allow"),
+        ("websearch.use", "*", "allow"),
+    )
+    layers.write_system(
+        "permisos.toml",
+        rule("webfetch", "*", "ask")
+        + rule("webfetch", "https://docs.example/*", "allow")
+        + rule("websearch.use", "*", "deny"),
+    )
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    def verdict(*resource: str) -> str:
+        return command_gate.decidir_herramienta(
+            solo_lectura=False,
+            riesgo=SecurityRisk.MEDIUM,
+            contexto=context,
+            recurso=resource,
+        ).accion.value
+
+    assert verdict("webfetch", "https://example.org/") == "confirmar"
+    assert verdict("webfetch", "https://docs.example/a") == "permitir"
+    assert verdict("websearch.use", "anything") == "denegar"
+
+
+def test_a_system_ask_still_lets_the_probes_of_the_interface_through(layers):
+    from multiagentg.domain.commands.sondas import SONDAS_UI
+
+    _with_agent(layers, "project", "preguntar")
+    layers.write_system("permisos.toml", rule("bash", "*", "ask"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert {_verdict(context, probe) for probe in SONDAS_UI} == {"permitir"}
 
 
 def test_a_corrupt_project_file_denies_with_or_without_a_system_file(layers):

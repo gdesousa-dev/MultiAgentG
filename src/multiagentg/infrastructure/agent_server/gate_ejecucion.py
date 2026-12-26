@@ -228,7 +228,9 @@ def leer_contexto(
     resuelve, no corre con nada: el contexto vuelve marcado
     (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
     mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
-    siguen siendo del producto: solo pueden hacer más estricta la decisión.
+    siguen siendo del producto: solo pueden hacer más estricta la decisión. So do
+    the system's modes and rules: a definition never allows what they deny or
+    ask about.
 
     La capa del proyecto alcanza también al agente (P-120): lo que el proyecto
     declara en su `.mag/agents.toml` fusiona sobre lo del directorio de estado
@@ -309,20 +311,24 @@ def _contexto_de_las_capas(
     pre_tool = str(mag_api.modo_hook("pre_tool", None, cwd))
     protegidas, variables = _rutas_y_variables()
     steps = None
+    del_sistema = None
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
-        # declares: `plan` and the permission mode cap it, and its `deny` rules
-        # come last, where the matching rule wins.
+        # declares: `plan` and the permission mode cap it, and the system's
+        # rules are evaluated next to its own, the stricter verdict winning.
         sistema = mag_api.agente_de_sistema()
-        negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
+        filas = mag_api.reglas_de_sistema()
+        if filas is not None:
+            del_sistema = tuple(Regla(**fila) for fila in filas)
         agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
         permiso = _mas_estricto(defn.permission, sistema.get("permission"))
-        reglas = (*defn.reglas, *negadas)
+        reglas = defn.reglas
         steps = defn.steps
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
         reglas=reglas,
+        reglas_del_sistema=del_sistema,
         pre_tool=pre_tool,
         rutas_protegidas=protegidas,
         variables=variables,

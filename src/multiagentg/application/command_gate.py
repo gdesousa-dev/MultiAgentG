@@ -80,11 +80,12 @@ ejecución es de infraestructura.
 """
 
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from multiagentg.application.external_boundary import (
+    HERRAMIENTA_EXTERNA,
     forma_fuera,
     regla_externa,
     veredicto_externo,
@@ -165,6 +166,10 @@ class ContextoDePuerta:
     agente: AgentMode = AgentMode.BUILD
     permiso: PermissionMode = PermissionMode.PREGUNTAR
     reglas: tuple[Regla, ...] = REGLAS_DEFECTO
+    #: The rules the system declares, when `reglas` are those of an agent's
+    #: definition; None when `reglas` already are the only list. Both are
+    #: evaluated and the stricter verdict wins (`_con_el_sistema`).
+    reglas_del_sistema: tuple[Regla, ...] | None = None
     pre_tool: str = "allow"
     #: Ficheros o directorios que ningún comando ni herramienta puede nombrar, en
     #: ningún modo y diga lo que diga `permisos.toml`: el `.env` del estado, que
@@ -618,6 +623,56 @@ def _negativa_de_agente(
     )
 
 
+#: What the system says of a path outside the project when it declares no rule
+#: about it: nothing. Without it, that family's default would count as an `ask`.
+_SIN_FRONTERA = Regla(HERRAMIENTA_EXTERNA, "*", "allow")
+
+
+def _con_el_sistema(
+    contexto: ContextoDePuerta,
+    decidir: Callable[[ContextoDePuerta], Decision],
+    *,
+    pregunta: bool = True,
+) -> Decision:
+    """The decision of an agent's definition, no looser than the system's rules.
+
+    The two lists are evaluated apart and the stricter verdict wins, so the
+    exceptions of each one stay in its own order: joining them would let the
+    system's `ask *` soften a `deny` of the definition, or lift the system's own
+    `allow`. What the system denies is denied and what one of its `ask` rules
+    matches is confirmed, whatever the definition's rules and mode say; what it
+    allows, or says nothing about, the definition decides.
+
+    `bypass` leaves the rules alone with the decision. An `ask` rule adds
+    nothing to a decision, so the second reading turns each one into a `deny`:
+    it stops exactly what the rule matches. `pregunta` turns that reading off.
+    """
+    sistema = contexto.reglas_del_sistema or ()
+    solo = replace(contexto, reglas_del_sistema=None)
+    propia = decidir(solo)
+    if propia.accion is Accion.DENEGAR:
+        return propia
+    base = replace(solo, permiso=PermissionMode.BYPASS)
+    negada = decidir(replace(base, reglas=(_SIN_FRONTERA, *sistema)))
+    if negada.accion is Accion.DENEGAR:
+        return negada
+    if propia.accion is Accion.CONFIRMAR or not pregunta:
+        return propia
+    frenan = tuple(
+        replace(regla, veredicto="deny") if regla.veredicto == "ask" else regla
+        for regla in sistema
+    )
+    pedida = decidir(replace(base, reglas=(_SIN_FRONTERA, *frenan)))
+    if pedida.accion is Accion.PERMITIR:
+        return propia
+    return Decision(
+        Accion.CONFIRMAR,
+        propia.riesgo,
+        "the system's permission rules ask to confirm this, and the definition "
+        "of an agent does not lift them",
+    )
+
+
 def decidir_comando(
     comando: str, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -628,6 +683,12 @@ def decidir_comando(
     absolutas.
     """
     sonda = es_sonda_de_ui(comando)
+    if contexto.reglas_del_sistema is not None:
+        return _con_el_sistema(
+            contexto,
+            lambda uno: decidir_comando(comando, uno, cwd),
+            pregunta=not sonda,
+        )
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
 
     negativa = _negativa_de_agente(contexto, riesgo)
@@ -762,6 +823,17 @@ def decidir_herramienta(
             denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
+    if contexto.reglas_del_sistema is not None:
+        return _con_el_sistema(
+            contexto,
+            lambda uno: decidir_herramienta(
+                solo_lectura=solo_lectura,
+                riesgo=riesgo,
+                contexto=uno,
+                recurso=recurso,
+                cwd=cwd,
+            ),
+        )
     negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
         return negativa

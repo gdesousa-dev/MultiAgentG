@@ -280,7 +280,7 @@ def _hooks_de_sistema() -> dict[str, str]:
     return {nombre: str(doc[nombre]) for nombre in doc}
 
 
-def _reglas_de_sistema() -> list[dict[str, str]] | None:
+def reglas_de_sistema() -> list[dict[str, str]] | None:
     """The rule list the system declares, or None when it declares none.
 
     `reglas` is the only key: remembered approvals belong to the state folder.
@@ -505,11 +505,6 @@ def agente_de_sistema() -> dict:
     return dict(proyectadas.get("agent", {}))
 
 
-def denegaciones_de_sistema() -> list[dict[str, str]]:
-    """The `deny` rules of the system list: they also hold over an agent's own."""
-    return [fila for fila in _reglas_de_sistema() or [] if fila["veredicto"] == "deny"]
-
-
 def de_reserva(seccion: str, construir, errores):
     """The model of a projected section built from `prefs_de_reserva`.
 
@@ -567,7 +562,7 @@ def revisar_fuente_de_sistema(nombre: str) -> tuple[managed_config.Source, str]:
     lectores = {
         "prefs.toml": _prefs_de_sistema,
         "hooks.toml": _hooks_de_sistema,
-        "permisos.toml": _reglas_de_sistema,
+        "permisos.toml": reglas_de_sistema,
         "agents.toml": _agentes_de_sistema,
     }
     fuente = fuente_de_sistema(nombre)
@@ -1054,7 +1049,7 @@ def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
 
     A list the system declares replaces both, and the lower files are not read.
     """
-    sistema = _reglas_de_sistema()
+    sistema = reglas_de_sistema()
     if sistema is not None:
         return sistema
     capa = _capa_de_permisos(cwd)
