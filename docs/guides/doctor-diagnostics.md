@@ -9,15 +9,15 @@ describes; the environment checks above it are the ones
 $ mag doctor --proyecto D:/repo
 [ ok ] python       Python 3.14.0
 [ ok ] puerto       127.0.0.1:8099 libre
-[ ok ] estado       C:\Users\user\.multiagentg
+[ ok ] estado       C:\Users\<user>\.multiagentg
 [ ok ] instancia    lock disponible
 [skip] ollama       no hay nada en 127.0.0.1:11434
 
 6 comprobaciones, 0 con error.
 
 Configuration in force (paths and merged result):
-  state directory C:\Users\user\.multiagentg (MULTIAGENTG_HOME)
-  database        C:\Users\user\.multiagentg\mag.db (absent)
+  state directory C:\Users\<user>\.multiagentg (MULTIAGENTG_HOME)
+  database        C:\Users\<user>\.multiagentg\mag.db (absent)
   project layer   D:/repo/.mag (exists)
   sources (state directory):
     prefs.toml    exists (sections: general)

@@ -20,7 +20,7 @@ The tool does not generate an id, and `directory` is what resolves the project:
 ```
 tools.engram.mem_session_start({
   id: "opencode-<repo>-<date>",
-  directory: "D:/MultiAgentG"
+  directory: "<path-to-your-project>"
 })
 ```
 
