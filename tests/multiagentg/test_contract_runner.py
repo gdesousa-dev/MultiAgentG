@@ -1,0 +1,284 @@
+"""What the runner package promises beyond `test_slice2_runner.py`."""
+
+import asyncio
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from multiagentg.domain.models import HarnessEvent
+from multiagentg.infrastructure.runner import (
+    InterprocessFileLock,
+    ManagedProcess,
+    SpawnConfig,
+    build_managed_env,
+    ensure_atexit_registered,
+    kill_all_best_effort,
+    kill_pid_tree_best_effort,
+    register_pid,
+    spawn_process,
+    unregister_pid,
+)
+
+SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+
+# Another program that takes the same lock with the operating system's own call: the
+# first byte of the file on Windows, the whole file (`flock`) elsewhere.
+FOREIGN_HOLDER = """
+import os, sys
+handle = open(sys.argv[1], "a+b")
+if os.name == "nt":
+    import msvcrt
+    handle.seek(0)
+    take = lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+    take = lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    take()
+except OSError:
+    print("busy", flush=True)
+else:
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+def _foreign(path: Path) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", FOREIGN_HOLDER, str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _said(process: subprocess.Popen[str]) -> str:
+    assert process.stdout is not None
+    return process.stdout.readline().strip()
+
+
+# ------------------------------------------------------------------------ lock
+def test_the_lock_creates_its_folder_and_leaves_its_file(tmp_path: Path):
+    path = tmp_path / "a" / "b" / "state.lock"
+    lock = InterprocessFileLock(path)
+    assert not path.parent.exists()
+    assert lock.acquire() is True
+    lock.release()
+    assert path.is_file()
+
+
+def test_the_lock_keeps_what_the_file_already_said(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    path.write_bytes(b"content")
+    with InterprocessFileLock(path):
+        pass
+    assert path.read_bytes() == b"content"
+
+
+def test_acquiring_twice_and_releasing_twice_is_harmless(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    lock, other = InterprocessFileLock(path), InterprocessFileLock(path)
+    lock.release()
+    assert lock.acquire() is True
+    assert lock.acquire() is True
+    lock.release()
+    assert other.acquire() is True
+    lock.release()
+    assert lock.acquire() is False
+    other.release()
+
+
+def test_waiting_ends_at_the_timeout(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    with InterprocessFileLock(path):
+        start = time.monotonic()
+        waiting = InterprocessFileLock(path)
+        assert waiting.acquire(wait=True, timeout=0.2, poll_interval=0.02) is False
+        assert 0.2 <= time.monotonic() - start < 5
+
+
+def test_a_negative_timeout_is_an_error(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    with pytest.raises(ValueError, match="timeout"):
+        InterprocessFileLock(path).acquire(wait=True, timeout=-1)
+
+
+def test_the_lock_is_released_when_the_block_raises(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    with pytest.raises(KeyError), InterprocessFileLock(path):
+        raise KeyError
+    with InterprocessFileLock(path) as lock:
+        assert isinstance(lock, InterprocessFileLock)
+
+
+def test_another_program_holding_the_region_keeps_us_out_until_it_dies(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    path.write_bytes(b"\0")
+    lock = InterprocessFileLock(path)
+    with _foreign(path) as holder:
+        try:
+            assert _said(holder) == "held"
+            assert lock.acquire() is False
+        finally:
+            holder.kill()
+    assert lock.acquire(wait=True, timeout=10) is True
+    lock.release()
+
+
+def test_our_lock_keeps_another_program_out(tmp_path: Path):
+    path = tmp_path / "state.lock"
+    with InterprocessFileLock(path), _foreign(path) as other:
+        assert _said(other) == "busy"
+
+
+# -------------------------------------------------------------------- registry
+def test_the_registered_processes_die_together():
+    children = [subprocess.Popen(SLEEPER) for _ in range(3)]
+    try:
+        for child in children:
+            register_pid(child.pid)
+        unregister_pid(children[2].pid)
+        kill_all_best_effort()
+        for child in children[:2]:
+            assert child.wait(timeout=20) != 0
+        assert children[2].poll() is None
+    finally:
+        for child in children:
+            child.kill()
+            child.wait(timeout=20)
+
+
+def test_the_registry_shrugs_at_what_is_not_there():
+    finished = subprocess.Popen([sys.executable, "-c", ""])
+    finished.wait(timeout=20)
+    register_pid(0)
+    unregister_pid(0)
+    unregister_pid(finished.pid)
+    kill_pid_tree_best_effort(0)
+    kill_pid_tree_best_effort(finished.pid)
+    kill_all_best_effort()
+    ensure_atexit_registered()
+    ensure_atexit_registered()
+
+
+def test_the_registered_processes_die_when_the_interpreter_exits():
+    source = (
+        "import subprocess, sys\n"
+        "from multiagentg.infrastructure.runner import register_pid\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; print(1, flush=True); "
+        "time.sleep(60)'])\n"
+        "register_pid(child.pid)\n"
+    )
+    # The grandchild shares our pipe, so reading it ends only when the child is dead.
+    start = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-c", source], stdout=subprocess.PIPE, timeout=50, check=True
+    )
+    assert done.returncode == 0
+    assert time.monotonic() - start < 45
+
+
+# ----------------------------------------------------------------------- spawn
+def test_the_managed_environment():
+    base = {
+        "KEPT": "1",
+        "TERM": "xterm",
+        "ANTHROPIC_API_KEY": "k",
+        "ANTHROPIC_BASE_URL": "u",
+        "ANTHROPIC_MODEL": "m",
+    }
+    copy = dict(base)
+    assert build_managed_env(base) == {
+        "KEPT": "1",
+        "TERM": "dumb",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUNBUFFERED": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_AUTOUPDATER": "1",
+        "ANTHROPIC_API_KEY": "k",
+    }
+    assert base == copy
+
+
+def test_without_a_base_the_environment_is_ours(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MAG_CONTRACT_PROBE", "here")
+    assert build_managed_env()["MAG_CONTRACT_PROBE"] == "here"
+
+
+async def _events(tmp_path: Path, source: str, expected: int) -> list[HarnessEvent]:
+    events: list[HarnessEvent] = []
+    arrived = asyncio.Event()
+
+    async def sink(event: HarnessEvent) -> None:
+        events.append(event)
+        if len(events) == expected:
+            arrived.set()
+
+    config = SpawnConfig(cwd=tmp_path, command=[sys.executable, "-c", source])
+    managed = await spawn_process(config, sink, generation="g")
+    try:
+        assert isinstance(managed, ManagedProcess)
+        assert managed.pid == managed.process.pid
+        await asyncio.wait_for(arrived.wait(), timeout=30)
+        assert await asyncio.wait_for(managed.process.wait(), timeout=30) == 0
+    finally:
+        unregister_pid(managed.pid)
+    assert len(events) == expected
+    return events
+
+
+@pytest.mark.asyncio
+async def test_each_line_becomes_an_event_in_order(tmp_path: Path):
+    lines = [
+        json.dumps({"type": "item", "text": "before"}),
+        "plain text",
+        "",
+        json.dumps({"session_id": "s1", "type": "message", "content": "body"}),
+        json.dumps({"session_id": "s2", "turn_id": "t", "item_id": "i", "title": "T"}),
+    ]
+    source = f"import os; print(os.getcwd()); print({chr(10).join(lines)!r})"
+    where, first, notice, message, last = await _events(tmp_path, source, 5)
+    assert where.message is not None and Path(where.message).samefile(tmp_path)
+    assert {e.generation for e in (first, notice, message, last)} == {"g"}
+    # The first session id seen is the thread of that event and of the later ones.
+    assert [e.thread_id for e in (first, notice, message, last)] == [
+        None,
+        None,
+        "s1",
+        "s1",
+    ]
+    assert (notice.kind, notice.message, notice.item) == ("notice", "plain text", None)
+    assert first.item is not None and message.item is not None and last.item is not None
+    assert first.kind == message.kind == last.kind == "item"
+    assert (first.item.turn_id, first.item.kind, first.item.text) == (
+        "turn-0",
+        "item",
+        "before",
+    )
+    assert first.item.item_id
+    assert (message.item.kind, message.item.text) == ("message", "body")
+    assert (last.item.turn_id, last.item.item_id, last.item.title) == ("t", "i", "T")
+    # Without a text of its own, the item shows the whole object.
+    assert json.loads(last.item.text) == last.raw == last.item.raw
+
+
+@pytest.mark.asyncio
+async def test_a_child_receives_the_managed_environment(tmp_path: Path):
+    source = "import os; print(os.environ['TERM'], os.environ['DISABLE_TELEMETRY'])"
+    (event,) = await _events(tmp_path, source, 1)
+    assert event.message == "dumb 1"
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_does_not_exist_raises(tmp_path: Path):
+    async def sink(event: HarnessEvent) -> None:
+        raise AssertionError(event)
+
+    config = SpawnConfig(cwd=tmp_path, command=[str(tmp_path / "missing-program")])
+    with pytest.raises(FileNotFoundError):
+        await spawn_process(config, sink, generation="g")

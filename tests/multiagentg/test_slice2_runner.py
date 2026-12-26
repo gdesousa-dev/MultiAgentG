@@ -134,8 +134,8 @@ def test_interprocess_lock_context_manager():
     with tempfile.TemporaryDirectory() as tmp:
         lock_path = Path(tmp) / "test.lock"
 
-        with InterprocessFileLock(lock_path) as lock:
-            assert lock._handle is not None
+        with InterprocessFileLock(lock_path):
+            assert InterprocessFileLock(lock_path).acquire(wait=False) is False
 
         # After context, lock should be released
         lock2 = InterprocessFileLock(lock_path)
