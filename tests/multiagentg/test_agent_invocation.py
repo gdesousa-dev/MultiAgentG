@@ -420,12 +420,86 @@ def test_the_route_accepts_an_eligible_primary_and_clearing(state, client, value
     assert mag_api.leer_prefs()["agent"].get("definition", "") == value
 
 
-def test_the_route_resolves_a_reference_before_judging_it(state, client, monkeypatch):
-    monkeypatch.setenv("MAG_TEST_AGENT", "aide")
+#: Stands for the content of a file or a variable the caller must never read
+#: back. It is a valid agent name on purpose: nothing about it looks secret.
+SECRET = "content-that-must-not-leave-1234"
 
-    response = _put_definition(client, "{env:MAG_TEST_AGENT}")
+
+@pytest.mark.parametrize("kind", ["env", "file"])
+def test_a_reference_is_refused_without_being_read_back(
+    state, client, monkeypatch, caplog, tmp_path, kind
+):
+    hidden = tmp_path / "hidden.txt"
+    hidden.write_text(SECRET, encoding="utf-8")
+    monkeypatch.setenv("MAG_TEST_AGENT", SECRET)
+    value = "{env:MAG_TEST_AGENT}" if kind == "env" else f"{{file:{hidden}}}"
+    mag_api.guardar_prefs({"agent": {"definition": "lead"}})
+    before = (state / "prefs.toml").read_bytes()
+
+    with caplog.at_level(logging.DEBUG):
+        response = _put_definition(client, value)
 
     assert response.status_code == 400
+    assert "agent.definition" in response.json()["detail"]
+    assert SECRET not in response.text
+    assert SECRET not in caplog.text
+    assert (state / "prefs.toml").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["not a name " + SECRET, "Upper-" + SECRET, "x" * 40 + SECRET],
+)
+def test_the_route_does_not_echo_a_value_that_is_not_a_name(state, client, value):
+    response = _put_definition(client, value)
+
+    assert response.status_code == 400
+    assert SECRET not in response.text
+
+
+def test_a_start_does_not_echo_a_selection_that_is_not_a_name(
+    state, service, monkeypatch, caplog
+):
+    selected = f"root:x:0:0 {SECRET}\n"
+    monkeypatch.setattr(
+        mag_api, "leer_prefs", lambda cwd=None: {"agent": {"definition": selected}}
+    )
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(HTTPException) as refusal:
+        _start(service, "start_conversation", state)
+
+    assert "agent.definition" in str(refusal.value.detail)
+    assert SECRET not in str(refusal.value.detail)
+    assert SECRET not in caplog.text
+    assert service.started == []
+
+
+@pytest.mark.parametrize("kind", ["env", "file"])
+def test_a_project_reference_is_never_read_back_at_start_or_by_the_gate(
+    state, service, monkeypatch, caplog, tmp_path, kind
+):
+    hidden = tmp_path / "hidden.txt"
+    hidden.write_text(SECRET, encoding="utf-8")
+    monkeypatch.setenv("MAG_TEST_AGENT", SECRET)
+    value = "{env:MAG_TEST_AGENT}" if kind == "env" else f"{{file:{hidden.as_posix()}}}"
+    layer = tmp_path / "project" / ".mag"
+    layer.mkdir(parents=True)
+    (layer / "prefs.toml").write_text(
+        f'[agent]\ndefinition = "{value}"\n', encoding="utf-8"
+    )
+    mag_api.guardar_agentes(list(CAST), state)
+
+    said = []
+    with caplog.at_level(logging.DEBUG):
+        try:
+            _start(service, "start_conversation", tmp_path / "project")
+        except HTTPException as exc:
+            said.append(str(exc.detail))
+        context = gate_ejecucion.leer_contexto(str(tmp_path / "project"))
+        said.append(decidir_comando("mkdir made", context).motivo)
+
+    assert all(SECRET not in text for text in said)
+    assert SECRET not in caplog.text
 
 
 # --- Eligibility: at use ------------------------------------------------------

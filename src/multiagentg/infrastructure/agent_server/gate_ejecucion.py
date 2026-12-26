@@ -1794,7 +1794,7 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
     if not selected:
         return
     try:
-        mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=carpeta)
+        mag_api.check_primary_selection(selected, carpeta)
     except mag_api.MagApiError as exc:
         raise HTTPException(
             status_code=403,

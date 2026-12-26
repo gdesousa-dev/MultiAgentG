@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
@@ -27,6 +27,7 @@ from multiagentg.domain.agent_def import (
     fusionar,
     legacy_mode_alias,
 )
+from multiagentg.domain.brain import PROFILE_NAME
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
@@ -359,7 +360,12 @@ def leer_prefs(cwd: str | None = None) -> dict:
     return nuevo
 
 
-def guardar_prefs(parche: dict) -> dict:
+def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> dict:
+    """Write a patch over the state preferences, validated before it lands.
+
+    `check` judges the patch once the schema has accepted it and before the file
+    is written: whatever it raises leaves the file as it was.
+    """
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
@@ -371,6 +377,8 @@ def guardar_prefs(parche: dict) -> dict:
     resuelto = dict(nuevo)
     _sustituir_en(resuelto, _base())
     _validar_prefs(resuelto)
+    if check is not None:
+        check(parche)
     _guardar_toml(_base() / "prefs.toml", doc)
     return nuevo
 
@@ -1091,26 +1099,33 @@ def wrong_invocation(agent_id: str, mode: AgentInvocation, invocation: str) -> s
     )
 
 
-def check_primary_patch(patch: dict) -> None:
-    """Refuse a preference write that names an agent that cannot be primary.
+def check_primary_selection(selected: str, cwd: str | None = None) -> None:
+    """Refuse a selected `agent.definition` that cannot be a primary agent.
 
-    The state layer is the only one a write reaches, so the id is judged against
-    the state registry: an agent only a project declares is selected from that
-    project's own layer, and judged where it is used.
+    The reason repeats the selection only when it has the shape of an agent
+    name. Anything else is text of unknown origin —it may be what a reference
+    pointed at— so the reason names the key and nothing of the value.
     """
-    agent = patch.get("agent")
-    if not isinstance(agent, dict):
-        return
-    value = agent.get("definition")
-    if not isinstance(value, str) or not value:
-        return
-    reference = config.referencia(value)
-    if reference is not None:
-        value = _resolver(reference, "agent.definition", _base())
+    if PROFILE_NAME.fullmatch(selected) is None:
+        raise MagApiError("agent.definition does not name an agent")
     try:
-        eligible_agent(value, AgentInvocation.PRIMARY)
+        eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
     except MagApiError as exc:
         raise MagApiError(f"agent.definition: {exc}") from None
+
+
+def check_primary_patch(patch: dict) -> None:
+    """Refuse a preference write that selects an agent that cannot be primary.
+
+    It judges what the patch writes, after the schema has accepted it, so no
+    reference is ever resolved here. The state layer is the only one a write
+    reaches, so the name is judged against the state registry: an agent only a
+    project declares is selected from that project's own layer, and judged where
+    it is used.
+    """
+    selected = patch.get("agent", {}).get("definition")
+    if selected:
+        check_primary_selection(selected)
 
 
 def _agente_como_diccionario(defn: AgentDefinition) -> dict:
@@ -1468,8 +1483,7 @@ def register_mag_api(app, token) -> None:
     @app.put("/api/prefs")
     async def prefs_put(request: Request, body: dict):
         _check_bearer_or_401(request, token)
-        _o_400(check_primary_patch, body)
-        return _o_400(guardar_prefs, body)
+        return _o_400(guardar_prefs, body, check_primary_patch)
 
     @app.get("/api/hooks")
     async def hooks_get(request: Request):
