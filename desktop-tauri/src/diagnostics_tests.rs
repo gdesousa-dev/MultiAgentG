@@ -250,3 +250,18 @@ fn a_folder_with_a_conditional_entry_is_not_owner_only() {
     restrict(&directory).unwrap();
     let _ = std::fs::remove_dir_all(state);
 }
+
+/// Nobody else can open the temporary file, not even before it is restricted.
+#[test]
+fn a_temporary_file_is_private_from_creation() {
+    let state = temporary("private");
+    let directory = folder(&state).unwrap();
+    let path = directory.join("new.tmp");
+
+    let file = create_private(&path).unwrap();
+
+    assert!(owner_only(&path).unwrap());
+    assert!(create_private(&path).is_err());
+    drop(file);
+    let _ = std::fs::remove_dir_all(state);
+}

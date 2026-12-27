@@ -589,6 +589,19 @@ fn owner_only(path: &Path) -> std::io::Result<bool> {
         }))
 }
 
+/// A new file, private from the start: by its mode on Unix, by what it inherits
+/// from its owner-only folder on Windows.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
 /// `directory/name` with `data`, only if nothing is there under that name: a
 /// temporary file, closed, then a hard link, which never replaces.
 pub fn publish(directory: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
@@ -597,10 +610,7 @@ pub fn publish(directory: &Path, name: &str, data: &[u8]) -> std::io::Result<Pat
     let unique: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let temporary = directory.join(format!(".{unique}.tmp"));
     let destination = directory.join(name);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    let mut file = create_private(&temporary)?;
     let written = restrict(&temporary)
         .and_then(|()| file.write_all(data))
         .and_then(|()| file.sync_all());
