@@ -93,7 +93,7 @@ LIMITE_PROPIO = "never"
 
 #: The sections of `prefs.toml` that other modules read with models of their own
 #: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`,
-#: `[web]`).
+#: `[web]`, `[diagnostics]`).
 #: With `SECCIONES` they are the closed set a system or managed document may
 #: declare: a section outside it is refused there.
 SECCIONES_EXTERNAS = (
@@ -103,12 +103,14 @@ SECCIONES_EXTERNAS = (
     "image_gen",
     "server",
     "web",
+    "diagnostics",
 )
 
 #: The limits of the sections other modules model. A key that is not here is a
 #: choice and not a limit. A provider spends the user's credentials or money, so
 #: a project does not choose it.
 LIMITES_EXTERNOS: dict[str, dict[str, str]] = {
+    "diagnostics": {"enabled": LIMITE_APAGADO},
     "presupuesto": {
         "monthly_workspace": LIMITE_MENOR,
         "monthly_user": LIMITE_MENOR,

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
-from multiagentg.domain import agent_profiles, config, private_destinations
+from multiagentg.domain import agent_profiles, config, diagnostics, private_destinations
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     CAMPOS,
@@ -247,6 +247,7 @@ def _defectos_externos() -> dict[str, dict[str, object]]:
             server_env.CLAVE_ENV: {},
         },
         private_destinations.SECTION: {private_destinations.KEY: []},
+        diagnostics.SECTION: diagnostics.DiagnosticsPolicy().payload(),
     }
 
 
@@ -712,6 +713,7 @@ def _revisar_prefs_de_sistema() -> None:
         private_destinations.SECTION: (
             private_destinations.PrivateDestinations.from_dict
         ),
+        diagnostics.SECTION: diagnostics.DiagnosticsPolicy.from_dict,
     }
     for seccion, valores in externas.items():
         try:
