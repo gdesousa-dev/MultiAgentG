@@ -30,11 +30,15 @@ fingerprint that says whether to ask again.
 import os
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from multiagentg.infrastructure.plugins.cargador import PluginCargado, PluginNoCargable
-from multiagentg.infrastructure.plugins.descubrimiento import TOPE_DE_ENTRADAS
+from multiagentg.infrastructure.plugins.descubrimiento import (
+    TOPE_DE_ENTRADAS,
+    destino_dentro,
+    escrita_asi,
+)
 
 #: Files of one plugin whose stamp is kept at most. A plugin folder holds a
 #: manifest and a handful of directories, so a number this large is not a
@@ -184,6 +188,37 @@ def _misma_clase(una: tuple[Sello, ...], otra: tuple[Sello, ...]) -> bool:
     return (una[-1].ruta == CIERRE) == (otra[-1].ruta == CIERRE)
 
 
+def _sigue_en_su_sitio(parte: Path, paquete: Path) -> bool:
+    """True if `parte` is still a regular file of `paquete` reached by no link."""
+    try:
+        if destino_dentro(parte, paquete) != parte or not escrita_asi(parte, paquete):
+            return False
+        return stat.S_ISREG(os.lstat(parte).st_mode)
+    except OSError:
+        return False
+
+
+def _con_las_partes_en_pie(plugin: PluginCargado) -> PluginCargado:
+    """A last good plugin without the parts that no longer resolve.
+
+    The hooks and the version were read and stay as they were. A part is a path,
+    not content: there is no last good of it, only what is at that path now.
+    """
+    entries = plugin.entries
+    if entries is None or entries.direct:
+        return plugin
+    perdidas = {
+        nombre: None
+        for nombre in entries.parts()
+        if not _sigue_en_su_sitio(getattr(entries, nombre), entries.package)
+    }
+    if not perdidas:
+        return plugin
+    entries = replace(entries, **perdidas)
+    terminal_only = entries.tui is not None and entries.server is None
+    return replace(plugin, entries=replace(entries, terminal_only=terminal_only))
+
+
 def _sello(base: Path, entrada: os.DirEntry) -> Sello | None:
     """The stamp of one file, or None when it cannot be stated."""
     try:
@@ -235,7 +270,9 @@ class Registro:
                 # The folder is there but its declaration cannot be read: what
                 # was loaded stays loaded, and the reason travels beside it.
                 return Vigente(
-                    cargado=entrada.cargado if entrada is not None else None,
+                    cargado=None
+                    if entrada is None
+                    else _con_las_partes_en_pie(entrada.cargado),
                     motivo=str(exc),
                     recargado=True,
                 )

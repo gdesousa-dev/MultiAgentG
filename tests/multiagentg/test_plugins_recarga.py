@@ -804,6 +804,51 @@ def test_parts_that_stop_resolving_keep_the_last_good_ones_with_a_notice(
     assert ultimo.cargado.entries == PluginEntries(ruta.resolve())
 
 
+def _con_parte_en_dist(tmp_path: Path, monkeypatch) -> tuple[Path, Registro]:
+    """A declared plugin whose server is `dist/server.js`, read once."""
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado).resolve()
+    _con_cargador_falso(monkeypatch)
+    (ruta / "dist").mkdir()
+    (ruta / "dist" / "server.js").write_text("1", encoding="utf-8")
+    (ruta / "tui.js").write_text("1", encoding="utf-8")
+    (ruta / "package.json").write_text(
+        '{"name": "falso", "exports": {"./server": "./dist/server.js", '
+        '"./tui": "./tui.js"}}',
+        encoding="utf-8",
+    )
+    registro = Registro()
+    (bueno,) = cargar_declarados(registro=registro).cargados
+    assert bueno.cargado.entries is not None
+    assert bueno.cargado.entries.server == ruta / "dist" / "server.js"
+    return ruta, registro
+
+
+@pytest.mark.parametrize("cambio", ["link_out", "gone"])
+def test_a_last_good_part_that_no_longer_resolves_is_not_served(
+    cambio: str, tmp_path: Path, monkeypatch
+):
+    ruta, registro = _con_parte_en_dist(tmp_path, monkeypatch)
+    shutil.rmtree(ruta / "dist")
+    if cambio == "link_out":
+        fuera = tmp_path / "fuera"
+        fuera.mkdir()
+        (fuera / "server.js").write_text("out", encoding="utf-8")
+        _enlazar(ruta / "dist", fuera)
+    else:
+        (ruta / "package.json").write_text(
+            '{"name": "falso", "exports": {"./server": "../x.js"}}', encoding="utf-8"
+        )
+    resultado = cargar_declarados(registro=registro)
+    (ultimo,) = resultado.cargados
+    assert len(resultado.avisos) == 1
+    assert ultimo.cargado.version == "1.0.0"
+    assert ultimo.cargado.entries is not None
+    assert ultimo.cargado.entries.server is None
+    assert ultimo.cargado.entries.tui == ruta / "tui.js"
+
+
 def test_a_cached_plugin_says_the_origin_it_has_now(tmp_path: Path, monkeypatch):
     """Declaring a discovered plugin changes no file, so the cache answers it."""
     estado = _estado(tmp_path, monkeypatch)
