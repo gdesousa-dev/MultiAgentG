@@ -1,11 +1,16 @@
 """Ordered plugin selection (spec 033): one grammar, one matcher, layered controls."""
 
+import asyncio
+import contextlib
 import dataclasses
+import datetime
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import tomlkit
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from multiagentg.domain.plugin_selection import (
     Control,
@@ -16,6 +21,8 @@ from multiagentg.domain.plugin_selection import (
     select,
 )
 from multiagentg.infrastructure import managed_config
+from multiagentg.infrastructure.agent_server import agent_server, diagnostics_route
+from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.plugins import lifecycle, registro, superficie
 from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
@@ -27,7 +34,10 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     declarado,
 )
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
-from multiagentg.infrastructure.plugins.selection import redacted_options
+from multiagentg.infrastructure.plugins.selection import (
+    RuntimePlan,
+    redacted_options,
+)
 from multiagentg.presentation import cli
 
 
@@ -436,8 +446,13 @@ def test_every_output_says_the_selection_and_hides_credentials(
         None,
     )
     assert on["motivo"] == "activado por defecto" and on["runtime_grant"] is None
-    assert on["options"]["ok"] == "plain\\n\\x1b" and on["options"]["on"] is True
-    assert on["options"]["api-key"] == "<hidden value: credential option>"
+    assert on["options"] == {
+        "api-key": "<string>",
+        "n": [{"pw_password": "<string>"}],
+        "t": "<string>",
+        "ok": "<string>",
+        "on": True,
+    }
     listed = lifecycle.listar(capas.env, cwd=project)
     assert "\tdisabled\torigin=manifest\tenabled=false\t" in listed.lineas[0]
     assert "\tdeciding_control=-a\tcontrol_origin=project\t" in listed.lineas[0]
@@ -448,7 +463,7 @@ def test_every_output_says_the_selection_and_hides_credentials(
     assert checked.lineas[0].endswith("\tdisabled")
     assert updated.lineas[0].endswith("\tdisabled")
     everything = str((status, listed, checked, updated))
-    for secret in (SENTINEL, token, "pw_password': 'x"):
+    for secret in (SENTINEL, token, "plain", "pw_password': 'x"):
         assert secret not in everything
 
 
@@ -476,22 +491,186 @@ def test_the_terminal_view_hides_credentials_and_says_the_selection(tmp_path, ca
 
 
 @pytest.mark.parametrize(
-    "key",
+    "options",
     [
-        *["accessToken", "clientSecret", "openaiApiKey", "APIKey", "apikeys"],
-        *["API-KEY", "x.api.key", "private_key", "privateKey", "access_key"],
-        *["secretAccessKey", "signing_key", "ssh_key", "Authorization", "auth"],
-        *["basicAuth", "bearer", "credential", "Credentials", "passphrase"],
-        *["pwd", "db_pwd", "tokens", "secrets", "passwords", "cookie", "claves"],
+        {"url": f"redis://:{SENTINEL}@host"},
+        {"url": f"https://{SENTINEL}@host"},
+        {"header": f"Bearer {SENTINEL}"},
+        {"headers": [{"name": "password", "value": SENTINEL}]},
+        {"accessToken": SENTINEL, "pin": 4071, "ratio": 4071.5},
     ],
 )
-def test_a_credential_key_hides_its_whole_value(key):
-    for value in (SENTINEL, 7, [SENTINEL], {"inner": SENTINEL}):
-        assert redacted_options({"a": [{key: value}]}) == {
-            "a": [{key: "<hidden value: credential option>"}]
-        }
+def test_no_value_of_an_option_is_shown_only_its_type(options):
+    shown = str(redacted_options(options))
+    assert SENTINEL not in shown and "4071" not in shown and "host" not in shown
+    assert all(key in shown for key in options)
 
 
-@pytest.mark.parametrize("key", ["author", "keyboard", "key", "monkey", "path", "url"])
-def test_an_ordinary_key_keeps_its_value(key):
-    assert redacted_options({key: "plain"}) == {key: "plain"}
+def test_keys_booleans_and_shapes_stay_and_a_key_breaks_no_line():
+    assert redacted_options(
+        {"a\nb": True, "t": {"l": [1, 1.5, "x", datetime.date(2000, 1, 1)]}}
+    ) == {
+        "a\\nb": True,
+        "t": {"l": ["<integer>", "<float>", "<string>", "<date>"]},
+    }
+
+
+class Supervisor:
+    """A fake of the port that records its calls; `failing` names raise."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.plans: list[RuntimePlan] = []
+        self.failing: set[str] = set()
+
+    async def _call(self, verb: str, name: str) -> None:
+        self.calls.append((verb, name))
+        if name in self.failing:
+            raise RuntimeError(f"cannot {verb} with {SENTINEL}")
+
+    async def start(self, plan: RuntimePlan) -> None:
+        self.plans.append(plan)
+        await self._call("start", plan.name)
+
+    async def cleanup(self, name: str) -> None:
+        await self._call("cleanup", name)
+
+    async def restart(self, plan: RuntimePlan) -> None:
+        self.plans.append(plan)
+        await self._call("restart", plan.name)
+
+
+GRANT = 'runtime = "javascript"\n'
+
+
+def _served(read, supervisor) -> TestClient:
+    app = FastAPI()
+    superficie.registrar_rutas(app, "t", lambda *_: None, supervisor=supervisor)
+    read.env["MAG_PLUGINS"] = "1"
+    return TestClient(app)
+
+
+def test_each_transition_gives_exactly_its_calls(capas, loaded, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    supervisor = Supervisor()
+
+    def _write(text: str) -> None:
+        _declare(capas, text, "a", "b", "other")
+
+    with _served(capas, supervisor) as client:
+
+        def _calls(text: str) -> list[tuple[str, str]]:
+            _write(text)
+            supervisor.calls.clear()
+            assert client.get("/api/plugins").status_code == 200
+            return list(supervisor.calls)
+
+        both = _row("a", GRANT) + _row("b", GRANT)
+        assert _calls(both) == [("start", "a"), ("start", "b")]
+        first = supervisor.plans[0]
+        assert first.source == (capas.root / "state/plugins/a").resolve()
+        assert (first.options, first.runtime) == ({}, "javascript")
+        assert _calls(both) == []
+        off = 'control = ["-a"]\n'
+        assert _calls(off + both) == [("cleanup", "a")]
+        assert _calls(both) == [("start", "a")]
+        moved = both.replace('source = "a"', 'source = "other"')
+        assert _calls(moved) == [("restart", "a")]
+        token = _row("a", GRANT + 'options = {token = "x"}\n') + _row("b", GRANT)
+        assert _calls(token) == [("restart", "a")]
+        assert supervisor.plans[-1].options == {"token": "x"}
+        assert _calls(off + moved) == [("cleanup", "a")]
+        assert _calls(_row("a") + _row("b", GRANT)) == []
+        assert _calls(both) == [("start", "a")]
+        assert _calls(_row("a") + _row("b", GRANT)) == [("cleanup", "a")]
+        assert _calls(both) == [("start", "a")]
+        assert _calls(_row("b", GRANT)) == [("cleanup", "a")]
+        assert _calls(both) == [("start", "a")]
+        _write(both)
+        monkeypatch.setenv("MAG_PLUGINS", "0")
+        supervisor.calls.clear()
+        assert client.get("/api/plugins").json() == {"on": False}
+        assert sorted(supervisor.calls) == [("cleanup", "a"), ("cleanup", "b")]
+        monkeypatch.delenv("MAG_PLUGINS")
+        assert _calls(both) == [("start", "a"), ("start", "b")]
+        supervisor.calls.clear()
+    assert supervisor.calls == [("cleanup", "a"), ("cleanup", "b")]
+
+
+def test_a_failing_supervisor_is_told_once_and_stops_nobody(capas, loaded, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    supervisor = Supervisor()
+    supervisor.failing = {"a"}
+    _declare(capas, _row("a", GRANT) + _row("b", GRANT), "a", "b")
+    with _served(capas, supervisor) as client:
+        told = client.get("/api/plugins").json()["avisos"]
+        assert [notice["name"] for notice in told] == ["a"]
+        assert SENTINEL not in told[0]["motivo"] and len(told[0]["motivo"]) <= 200
+        assert supervisor.calls == [("start", "a"), ("start", "b")]
+        assert client.get("/api/plugins").json()["avisos"] == []
+        assert len(supervisor.calls) == 2
+        supervisor.calls.clear()
+    assert supervisor.calls == [("cleanup", "a"), ("cleanup", "b")]
+
+
+def test_a_refused_system_document_stops_what_was_running(capas, loaded, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    supervisor = Supervisor()
+    _declare(capas, _row("a", GRANT), "a")
+    with _served(capas, supervisor) as client:
+        client.get("/api/plugins")
+        (capas.root / "system/plugins.toml").write_text("plugins = []\n")
+        with pytest.raises(managed_config.ManagedConfigError):
+            client.get("/api/plugins")
+    assert supervisor.calls == [("start", "a"), ("cleanup", "a")]
+
+
+def test_without_a_supervisor_nothing_is_called_or_claimed(capas, loaded, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    _declare(capas, _row("a", GRANT), "a")
+    with _served(capas, None) as client:
+        answer = client.get("/api/plugins").json()
+    assert answer["avisos"] == [] and "running" not in str(answer)
+
+
+def test_the_product_server_cleans_up_when_it_shuts_down(monkeypatch, tmp_path):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    app = create_app(auth_token="t", conversations_path=tmp_path / "conversations")
+    closed: list[bool] = []
+
+    async def close() -> None:
+        closed.append(True)
+
+    assert callable(app.state.cerrar_plugins)
+    app.state.cerrar_plugins = close
+    with TestClient(app):
+        assert closed == []
+    assert closed == [True]
+
+
+def test_the_lifespan_of_the_mounted_server_cleans_up_too(monkeypatch):
+    """It replaces the default one, which is what would run the shutdown event."""
+    app = FastAPI()
+    closed: list[bool] = []
+
+    async def close() -> None:
+        closed.append(True)
+
+    app.state.cerrar_plugins = close
+
+    @contextlib.asynccontextmanager
+    async def vendored(_app):
+        yield
+
+    @contextlib.asynccontextmanager
+    async def quiet(_app):
+        yield
+
+    monkeypatch.setattr(diagnostics_route, "listening", quiet)
+
+    async def run() -> None:
+        async with agent_server._ciclo_con_bucle_del_servidor(vendored)(app):
+            assert closed == []
+
+    asyncio.run(run())
+    assert closed == [True]

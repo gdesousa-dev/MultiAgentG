@@ -9,12 +9,13 @@ A project may only disable (ADR-0087): its entries never turn on what the state
 layer turned off.
 """
 
+import asyncio
 import json
-import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+import logging
+from collections.abc import Awaitable, Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Protocol
 
 import tomlkit
 
@@ -25,7 +26,6 @@ from multiagentg.domain.plugin_selection import (
     parse_control,
     select,
 )
-from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import config_jsonc, managed_config
 from multiagentg.infrastructure.plugins.descubrimiento import legible
 
@@ -33,15 +33,9 @@ FICHERO = "plugins.toml"
 #: The folder of a project that holds its configuration.
 CARPETA_DEL_PROYECTO = ".mag"
 
-#: Searched in the key once lowercased and without separators, so `accessToken`,
-#: `access_token` and plurals are one name. It hides too much rather than too
-#: little (`max_tokens` is hidden).
-_CREDENCIAL = re.compile(
-    "token|secret|password|passwd|passphrase|pwd|clave|bearer|credential|cookie"
-    "|authorization|auth(header)?$"
-    "|(api|private|access|signing|encryption|ssh|master|client)key"
-)
-_OCULTO = "<hidden value: credential option>"
+#: Characters of the reason of a supervisor failure.
+_TOPE_DE_MOTIVO = 200
+_REGISTRO = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,26 +155,23 @@ def motivo_de(decision: SelectionDecision) -> str:
     return f"{verbo} por '{decision.deciding.text}'"
 
 
-def _es_credencial(clave: str) -> bool:
-    return _CREDENCIAL.search(re.sub(r"[\W_]", "", clave.casefold())) is not None
-
-
 def redacted_options(value: Any) -> Any:
-    """`value` as it may be shown: credentials hidden, nothing that breaks a line."""
+    """`value` as it may be shown: its keys and the type of each value.
+
+    No value but a boolean is shown. A credential can have any name and any
+    shape, so nothing tries to tell it apart from the rest.
+    """
     desenvolver = getattr(value, "unwrap", None)
     if desenvolver is not None:
         value = desenvolver()
     if isinstance(value, dict):
-        return {
-            legible(str(k)): _OCULTO if _es_credencial(str(k)) else redacted_options(v)
-            for k, v in value.items()
-        }
+        return {legible(str(k)): redacted_options(v) for k, v in value.items()}
     if isinstance(value, list):
         return [redacted_options(v) for v in value]
-    if isinstance(value, str):
-        clases = hallazgos(value)
-        return f"<hidden value: {', '.join(clases)}>" if clases else legible(value)
-    return value
+    if isinstance(value, bool):
+        return value
+    tipo = type(value).__name__
+    return f"<{ {'str': 'string', 'int': 'integer'}.get(tipo, tipo) }>"
 
 
 def campos(
@@ -210,3 +201,92 @@ def etiquetas(valores: Mapping[str, Any]) -> tuple[str, ...]:
             )
         salida.append(f"{clave}={valor}")
     return tuple(salida)
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimePlan:
+    """What a trusted runtime is started with: one declaration that was admitted."""
+
+    name: str
+    source: Path
+    options: Mapping[str, Any] = field(repr=False)
+    runtime: Literal["javascript"]
+
+
+class PluginSupervisor(Protocol):
+    """Who runs a trusted runtime. The reader of the plugins only asks."""
+
+    async def start(self, plan: RuntimePlan) -> None: ...
+
+    async def cleanup(self, name: str) -> None: ...
+
+    async def restart(self, plan: RuntimePlan) -> None: ...
+
+
+def _huella(plan: RuntimePlan) -> tuple[Path, str]:
+    # The text tells `true` from `1`, which compare equal.
+    return plan.source, json.dumps(dict(plan.options), sort_keys=True)
+
+
+class Reconciliador:
+    """Turns what each read admits into calls of the supervisor.
+
+    It keeps the last plan asked for each name, for the life of the process: a
+    call that failed is told once and not repeated until the plan changes. The
+    reader holds `turno` from its read to the end of `reconciliar`, so two reads
+    never cross. With no supervisor nothing is called.
+    """
+
+    def __init__(self, supervisor: PluginSupervisor | None = None) -> None:
+        self.turno = asyncio.Lock()
+        self._supervisor = supervisor
+        self._pedidos: dict[str, RuntimePlan] = {}
+        self._dichos: set[tuple[str, str]] = set()
+        self._cerrado = False
+
+    async def reconciliar(
+        self, planes: Iterable[RuntimePlan]
+    ) -> tuple[tuple[str, str], ...]:
+        """Ask for what changed; answer the failures not told yet."""
+        supervisor = self._supervisor
+        if supervisor is None or self._cerrado:
+            return ()
+        vigentes = {plan.name: plan for plan in planes}
+        avisos: list[tuple[str, str]] = []
+        for nombre in [n for n in self._pedidos if n not in vigentes]:
+            del self._pedidos[nombre]
+            await self._llamar(nombre, "cleanup", supervisor.cleanup(nombre), avisos)
+        for nombre, plan in vigentes.items():
+            previo = self._pedidos.get(nombre)
+            if previo is not None and _huella(previo) == _huella(plan):
+                continue
+            self._pedidos[nombre] = plan
+            if previo is None:
+                await self._llamar(nombre, "start", supervisor.start(plan), avisos)
+            else:
+                await self._llamar(nombre, "restart", supervisor.restart(plan), avisos)
+        return tuple(avisos)
+
+    async def cerrar(self) -> None:
+        """Clean up every name still asked for, once, in the order of activation."""
+        async with self.turno:
+            for nombre, motivo in await self.reconciliar(()):
+                _REGISTRO.warning("plugin %s: %s", legible(nombre), motivo)
+            self._cerrado = True
+
+    async def _llamar(
+        self,
+        nombre: str,
+        operacion: str,
+        llamada: Awaitable[None],
+        avisos: list[tuple[str, str]],
+    ) -> None:
+        try:
+            await llamada
+        except Exception as exc:
+            # The kind of the failure only: its text could carry an option.
+            motivo = f"el supervisor falló en {operacion}: {type(exc).__name__}"
+            aviso = (nombre, motivo[:_TOPE_DE_MOTIVO])
+            if aviso not in self._dichos:
+                self._dichos.add(aviso)
+                avisos.append(aviso)

@@ -184,6 +184,6 @@ These override the requirements above.
 - **R4:** one read reconciles at a time; cleanup at server shutdown. Supervisor failures go to
   `avisos`, redacted, at most 200 characters, once per process. Direct files stay refused as
   declared sources (spec 031).
-- **R7:** a credential key is matched once lowercased and without separators, anywhere in
-  the name (camelCase and plurals included), and more names count: private, access and signing
-  keys, authorization, bearer, credential, passphrase, pwd, cookie.
+- **R7 (replaces its redaction rule and "ordinary nonsecret options retain their values"):** no
+  output shows the value of an option. Every surface shows the keys and the type of each value
+  (`<string>`, `<integer>`, ...); only booleans show as they are.

@@ -206,9 +206,8 @@ declared name such as `_x` is still accepted, although only `*` can name it.
 A declaration may also carry `options`, a table of strings, booleans, integers,
 finite numbers, arrays and tables, and `runtime = "javascript"`, a grant that is
 recorded and shown and runs nothing yet. Turning a plugin off keeps both.
-Outputs hide the value of any option whose name reads as a credential (token,
-secret, password, key, authorization and the like, in any casing) and any value
-shaped like one.
+No output shows the value of an option: it shows the keys and the type of each
+value (`<string>`, `<integer>`), and booleans as they are.
 
 ## The switch
 

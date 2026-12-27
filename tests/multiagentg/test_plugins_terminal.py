@@ -397,7 +397,7 @@ def test_the_cli_lists_the_order_the_state_and_the_options(capsys, estado_cli):
     assert salida[1] == "equipo.aviso\tapagado\t(apagado por '-equipo.aviso')"
     assert salida[2] == "equipo.estado\tactivo\t(activado por '*')"
     assert salida[3] == (
-        "falso-de-b33\tactivo\topciones: compacto=True, lineas=3\t"
+        "falso-de-b33\tactivo\topciones: compacto=True, lineas=<integer>\t"
         "(activado por 'falso-de-b33 con opciones')"
     )
 
@@ -449,7 +449,7 @@ def test_the_text_of_the_terminal_manifest_stays_on_its_line(capsys, tmp_path):
     assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
     (linea,) = _lineas(capsys)
     assert linea.replace("\t", "").isprintable()
-    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=1\t")
+    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=<integer>\t")
     (plugin,) = resolver(entorno={"MULTIAGENTG_HOME": str(tmp_path)}).plugins
     assert _linea_de_terminal(plugin).isprintable()
 

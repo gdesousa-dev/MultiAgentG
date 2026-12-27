@@ -69,14 +69,14 @@ mechanism and not an approximation of it.
   ```text
   a-uno          activo    (activado por '*')
   equipo.aviso   apagado   (apagado por '-equipo.aviso')
-  falso-de-b33   activo    opciones: compacto=True, lineas=3
+  falso-de-b33   activo    opciones: compacto=True, lineas=<integer>
                            (activado por 'falso-de-b33 con opciones')
   rechazado: falso-de-b3 — ningún plugin descubierto se nombra así (...)
   ```
 
   Each line, here and in `mag tui`, ends with `enabled`, `origin`,
-  `deciding_control`, `control_origin` and `options`, with credential values
-  hidden. The layered `control` arrays of `plugins.md` do not apply to this
+  `deciding_control`, `control_origin` and `options`; of the options it says the
+  keys and value types, never a value other than a boolean. The layered `control` arrays of `plugins.md` do not apply to this
   family.
 
   It reads the `--state-dir` given and writes nothing: `plugins_terminal.toml`

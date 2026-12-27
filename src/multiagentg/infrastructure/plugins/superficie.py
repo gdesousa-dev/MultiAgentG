@@ -33,6 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.manifiesto import PluginDeclarado
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
@@ -42,7 +43,13 @@ from multiagentg.infrastructure.plugins.registro import (
     Resultado,
     cargar_declarados,
 )
-from multiagentg.infrastructure.plugins.selection import SelectionDecision, campos
+from multiagentg.infrastructure.plugins.selection import (
+    PluginSupervisor,
+    Reconciliador,
+    RuntimePlan,
+    SelectionDecision,
+    campos,
+)
 
 #: One read at a time: the registry of the process is not shared between threads.
 _LECTURA = threading.Lock()
@@ -108,6 +115,23 @@ def _plugins(resultado: Resultado) -> list[dict]:
     return salida
 
 
+def _planes(resultado: Resultado) -> tuple[RuntimePlan, ...]:
+    """The admitted declarations that grant a runtime, in inventory order."""
+    rutas = {
+        c.declaracion.name: c.ruta for c in resultado.candidatos if c.ruta is not None
+    }
+    return tuple(
+        RuntimePlan(
+            c.declaracion.name,
+            rutas[c.declaracion.name].resolve(),
+            c.declaracion.options,
+            c.declaracion.runtime,
+        )
+        for c in resultado.cargados
+        if c.declaracion.runtime is not None
+    )
+
+
 def estado_de_plugins(cwd: Path | str | None = None) -> dict:
     """The plugin system as it is right now: found, admitted and refused.
 
@@ -127,12 +151,17 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
     No control character of a plugin's files travels: an interface that prints
     the answer as it is does not have to clean it.
     """
+    return _leer(cwd)[0]
+
+
+def _leer(cwd: Path | str | None) -> tuple[dict, tuple[RuntimePlan, ...]]:
+    """The answer of the route, and what it asks a supervisor to be running."""
     with _LECTURA:
         resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
     if not resultado.encendido:
-        return {"on": False}
+        return {"on": False}, ()
     plugins = _plugins(resultado)
-    return {
+    estado = {
         "on": True,
         "plugins": plugins,
         "rechazados": [
@@ -144,6 +173,7 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
             for nombre, motivo in resultado.avisos
         ],
     }
+    return estado, _planes(resultado)
 
 
 def registrar_rutas(
@@ -151,6 +181,7 @@ def registrar_rutas(
     token: str,
     autenticar: Callable[..., None],
     sesion: ConEspacio | None = None,
+    supervisor: PluginSupervisor | None = None,
 ) -> None:
     """`GET /api/plugins`, the plugins and what the gate decided (P-122).
 
@@ -177,11 +208,30 @@ def registrar_rutas(
     from fastapi import HTTPException, Request
     from fastapi.concurrency import run_in_threadpool
 
+    reconciliador = Reconciliador(supervisor)
+    # The mount's lifespan awaits it; an app with the default one runs the event.
+    app.state.cerrar_plugins = reconciliador.cerrar
+
+    async def al_apagar() -> None:
+        await app.state.cerrar_plugins()
+
+    app.router.add_event_handler("shutdown", al_apagar)
+
     @app.get("/api/plugins")
     async def get_plugins(request: Request):
         autenticar(request, token)
         try:
             cwd = sesion.espacio() if sesion is not None else None
-            return await run_in_threadpool(estado_de_plugins, cwd)
+            async with reconciliador.turno:
+                try:
+                    estado, planes = await run_in_threadpool(_leer, cwd)
+                except ManagedConfigError:
+                    await reconciliador.reconciliar(())
+                    raise
+                for nombre, motivo in await reconciliador.reconciliar(planes):
+                    estado.setdefault("avisos", []).append(
+                        {"name": legible(nombre), "motivo": motivo}
+                    )
+            return estado
         except ValueError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e

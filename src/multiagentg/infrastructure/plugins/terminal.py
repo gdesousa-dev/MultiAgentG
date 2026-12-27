@@ -93,7 +93,7 @@ class PluginTerminal:
     nombre: str
     activo: bool
     motivo: str
-    opciones: Mapping[str, Any] = field(default_factory=dict)
+    opciones: Mapping[str, Any] = field(default_factory=dict, repr=False)
     carpeta: str = ""
     #: This family mounts only the plugins folder, and never a runtime.
     origin: Literal["global-discovery"] = "global-discovery"
@@ -108,7 +108,10 @@ class PluginTerminal:
     def opciones_a_la_vista(self) -> str:
         """`k=v` of the options as they may be shown, or '' without any."""
         visibles = redacted_options(dict(self.opciones))
-        return ", ".join(f"{clave}={valor!r}" for clave, valor in visibles.items())
+        return ", ".join(
+            f"{clave}={valor if isinstance(valor, str) else repr(valor)}"
+            for clave, valor in visibles.items()
+        )
 
     def etiquetas(self) -> tuple[str, ...]:
         """The selection fields of a text view."""

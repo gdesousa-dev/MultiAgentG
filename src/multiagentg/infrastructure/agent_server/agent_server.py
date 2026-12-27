@@ -1538,7 +1538,13 @@ def _ciclo_con_bucle_del_servidor(ciclo_del_vendor):
             from multiagentg.infrastructure.agent_server import diagnostics_route
 
             async with diagnostics_route.listening(app):
-                yield
+                try:
+                    yield
+                finally:
+                    # Spec 033: what the plugin reads asked to run is cleaned up.
+                    cerrar = getattr(app.state, "cerrar_plugins", None)
+                    if cerrar is not None:
+                        await cerrar()
 
     return ciclo
 

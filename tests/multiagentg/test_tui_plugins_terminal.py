@@ -111,5 +111,5 @@ def test_one_line_carries_the_state_and_the_options():
         _linea_de_terminal(
             PluginTerminal(nombre="x", activo=False, motivo="", opciones={"a": 1})
         )
-        == 'x [apagado] a=1 enabled=false origin=global-discovery options={"a":1}'
+        == 'x [apagado] a=<integer> enabled=false origin=global-discovery options={"a":"<integer>"}'
     )

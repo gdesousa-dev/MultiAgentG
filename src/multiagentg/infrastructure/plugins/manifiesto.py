@@ -73,7 +73,8 @@ class PluginDeclarado:
     name: str
     source: str
     hooks: tuple[tuple[str, str], ...] = ()
-    options: Mapping[str, JsonValue] = field(default_factory=dict)
+    # Out of the repr: an option can be a credential, and a repr ends in logs.
+    options: Mapping[str, JsonValue] = field(default_factory=dict, repr=False)
     runtime: Literal["javascript"] | None = None
 
     def modo(self, punto: str) -> str | None:
