@@ -1,4 +1,4 @@
-"""`POST /api/debug/heap-dump` and the admission the log export shares.
+"""`POST /api/debug/heap-dump`, `.../cpu-profile` and the admission the log export shares.
 
 Layer: infrastructure. Authentication first, then the opt-in, then the residency
 check, and only then the filesystem and the producer. Errors say a bounded
@@ -9,15 +9,22 @@ import asyncio
 import functools
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from multiagentg.infrastructure.agent_server import diagnostics_sources, mag_api
-from multiagentg.infrastructure.diagnostics import heap, policy, publish
+from multiagentg.infrastructure.diagnostics import (
+    cpu,
+    heap,
+    policy,
+    publish,
+)
 from multiagentg.infrastructure.logs import bitacora
 
 _LOG = logging.getLogger("multiagentg.agent_server")
@@ -26,6 +33,9 @@ _LOG = logging.getLogger("multiagentg.agent_server")
 clock: Callable[[], float] = time.time
 
 RUNNING = "capture-already-running"
+
+#: Kind: extension of its file and name of its format.
+KINDS = {"heap": ("heap.json", heap.FORMAT), "cpu": ("cpuprofile", cpu.FORMAT)}
 
 
 def admit(app, *, export: bool = False) -> None:
@@ -63,24 +73,26 @@ class Captures:
 
     def __init__(self) -> None:
         self.running: set[str] = set()
+        #: Set when the server stops: the sampler leaves without a profile.
+        self.stop = threading.Event()
+        self.sampler = ThreadPoolExecutor(1, thread_name_prefix="mag-cpu-profile")
 
-    async def run(
-        self,
-        app,
-        kind: str,
-        requested: str | None,
-        produce: Callable[[Callable[[], float]], bytes],
-        extension: str,
-    ) -> Path:
+    async def run(self, app, kind: str, requested: str | None) -> Path:
         if kind in self.running:
             raise HTTPException(409, RUNNING)
         admit(app)
         self.running.add(kind)
         try:
             now = clock
+            extension, _ = KINDS[kind]
             name = f"{kind}-{os.getpid()}-{int(now())}.{extension}"
+            if kind == "cpu":
+                stop = self.stop
+                return await asyncio.get_running_loop().run_in_executor(
+                    self.sampler, written, requested, name, lambda: cpu.capture(stop)
+                )
             return await asyncio.to_thread(
-                written, requested, name, lambda: produce(now)
+                written, requested, name, lambda: heap.capture(now)
             )
         finally:
             self.running.discard(kind)
@@ -91,7 +103,7 @@ def register(app, token: str) -> None:
         _check_bearer_or_401,
     )
 
-    captures = Captures()
+    captures = app.state.__dict__["mag_diagnostics"] = Captures()
 
     def guarded(handler):
         # Returned, not raised: the mounted server's own handler rewrites a 5xx
@@ -105,20 +117,16 @@ def register(app, token: str) -> None:
 
         return wrapper
 
-    async def answer(request: Request, kind, produce, extension, file_format):
+    async def answer(request: Request, kind: str):
         _check_bearer_or_401(request, token)
         if await request.body():
             raise HTTPException(400, "the request takes no body")
         path = await captures.run(
-            request.app,
-            kind,
-            request.query_params.get("directory"),
-            produce,
-            extension,
+            request.app, kind, request.query_params.get("directory")
         )
         return {
             "path": str(path),
-            "format": file_format,
+            "format": KINDS[kind][1],
             "pid": os.getpid(),
             "size_bytes": path.stat().st_size,
         }
@@ -137,4 +145,9 @@ def register(app, token: str) -> None:
     @app.post("/api/debug/heap-dump")
     @guarded
     async def heap_dump(request: Request):
-        return await answer(request, "heap", heap.capture, "heap.json", heap.FORMAT)
+        return await answer(request, "heap")
+
+    @app.post("/api/debug/cpu-profile")
+    @guarded
+    async def cpu_profile(request: Request):
+        return await answer(request, "cpu")

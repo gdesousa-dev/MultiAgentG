@@ -1218,7 +1218,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Diagnósticos agregados del servidor local en marcha (opt-in).",
     )
     debug_sub = debug_parser.add_subparsers(dest="debug_cmd", required=True)
-    for kind, what in (("heap", "Cifras del montón de memoria."),):
+    for kind, what in (
+        ("heap", "Cifras del montón de memoria."),
+        ("cpu", "Diez segundos de pilas de todos los hilos."),
+    ):
         one = debug_sub.add_parser(kind, help=what)
         one.add_argument(
             "--directory",
@@ -4157,7 +4160,10 @@ def _run_conversacion(args: argparse.Namespace, stream) -> int:
 
 
 #: `mag debug <kind>` and the route that captures it.
-_DEBUG_ROUTES = {"heap": "/api/debug/heap-dump"}
+_DEBUG_ROUTES = {
+    "heap": "/api/debug/heap-dump",
+    "cpu": "/api/debug/cpu-profile",
+}
 
 
 def _run_debug(args: argparse.Namespace, stream) -> int:

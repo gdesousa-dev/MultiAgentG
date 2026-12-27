@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from multiagentg.presentation import cli
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
 SENTINEL = "sk-" + "s" * 24
 HEAP = "/api/debug/heap-dump"
+CPU = "/api/debug/cpu-profile"
 
 
 @pytest.fixture
@@ -102,6 +104,28 @@ def test_a_failed_capture_is_500_and_says_nothing(server, monkeypatch):
     assert os.listdir(server.state / "diagnostics") == []
 
 
+def test_a_cpu_profile_is_published_and_one_runs_at_a_time(server, monkeypatch):
+    seen = []
+
+    def capture(stop):
+        seen.append(threading.current_thread().name)
+        # While it samples, another request is answered and refused.
+        seen.append(server.client.post(CPU, headers=HEADERS))
+        return b"{}"
+
+    monkeypatch.setattr(diagnostics_route.cpu, "capture", capture)
+    with server.client:
+        answer = server.client.post(CPU, headers=HEADERS)
+
+    assert answer.status_code == 200, answer.text
+    name = f"cpu-{os.getpid()}-1700000000.cpuprofile"
+    assert Path(answer.json()["path"]).name == name
+    assert answer.json()["format"] == "chrome-cpuprofile-v1"
+    assert seen[0].startswith("mag-cpu-profile")
+    assert seen[1].status_code == 409
+    assert seen[1].json() == {"detail": "capture-already-running"}
+
+
 def untouchable(monkeypatch):
     def fail(*args, **kwargs):
         raise AssertionError("reached")
@@ -111,6 +135,7 @@ def untouchable(monkeypatch):
         (diagnostics_sources, "snapshot"),
         (diagnostics_route.publish, "prepare"),
         (diagnostics_route.heap, "capture"),
+        (diagnostics_route.cpu, "capture"),
         (diagnostics_route.bitacora, "paquete"),
     ):
         monkeypatch.setattr(owner, name, fail)
@@ -131,6 +156,7 @@ def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch, vendor
     ):
         for answer in (
             client.post(HEAP, headers=headers, content=b"{not json"),
+            client.post(CPU, headers=headers, content=b"{not json"),
             client.get("/api/diagnostico", headers=headers),
         ):
             assert answer.status_code in (401, 403), answer.text
@@ -288,7 +314,7 @@ def run_debug(monkeypatch, arguments, answer=(200, b""), token="t"):
     return cli._run_debug(parsed, out), out.getvalue(), sent
 
 
-@pytest.mark.parametrize(("kind", "route"), [("heap", HEAP)])
+@pytest.mark.parametrize(("kind", "route"), [("heap", HEAP), ("cpu", CPU)])
 def test_the_command_prints_the_path_and_takes_the_token(monkeypatch, kind, route):
     body = {"path": "/s/x", "format": "f", "pid": 1, "size_bytes": 2}
 
