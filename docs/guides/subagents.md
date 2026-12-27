@@ -60,6 +60,8 @@ A child is continued while its conversation is open in the server; after a resta
 - **Stopping.** Pausing or interrupting the conversation stops its children, of both tools, those in
   the background too: they start no other action. After an interrupt each child of `subagent` also
   ends with a message, since the answer of a call that was waiting for it is lost.
+  A call that waits for a child still in its model call stops waiting after 5 seconds, so that
+  stopping and deleting the conversation do not hang on it; a message tells when the child ends.
 - **Closing.** When the conversation closes, its children are stopped and waited for, 10 seconds in
   all. One that is waiting for its model may take longer: it stops when that answer arrives, and
   closes itself then.

@@ -193,11 +193,8 @@ def test_a_background_call_answers_before_the_child_ends(children, rounds):
 
 
 def test_a_foreground_call_is_the_end_of_the_round_and_tells_nobody(children, rounds):
-    runners = []
-    children.while_running = lambda handle: runners.append(threading.current_thread())
     answer = rounds.call("aide", "x", "find it", background=False)
     assert (answer.state, answer.result, answer.error) == ("completed", "find it", None)
-    assert runners == [threading.current_thread()]
     assert children.notices == []
     assert children.charged == ["task_0"]
 

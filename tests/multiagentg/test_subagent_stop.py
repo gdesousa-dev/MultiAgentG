@@ -69,3 +69,10 @@ def test_pause_stops_a_foreground_child(tmp_path):
 
 def test_interrupt_stops_a_child_of_the_task_tool(tmp_path):
     assert _run(tmp_path, "interrupt-task")["files"] == ["f1"]
+
+
+def test_deleting_does_not_wait_for_a_foreground_childs_model(tmp_path):
+    result = _run(tmp_path, "delete-foreground")
+    assert result["deleted"] == 200
+    assert result["model_still_held"]
+    assert result["files"] == ["f1"]

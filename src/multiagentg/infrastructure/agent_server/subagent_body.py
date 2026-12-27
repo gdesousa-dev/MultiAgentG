@@ -15,10 +15,12 @@ What holds throughout:
 - the result is published before anybody writes it to the parent. The parent holds
   its own state while one of its tools runs, and that tool may be waiting for this
   very result, so writing first would stop both for good;
-- a background round tells the parent once. A foreground one answers and tells
-  nothing, unless a background prompt joined it: that one was promised a notice;
+- every round runs in a thread of its own. A background round tells the parent once.
+  A foreground one answers and tells nothing, unless a background prompt joined it
+  or its caller stopped waiting: those are promised a notice;
 - stopping the parent stops every child at work, and a call that was being admitted
-  starts nothing;
+  starts nothing. A call that waits for one that is slow to stop stops waiting, so
+  whatever waits for the parent's step goes on;
 - closing takes no new work, stops the children and waits for them with one deadline.
   What does not stop in time is named and kept, and closing again tries again.
 """
@@ -169,12 +171,8 @@ class Children(Protocol):
 
 @dataclass(slots=True, eq=False)
 class _Round:
-    #: Somebody was answered `running` and is owed a notice.
+    #: Somebody was answered without the end and is owed a notice.
     owed: bool
-    #: The call that started it runs it, instead of a thread of its own.
-    inline: bool
-    #: The thread of that call.
-    owner: int = field(default_factory=threading.get_ident)
     #: The first prompt is in the conversation: a follow-up goes after it.
     sent: threading.Event = field(default_factory=threading.Event)
     #: The answer is published and the conversation is closed.
@@ -204,6 +202,8 @@ class SubagentRounds:
     ) -> None:
         self._port = children
         self._close_timeout_s = close_timeout_s
+        #: How long a call waits for a child that was told to stop.
+        self._grace_s = close_timeout_s / 2
         self._lock = threading.Lock()
         self._closing = False
         #: How many times the parent was stopped; a call that saw fewer starts nothing.
@@ -234,7 +234,7 @@ class SubagentRounds:
         if session_id is None:
             handle, new_id = self._port.create(agent, description)
             child = _Child(handle, new_id, agent)
-            round_ = _Round(owed=background, inline=not background)
+            round_ = _Round(owed=background)
             with child.lock:
                 self._admit(child, round_, prompt, stops)
         else:
@@ -242,9 +242,21 @@ class SubagentRounds:
             round_ = self._follow_up(child, prompt, background, stops)
         if background:
             return Answer(child.session_id, child.agent, RUNNING)
-        if round_.inline and round_.owner == threading.get_ident():
-            self._work(child, round_, prompt)
-        round_.done.wait()
+        return self._wait(child, round_)
+
+    def _wait(self, child: _Child, round_: _Round) -> Answer:
+        """The end of the round, for the call that waits for it in the parent's step.
+
+        A child that was told to stop and is still in its model call is not waited
+        for: it is promised a notice instead.
+        """
+        while not round_.done.wait(_ASK_AGAIN_S):
+            if round_.stopping and not round_.done.wait(self._grace_s):
+                with child.lock:
+                    if not round_.done.is_set():
+                        round_.owed = True
+                        return Answer(child.session_id, child.agent, ERROR, error=_LEFT)
+        self._charge(child)
         if round_.answer is None:
             raise SubagentError("the round ended without an answer")
         return round_.answer
@@ -277,22 +289,17 @@ class SubagentRounds:
                 active.owed = active.owed or background
                 return active
             self._port.reopen(child.handle, child.agent)
-            round_ = _Round(owed=background, inline=not background)
+            round_ = _Round(owed=background)
             self._admit(child, round_, prompt, stops)
             return round_
 
     def _admit(self, child: _Child, round_: _Round, prompt: str, stops: int) -> None:
-        """Take the round on, or close the child when it may no longer start.
-
-        A background round starts here, in a thread of its own. The other kind is
-        run by the caller, once it has let go of the child's lock.
-        """
+        """Take the round on and start it, or close the child when it may not."""
         with self._lock:
             if not self._closing and stops == self._stops:
                 self._children[child.session_id] = child
                 child.round = round_
-                if not round_.inline:
-                    self._start(child, self._work, child, round_, prompt)
+                self._start(child, self._work, child, round_, prompt)
                 return
             why = _CLOSED if self._closing else _STOPPED
         self._port.release(child.handle)
@@ -330,7 +337,7 @@ class SubagentRounds:
                 if not round_.done.is_set():
                     self._finish(child, round_, exc)
             raise
-        if not round_.inline:
+        if round_.owed:
             self._tell(child, answer)
 
     def _run(self, child: _Child, round_: _Round, prompt: str) -> Answer:
@@ -389,13 +396,6 @@ class SubagentRounds:
             answer = Answer(child.session_id, child.agent, COMPLETED, result=text)
         else:
             answer = Answer(child.session_id, child.agent, ERROR, error=text)
-        if round_.inline:
-            self._charge(child)
-            if round_.owed:
-                # The parent's step holds its state and waits for this call, so the
-                # notice a background prompt is owed goes from another thread.
-                with self._lock:
-                    self._start(child, self._tell, child, answer)
         round_.answer = answer
         child.round = None
         round_.done.set()
@@ -488,3 +488,7 @@ def _left(deadline: float) -> float:
 
 _CLOSED = "the conversation is closing: no subagent is started or continued"
 _STOPPED = "the conversation was stopped: no subagent is started or continued"
+_LEFT = (
+    "stopped while it waited for its model: it starts nothing more, and a message "
+    "tells when it ends"
+)
