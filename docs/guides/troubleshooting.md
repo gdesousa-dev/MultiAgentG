@@ -388,6 +388,32 @@ The log export (`GET /api/diagnostico`, the download button of the interface) ne
 opt-in and the same check, except that resident provider keys do not refuse it. It keeps masking
 every log line. `mag logs export <file>` needs no opt-in and refuses a file that already exists.
 
+### The desktop bundle
+
+In the desktop app, `Diagnostics > Aggregate diagnostics` opens a page with one button. It writes
+`desktop-<pid>-<utc seconds>.diagnostics.zip` in the `diagnostics` folder of the state folder and
+shows the path and what each process gave. The archive never replaces a file.
+
+| Entry | Content |
+|---|---|
+| `manifest.json` | `schema_version` 1, `created_utc`, `bundle_format` `aggregate-desktop-v1`, `outcome` and, per process, `status`, `reason` and the entry it wrote |
+| `server/heap.json` | the server's heap document, under the opt-in and the check above |
+| `rust/process.json` | the desktop process: `pid`, `rss_bytes`, `virtual_bytes`, and `user_cpu_ms` and `system_cpu_ms` used during `sample_interval_ms` (100); Windows and Linux |
+| `webview/memory.json` | `used_js_heap_bytes`, `total_js_heap_bytes`, `js_heap_limit_bytes` of the diagnostics page |
+
+An entry is there only when its process succeeded. `outcome` is `complete` or `partial`; when no
+process gives anything there is no archive and the page says error.
+
+| `reason` | Meaning |
+|---|---|
+| `ok` | the entry is there |
+| `refused` | the server's opt-in is off or a secret is resident |
+| `collision` | a capture of this second exists or one is running |
+| `server_error`, `invalid_response` | the server failed, or its answer was not the file it should have written |
+| `unreachable` | no engine of this window: not started, or the background service is in charge |
+| `missing_fields` | this WebView has no `performance.memory` |
+| `unsupported`, `unreadable` | the process numbers cannot be had on this system |
+
 ## What this page does not ask you to do
 
 It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault in an editor, to

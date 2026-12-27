@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Aggregate diagnostics</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Aggregate diagnostics</h1>
+      <p>
+        Numbers only: no memory contents, page, console or code paths. The bundle
+        stays on this machine.
+      </p>
+      <p>
+        <button id="capture" class="boton" type="button">
+          Capture aggregate diagnostics
+        </button>
+      </p>
+      <p id="status" role="status"></p>
+      <p><code id="path"></code></p>
+      <ul id="processes"></ul>
+    </main>
+    <script type="module" src="diagnostics.js"></script>
+  </body>
+</html>
