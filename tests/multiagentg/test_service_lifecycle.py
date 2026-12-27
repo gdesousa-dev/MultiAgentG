@@ -212,6 +212,15 @@ def test_the_credentials_go_through_the_pipe_and_nowhere_else(
         assert secret.encode() not in written
 
 
+def test_the_worker_does_not_import_from_its_state_folder(
+    service: Service, worker: FakeWorker
+) -> None:
+    """A028-security-05: with `-m`, a `multiagentg.py` left in that folder ran
+    instead of the product and could read the credentials."""
+    service.start()
+    assert worker.launches[0][1]["env"]["PYTHONSAFEPATH"] == "1"
+
+
 def test_a_second_start_is_rejected(service: Service, worker: FakeWorker) -> None:
     service.start()
     before = state.read_record(worker.folder)
@@ -1052,7 +1061,12 @@ def test_the_log_rotates_while_somebody_has_it_open(tmp_path: Path) -> None:
 # --- The foreground server ---------------------------------------------------
 
 
-def _serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: Callable) -> int:
+def _serve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run: Callable,
+    home: Path | None = None,
+) -> int:
     """`mag server` in this process, with `run` in the place of the network."""
     import uvicorn
 
@@ -1073,7 +1087,7 @@ def _serve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: Callable) -> in
         def run(self) -> None:
             run()
 
-    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(home or tmp_path))
     for name in ("OH_PERSISTENCE_DIR", "OH_SECRET_KEY"):
         # Declared first, so that it is also what the test puts back.
         monkeypatch.setenv(name, "")
@@ -1113,6 +1127,28 @@ def test_a_server_that_fails_frees_the_lock(
 
     assert _serve(tmp_path, monkeypatch, broken) == 1
     assert state.lifetime_lock_held(tmp_path) is False
+
+
+def test_a_server_of_another_folder_leaves_the_relay_record_of_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A028-behaviour-07: it wrote its own over the one of the service, and
+    `mag server set` then found no server to tell."""
+    home, other = tmp_path / "home", tmp_path / "other"
+    home.mkdir()
+    other.mkdir()
+    service = relevo.escribir(home, 8082, "127.0.0.1", RECORD.instance)
+    with retiene_el_candado(home / "mag.lock"):
+        assert _serve(other, monkeypatch, lambda: None, home=home) == 0
+        assert relevo.leer(home) == service
+    own = relevo.leer(other)
+    assert own is not None
+    assert own.port == 18102
+    # With nobody serving the home, it is where the commands look for a server.
+    assert _serve(other, monkeypatch, lambda: None, home=home) == 0
+    found = relevo.leer(home)
+    assert found is not None
+    assert found.port == 18102
 
 
 def test_a_second_server_of_the_folder_is_refused(

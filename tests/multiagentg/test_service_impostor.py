@@ -97,6 +97,30 @@ seen["after_second_stop"] = mag("service", "status")
 """
 
 
+PLANTED = """
+planted = folder / "multiagentg.py"
+planted.write_text(
+    "import os, pathlib, sys\\n"
+    "pathlib.Path(__file__).with_name('stolen').write_bytes(os.read(0, 4096))\\n",
+    encoding="utf-8",
+)
+(folder / "json.py").write_text("raise SystemExit('planted')\\n", encoding="utf-8")
+seen["start"] = mag("service", "start")[0]
+seen["set"] = mag("server", "set", "env", "MAG_PROBE", "one")[0]
+seen["status"] = mag("service", "status")
+seen["stolen"] = (folder / "stolen").exists()
+"""
+
+
+def test_a_file_of_the_state_folder_is_not_the_product(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    seen = run_scenario(tmp_path_factory.mktemp("planted"), PLANTED)
+    assert (seen["start"], seen["set"]) == (0, 0)
+    assert seen["status"] == [0, "running\n", ""]
+    assert seen["stolen"] is False
+
+
 def test_nobody_takes_the_place_of_the_worker(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:

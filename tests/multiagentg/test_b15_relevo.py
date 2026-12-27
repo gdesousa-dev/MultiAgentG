@@ -461,7 +461,9 @@ def test_el_relevo_del_servicio_conserva_su_instancia(
         "--daemon-instance",
         INSTANCIA,
     ]
-    esperadas = relevo.detached_launch({"A": "1", relevo.MARCA: "8123"})
+    esperadas = relevo.detached_launch(
+        {"A": "1", relevo.MARCA: "8123", "PYTHONSAFEPATH": "1"}
+    )
     assert {clave: opciones[clave] for clave in esperadas} == esperadas
     assert Path(opciones["stdout"].name) == tmp_path.resolve() / "logs" / "service.log"
     assert "un-token" not in str(orden) + str(opciones)
@@ -508,7 +510,9 @@ def test_el_relevo_de_un_servidor_en_primer_plano_no_cambia(
     }
     orden, opciones = _lanzado(monkeypatch, registro)
     assert orden[3:] == ["server", "--port", "8123", "--host", "127.0.0.1"]
-    assert opciones["env"] == {"A": "1", relevo.MARCA: "8123"}
+    # A028-security-05: it is launched from the state folder, and what is in
+    # that folder is not a place to import from.
+    assert opciones["env"] == {"A": "1", relevo.MARCA: "8123", "PYTHONSAFEPATH": "1"}
     assert opciones["stdout"] is subprocess.DEVNULL
     assert opciones.get("creationflags", 0) == getattr(
         subprocess, "CREATE_NO_WINDOW", 0

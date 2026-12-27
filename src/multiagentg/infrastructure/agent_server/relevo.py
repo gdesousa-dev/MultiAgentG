@@ -348,6 +348,9 @@ def lanzar_relevo(
 
     base = dict(os.environ if entorno is None else entorno)
     base[MARCA] = str(registro.port)
+    # The server works from its state folder, and `-m` looks for modules in the
+    # current one first: what somebody left there is not the product.
+    base["PYTHONSAFEPATH"] = "1"
     opciones: dict[str, Any] = {"env": base}
     if registro.instancia:
         # Launched as `mag service start` launches it, so that stopping it later

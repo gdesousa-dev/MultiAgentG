@@ -10,6 +10,9 @@ does not yet: the one `start` has just launched, or the replacement of a relay.
 It is what tells the next command that somebody is on the way, also when the one
 that launched it was interrupted.
 
+What is created here is for its user only. A lock another account can open is one
+it can hold, and then no command of the owner goes on.
+
 `mag.lock` is held by whoever serves the folder, for as long as it serves it,
 the service and a foreground `mag server` alike; it is the lock `mag doctor` and
 `mag uninstall` already look at. `service.lock` is held by one lifecycle command
@@ -19,6 +22,7 @@ while it works, so that no other one reads or signals halfway through.
 import contextlib
 import json
 import os
+import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -28,6 +32,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 
+from multiagentg.infrastructure.logs import bitacora
 from multiagentg.infrastructure.runner import InterprocessFileLock
 
 RECORD_NAME = "daemon.json"
@@ -154,7 +159,11 @@ def read_record(state: Path, name: str = RECORD_NAME) -> ServiceRecord | None:
 
 
 def write_record(state: Path, record: ServiceRecord, name: str = RECORD_NAME) -> None:
-    """Publish `record` in one step, readable by its owner only."""
+    """Publish `record` in one step.
+
+    On POSIX its owner is the only one who may read it. On Windows it takes the
+    access list of the state folder, which in a user's profile says the same.
+    """
     target = state / name
     temporary = state / f"{name}.{os.getpid()}.tmp"
     try:
@@ -189,15 +198,35 @@ def remove_record(state: Path, record: ServiceRecord, name: str = RECORD_NAME) -
         raise StateError(f"{name} cannot be removed: {exc.strerror}") from exc
 
 
+def keep_private(path: Path) -> Path:
+    """Create the file if it is not there, and leave it for this user only.
+
+    Also one that was there: earlier versions left them to the usual umask.
+    """
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if sys.platform != "win32" and os.fstat(descriptor).st_uid == os.geteuid():
+            os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
+    return path
+
+
+def log_file(state: Path) -> Path:
+    """The log of the worker, ready to be written."""
+    return keep_private(bitacora.del_servicio(state))
+
+
 def lifetime_lock(state: Path) -> InterprocessFileLock:
     """The lock of the server of this folder, not taken yet."""
-    return InterprocessFileLock(state / LIFETIME_LOCK_NAME)
+    return InterprocessFileLock(keep_private(state / LIFETIME_LOCK_NAME))
 
 
 def lifetime_lock_held(state: Path, patience_s: float = PROBE_PATIENCE_S) -> bool:
     """Whether some process is serving this folder right now."""
-    lock = lifetime_lock(state)
     try:
+        lock = lifetime_lock(state)
         if not lock.acquire(wait=True, timeout=patience_s):
             return True
         lock.release()
@@ -211,8 +240,8 @@ def lifetime_lock_held(state: Path, patience_s: float = PROBE_PATIENCE_S) -> boo
 @contextlib.contextmanager
 def operation(state: Path, timeout_s: float = OPERATION_WAIT_S) -> Iterator[None]:
     """The block runs with no other lifecycle command of this folder at work."""
-    lock = InterprocessFileLock(state / OPERATION_LOCK_NAME)
     try:
+        lock = InterprocessFileLock(keep_private(state / OPERATION_LOCK_NAME))
         taken = lock.acquire(wait=True, timeout=timeout_s)
     except OSError as exc:
         raise StateError(

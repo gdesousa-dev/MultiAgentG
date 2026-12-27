@@ -1773,6 +1773,9 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             bitacora.del_servicio(args.data_dir)
         )
         stream = sys.stdout
+    if instancia or os.environ.get("MAG_RELEVO"):
+        # Only for the launch: the programs the agent runs do not need it.
+        os.environ.pop("PYTHONSAFEPATH", None)
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
@@ -1939,8 +1942,13 @@ def _servir(
     # lee el registro: `entorno_servidor` la resuelve igual
     # (`_carpeta_de_estado`), y un registro en otra carpeta sería un servidor que
     # el comando que lo busca no encontraría.
+    # Unless somebody is serving that folder, and then the record there is of
+    # that server: this one, of another folder, leaves its own in its own.
+    casa = doctor.default_state_dir().resolve()
+    if instancia or (casa != legacy_cfg.data_dir and _otro_la_sirve(casa)):
+        casa = legacy_cfg.data_dir
     registro = relevo.escribir(
-        legacy_cfg.data_dir if instancia else doctor.default_state_dir(),
+        casa,
         legacy_cfg.port,
         host,
         instancia,
@@ -2101,6 +2109,15 @@ def _escribir_exacto(stream, texto: str) -> None:
     stream.flush()
     stream.buffer.write(texto.encode("utf-8"))
     stream.buffer.flush()
+
+
+def _otro_la_sirve(carpeta: Path) -> bool:
+    from multiagentg.infrastructure.service import state
+
+    try:
+        return state.lifetime_lock_held(carpeta)
+    except state.StateError:
+        return True
 
 
 _AFIRMATIVAS = ("s", "si", "sí", "y", "yes")

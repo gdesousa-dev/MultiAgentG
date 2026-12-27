@@ -19,6 +19,7 @@ from pathlib import Path
 
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure.logs import bitacora
+from multiagentg.infrastructure.service.state import keep_private
 
 #: A line longer than this is left out whole: cutting it could leave half a
 #: credential, which nothing recognises.
@@ -46,7 +47,7 @@ def rotate(path: Path, limit: int | None = None) -> None:
     top = bitacora.limites()[0] if limit is None else limit
     with contextlib.suppress(OSError):
         if path.stat().st_size > top:
-            shutil.copyfile(path, path.with_suffix(".log.1"))
+            shutil.copyfile(path, keep_private(path.with_suffix(".log.1")))
             os.truncate(path, 0)
 
 
@@ -68,7 +69,7 @@ class LogFile:
         # A log that cannot be written must not stop the server.
         with self._lock, contextlib.suppress(OSError):
             clean = redacted(text, self._secrets)
-            with open(self.path, "ab") as file:
+            with open(keep_private(self.path), "ab") as file:
                 file.write(clean.encode("utf-8", errors="replace") + b"\n")
             rotate(self.path, self._limit)
 
@@ -126,8 +127,7 @@ def redirect_output(path: Path) -> LogFile:
     The two descriptors the launcher opened end in the null device: what writes
     to them directly, a child or a library, cannot be cleaned on its way.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    file = LogFile(path)
+    file = LogFile(keep_private(path))
     streams = []
     for previous in (sys.stdout, sys.stderr):
         with contextlib.suppress(OSError, ValueError, AttributeError):

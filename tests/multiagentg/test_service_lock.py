@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.service import state
+from multiagentg.infrastructure.service import log, state
 from tests.multiagentg.otra_instancia import retiene_el_candado
 from tests.multiagentg.permisos_fichero import solo_del_dueno
 from tests.multiagentg.plazos import PLAZO_HOLGADO_S
@@ -268,6 +268,31 @@ def test_a_lock_the_system_refuses_is_a_state_error(tmp_path: Path) -> None:
         pytest.fail("a folder was locked")
     with pytest.raises(state.StateError):
         state.lifetime_lock_held(tmp_path, patience_s=0.0)
+
+
+def test_nobody_else_can_open_what_the_service_creates(tmp_path: Path) -> None:
+    """A028-security-03: with the usual umask another account could hold the two
+    locks, and no command of the owner went on; or read the log."""
+    folder = tmp_path / "state"
+    previous = os.umask(0o022)
+    try:
+        with state.operation(folder):
+            assert state.lifetime_lock_held(folder) is False
+        # One of an earlier version, or of the doctor.
+        (folder / "mag.lock").chmod(0o644)
+        lock = state.lifetime_lock(folder)
+        assert lock.acquire()
+        lock.release()
+        file = log.LogFile(state.log_file(folder))
+        file.add(b"a line")
+    finally:
+        os.umask(previous)
+    created = [folder / "service.lock", folder / "mag.lock", file.path]
+    assert all(solo_del_dueno(path) for path in created)
+    if sys.platform != "win32":
+        # On Windows the folder of the user is what keeps others out.
+        assert folder.stat().st_mode & 0o777 == 0o700
+        assert file.path.parent.stat().st_mode & 0o777 == 0o700
 
 
 def test_the_platform_under_test_is_the_real_one() -> None:

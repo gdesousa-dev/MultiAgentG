@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from multiagentg.infrastructure import canal_token, doctor
-from multiagentg.infrastructure.logs import bitacora
 from multiagentg.infrastructure.service import log, process, state
 from multiagentg.infrastructure.service.process import Identity, StopError, System
 from multiagentg.infrastructure.service.state import ServiceError, ServiceRecord
@@ -287,9 +286,8 @@ class Service:
         host, options = _launch_options()
         instance = str(uuid.uuid4())
         token, approval = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        log_path = bitacora.del_servicio(self.folder)
         try:
-            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path = state.log_file(self.folder)
             log.rotate(log_path)
             with open(log_path, "ab") as output:
                 log_start = output.seek(0, os.SEEK_END)
@@ -299,8 +297,7 @@ class Service:
                     stdin=subprocess.PIPE,
                     stdout=output,
                     stderr=subprocess.STDOUT,
-                    # With `-m`, the current folder is where modules are looked
-                    # for first: the caller's may be any project.
+                    # The caller's may be any project, or be deleted meanwhile.
                     cwd=self.folder,
                     **options(self._environment(), self._system.platform),
                 )
@@ -344,8 +341,13 @@ class Service:
 
     def _environment(self) -> dict[str, str]:
         kept = {k: v for k, v in os.environ.items() if k not in _NOT_INHERITED}
-        # Absolute: the worker moves to its state folder before it reads this.
-        return kept | {"MULTIAGENTG_HOME": str(self.folder)}
+        return kept | {
+            # Absolute: the worker moves to its state folder before it reads this.
+            "MULTIAGENTG_HOME": str(self.folder),
+            # With `-m`, modules are looked for in the current folder first, and
+            # what somebody left in the state folder is not the product.
+            "PYTHONSAFEPATH": "1",
+        }
 
     def _wait_ready(self, child: Any, host: str, instance: str) -> str:
         """Wait for the worker to serve and be recorded; the answer is the problem."""
