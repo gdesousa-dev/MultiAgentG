@@ -1901,10 +1901,10 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
+        elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
+            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
-            if de_un_hijo:
-                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
-            elif sin_nadie:
+            if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
                 # supervisión), y la conversación no se queda esperando.

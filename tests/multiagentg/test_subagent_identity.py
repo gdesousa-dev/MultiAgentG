@@ -251,6 +251,23 @@ def test_what_would_ask_is_refused_for_a_child(state):
     assert "confirm" in conversation.blocked["a1"]
 
 
+def test_a_child_with_only_search_tools_is_refused_what_would_ask(
+    state, tmp_path_factory
+):
+    """Such an agent never stops to ask, but it has nobody to accept either."""
+    tags = {**CHILD, "magagentid": "helper"}
+    conversation = _opened(_Conversation(state, tags, "child-3"), tags)
+    search = _Action("", "s1")
+    search.tool_name = "grep"
+    outside = tmp_path_factory.mktemp("outside")
+    search.action = SimpleNamespace(pattern="x", path=str(outside))
+
+    tools = {"glob": _Tool(), "grep": _Tool()}
+    gate_ejecucion.pasar_por_la_puerta(tools, conversation, [search], "waiting")
+
+    assert "confirm" in conversation.blocked["s1"]
+
+
 def test_the_same_action_of_a_primary_still_asks(state):
     mag_api.guardar_prefs({"agent": {"definition": "helper"}})
 

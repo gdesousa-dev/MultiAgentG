@@ -711,6 +711,7 @@ def _wrap_listing() -> None:
 
 def _wrap_service() -> None:
     from openhands.agent_server.conversation_service import ConversationService
+
     # `importlib` here: the type check, without the vendor, does not resolve it.
     EventService = importlib.import_module(
         "openhands.agent_server.event_service"
