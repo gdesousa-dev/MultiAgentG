@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,3 +78,13 @@ def test_deleting_does_not_wait_for_a_foreground_childs_model(tmp_path):
     assert result["deleted"] == 200
     assert result["model_still_held"]
     assert result["files"] == ["f1"]
+
+
+@pytest.mark.parametrize("answer", ["accepted", "rejected"])
+def test_a_notice_waits_for_the_result_of_the_call_being_confirmed(tmp_path, answer):
+    result = _run(tmp_path, f"notice-{answer}")
+    # No provider takes a message between a tool call and its result.
+    assert result["broken"] == []
+    assert result["early"] == []
+    [notice] = result["notices"]
+    assert notice["state"] == "completed"

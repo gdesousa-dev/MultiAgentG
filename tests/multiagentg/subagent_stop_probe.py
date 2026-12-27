@@ -312,6 +312,32 @@ def stop_task_child():
     out.update(files=files())
 
 
+def confirm(cid, accept):
+    until(lambda: status(cid) == "waiting_for_confirmation", "the question")
+    post(cid, "events/respond_to_confirmation", accept=accept)
+
+
+def notice_while_confirming(accept):
+    select("careful")
+    cid = conversation()
+    call(cid, prompt="HOLD two")
+    confirm(cid, True)
+    assert held["two"].wait(LIMIT)
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    say(cid, "WRITE asked")
+    until(lambda: status(cid) == "waiting_for_confirmation", "the question")
+    gates["two"].set()
+    settle()
+    early = notices(cid)
+    confirm(cid, accept)
+    until(lambda: notices(cid), "the notice")
+    until(lambda: status(cid) in ("finished", "idle"), "the end of the turn")
+    say(cid, "anything else")
+    until(lambda: status(cid) == "finished", "the next turn")
+    settle()
+    out.update(early=early, notices=notices(cid), files=files())
+
+
 def delete(background):
     cid = conversation()
     call(cid, prompt="STEPS one", background=background)
@@ -331,6 +357,8 @@ SCENARIOS = {
     "interrupt-task": stop_task_child,
     "pause-foreground": lambda: stop_foreground("pause"),
     "delete-foreground": lambda: delete(False),
+    "notice-accepted": lambda: notice_while_confirming(True),
+    "notice-rejected": lambda: notice_while_confirming(False),
     "delete-background": lambda: delete(True),
 }
 

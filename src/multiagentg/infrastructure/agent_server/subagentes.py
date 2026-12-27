@@ -40,6 +40,7 @@ from multiagentg.domain.agent_def import (
 from multiagentg.domain.agent_profiles import PLAN, PURPOSE, is_builtin
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure.agent_server import (
+    background_events,
     callers,
     gate_ejecucion,
     mag_api,
@@ -750,6 +751,7 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
         _wrap_task_tool()
         _wrap_final_tools()
         _wrap_stop()
+        background_events.install()
         request_overlay.install()
         _wrap_calls()
         _wrap_listing()

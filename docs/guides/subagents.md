@@ -41,6 +41,9 @@ of its agent in force now.
 | idle | works again, and a message tells the end | works again, and the call waits |
 | working | the prompt joins what it is doing | the prompt joins, and the call waits for the same end |
 
+While a call of yours waits for its result, for a confirmation above all, the message of a child
+that ends waits too, and follows the result.
+
 A prompt that joins starts no second child and no second message. A `sessionID` of another
 conversation, another agent's name or an id in any other form is refused before anything starts.
 A child is continued while its conversation is open in the server; after a restart it is not.
