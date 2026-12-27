@@ -270,14 +270,16 @@ class Registro:
         clave = str(ruta.resolve())
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
-        igual = entrada is not None and huella and entrada.huella == huella
-        if igual and partes is None:
-            return Vigente(cargado=entrada.cargado)
+        anterior = None
+        if entrada is not None and huella and entrada.huella == huella:
+            anterior = entrada.cargado
+        if anterior is not None and partes is None:
+            return Vigente(cargado=anterior)
         try:
-            de_nuevo = partes if igual else None
-            plugin = (
-                cargar(ruta) if de_nuevo is None else de_nuevo(ruta, entrada.cargado)
-            )
+            if anterior is None or partes is None:
+                plugin = cargar(ruta)
+            else:
+                plugin = partes(ruta, anterior)
         except PluginNoCargable as exc:
             if huella and (entrada is None or _misma_clase(entrada.huella, huella)):
                 # The folder is there but its declaration cannot be read: what
@@ -293,8 +295,8 @@ class Registro:
             # is dropped, with the reason the loader gives.
             self._entradas.pop(clave, None)
             return Vigente(motivo=str(exc), recargado=True)
-        if igual and plugin == entrada.cargado:
-            return Vigente(cargado=entrada.cargado)
+        if anterior is not None and plugin == anterior:
+            return Vigente(cargado=anterior)
         if huella:
             self._guardar(clave, Entrada(huella=huella, cargado=plugin))
         else:  # pragma: no cover — a loader that reads a folder that is not there
@@ -325,18 +327,20 @@ class Registro:
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
         base = "known" if entrada is not None else "unknown"
-        igual = entrada is not None and huella and entrada.huella == huella
-        if igual and partes is None:
-            return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
+        anterior = None
+        if entrada is not None and huella and entrada.huella == huella:
+            anterior = entrada.cargado
+        if anterior is not None and partes is None:
+            return Inspeccion(cargado=anterior, estado="sin-cambio", base=base)
         try:
-            de_nuevo = partes if igual else None
-            plugin = (
-                cargar(ruta) if de_nuevo is None else de_nuevo(ruta, entrada.cargado)
-            )
+            if anterior is None or partes is None:
+                plugin = cargar(ruta)
+            else:
+                plugin = partes(ruta, anterior)
         except PluginNoCargable as exc:
             return Inspeccion(motivo=str(exc), estado="fallo", base=base)
-        if igual and plugin == entrada.cargado:
-            return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
+        if anterior is not None and plugin == anterior:
+            return Inspeccion(cargado=anterior, estado="sin-cambio", base=base)
         return Inspeccion(cargado=plugin, estado="cargado", base=base)
 
     def _guardar(self, clave: str, entrada: Entrada) -> None:
