@@ -21,6 +21,7 @@ Layer: infrastructure (2). It imports nothing of the product.
 
 import os
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,10 +159,18 @@ def _nombre_en_disco(ruta: Path) -> str:
     """The name the parent folder has for `ruta`, or '' when it has none.
 
     Windows finds a name in any case, so it is asked for the entry it found: the
-    entry of a link is the link's, and nothing is followed to read it. Elsewhere
+    entry of a link is the link's, and nothing is followed to read it. The usual
+    volume of macOS does too, so there the parent folder is listed; the two
+    forms of an accented letter are one name, as that volume has it. Elsewhere
     the name that was found is the name that was asked for. A folder that cannot
     be asked is an `OSError`, not a name that is missing.
     """
+    if sys.platform == "darwin":
+        nombre = unicodedata.normalize("NFC", ruta.name)
+        for hijo in os.listdir(ruta.parent):
+            if unicodedata.normalize("NFC", hijo) == nombre:
+                return ruta.name
+        return ""
     if sys.platform != "win32":
         return ruta.name
     import ctypes
@@ -188,8 +197,8 @@ def _nombre_en_disco(ruta: Path) -> str:
 def escrita_asi(ruta: Path, raiz: Path) -> bool:
     """True if every component of `ruta` under `raiz` is spelled as on disk.
 
-    Only Windows can answer False for a path that opens: it ignores the case and
-    a final dot. The links on the way are followed, so `destino_dentro` goes
+    Windows and macOS can answer False for a path that opens: both ignore the
+    case, and Windows a final dot too. The links on the way are followed, so `destino_dentro` goes
     first.
     """
     actual = raiz

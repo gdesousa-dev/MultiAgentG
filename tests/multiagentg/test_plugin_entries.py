@@ -15,6 +15,7 @@ import os
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -548,6 +549,14 @@ def test_a_name_in_another_case_is_another_name(package):
     found = resolve_entries(package)
     assert (found.server, found.tui) == (None, None)
     assert found.rpc == package / "Dist" / "S.js"
+
+
+def test_the_spelling_is_exact_on_a_volume_that_ignores_case(package, monkeypatch):
+    """The default volume of macOS opens `SERVER.JS` when the file is `server.js`."""
+    _write(package, "server.js", "fallback.js")
+    _exports(package, server="./SERVER.JS", root="./fallback.js")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert resolve_entries(package).server == package / "fallback.js"
 
 
 def test_a_manifest_in_another_case_is_not_the_manifest(package):
