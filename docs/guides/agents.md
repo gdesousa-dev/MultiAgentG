@@ -138,6 +138,9 @@ the files the agent could not read without being asked, and say how many. An age
 the `--tools` flag of `mag run` and `mag tui` only narrow the set. A subagent without declared
 `tools` keeps `terminal`, `file_editor` and `task_tracker`.
 
+`file_editor create` replaces an existing file only after the conversation viewed it whole (or
+created it) and while it has not changed; `undo_edit` brings the previous content back.
+
 In `automatico` only dangerous commands are asked: those of high or unknown risk, plus a fixed list
 (`domain/commands/dangerous.py`) that no `allow` rule dispenses. The other default tools run
 unasked. A `deny` rule, an `ask` rule you or the project wrote and the `pre_tool` hook still hold.

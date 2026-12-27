@@ -1872,6 +1872,12 @@ def create_app(
     )
 
     install_search_filter()
+    # `file_editor create` over a file the conversation has read (spec 043).
+    from multiagentg.infrastructure.agent_server.overwrite_read import (
+        install_overwrite_after_read,
+    )
+
+    install_overwrite_after_read()
     from multiagentg.infrastructure.agent_server.tool_set_hook import (
         install_profile_tools,
     )
