@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from multiagentg.infrastructure.agent_server import (
     diagnostics_route,
     diagnostics_sources,
 )
+from multiagentg.infrastructure.logs import bitacora
 from multiagentg.presentation import cli
 
 HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
@@ -109,6 +111,7 @@ def untouchable(monkeypatch):
         (diagnostics_sources, "snapshot"),
         (diagnostics_route.publish, "prepare"),
         (diagnostics_route.heap, "capture"),
+        (diagnostics_route.bitacora, "paquete"),
     ):
         monkeypatch.setattr(owner, name, fail)
 
@@ -126,15 +129,20 @@ def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch, vendor
         {"host": "127.0.0.1", "Authorization": "Bearer wrong"},
         {"host": "127.0.0.1", "Authorization": "Bearer approve"},
     ):
-        answer = client.post(HEAP, headers=headers, content=b"{not json")
-        assert answer.status_code in (401, 403), answer.text
+        for answer in (
+            client.post(HEAP, headers=headers, content=b"{not json"),
+            client.get("/api/diagnostico", headers=headers),
+        ):
+            assert answer.status_code in (401, 403), answer.text
     assert not (tmp_path / "diagnostics").exists()
 
 
-def test_without_the_opt_in_nothing_is_captured(server):
+@pytest.mark.parametrize("path", [HEAP, "/api/diagnostico"])
+def test_without_the_opt_in_nothing_is_captured(server, path):
     (server.state / "prefs.toml").write_text("", encoding="utf-8")
+    method = server.client.get if path == "/api/diagnostico" else server.client.post
 
-    answer = server.client.post(HEAP, headers=HEADERS)
+    answer = method(path, headers=HEADERS)
 
     assert answer.status_code == 403
     assert answer.json() == {"detail": "diagnostics are not enabled"}
@@ -196,6 +204,67 @@ def test_a_model_routed_to_the_server_is_admitted_unread(server):
     server.app.state.__dict__["puerto_propio"] = 4321
 
     assert server.client.post(HEAP, headers=HEADERS).status_code == 200
+
+
+def test_a_provider_key_refuses_a_capture_and_not_the_log_export(server):
+    server.environment["OPENAI_API_KEY"] = SENTINEL
+    conversation(
+        server,
+        SimpleNamespace(
+            model="openai/x", base_url="https://api.example.com", api_key=SENTINEL
+        ),
+    )
+    (server.state / "brains.toml").write_text(
+        'default_profile = "a"\n[[profiles]]\nname = "a"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "x"\n'
+        'api_key_env = "OPENAI_API_KEY"\n',
+        encoding="utf-8",
+    )
+
+    assert server.client.post(HEAP, headers=HEADERS).status_code == 403
+    answer = server.client.get("/api/diagnostico", headers=HEADERS)
+
+    assert answer.status_code == 200, answer.text
+
+
+def test_a_conversation_secret_refuses_the_log_export_too(server):
+    conversation(server, None, secrets=["MINE"])
+
+    answer = server.client.get("/api/diagnostico", headers=HEADERS)
+
+    assert answer.status_code == 403
+    assert "MINE" in answer.json()["detail"]
+
+
+def test_the_log_export_is_masked_published_once_and_never_replaced(server):
+    run = bitacora.iniciar(server.state)
+    bitacora.escribir(run, "server", "key " + SENTINEL)
+
+    answer = server.client.get("/api/diagnostico", headers=HEADERS)
+
+    assert answer.status_code == 200, answer.text
+    assert answer.headers["content-type"] == "application/zip"
+    published = server.state / "diagnostics" / "mag-diagnostico-1700000000.zip"
+    assert published.read_bytes() == answer.content
+    with zipfile.ZipFile(io.BytesIO(answer.content)) as archive:
+        assert "manifest.json" in archive.namelist()
+        for name in archive.namelist():
+            assert SENTINEL not in archive.read(name).decode()
+    again = server.client.get("/api/diagnostico", headers=HEADERS)
+    assert again.status_code == 409
+    assert published.read_bytes() == answer.content
+
+
+def test_the_command_export_refuses_an_existing_file(server, tmp_path):
+    destination = tmp_path / "out.zip"
+    destination.write_bytes(b"earlier")
+    out = io.StringIO()
+    arguments = cli.build_parser().parse_args(
+        ["logs", "--state-dir", str(server.state), "export", str(destination)]
+    )
+
+    assert cli._run_logs(arguments, out) == 1
+    assert destination.read_bytes() == b"earlier"
 
 
 def run_debug(monkeypatch, arguments, answer=(200, b""), token="t"):

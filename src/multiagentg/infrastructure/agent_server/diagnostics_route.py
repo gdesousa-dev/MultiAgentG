@@ -1,4 +1,4 @@
-"""`POST /api/debug/heap-dump`.
+"""`POST /api/debug/heap-dump` and the admission the log export shares.
 
 Layer: infrastructure. Authentication first, then the opt-in, then the residency
 check, and only then the filesystem and the producer. Errors say a bounded
@@ -14,10 +14,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from multiagentg.infrastructure.agent_server import diagnostics_sources, mag_api
 from multiagentg.infrastructure.diagnostics import heap, policy, publish
+from multiagentg.infrastructure.logs import bitacora
 
 _LOG = logging.getLogger("multiagentg.agent_server")
 
@@ -27,12 +28,16 @@ clock: Callable[[], float] = time.time
 RUNNING = "capture-already-running"
 
 
-def admit(app) -> None:
-    """403 unless capture is opted into and no secret is resident."""
+def admit(app, *, export: bool = False) -> None:
+    """403 unless capture is opted into and no secret is resident.
+
+    `export` is the log export, which keeps working with provider keys resident.
+    """
     try:
         if not policy.enabled_in_force(sections=mag_api.seccion_en_capas):
             raise HTTPException(403, "diagnostics are not enabled")
-        policy.admit(diagnostics_sources.snapshot(app))
+        names = diagnostics_sources.provider_names() if export else None
+        policy.admit(diagnostics_sources.snapshot(app), provider_names=names)
     except policy.DiagnosticPolicyError as exc:
         raise HTTPException(403, str(exc)) from None
     except policy.ResidencyRefused as exc:
@@ -117,6 +122,17 @@ def register(app, token: str) -> None:
             "pid": os.getpid(),
             "size_bytes": path.stat().st_size,
         }
+
+    @app.get("/api/diagnostico")
+    @guarded
+    async def diagnostico(request: Request):
+        _check_bearer_or_401(request, token)
+        admit(request.app, export=True)
+        name = f"mag-diagnostico-{int(clock())}.zip"
+        path = await asyncio.to_thread(
+            written, None, name, lambda: bitacora.paquete(mag_api._base())
+        )
+        return FileResponse(path, media_type="application/zip", filename=name)
 
     @app.post("/api/debug/heap-dump")
     @guarded

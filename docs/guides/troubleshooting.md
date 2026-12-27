@@ -377,6 +377,10 @@ A capture is refused while a provider key, a conversation secret, a credential h
 unlocked vault is in the server's memory. The server's own key and its session and approval
 credentials are the only exceptions, and none of them is read.
 
+The log export (`GET /api/diagnostico`, the download button of the interface) needs the same
+opt-in and the same check, except that resident provider keys do not refuse it. It keeps masking
+every log line. `mag logs export <file>` needs no opt-in and refuses a file that already exists.
+
 ## What this page does not ask you to do
 
 It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault in an editor, to

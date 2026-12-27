@@ -250,13 +250,21 @@ def test_api_logs_cola_vacia_y_con_contenido(tmp_path, monkeypatch):
 
 def test_api_diagnostico_es_zip_con_manifiesto(tmp_path, monkeypatch):
     import zipfile
+    from types import SimpleNamespace
 
+    from multiagentg.infrastructure.agent_server import diagnostics_sources
     from multiagentg.infrastructure.logs import bitacora
 
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setattr(diagnostics_sources, "environment", dict)
+    (tmp_path / "prefs.toml").write_text(
+        "[diagnostics]\nenabled = true\n", encoding="utf-8"
+    )
     run = bitacora.iniciar(tmp_path)
     bitacora.escribir(run, "server", "hola")
-    body = _client(create_app(auth_token="t")).get("/api/diagnostico", headers=HEADERS)
+    app = create_app(auth_token="t")
+    app.state.conversation_service = SimpleNamespace(_event_services={})
+    body = _client(app).get("/api/diagnostico", headers=HEADERS)
     assert body.status_code == 200
     assert body.headers["content-type"] == "application/zip"
     nombres = zipfile.ZipFile(io.BytesIO(body.content)).namelist()

@@ -206,14 +206,15 @@ def _deshacer_volver(monkeypatch, tmp_path, marca):
 
 
 def _diagnostico(monkeypatch, tmp_path, marca):
+    from multiagentg.infrastructure.agent_server import diagnostics_route
     from multiagentg.infrastructure.logs import bitacora
 
-    def exportar(base, destino):
+    def paquete(base):
         marca()
-        Path(destino).write_bytes(b"PK")
-        return Path(destino)
+        return b"PK"
 
-    monkeypatch.setattr(bitacora, "exportar", exportar)
+    monkeypatch.setattr(bitacora, "paquete", paquete)
+    monkeypatch.setattr(diagnostics_route, "admit", lambda app, **kwargs: None)
     return "get", "/api/diagnostico", {}
 
 

@@ -2696,24 +2696,6 @@ def register_mag_api(app, token) -> None:
             raise HTTPException(status_code=404, detail=str(e)) from None
         return {"items": eventos, "next_page_id": None}
 
-    @app.get("/api/diagnostico")
-    async def diagnostico_get(request: Request):
-        import tempfile
-        import time
-
-        from fastapi.responses import FileResponse
-
-        from multiagentg.infrastructure.logs import bitacora
-
-        _check_bearer_or_401(request, token)
-        destino = (
-            Path(tempfile.gettempdir()) / f"mag-diagnostico-{int(time.time())}.zip"
-        )
-        await asyncio.to_thread(bitacora.exportar, _base(), destino)
-        return FileResponse(
-            destino, media_type="application/zip", filename=destino.name
-        )
-
     @app.get("/api/permisos")
     async def permisos_get(request: Request):
         _check_bearer_or_401(request, token)

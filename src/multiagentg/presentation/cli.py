@@ -4213,6 +4213,7 @@ def _run_logs(args: argparse.Namespace, stream) -> int:
     tiene; lo que sale de la máquina es la exportación, y eso va enmascarado.
     """
     from multiagentg.infrastructure import doctor
+    from multiagentg.infrastructure.diagnostics import publish
     from multiagentg.infrastructure.logs import bitacora
 
     base = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
@@ -4227,6 +4228,9 @@ def _run_logs(args: argparse.Namespace, stream) -> int:
             bitacora.exportar(base, destino, runs=[args.run] if args.run else None)
             with zipfile.ZipFile(destino) as zip:
                 manifiesto = json.loads(zip.read("manifest.json"))
+        except publish.Collision:
+            stream.write(f"Error: {destino} ya existe; no se sobrescribe.\n")
+            return 1
         except OSError as e:
             stream.write(f"Error: {e}\n")
             return 1
