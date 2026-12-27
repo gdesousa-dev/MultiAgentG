@@ -40,12 +40,14 @@ _MAX_NAMES = 10
 _MAX_DEPTH = 8
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _VARIABLE = re.compile(
-    r"(?i)(?:^|_)(?:(?:api_?)?keys?|token|secret|password|passwd|credentials?|pat|cookie)"
-    r"(?:$|_)"
+    r"(?i)(?:^|_)(?:(?:api_?)?keys?|pat|cookie)(?:$|_)"
+    # These words are written against their prefix too: `PGPASSWORD`.
+    r"|(?:token|secret|password|passwd|credentials?)(?:$|_)|_pwd(?:$|_)"
 )
 _FIELD = re.compile(
     r"(?i)authorization|cookie|api[-_]?key|secret|password|passwd|credential"
     r"|(?:^|[-_])token(?:$|[-_])"
+    r"|(?:auth|subscription|access|private)[-_]?key"
 )
 _SHAPES = frozenset({CLAVE_DE_PROVEEDOR, ASIGNACION_DE_SECRETO, URL_CON_CREDENCIALES})
 

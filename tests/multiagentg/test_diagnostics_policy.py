@@ -145,6 +145,20 @@ def test_the_server_key_is_never_read():
         ({"environment": {"OPENAI_API_KEY": "x"}}, "environment", "OPENAI_API_KEY"),
         ({"environment": {"MAG_AUTH_TOKEN": "x"}}, "environment", "MAG_AUTH_TOKEN"),
         ({"environment": {"HARMLESS": SENTINEL}}, "environment", "HARMLESS"),
+        ({"environment": {"PGPASSWORD": "x"}}, "environment", "PGPASSWORD"),
+        ({"environment": {"GITHUBTOKEN": "x"}}, "environment", "GITHUBTOKEN"),
+        ({"environment": {"MYSQL_PWD": "x"}}, "environment", "MYSQL_PWD"),
+        ({"overlays": ({"X-Auth-Key": "x"},)}, policy.OVERLAY, "X-Auth-Key"),
+        (
+            {"overlays": ({"Ocp-Apim-Subscription-Key": "x"},)},
+            policy.OVERLAY,
+            "Ocp-Apim-Subscription-Key",
+        ),
+        (
+            {"overlays": ({"AWS_ACCESS_KEY_ID": "x"},)},
+            policy.OVERLAY,
+            "AWS_ACCESS_KEY_ID",
+        ),
         ({"registries": (registry(sources=["MINE"]),)}, policy.REGISTRY, "MINE"),
         ({"registries": (registry(exported=["MINE"]),)}, policy.REGISTRY, "MINE"),
         ({"stored_secrets": ("KEPT",)}, policy.REGISTRY, "KEPT"),
@@ -203,4 +217,13 @@ def test_the_export_excuses_provider_keys_and_nothing_else():
 
     assert found == (
         policy.Refusal(policy.ENVIRONMENT, policy.PRESENT, ("GITHUB_TOKEN",)),
+    )
+
+
+def test_names_that_only_look_alike_are_admitted():
+    policy.admit(
+        clean(
+            environment={"PWD": "/x", "OLDPWD": "/y", "TOKENIZERS_PARALLELISM": "0"},
+            overlays=({"prompt_cache_key": "a", "max_tokens": 1},),
+        )
     )
