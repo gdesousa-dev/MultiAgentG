@@ -599,6 +599,9 @@ def _registrar_rutas_propias(
     porque sin servicio no hay nada que gestionar y la respuesta honesta es la de
     no estar, no una ruta que conteste 500.
     """
+    from multiagentg.infrastructure.agent_server.diagnostics_route import (
+        register as register_diagnostics,
+    )
     from multiagentg.infrastructure.agent_server.mag_api import register_mag_api
     from multiagentg.infrastructure.agent_server.sesion_viva import registrar_rutas
 
@@ -612,6 +615,7 @@ def _registrar_rutas_propias(
     )
     _register_brains_routes(app, token)
     register_mag_api(app, token)
+    register_diagnostics(app, token)
     if sesion is not None:
         registrar_rutas(app, token, sesion)
     propias.extend(app.router.routes[antes:])
@@ -1529,7 +1533,12 @@ def _ciclo_con_bucle_del_servidor(ciclo_del_vendor):
     async def ciclo(app):
         app.state.__dict__["mag_bucle"] = asyncio.get_running_loop()
         async with ciclo_del_vendor(app):
-            yield
+            # SIGPROF and SIGUSR1, only once the conversation service is there
+            # and gone before it stops.
+            from multiagentg.infrastructure.agent_server import diagnostics_route
+
+            async with diagnostics_route.listening(app):
+                yield
 
     return ciclo
 

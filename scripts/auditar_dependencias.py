@@ -5,8 +5,8 @@ a known vulnerability, and that gets fixed (decision of 2026-10-01). This script
 
 - exports the Python lock (`uv export --frozen`) and gives it to `pip-audit`, at
   the version pinned in `PIP_AUDIT`;
-- gives the canvas lock to `npm audit --omit=dev` (what reaches the product;
-  development tools are not served);
+- gives the canvas and desktop locks to `npm audit --omit=dev` (what reaches
+  the product; development tools are not served);
 - asks OSV, which carries the RustSec advisories, about each registry crate of
   the desktop app's `Cargo.lock`, without Rust and without compiling;
 - drops the advisories accepted in `auditoria_excepciones.toml`, each with its
@@ -31,6 +31,7 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 CANVAS = RAIZ / "vendor" / "agent-canvas"
+DESKTOP = RAIZ / "desktop-tauri"
 EXCEPCIONES = Path(__file__).with_name("auditoria_excepciones.toml")
 PIP_AUDIT = "pip-audit==2.10.1"
 CARGO_LOCK = RAIZ / "desktop-tauri" / "Cargo.lock"
@@ -183,10 +184,15 @@ def auditar_python(carpeta: Path) -> list[Aviso]:
 
 
 def auditar_npm() -> list[Aviso]:
+    """The advisories of the two npm locks: the canvas and the desktop page."""
+    return [aviso for folder in (CANVAS, DESKTOP) for aviso in _audit_lock(folder)]
+
+
+def _audit_lock(folder: Path) -> list[Aviso]:
     npm = "npm.cmd" if os.name == "nt" else "npm"
     resultado = subprocess.run(
         [npm, "audit", "--omit=dev", "--json"],
-        cwd=CANVAS,
+        cwd=folder,
         capture_output=True,
         text=True,
         encoding="utf-8",

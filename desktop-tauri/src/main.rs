@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diagnostics;
 mod instancia;
 mod motor;
 mod servicio;
@@ -21,6 +22,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -198,6 +200,9 @@ fn abrir_principal<M: Manager<tauri::Wry>>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let puerto = motor::puerto_libre()?;
     let token = motor::token_aleatorio()?;
+    if let Ok(mut engine) = app.state::<diagnostics::Engine>().0.lock() {
+        *engine = Some((puerto, token.clone()));
+    }
     // P-075: la credencial de aprobación es otra, de alcance mínimo
     // (bandeja de confirmaciones y modos) y también por arranque.
     let aprobacion = motor::token_aleatorio()?;
@@ -385,6 +390,40 @@ fn arrancar(mut a: Arranque) {
     }
 }
 
+/// `Diagnostics > Aggregate diagnostics`, added to what the platform shows.
+fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    #[cfg(target_os = "macos")]
+    let menu = Menu::default(app)?;
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::new(app)?;
+    let item = MenuItem::with_id(
+        app,
+        diagnostics::WINDOW,
+        "Aggregate diagnostics",
+        true,
+        None::<&str>,
+    )?;
+    menu.append(&Submenu::with_items(app, "Diagnostics", true, &[&item])?)?;
+    Ok(menu)
+}
+
+/// Opens the local diagnostics page, or brings it forward.
+fn open_diagnostics(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(diagnostics::WINDOW) {
+        let _ = window.set_focus();
+        return;
+    }
+    let page = WebviewUrl::App("diagnostics.html".into());
+    let built = WebviewWindowBuilder::new(app, diagnostics::WINDOW, page)
+        .title("Aggregate diagnostics")
+        .inner_size(640.0, 420.0)
+        .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
+        .build();
+    if let Err(e) = built {
+        eprintln!("the diagnostics window did not open: {e}");
+    }
+}
+
 fn main() {
     let dir_estado = motor::dir_estado();
     let dir_logs = dir_estado.join("logs").join("tauri");
@@ -436,6 +475,16 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .manage(diagnostics::Engine::default())
+        .invoke_handler(tauri::generate_handler![
+            diagnostics::capture_aggregate_diagnostics
+        ])
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            if event.id() == diagnostics::WINDOW {
+                open_diagnostics(app);
+            }
+        })
         .setup(al_preparar)
         .on_window_event(al_cerrar)
         .run(tauri::generate_context!())

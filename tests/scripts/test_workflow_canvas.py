@@ -63,7 +63,14 @@ def test_los_pasos_son_npm_ci_typecheck_vitest_eslint_y_prettier_en_el_canvas():
         "npx vitest run",
         "npx eslint src",
         "npx prettier --check src",
+        "npm ci",
+        "npm run typecheck",
+        "npx vitest run",
+        "rustup toolchain install 1.98.1 --profile minimal",
+        "cargo +1.98.1 test --locked",
     ]
+    desktop = [p for p in job["steps"] if "working-directory" in p]
+    assert [p["working-directory"] for p in desktop] == ["desktop-tauri"] * 4
 
 
 def test_el_job_no_manda_telemetria_a_terceros():

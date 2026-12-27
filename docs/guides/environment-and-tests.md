@@ -22,6 +22,7 @@ RUFF=<venv>/Scripts/ruff.exe PYTHONPATH=src python -m pytest tests/multiagentg t
     -o addopts="" -q --noconftest -p no:cacheprovider
 mag capas --check      # R1..R6, not a CI gate but always checked
 cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # `canvas` gate, Node 24.14.1
+cd desktop-tauri && npm ci && npm run typecheck && npx vitest run && cargo +1.98.1 test --locked   # `canvas` gate too
 uv run --locked python scripts/auditar_dependencias.py   # `dependencias` gate (pip-audit and npm audit)
 ```
 
