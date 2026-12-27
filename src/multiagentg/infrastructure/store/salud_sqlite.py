@@ -25,6 +25,31 @@ class Purga:
     motivo: str | None = None
 
 
+#: The `user_version` of a database whose stored errors carry no credential.
+ERRORES_LIMPIOS = 1
+
+
+def _olvidar_errores_antiguos(conn: sqlite3.Connection) -> None:
+    """Borra una vez los errores que guardaron las versiones anteriores.
+
+    Guardaban el texto del proveedor tal cual, y alguno repite la credencial que
+    rechaza. No se puede saber cuáles: se borran todos, que solo eran un motivo para
+    leer. `secure_delete` hace que tampoco queden en las páginas libres. Una base que
+    no se deja escribir se sigue leyendo, y la próxima apertura lo intenta otra vez.
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= ERRORES_LIMPIOS:
+        return
+    try:
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.execute(
+            "UPDATE provider_health SET last_error = NULL WHERE last_error IS NOT NULL"
+        )
+        conn.execute(f"PRAGMA user_version = {ERRORES_LIMPIOS}")
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+
+
 class SaludSqlite:
     """Adaptador HealthStore sobre mag.db (WAL permite convivir).
 
@@ -49,6 +74,7 @@ class SaludSqlite:
                 "last_error TEXT, last_seen_at INTEGER, "
                 "PRIMARY KEY(provider_id, model_id))"
             )
+            _olvidar_errores_antiguos(conn)
         except sqlite3.Error:
             conn.close()
             raise

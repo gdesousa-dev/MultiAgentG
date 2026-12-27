@@ -564,7 +564,9 @@ def run(
                 llm = _llm_de_la_corrida(None, perfil, estado, trabajo)
             else:
                 permiso = integrado.permission.value
-                llm = mag_api.modelo_de_definicion(integrado, base=estado)
+                llm = mag_api.modelo_de_definicion(
+                    integrado, base=estado, cwd=str(trabajo)
+                )
             herramientas = _herramientas_de_la_corrida(integrado)
 
         with _permission_for_run(permiso, definicion):

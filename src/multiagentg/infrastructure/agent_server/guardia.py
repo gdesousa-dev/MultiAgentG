@@ -208,7 +208,7 @@ def _tapar(texto: str) -> str:
     # that repeats the seeded LLM —a pydantic error, a traceback— would
     # otherwise write it out. They are replaced as they are, with no pattern
     # to guess: the value was registered where the overlay was applied
-    # (`llm_agente._aplicar_superposicion` → `registrar_tapados`).
+    # (`request_overlay.remember` → `registrar_tapados`).
     for valor in _TAPADOS:
         if valor in tapado:
             tapado = tapado.replace(valor, TAPADO)

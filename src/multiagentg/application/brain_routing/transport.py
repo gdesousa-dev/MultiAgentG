@@ -115,6 +115,10 @@ class Completion:
         return None
 
 
+#: The shortest value of an overlay that is covered in the text of a failure.
+SHORTEST_COVERED = 8
+
+
 @dataclass(frozen=True, slots=True)
 class ProfileOverlay:
     """The headers and body fields one agent adds to its calls to one profile.
@@ -126,6 +130,18 @@ class ProfileOverlay:
     profile: str
     headers: tuple[tuple[str, str], ...] = ()
     body: tuple[tuple[str, str | int | float | bool], ...] = ()
+
+    def covered(self, text: str) -> str:
+        """A text of the provider without the values this overlay sent it.
+
+        Some providers repeat in an error the credential they refuse, and the text of
+        a failure is stored. Shorter values are ordinary words, not credentials.
+        """
+        sent = {str(value) for _, value in (*self.headers, *self.body)}
+        for value in sorted(sent, key=len, reverse=True):
+            if len(value) >= SHORTEST_COVERED:
+                text = text.replace(value, "<redacted>")
+        return text
 
 
 @dataclass(frozen=True, slots=True)

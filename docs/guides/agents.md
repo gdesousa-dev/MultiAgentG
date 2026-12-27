@@ -141,6 +141,28 @@ A subagent has nobody to confirm with, so what would ask for a confirmation is r
 `permission = "preguntar"` a subagent can only do what needs none; `automatico` lets it act within
 its rules.
 
+## The `request` overlay on disk
+
+An overlay may carry a credential, so its values are only where you write them: in `agents.toml`. A
+conversation stores whose overlay its calls carry (the agent, its brain and the directory it is
+declared in), and each call reads the values again as it leaves.
+
+| Since the conversation was opened | Its next call |
+|---|---|
+| the values changed | carries the new ones |
+| the agent was removed, disabled or is no longer for that kind of call | is refused, and says why |
+| the agent is declared for another brain | is refused: the values are for that one |
+| its model was chosen again | carries what that model has, and nothing of the agent on a server without a port of its own |
+
+Conversations of older versions stored the values. They are cleaned when they are opened, their
+subagents and events included. If an agent still declares those same values, the conversation goes on
+as that agent. If none does, it needs its model chosen again. An older conversation whose model had
+extra headers that you wrote is in that case too, because nothing on disk says whose they were.
+
+An exported conversation has no values, and an imported one does not call as an agent of the same
+name in its new home. A provider may repeat in an error what it was sent: that text is stored without
+the values. Those of fewer than 8 characters are left in it, because they are ordinary words.
+
 ## Calling a subagent
 
 The `task` tool (the `task_tool_set` tool of a conversation) launches the declared agents whose
@@ -163,6 +185,7 @@ Each child takes from its own declaration, read again on every call:
 
 The `request` overlay of any agent, primary or subagent, reaches the brain its call names. When that
 brain fails and another answers, the overlay stays behind: it may carry a credential of the first.
+What a conversation keeps of it on disk is told in [the overlay on disk](#the-request-overlay-on-disk).
 
 The parent's directory decides which project layer applies, so two projects may declare the same
 name differently. The child keeps the parent's run limits and security analyzer.

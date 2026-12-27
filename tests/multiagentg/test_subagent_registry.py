@@ -216,6 +216,7 @@ from multiagentg.infrastructure.agent_server import (
     agent_server,
     guardia,
     mag_api,
+    request_overlay,
     subagentes,
 )
 from openhands.sdk import LLM, Message, TextContent
@@ -250,18 +251,27 @@ def build(name, folder, destination=subagentes.DIRECT):
         return factory, factory.factory_func(parent_llm)
 
 
+def sent(llm):
+    return {
+        "extra_headers": None,
+        "extra_body": {},
+        **request_overlay.carried({"extra_body": llm.litellm_extra_body}),
+    }
+
+
 def described(child):
     llm, summary = child.llm, child.condenser.llm
     return {
         "model": llm.model,
         "base_url": llm.base_url,
         "api_key": llm.api_key.get_secret_value(),
-        "headers": llm.extra_headers,
-        "body": llm.litellm_extra_body,
+        "stored": SECRET in child.model_dump_json(),
+        "headers": sent(llm)["extra_headers"],
+        "body": sent(llm)["extra_body"],
         "usage_id": llm.usage_id,
         "tools": [tool.name for tool in child.tools],
         "condenser": [summary.model, summary.base_url, summary.usage_id],
-        "condenser_headers": summary.extra_headers,
+        "condenser_headers": sent(summary)["extra_headers"],
         "shared_metrics": llm.metrics is summary.metrics
         or llm.metrics is parent_llm.metrics,
     }
@@ -351,7 +361,7 @@ def parent(name, folder, destination):
             (
                 llm.base_url,
                 llm.api_key.get_secret_value(),
-                llm.extra_headers["X-Project"],
+                sent(llm)["extra_headers"]["X-Project"],
             )
         )
 
@@ -633,6 +643,7 @@ def test_a_child_has_its_own_brain_overlay_and_nothing_of_its_parent(result):
     assert here["headers"] == {"X-Agent": "aide", "X-Project": "here"}
     assert there["headers"] == {"X-Agent": "aide", "X-Project": "there"}
     assert here["body"] == {"marker": "overlay-credential-of-the-aide-1234"}
+    assert not here["stored"]
     assert "overlay-credential" not in result["logged"]
     assert here["tools"] == ["file_editor"]
     assert here["condenser"] == ["openai/fake-model", result["url"], "condenser"]

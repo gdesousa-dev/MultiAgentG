@@ -51,6 +51,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from multiagentg.infrastructure.agent_server import request_overlay
+
 #: The name of the document. A file that does not carry it is not an export.
 FORMATO = "mag-conversacion"
 #: The shape of the document. An older or newer one is refused, not guessed at.
@@ -277,6 +279,9 @@ def exportar(conversaciones: Path, conversation_id: str) -> dict[str, Any]:
         documento["estado"] = json.loads(estado.read_text(encoding="utf-8"))
     documento["eventos"] = _leer_eventos(carpeta / "events")
     documento["referencias"] = _leer_referencias(carpeta)
+    # One that an older version stored, and nobody has opened since, still has the
+    # values of its agent's `request` overlay: they are not of the fields below.
+    request_overlay.clean_document(documento["estado"], documento["eventos"])
     _sin_secretos(documento)
     return documento
 
@@ -522,6 +527,10 @@ def importar(conversaciones: Path, documento: Any) -> str:
             "impórtala en otro directorio de estado"
         )
     _sin_secretos(validado)
+    # The agent a model of the file refers to is one of the installation it left. One
+    # of the same name here is another, and its credentials are not for that model.
+    request_overlay.clean_document(validado.get("estado"), validado["eventos"])
+    request_overlay.forget_references(validado.get("estado"))
     # The references are read before anything is written: a payload that is not
     # one is refused here, with the folder still untouched, exactly as the rest
     # of the validation is.

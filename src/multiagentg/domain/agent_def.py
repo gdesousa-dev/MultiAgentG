@@ -133,6 +133,48 @@ class RequestOverlay:
         """True when it declares nothing: nothing then travels at all."""
         return not self.headers and not self.body
 
+    def texts(self) -> tuple[str, ...]:
+        """Its text values, which are what may be a credential."""
+        fields = tuple(value for _, value in self.body if isinstance(value, str))
+        return (*(value for _, value in self.headers), *fields)
+
+
+#: The body field of a stored model where the reference to an overlay is. It never
+#: leaves with a call.
+OVERLAY_FIELD = "mag_request_overlay"
+
+
+@dataclass(frozen=True, slots=True)
+class OverlayReference:
+    """Whose overlay the calls of a model carry: what is stored instead of it.
+
+    `brain` is the brain the agent was declared for when the model was made: the
+    values it declares for another one are not for this model. `cwd` is where the
+    declaration is read, with the project's layer, or empty for the state's alone.
+    """
+
+    agent: str
+    brain: str
+    invocation: str
+    cwd: str = ""
+
+    def stored(self) -> dict[str, str]:
+        return {
+            "agent": self.agent,
+            "brain": self.brain,
+            "invocation": self.invocation,
+            "cwd": self.cwd,
+        }
+
+    @classmethod
+    def read(cls, stored: object) -> "OverlayReference | None":
+        """The reference as it was stored, or None when it is not one."""
+        if not isinstance(stored, dict) or set(stored) != set(cls.__slots__):
+            return None
+        if not all(isinstance(value, str) for value in stored.values()):
+            return None
+        return cls(**stored) if stored["agent"] and stored["brain"] else None
+
 
 @dataclass(frozen=True, slots=True)
 class AgentDefinition:

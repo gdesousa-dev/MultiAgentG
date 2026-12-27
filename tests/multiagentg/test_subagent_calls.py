@@ -14,11 +14,13 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import litellm
 import pytest
 
 from multiagentg.application.brain_routing.transport import (
     ProfileOverlay,
     RequestOptions,
+    TransportFailure,
 )
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
@@ -69,6 +71,20 @@ def test_an_overlay_is_not_sent_to_the_brain_of_a_failover():
 def test_an_overlay_travels_with_the_session_of_the_call():
     headers, _ = _sent("mine", RequestOptions(overlay=OVERLAY, session_id="s"))
     assert headers == {"X-Key": "secret", "x-litellm-session-id": "s"}
+
+
+def test_the_failure_of_a_provider_does_not_repeat_the_overlay():
+    def complete(**kwargs):
+        said = f"wrong key {kwargs['extra_headers']['X-Key']} for 7"
+        raise litellm.AuthenticationError(said, "openai", "m")
+
+    overlay = ProfileOverlay("mine", (("X-Key", "a-credential"),), (("marker", 7),))
+    with pytest.raises(TransportFailure) as failed:
+        LiteLLMTransport(complete).complete(
+            _profile("mine"), [], None, options=RequestOptions(overlay=overlay)
+        )
+    assert "a-credential" not in failed.value.message
+    assert failed.value.message.endswith("wrong key <redacted> for 7")
 
 
 @pytest.mark.parametrize(("name", "sent"), [("mine", True), ("another", False)])

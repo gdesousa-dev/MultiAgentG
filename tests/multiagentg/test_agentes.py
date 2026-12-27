@@ -39,6 +39,7 @@ from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
     headless,
     mag_api,
+    request_overlay,
 )
 from multiagentg.infrastructure.agent_server.headless import (
     TOOLS,
@@ -396,8 +397,11 @@ def test_la_corrida_usa_el_modelo_y_request_de_la_capa_del_proyecto(
         "resultado"
     )
     assert recibida["llm"]["model"] == "openai/modelo-dos"
-    assert recibida["llm"]["extra_headers"] == {"X-Proyecto": "uno"}
-    assert recibida["llm"]["litellm_extra_body"] == {"temperature": 0.4}
+    llamada = request_overlay.carried(
+        {"extra_body": recibida["llm"]["litellm_extra_body"]}
+    )
+    assert llamada["extra_headers"] == {"X-Proyecto": "uno"}
+    assert llamada["extra_body"] == {"temperature": 0.4}
 
 
 def test_la_corrida_rechaza_un_agente_deshabilitado_por_el_proyecto(

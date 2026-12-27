@@ -32,6 +32,7 @@ from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
+    RequestOverlay,
     child_identity,
 )
 from multiagentg.domain.agent_profiles import PLAN, PURPOSE, is_builtin
@@ -40,6 +41,7 @@ from multiagentg.infrastructure.agent_server import (
     callers,
     gate_ejecucion,
     mag_api,
+    request_overlay,
 )
 from multiagentg.infrastructure.agent_server.headless import TOOLS
 from multiagentg.infrastructure.agent_server.llm_agente import LOOPBACK
@@ -526,14 +528,25 @@ def _own_v1(destination) -> str:
 
 
 def _caller_of(conversation) -> callers.Caller | None:
-    """Who calls the brain when this conversation takes a step."""
+    """Who calls the brain when this conversation takes a step.
+
+    None on a server without a port, where nobody has to be told. Without an agent
+    that may run it the step stops here: the call would be nobody's.
+    """
     child = callers.child_caller(getattr(conversation, "state", None))
     if child is not None:
         return child
+    try:
+        defn = gate_ejecucion.primary_in_force(_working_dir(conversation))
+    except (mag_api.MagApiError, ManagedConfigError, KeyError, ValueError) as exc:
+        raise request_overlay.OverlayRefused(
+            f"this conversation has no agent to call its brain as: {exc}"
+        ) from None
     base_url = _own_v1(getattr(conversation, _BOUND, None))
     if not base_url:
         return None
-    overlay = gate_ejecucion.primary_overlay(_working_dir(conversation))
+    overlay = RequestOverlay() if defn is None else defn.request
+    request_overlay.remember(overlay)
     return callers.Caller(agent="", base_url=base_url, overlay=overlay)
 
 
@@ -649,6 +662,7 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
         _wrap_manager()
         _wrap_task_tool()
         _wrap_final_tools()
+        request_overlay.install()
         _wrap_calls()
         _wrap_listing()
         _wrap_service()

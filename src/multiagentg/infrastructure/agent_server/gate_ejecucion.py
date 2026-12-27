@@ -119,9 +119,10 @@ from multiagentg.application.hooks import (
 )
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
+    OVERLAY_FIELD,
+    AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
-    RequestOverlay,
     can_be_invoked,
     child_identity,
 )
@@ -149,7 +150,7 @@ from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import callers, mag_api
+from multiagentg.infrastructure.agent_server import callers, mag_api, request_overlay
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.websearch_body import (
     ACCION as _WEBSEARCH_ACCION,
@@ -1992,49 +1993,53 @@ def _implicit_primary(agent_prefs: dict, cwd: str | None):
     )
 
 
-def primary_overlay(cwd: str | None) -> RequestOverlay:
-    """The `request` overlay of the agent in force where a conversation is.
+def primary_in_force(cwd: str | None) -> AgentDefinition | None:
+    """The agent a conversation there runs as, or None without a brain registry.
 
-    An unreadable declaration carries nothing: the gate refuses it by its own path.
+    One that cannot be read, or cannot be a primary, raises with its reason.
     """
     try:
-        try:
-            prefs = mag_api.leer_prefs(cwd)
-        except mag_api.MagApiError:
-            prefs = mag_api.prefs_de_reserva()
-        definicion = str(prefs["agent"].get("definition", "") or "")
-        if definicion:
-            defn = mag_api.leer_agentes(None, cwd)[definicion]
-        else:
-            defn = _implicit_primary(prefs["agent"], cwd)
-    except mag_api.MagApiError, ManagedConfigError, KeyError, ValueError:
-        return RequestOverlay()
-    return RequestOverlay() if defn is None else defn.request
+        prefs = mag_api.leer_prefs(cwd)
+    except mag_api.MagApiError:
+        prefs = mag_api.prefs_de_reserva()
+    selected = str(prefs["agent"].get("definition", "") or "")
+    if selected:
+        return mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
+    defn = _implicit_primary(prefs["agent"], cwd)
+    if defn is not None:
+        mag_api.check_invocation(defn, AgentInvocation.PRIMARY)
+    return defn
 
 
 def _aplicar_superposicion_al_llm(request, carpeta):
-    """Apply the selected agent's request overlay to the conversation's real LLM.
+    """Leave in the conversation's LLM whose `request` overlay its calls carry.
 
-    The gate already reads the selected definition from the project/state layer.
-    Reusing the LLM helper also registers every overlay value for log redaction.
-    An unreadable declaration is left to the gate's existing refusal path.
+    It is a reference to the agent in force, and the values stay in its declaration
+    (`request_overlay`). A reference the request brings is taken out first. An
+    unreadable declaration is left to the gate's existing refusal path.
     """
+    agente = getattr(request, "agent", None)
+    llm = getattr(agente, "llm", None)
+    if agente is None or llm is None:
+        return request
+    request_overlay.without_references(agente)
     if not carpeta:
         return request
-    superposicion = primary_overlay(str(carpeta))
-    if superposicion.vacio():
+    try:
+        defn = primary_in_force(str(carpeta))
+    except mag_api.MagApiError, ManagedConfigError, KeyError, ValueError:
         return request
-    agente = getattr(request, "agent", None)
-    if agente is None:
+    if defn is None:
         return request
-    llm = getattr(agente, "llm", None)
-    if llm is None:
-        return request
-    from multiagentg.infrastructure.agent_server.llm_agente import (
-        _aplicar_superposicion,
+    referencia = request_overlay.reference_to(
+        defn, AgentInvocation.PRIMARY, str(carpeta)
     )
-
-    campos = _aplicar_superposicion({}, superposicion)
+    if referencia is None:
+        return request
+    campos = {
+        "extra_headers": None,
+        "litellm_extra_body": {OVERLAY_FIELD: referencia.stored()},
+    }
     agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
     return request.model_copy(update={"agent": agente})
 

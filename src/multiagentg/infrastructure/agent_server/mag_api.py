@@ -1684,30 +1684,37 @@ def modelo_de_agente(
     The model is not stored in the agent: it is the profile `defn.brain` of
     `brains.toml` translated by the SAME `llm_agente` the server uses to seed the
     agent's LLM —with the variant its definition asks for resolved against what
-    the model declares, and with its `request` overlay, which is what its calls
-    carry and another agent's do not. `destino` is `(puerto, token)` of our own
-    server to route the call through `/v1`, or None for the direct profile (as in
-    a headless run). `invocation` is the kind of call, `primary` or `subagent`.
-    An undeclared agent, a disabled one and one whose mode does not accept that
-    call are refused with their reason before any model is resolved.
+    the model declares, and with a reference to its `request` overlay, which is
+    what its calls carry and another agent's do not. `destino` is `(puerto, token)`
+    of our own server to route the call through `/v1`, or None for the direct
+    profile (as in a headless run). `invocation` is the kind of call, `primary` or
+    `subagent`. An undeclared agent, a disabled one and one whose mode does not
+    accept that call are refused with their reason before any model is resolved.
     """
-    return modelo_de_definicion(
-        eligible_agent(nombre, invocation, base, cwd), destino, base
-    )
+    defn = eligible_agent(nombre, invocation, base, cwd)
+    return modelo_de_definicion(defn, destino, base, cwd, invocation)
 
 
-def modelo_de_definicion(defn: AgentDefinition, destino=None, base=None) -> dict:
+def modelo_de_definicion(
+    defn: AgentDefinition,
+    destino=None,
+    base=None,
+    cwd=None,
+    invocation: str = AgentInvocation.PRIMARY,
+) -> dict:
     """The LLM fields of a declaration already resolved and found eligible."""
     perfil = _almacen_de_cerebros(base).profiles[defn.brain]
     from multiagentg.infrastructure.agent_server.llm_agente import (
         llm_del_perfil,
         llm_enrutado,
     )
+    from multiagentg.infrastructure.agent_server.request_overlay import reference_to
 
+    referencia = reference_to(defn, invocation, cwd)
     if destino is None:
-        return llm_del_perfil(perfil, defn.model, defn.request)
+        return llm_del_perfil(perfil, defn.model, referencia)
     puerto, token = destino
-    return llm_enrutado(perfil, puerto, token, defn.model, defn.request)
+    return llm_enrutado(perfil, puerto, token, defn.model, referencia)
 
 
 def leer_projects() -> list[dict[str, str]]:

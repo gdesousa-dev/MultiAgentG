@@ -11,7 +11,8 @@ import json
 
 import pytest
 
-from multiagentg.infrastructure.agent_server import exportacion
+from multiagentg.domain.agent_def import OVERLAY_FIELD
+from multiagentg.infrastructure.agent_server import exportacion, request_overlay
 
 ID = "3210c06baf2746868860decf109c7342"
 CLAVE = "CLAVE-REAL-Q113-abcdefghijklmnopqrstuvwxyz"
@@ -349,6 +350,46 @@ def test_un_cifrado_fernet_se_enmascara_al_exportar(tmp_path):
     exportacion.importar(tmp_path / "conversations", documento)
     exportado = exportacion.exportar(tmp_path / "conversations", ID)
     assert exportado["estado"]["agent"]["llm"]["api_key"] == exportacion.MARCA
+
+
+def _con_superposicion(**cuerpo) -> dict:
+    """A conversation as the versions that stored an agent's overlay left it."""
+    documento = _documento()
+    documento["estado"]["agent"]["llm"] |= {
+        "extra_headers": {"X-Credencial": CLAVE},
+        "litellm_extra_body": {"marker": CLAVE},
+        **cuerpo,
+    }
+    return documento
+
+
+def test_la_superposicion_de_un_agente_no_sale_ni_entra(tmp_path):
+    # Never opened by this version, so its folder still has the values.
+    carpeta = tmp_path / ID
+    (carpeta / "events").mkdir(parents=True)
+    documento = _con_superposicion()
+    (carpeta / "meta.json").write_text(json.dumps(documento["meta"]), "utf-8")
+    (carpeta / "base_state.json").write_text(json.dumps(documento["estado"]), "utf-8")
+    assert CLAVE not in json.dumps(exportacion.exportar(tmp_path, ID))
+
+    destino = tmp_path / "otra"
+    exportacion.importar(destino, documento)
+    escrito = [f.read_text("utf-8") for f in destino.rglob("*.json")]
+    assert len(escrito) == 4
+    assert not [texto for texto in escrito if CLAVE in texto]
+
+
+def test_una_referencia_de_otra_instalacion_no_vale_aqui(tmp_path):
+    referencia = {"agent": "boss", "brain": "uno", "invocation": "primary", "cwd": ""}
+    documento = _con_superposicion(litellm_extra_body={OVERLAY_FIELD: referencia})
+    del documento["estado"]["agent"]["llm"]["extra_headers"]
+    exportacion.importar(tmp_path, documento)
+    llm = json.loads((tmp_path / ID / "base_state.json").read_text("utf-8"))["agent"][
+        "llm"
+    ]
+    assert llm["litellm_extra_body"] == {OVERLAY_FIELD: request_overlay.LOST}
+    with pytest.raises(request_overlay.OverlayRefused, match="no longer stored"):
+        request_overlay.carried({"extra_body": llm["litellm_extra_body"]})
 
 
 def _plantar(tmp_path, api_key, texto):

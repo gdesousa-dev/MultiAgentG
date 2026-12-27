@@ -14,6 +14,7 @@
 | T2 | Factory bridge: registration, live catalog, per-call context, child construction, tags, resume identity, server mount, version bump | `src/multiagentg/infrastructure/agent_server/subagentes.py` (new, infrastructure layer), `agent_server.py`; `tests/multiagentg/test_subagent_registry.py` (new); `docs/guides/agents.md`, `docs/architecture/layers.md`; the eight release surfaces | Auth or security, API contract, Dependencies, Cross-cutting configuration | R5–R8 | test-driven-development, work-unit-commits | done | `fdb84439` |
 | T3 | Which budget pays for a subagent's calls, added to the revision after T2 without a requirement; R9 states it (A026-07) | `src/multiagentg/infrastructure/agent_server/presupuesto.py`, `agent_server.py`, `subagentes.py`; `tests/multiagentg/test_subagent_registry.py`; `docs/guides/agents.md`, `monthly-budget.md` | Auth or security | R9 (b) | test-driven-development, work-unit-commits | done | `5ad2a35a` |
 | T4 | Fixes of the audit of 2026-12-26: identity kept by the server, one ticket per call, the overlay through `/v1`, forks and the listing | `src/multiagentg/infrastructure/agent_server/callers.py` (new), `gate_ejecucion.py`, `subagentes.py`, `presupuesto.py`, `brain_gateway.py`; `application/brain_routing/transport.py`; `infrastructure/brain_profiles/litellm_transport.py`, `transporte_websocket.py`; `tests/multiagentg/test_subagent_calls.py` (new), `test_subagent_identity.py`, `test_subagent_registry.py`, `test_subagent_tool.py` | Auth or security, API contract | R3, R5–R7, R9 | test-driven-development, work-unit-commits | done | on `feat/025-027-agents` |
+| T5 | No overlay value on disk: references in the stored models, resolution as each call leaves, refusals, cleaning of older conversations and of the stored provider errors, version bump | `src/multiagentg/infrastructure/agent_server/request_overlay.py` (new, infrastructure layer), `gate_ejecucion.py`, `subagentes.py`, `mag_api.py`, `llm_agente.py`, `headless.py`, `exportacion.py`, `guardia.py`; `domain/agent_def.py`; `application/brain_routing/transport.py`; `infrastructure/brain_profiles/litellm_transport.py`; `infrastructure/store/salud_sqlite.py`; `tests/multiagentg/test_overlay_at_rest.py` (new) and the suites of those modules; `docs/guides/agents.md`, `docs/architecture/layers.md`; the eight release surfaces | Auth or security, Dependencies, Cross-cutting configuration | R10 | test-driven-development, work-unit-commits | done | on `feat/025-027-agents` |
 | T3 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R5–R8 | — | pending | — |
 
 Order: T1, then T2. The gate reads the identity (T1) before anything writes it (T2), so no commit
@@ -58,6 +59,7 @@ Level 1: the new test files, the r1 touched tests and importers, `ruff format --
 | R6 | `test_subagent_identity.py` (resolver vocabulary), `test_subagent_registry.py` (LLM fields, context, two parents) |
 | R7 | `test_subagent_identity.py` (tags, gate), `test_subagent_registry.py` (creation tags, resume) |
 | R8 | the server run of `test_subagent_registry.py`; version, lock and layer checks |
+| R10 | `test_overlay_at_rest.py`; `test_agentes_extension.py` (what a call carries), `test_export_import.py`, `test_salud_persistida.py`, `test_subagent_calls.py` (the text of a failure) |
 
 ## Open problems folded in
 
@@ -95,3 +97,4 @@ Taken by the developer where the text did not settle a point; none is accepted b
   nothing; A026-02 a continued child keeps the parent's limits; A026-03 a ticket for one call replaces the signed
   header; A026-04 `/v1` carries the overlay, a primary's too; A026-05 a fork passes the primary check; A026-06
   `POST /api/sub-agents` lists the agents that run; A026-07 R9 and T3 say which budget pays.
+- 2026-12-27 · T5 and R10 added: the values of an overlay were stored in clear with each conversation.

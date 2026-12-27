@@ -1,5 +1,8 @@
 """Salud persistida: sobrevive al reinicio y filtra al arrancar."""
 
+import sqlite3
+from contextlib import closing
+
 import pytest
 
 from multiagentg.application.ladder.health import HealthState, ProviderHealth
@@ -17,6 +20,45 @@ def test_guardar_y_recargar(tmp_path):
     recargado = SaludSqlite(db).cargar()
     assert recargado["g"].state == HealthState.COOLING
     assert recargado["g"].reset_at == 9_999_999_999_999
+
+
+def _con_un_error_antiguo(db):
+    """Un registro de una versión que guardaba el texto del proveedor tal cual."""
+    SaludSqlite(db).guardar(
+        ProviderHealth(
+            "g",
+            "m",
+            HealthState.COOLING,
+            reset_at=9_999_999_999_999,
+            last_error="wrong key la-credencial-de-un-agente",
+        )
+    )
+    with closing(sqlite3.connect(db)) as conexion:
+        conexion.execute("PRAGMA user_version = 0")
+        conexion.commit()
+
+
+def test_los_errores_de_una_version_anterior_se_borran_al_abrir(tmp_path):
+    db = tmp_path / "mag.db"
+    _con_un_error_antiguo(db)
+    assert b"la-credencial-de-un-agente" in db.read_bytes()
+
+    recargado = SaludSqlite(db).cargar()["g"]
+    assert (recargado.state, recargado.last_error) == (HealthState.COOLING, None)
+    assert b"la-credencial-de-un-agente" not in db.read_bytes()
+
+    # Solo una vez: los de ahora llegan sin credenciales y se conservan.
+    SaludSqlite(db).guardar(
+        ProviderHealth("g", "m", HealthState.COOLING, last_error="429")
+    )
+    assert SaludSqlite(db).todas()[0].last_error == "429"
+
+
+def test_una_base_que_no_se_puede_limpiar_se_sigue_leyendo(tmp_path):
+    db = tmp_path / "mag.db"
+    _con_un_error_antiguo(db)
+    bloquear_escrituras(db)
+    assert SaludSqlite(db).cargar()["g"].state == HealthState.COOLING
 
 
 def test_ok_no_persiste_ruido(tmp_path):
