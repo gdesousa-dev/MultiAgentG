@@ -76,6 +76,53 @@ a rejected handshake with 401 is `AUTHENTICATION`, 403 `PERMISSION`, an
 expired timeout `TIMEOUT`, and a connection that never answers or an answer
 that is not the chat's JSON is `UPSTREAM`.
 
+## `reasoning_effort`: a declared provider option
+
+A single-model profile can declare the option beside `model`; a models block
+declares it independently on each entry:
+
+```toml
+reasoning_effort = "none"
+
+# or, inside a models block:
+[[profiles.models]]
+id = "qwen3:8b"
+enabled = true
+status = "active"
+origen = "manual"
+reasoning_effort = "low"
+```
+
+An explicit model value wins inside a models block. The profile-level value
+applies only to the single-model form; it is not inherited as an undocumented
+default across a models block. With no explicit value, `kind = "local"`
+resolves to `reasoning_effort = "none"`, while other kinds omit the option.
+There is no closed list of provider values and no inference from model names:
+any non-blank string passes through unchanged, and blank or non-string TOML
+values are configuration errors.
+
+The direct agent LLM includes the resolved value, including when a variant
+selects a model entry. The routed agent LLM does **not** include it:
+`reasoning_effort` is not a public `/v1` request field. After `/v1` selects the
+profile, the existing transport resolves the option and includes it in the
+provider HTTP call or websocket JSON body, with the same variant, authentication,
+timeout, retry, accounting and failover behavior as before (P-103). When the
+router has already resolved a variant id, the transport maps it back only when
+exactly one source produces that id. Exact model ids and variant producers
+participate in the same uniqueness decision: an exact `m-fast` declaration and
+model `m` with `fast = "-fast"` are ambiguous, so neither declaration is chosen
+and the safe transport/default behavior applies.
+
+`/brain/v1` is the door that does have the field (spec 039): what a request asks
+for there wins over the brain's value for that call, and a request that does not
+name it, whatever else it sends, gets the brain's value.
+
+The pure direct-agent mapping still omits the option for a non-local profile
+without an override. Applying that mapping after another profile is different:
+the stateful vendor update restores the LLM class's declared `reasoning_effort`
+default, because `model_copy(update=...)` would otherwise retain the previous
+profile's value.
+
 ## `cache.ttl`: how long the model's cache lives
 
 ```toml

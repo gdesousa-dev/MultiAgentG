@@ -21,6 +21,9 @@ ya viene como `ws://`/`wss://` se usa tal cual. La clave va en la cabecera
 `Authorization` del apretones y **nunca en la URL** (P-059): una clave en la
 query acaba en los registros de cualquiera que esté en medio.
 
+The resolved `reasoning_effort` is also included when the selected profile
+declares or defaults one (P-103).
+
 **Las tramas hablan los nombres de la API de chat que el camino HTTP ya
 habla** (`model`, `messages`, `max_tokens`, `tools`), y la respuesta es el
 mismo JSON que el camino HTTP lee: `choices` con su `message` (texto y
@@ -48,6 +51,7 @@ from multiagentg.application.brain_routing.transport import (
     TextChunk,
     TransportFailure,
 )
+from multiagentg.domain.brain import partir_variante, reasoning_effort_of
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     _choices_of,
@@ -84,6 +88,10 @@ class TransporteWebsocket(LLMTransport):
             "messages": messages,
             "max_tokens": profile.max_tokens,
         }
+        base, _ = partir_variante(profile.model)
+        reasoning_effort = reasoning_effort_of(profile, base)
+        if reasoning_effort is not None:
+            cuerpo["reasoning_effort"] = reasoning_effort
         if tools:
             # Sin herramientas no se manda el campo, igual que en el camino
             # HTTP: un `tools: []` es un error en varias APIs.

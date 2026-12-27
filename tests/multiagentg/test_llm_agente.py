@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.domain.brain import BrainModel, BrainProfile
+from multiagentg.domain.brain import BrainModel, BrainProfile, ModelVariant
 from multiagentg.infrastructure.agent_server.llm_agente import (
     _ya_configurado,
     llm_del_perfil,
@@ -479,3 +479,116 @@ def test_un_llm_puesto_a_mano_no_se_pisa_al_arrancar(sonda):
     assert sonda["resultado_sembrar"] == "ya configurado"
     assert sonda["tras_resembrar"]["model"] == "openai/a-mano"
     assert sonda["tras_resembrar"]["api_key"] == "mia"
+
+
+def test_agente_directo_local_desactiva_reasoning_por_defecto():
+    llm = llm_del_perfil(_perfil())
+    assert llm["reasoning_effort"] == "none"
+
+
+def test_agente_directo_no_local_no_inventa_reasoning():
+    llm = llm_del_perfil(_perfil(kind="openai_compatible"))
+    assert "reasoning_effort" not in llm
+
+
+def test_reasoning_explicito_del_perfil_de_un_modelo_gana():
+    perfil = _perfil(models=(), reasoning_effort="profile-choice")
+    llm = llm_del_perfil(perfil)
+    assert llm["reasoning_effort"] == "profile-choice"
+
+
+def test_reasoning_del_modelo_gana_en_una_variante():
+    modelo = BrainModel(
+        "qwen3:8b",
+        True,
+        "active",
+        "vivo",
+        variants=(ModelVariant("fast", "-fast"),),
+        reasoning_effort="model-choice",
+    )
+    perfil = _perfil(
+        model="qwen3:8b#fast",
+        models=(modelo,),
+        reasoning_effort="profile-ignored",
+    )
+    llm = llm_del_perfil(perfil)
+    assert llm["model"] == "openai/qwen3:8b-fast"
+    assert llm["reasoning_effort"] == "model-choice"
+
+
+def test_reasoning_del_perfil_no_se_hereda_a_un_bloque_models():
+    perfil = _perfil(kind="openai_compatible", reasoning_effort="profile-only")
+    llm = llm_del_perfil(perfil)
+    assert "reasoning_effort" not in llm
+
+
+def test_bloque_models_local_usa_none_no_el_reasoning_del_perfil():
+    perfil = _perfil(reasoning_effort="profile-ignored")
+    llm = llm_del_perfil(perfil)
+    assert llm["reasoning_effort"] == "none"
+
+
+SONDA_TRANSICION_REASONING = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+datos = Path(sys.argv[1])
+estado = Path(sys.argv[2])
+os.environ["MULTIAGENTG_HOME"] = str(estado)
+os.environ["OH_PERSISTENCE_DIR"] = str(datos / "persistencia")
+
+from multiagentg.infrastructure.agent_server import agent_server as a
+from multiagentg.infrastructure.agent_server import llm_agente
+from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+from openhands.agent_server.persistence import get_settings_store
+from openhands.sdk.llm import LLM
+
+(estado / "brains.toml").write_text(
+    'default_profile = "local"\n'
+    '[[profiles]]\nname = "local"\nkind = "local"\nband = "A"\n'
+    'base_url = "http://127.0.0.1:11434/v1"\nmodel = "qwen3:8b"\n'
+    'api_key_env = ""\n'
+    '[[profiles]]\nname = "remoto"\nkind = "openai_compatible"\nband = "A"\n'
+    'base_url = "https://x.example/v1"\nmodel = "m"\n'
+    'api_key_env = ""\n',
+    encoding="utf-8",
+)
+app = a.create_app(
+    auth_token="t" * 32,
+    conversations_path=datos / "conversations",
+    workspace_path=datos / "workspace",
+)
+perfiles = load_brain_profiles(estado).profiles
+salida = {
+    "vendor_default": LLM(model="openai/m").reasoning_effort,
+    "remote_mapping_has_reasoning": "reasoning_effort"
+    in llm_agente.llm_del_perfil(perfiles["remoto"]),
+}
+salida["local_sync"] = llm_agente.sincronizar(
+    app.state.config, "local", state_dir=estado, destino=None
+)
+salida["local_reasoning"] = (
+    get_settings_store().load().agent_settings.llm.reasoning_effort
+)
+salida["remote_sync"] = llm_agente.sincronizar(
+    app.state.config, "remoto", state_dir=estado, destino=None
+)
+salida["remote_reasoning"] = (
+    get_settings_store().load().agent_settings.llm.reasoning_effort
+)
+print("SONDA " + json.dumps(salida))
+"""
+
+
+def test_cambiar_a_no_local_restaura_el_default_del_vendor(tmp_path_factory):
+    salida = _correr_sonda(
+        SONDA_TRANSICION_REASONING, tmp_path_factory, "llm-transicion-reasoning"
+    )
+    assert salida["vendor_default"] == "high"
+    assert salida["remote_mapping_has_reasoning"] is False
+    assert salida["local_sync"] == "sincronizado"
+    assert salida["local_reasoning"] == "none"
+    assert salida["remote_sync"] == "sincronizado"
+    assert salida["remote_reasoning"] == "high"

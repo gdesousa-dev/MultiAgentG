@@ -1,7 +1,7 @@
 import pytest
 
 from multiagentg.application.brain_routing.transport import TransportFailure
-from multiagentg.domain.brain import BrainProfile
+from multiagentg.domain.brain import BrainModel, BrainProfile, ModelVariant
 from multiagentg.domain.failures import FailureKind
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     LiteLLMTransport,
@@ -368,3 +368,118 @@ def test_estado_http_real_se_mapea_a_fallo(estado, esperado):
                 perfil, [{"role": "user", "content": "hi"}], None
             )
     assert caught.value.kind is esperado
+
+
+def test_http_local_manda_none_y_conserva_el_rest_de_opciones():
+    seen = {}
+    mensajes = [{"role": "user", "content": "hi"}]
+    herramientas = [
+        {
+            "type": "function",
+            "function": {"name": "clock", "parameters": {"type": "object"}},
+        }
+    ]
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    perfil = BrainProfile(
+        "l",
+        "local",
+        "http://127.0.0.1:11434/v1",
+        "m",
+        "A",
+        "",
+        timeout_s=12.5,
+        max_tokens=256,
+    )
+    LiteLLMTransport(complete_fn=fake_complete).complete(
+        perfil, mensajes, None, tools=herramientas
+    )
+    assert seen["reasoning_effort"] == "none"
+    assert seen["allowed_openai_params"] == ["reasoning_effort"]
+    assert seen["model"] == "openai/m"
+    assert seen["messages"] == mensajes
+    assert seen["tools"] == herramientas
+    assert seen["api_base"] == "http://127.0.0.1:11434/v1"
+    assert seen["api_key"] == "ollama"
+    assert seen["timeout"] == 12.5
+    assert seen["max_tokens"] == 256
+    assert seen["max_retries"] == 0
+
+
+def test_http_no_local_omite_reasoning_por_defecto():
+    seen = {}
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    perfil = BrainProfile(
+        "r", "openai_compatible", "https://x.example/v1", "m", "B", "K"
+    )
+    LiteLLMTransport(complete_fn=fake_complete).complete(perfil, [], "secret")
+    assert "reasoning_effort" not in seen
+    assert seen["api_key"] == "secret"
+
+
+@pytest.mark.parametrize("kind", ["local", "openai_compatible"])
+def test_http_el_reasoning_explicito_gana(kind):
+    seen = {}
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    perfil = BrainProfile(
+        "p",
+        kind,
+        "https://x.example/v1",
+        "m",
+        "A",
+        "K",
+        reasoning_effort="future-provider-value",
+    )
+    LiteLLMTransport(complete_fn=fake_complete).complete(perfil, [], "secret")
+    assert seen["reasoning_effort"] == "future-provider-value"
+    assert seen["model"] == "openai/m"
+    assert seen["api_key"] == "secret"
+
+
+def test_http_un_id_resuelto_ambiguo_no_adivina_el_modelo_declarado():
+    seen = {}
+
+    def fake_complete(**kwargs):
+        seen.update(kwargs)
+        return {"choices": [{"message": {"content": "hola"}}]}
+
+    perfil = BrainProfile(
+        "r",
+        "openai_compatible",
+        "https://x.example/v1",
+        "m-fast",
+        "A",
+        "K",
+        models=(
+            BrainModel(
+                "m",
+                True,
+                "active",
+                "manual",
+                variants=(ModelVariant("fast", "-fast"),),
+                reasoning_effort="first-choice",
+            ),
+            BrainModel(
+                "m-f",
+                True,
+                "active",
+                "manual",
+                variants=(ModelVariant("other", "ast"),),
+                reasoning_effort="second-choice",
+            ),
+        ),
+    )
+    LiteLLMTransport(complete_fn=fake_complete).complete(perfil, [], "secret")
+    assert seen["model"] == "openai/m-fast"
+    assert "reasoning_effort" not in seen

@@ -11,6 +11,9 @@ hacer solo:
 - importa el SDK vendido en el orden que evita su ciclo de imports
   (`sdk.agent`, `sdk.event`, `sdk.llm`, `sdk.tool`); `main.py` empieza por
   `from openhands.sdk import Conversation`, que sin ese orden falla;
+- da a conocer la acción de terminal del producto, que es la que el servidor
+  nombra en los eventos de la conversación: sin ella la corrida no los puede
+  leer y acaba en error aunque el agente termine su tarea (P-103);
 - pone la carpeta de la corrida primero en `sys.path` (de ahí importa
   `finish_tool_hook`) y quita la del propio lanzador, y trabaja desde ella;
 - ejecuta `main.py` como `__main__`.
@@ -52,6 +55,19 @@ def preparar_rutas(carpeta: str) -> None:
     sys.path.insert(0, carpeta)
 
 
+def dar_a_conocer_la_accion_de_terminal() -> None:
+    """Register the action the server writes in the events of the conversation.
+
+    After the vendored SDK, whose class it extends. Without the package in the
+    path there is nothing to register, as with `no_volcable`.
+    """
+    try:
+        from multiagentg.infrastructure.terminal_action import extended_terminal_action
+    except ImportError:  # pragma: no cover - camino sin el paquete importable
+        return
+    extended_terminal_action()
+
+
 def principal(argumentos: list[str]) -> int:
     if len(argumentos) != 1:
         sys.stderr.write("uso: lanzador.py <carpeta de la corrida>\n")
@@ -65,6 +81,7 @@ def principal(argumentos: list[str]) -> int:
     os.chdir(carpeta)
     for modulo in _ORDEN:
         importlib.import_module(modulo)
+    dar_a_conocer_la_accion_de_terminal()
     runpy.run_path(guion, run_name="__main__")
     return 0
 
