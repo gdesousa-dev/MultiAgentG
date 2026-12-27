@@ -319,6 +319,7 @@ def _leer(argv, posicion, argumentos, cwd=None, env=None):
             lectura,
             cwd=cwd,
             env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             errors="replace",

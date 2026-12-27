@@ -1,7 +1,9 @@
-"""The code store: sessions, runs, items and prompts in one SQLite file.
+"""The dialogue store: dialogues, turns, entries and questions in one SQLite file.
 
 The file outlives the program and is shared with other adapters and with other
-installed versions, so the tables are only ever created, never reshaped.
+installed versions, so the tables are only ever created, never reshaped. Their names
+and those of their columns are older than the types of `domain.dialogue`: the `_Table`
+of each kind says which column holds which field.
 
 All of SQLite happens on a single worker thread that owns the connection: the event
 loop never blocks on it, and operations run one after another. Each operation is
@@ -10,32 +12,42 @@ one transaction.
 
 import asyncio
 import json
+import re
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 
-from multiagentg.domain.harness import CodeStore
-from multiagentg.domain.models import (
-    ACTIVE_RUN_STATUSES,
-    CodeConflictError,
-    CodeItem,
-    CodeItemPage,
-    CodeNotFoundError,
-    CodePage,
-    CodePrompt,
-    CodeRun,
-    CodeSession,
-    Record,
-    new_id,
-    now_ms,
+from multiagentg.domain.dialogue import (
+    AgentState,
+    Choices,
+    Dialogue,
+    DialogueConflict,
+    DialogueMark,
+    DialogueMissing,
+    DialoguePage,
+    Entry,
+    EntryMark,
+    Question,
+    QuestionState,
+    Transcript,
+    Turn,
+    TurnState,
+    Value,
+    clock_ms,
+    fresh_id,
 )
 
 _MEMORY = ":memory:"
 _BUSY_TIMEOUT_SECONDS = 10
+_BUSY_PAUSE_SECONDS = 0.05
+_BUSY_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
-_ACTIVE = ", ".join(f"'{status}'" for status in sorted(ACTIVE_RUN_STATUSES))
+_ACTIVE = ", ".join(f"'{state}'" for state in TurnState if state.occupies)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS code_sessions(
@@ -157,158 +169,281 @@ _SCHEMA = (
     """CREATE INDEX IF NOT EXISTS code_items_run
         ON code_items(session_id, run_id, sequence)""",
 )
+#: The tables and indexes that a complete file has.
+_SCHEMA_NAMES = frozenset(
+    re.findall(r"(?:TABLE|INDEX) IF NOT EXISTS (\w+)", "\n".join(_SCHEMA))
+)
 
 # Columns that hold a structure, written as canonical JSON.
 _JSON_COLUMNS = frozenset(
     {"raw", "form", "error_details", "native_permission_defaults"}
 )
 
-# What `update_settings` and `admit_run` take from the session they are given.
-_SETTINGS = (
-    "title",
-    "auto_title",
-    "model",
-    "reasoning_effort",
-    "mode",
-    "harness_type",
+# Columns that repeat a field, case-folded, for the search. They are never read back.
+_SEARCH_COLUMNS = frozenset({"title_search", "cwd_search"})
+
+
+@dataclass(frozen=True)
+class _Table[V: Value]:
+    """Where a table keeps each field of a value: column -> dotted path."""
+
+    name: str
+    type: type[V]
+    fields: dict[str, str]
+
+    @property
+    def read_columns(self) -> list[str]:
+        return [column for column in self.fields if column not in _SEARCH_COLUMNS]
+
+    def under(self, *groups: str) -> list[str]:
+        """The columns of those fields and of what is inside them."""
+        return [
+            column
+            for column, path in self.fields.items()
+            if path.partition(".")[0] in groups
+        ]
+
+    def row(self, value: V) -> dict[str, object]:
+        """The value as its columns."""
+        row = {column: attrgetter(path)(value) for column, path in self.fields.items()}
+        for column in _JSON_COLUMNS & row.keys():
+            if row[column] is not None:
+                row[column] = json.dumps(
+                    row[column], sort_keys=True, separators=(",", ":")
+                )
+        for column in _SEARCH_COLUMNS & row.keys():
+            row[column] = row[column].casefold()
+        if "request_id" in row:
+            row["request_id"] = str(row["request_id"])
+        return row
+
+    def value(self, row: sqlite3.Row) -> V:
+        fields: dict[str, object] = {}
+        for column in self.read_columns:
+            stored = row[column]
+            if column in _JSON_COLUMNS and stored is not None:
+                stored = json.loads(stored)
+            *groups, name = self.fields[column].split(".")
+            inside: dict = fields
+            for group in groups:
+                inside = inside.setdefault(group, {})
+            inside[name] = stored
+        return self.type.model_validate(fields)
+
+
+_DIALOGUES = _Table(
+    "code_sessions",
+    Dialogue,
+    {
+        "id": "id",
+        "cwd": "folder",
+        "cwd_search": "folder",
+        "title": "choices.title",
+        "title_search": "choices.title",
+        "auto_title": "choices.title_is_automatic",
+        "harness_type": "choices.driver",
+        "model": "choices.model",
+        "reasoning_effort": "choices.effort",
+        "mode": "choices.access",
+        "status": "agent.state",
+        "native_thread_id": "agent.thread",
+        "native_permission_defaults": "agent.grants",
+        "native_may_have_input": "agent.may_have_input",
+        "context_used_tokens": "agent.context_tokens",
+        "error": "agent.error",
+        "epoch": "agent.epoch",
+        "revision": "stamp.revision",
+        "version": "stamp.version",
+        "created_at": "stamp.created_at",
+        "updated_at": "stamp.changed_at",
+    },
+)
+_TURNS = _Table(
+    "code_runs",
+    Turn,
+    {
+        "session_id": "dialogue_id",
+        "id": "id",
+        "ordinal": "number",
+        "text": "ask.text",
+        "model": "ask.model",
+        "mode": "ask.access",
+        "reasoning_effort": "progress.effort",
+        "status": "progress.state",
+        "submission_started": "progress.submitted",
+        "stop_requested": "progress.stop_requested",
+        "native_turn_id": "progress.agent_turn",
+        "error": "progress.failure.message",
+        "error_details": "progress.failure.details",
+        "finished_at": "progress.finished_at",
+        "created_at": "created_at",
+    },
+)
+_ENTRIES = _Table(
+    "code_items",
+    Entry,
+    {
+        "session_id": "dialogue_id",
+        "id": "id",
+        "run_id": "turn_id",
+        "sequence": "position",
+        "native_turn_id": "origin.turn",
+        "native_item_id": "origin.item",
+        "kind": "content.kind",
+        "title": "content.title",
+        "text": "content.text",
+        "detail": "content.detail",
+        "complete": "content.finished",
+        "raw": "content.raw",
+    },
+)
+_QUESTIONS = _Table(
+    "code_prompts",
+    Question,
+    {
+        "session_id": "dialogue_id",
+        "id": "entry_id",
+        "generation": "link",
+        "request_id": "inquiry.request_id",
+        "native_turn_id": "inquiry.origin.turn",
+        "native_item_id": "inquiry.origin.item",
+        "kind": "inquiry.kind",
+        "form": "inquiry.form",
+        "raw": "inquiry.raw",
+        "status": "state",
+        "response_id": "answer_id",
+        "error": "error",
+    },
 )
 
-# What the harness side of a session moves, saved along with its progress.
-_PROGRESS = (
-    "native_thread_id",
-    "native_permission_defaults",
-    "native_may_have_input",
-    "context_used_tokens",
-    "revision",
-    "version",
-    "updated_at",
-    "status",
-    "error",
-    "epoch",
-)
 
-
-def _row_of(record: Record) -> dict[str, object]:
-    """A record as the values of its columns."""
-    row = record.model_dump()
-    for name in _JSON_COLUMNS & row.keys():
-        if row[name] is not None:
-            row[name] = json.dumps(row[name], sort_keys=True, separators=(",", ":"))
-    if "request_id" in row:
-        row["request_id"] = str(row["request_id"])
-    if isinstance(record, CodeSession):
-        row["title_search"] = record.title.casefold()
-        row["cwd_search"] = record.cwd.casefold()
-    return row
-
-
-def _record_of[R: Record](model: type[R], row: sqlite3.Row) -> R:
-    values = {name: row[name] for name in model.model_fields}
-    for name in _JSON_COLUMNS & values.keys():
-        if values[name] is not None:
-            values[name] = json.loads(values[name])
-    return model.model_validate(values)
-
-
-def _select[R: Record](
+def _select[V: Value](
     db: sqlite3.Connection,
-    model: type[R],
-    clauses: str,
+    table: _Table[V],
+    clauses: str = "",
     parameters: Sequence[object] = (),
-) -> tuple[R, ...]:
-    """The records of the rows that `clauses` (FROM onwards) picks."""
-    columns = ", ".join(f"r.{name}" for name in model.model_fields)
-    rows = db.execute(f"SELECT {columns} {clauses}", parameters)
-    return tuple(_record_of(model, row) for row in rows)
+) -> tuple[V, ...]:
+    """The values of the rows, called `r`, that `clauses` picks."""
+    columns = ", ".join(f"r.{column}" for column in table.read_columns)
+    rows = db.execute(f"SELECT {columns} FROM {table.name} r {clauses}", parameters)
+    return tuple(table.value(row) for row in rows)
 
 
-def _insert(db: sqlite3.Connection, table: str, row: dict[str, object]) -> None:
-    columns = ", ".join(row)
-    marks = ", ".join(f":{name}" for name in row)
-    db.execute(f"INSERT INTO {table}({columns}) VALUES({marks})", row)
+def _insert[V: Value](db: sqlite3.Connection, table: _Table[V], value: V) -> None:
+    columns = ", ".join(table.fields)
+    marks = ", ".join(f":{column}" for column in table.fields)
+    db.execute(f"INSERT INTO {table.name}({columns}) VALUES({marks})", table.row(value))
 
 
-def _update(
-    db: sqlite3.Connection,
-    table: str,
-    row: dict[str, object],
-    columns: Sequence[str],
-    keys: Sequence[str],
-) -> int:
-    """Writes those columns of the row found by its keys; returns how many matched."""
-    changes = ", ".join(f"{name} = :{name}" for name in columns)
-    where = " AND ".join(f"{name} = :{name}" for name in keys)
-    return db.execute(f"UPDATE {table} SET {changes} WHERE {where}", row).rowcount
-
-
-def _save(
-    db: sqlite3.Connection, table: str, record: Record, identity: frozenset[str]
-) -> None:
-    """Inserts a row of a session, or updates all of it but what identifies it."""
-    row = _row_of(record)
-    keys = ("session_id", "id")
-    columns = [name for name in row if name not in identity and name not in keys]
-    if not _update(db, table, row, columns, keys):
-        _insert(db, table, row)
-
-
-def _session(db: sqlite3.Connection, session_id: str) -> CodeSession:
-    found = _select(
-        db, CodeSession, "FROM code_sessions r WHERE r.id = ?", (session_id,)
+def _update[V: Value](
+    db: sqlite3.Connection, table: _Table[V], value: V, columns: Sequence[str]
+) -> bool:
+    """Write those columns of the row that is there for the value, if there is one."""
+    changes = ", ".join(f"{column} = :{column}" for column in columns)
+    keys = ("session_id", "id") if "session_id" in table.fields else ("id",)
+    where = " AND ".join(f"{key} = :{key}" for key in keys)
+    done = db.execute(
+        f"UPDATE {table.name} SET {changes} WHERE {where}", table.row(value)
     )
+    return done.rowcount > 0
+
+
+def _save[V: Value](
+    db: sqlite3.Connection, table: _Table[V], value: V, *groups: str
+) -> None:
+    """Insert the value or, if it is stored, write only those groups of its fields."""
+    if not _update(db, table, value, table.under(*groups)):
+        _insert(db, table, value)
+
+
+def _dialogue(db: sqlite3.Connection, dialogue_id: str) -> Dialogue:
+    found = _select(db, _DIALOGUES, "WHERE r.id = ?", (dialogue_id,))
     if not found:
-        raise CodeNotFoundError(f"code session not found: {session_id}")
+        raise DialogueMissing(f"dialogue not found: {dialogue_id}")
     return found[0]
 
 
-def _session_at(db: sqlite3.Connection, session_id: str, revision: int) -> CodeSession:
-    """The stored session, only while it is still at the revision the caller saw."""
-    stored = _session(db, session_id)
-    if stored.revision != revision:
-        raise CodeConflictError(
-            f"code session {session_id} is at revision {stored.revision}, "
+def _dialogue_at(db: sqlite3.Connection, dialogue_id: str, revision: int) -> Dialogue:
+    """The stored dialogue, only while it is still at the revision the caller saw."""
+    stored = _dialogue(db, dialogue_id)
+    if stored.stamp.revision != revision:
+        raise DialogueConflict(
+            f"dialogue {dialogue_id} is at revision {stored.stamp.revision}, "
             f"not {revision}"
         )
     return stored
 
 
-def _store_settings(
-    db: sqlite3.Connection, asked: CodeSession, expected_revision: int
+def _change(
+    db: sqlite3.Connection, stored: Dialogue, group: str, new: Choices | AgentState
 ) -> None:
-    stored = _session_at(db, asked.id, expected_revision)
-    changed = stored.model_copy(
-        update={name: getattr(asked, name) for name in _SETTINGS}
-        | {
-            "revision": stored.revision + 1,
-            "version": stored.version + 1,
-            "updated_at": now_ms(),
+    """Replace one group of the dialogue and stamp the change."""
+    stamp = stored.stamp.model_copy(
+        update={
+            "revision": stored.stamp.revision + 1,
+            "version": stored.stamp.version + 1,
+            "changed_at": clock_ms(),
         }
     )
-    columns = (*_SETTINGS, "title_search", "revision", "version", "updated_at")
-    _update(db, "code_sessions", _row_of(changed), columns, ("id",))
+    changed = stored.model_copy(update={group: new, "stamp": stamp})
+    _update(db, _DIALOGUES, changed, _DIALOGUES.under(group, "stamp"))
 
 
-def _latest_items(
+def _latest_entries(
     db: sqlite3.Connection,
-    session_id: str,
-    before: tuple[int, int] | None,
+    dialogue_id: str,
+    before: EntryMark | None,
     limit: int | None,
-) -> list[tuple[int, CodeItem]]:
-    """The last items before a position, newest first, with their run's ordinal."""
-    columns = ", ".join(f"i.{name}" for name in CodeItem.model_fields)
-    clauses = ["i.session_id = ?"]
-    parameters: list[object] = [session_id]
+) -> list[tuple[EntryMark, Entry]]:
+    """The last entries before a mark, newest first, each with its own mark."""
+    columns = ", ".join(f"r.{column}" for column in _ENTRIES.read_columns)
+    clauses = ["r.session_id = ?"]
+    parameters: list[object] = [dialogue_id]
     if before is not None:
-        clauses.append("(u.ordinal, i.sequence) < (?, ?)")
+        clauses.append("(t.ordinal, r.sequence) < (?, ?)")
         parameters.extend(before)
     rows = db.execute(
-        f"SELECT u.ordinal AS run_ordinal, {columns} FROM code_items i "
-        "JOIN code_runs u ON u.session_id = i.session_id AND u.id = i.run_id "
+        f"SELECT t.ordinal AS turn_number, {columns} FROM code_items r "
+        "JOIN code_runs t ON t.session_id = r.session_id AND t.id = r.run_id "
         f"WHERE {' AND '.join(clauses)} "
-        "ORDER BY u.ordinal DESC, i.sequence DESC LIMIT ?",
+        "ORDER BY t.ordinal DESC, r.sequence DESC LIMIT ?",
         (*parameters, -1 if limit is None else limit),
     )
-    return [(row["run_ordinal"], _record_of(CodeItem, row)) for row in rows]
+    return [
+        (EntryMark(row["turn_number"], row["sequence"]), _ENTRIES.value(row))
+        for row in rows
+    ]
+
+
+def _use_wal(db: sqlite3.Connection) -> None:
+    """Set the WAL journal, waiting for other connections as any write would.
+
+    When two connections change the journal of a new file at once, SQLite refuses one
+    of them without waiting for its busy timeout, so the wait is done here.
+    """
+    deadline = time.monotonic() + _BUSY_TIMEOUT_SECONDS
+    while True:
+        try:
+            # On a file that is in WAL mode already, this only reads.
+            db.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as error:
+            busy = error.sqlite_errorcode & 0xFF in _BUSY_CODES
+            if not busy or time.monotonic() >= deadline:
+                raise
+        time.sleep(_BUSY_PAUSE_SECONDS)
+
+
+def _identity(db: sqlite3.Connection) -> dict[str, str] | None:
+    """`epoch` and `cursor`, or None when the file lacks something of ours.
+
+    It only reads, so a complete file opens while another process is writing.
+    """
+    names = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+    if not names >= _SCHEMA_NAMES:
+        return None
+    stored = dict(db.execute("SELECT key, value FROM metadata"))
+    return stored if {"epoch", "cursor"} <= stored.keys() else None
 
 
 @contextmanager
@@ -323,12 +458,13 @@ def _transaction(db: sqlite3.Connection, behaviour: str) -> Iterator[None]:
         raise
 
 
-class SqliteStore(CodeStore):
-    """`CodeStore` over a SQLite file, or over memory."""
+class SqliteStore:
+    """`DialogueReads` and `DialogueWrites` over a SQLite file, or over memory."""
 
     def __init__(self, path: Path | str = _MEMORY) -> None:
         self._path = str(path)
         self._worker: ThreadPoolExecutor | None = None
+        self._opening: Future[None] | None = None
         # Opened, used and closed only by the worker.
         self._db: sqlite3.Connection | None = None
         self._epoch = ""
@@ -341,25 +477,30 @@ class SqliteStore(CodeStore):
 
     @property
     def cursor(self) -> int:
-        """How many changes of runs and their progress have been stored."""
+        """How many changes of turns have been stored."""
         return self._cursor
 
     # ------------------------------------------------------------------ running
 
     async def start(self) -> None:
-        if self._worker is not None:
-            return
-        worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="code-store")
-        self._worker = worker
+        """Open the file. Whoever calls while it is being opened waits for it too."""
+        if self._worker is None or self._opening is None:
+            self._worker = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="dialogue-store"
+            )
+            self._opening = self._worker.submit(self._open)
+        worker, opening = self._worker, self._opening
         try:
-            await asyncio.get_running_loop().run_in_executor(worker, self._open)
-        except BaseException:
-            self._worker = None
-            worker.shutdown(wait=False)
+            # Shielded: a caller that gives up does not take the store from the rest.
+            await asyncio.shield(asyncio.wrap_future(opening))
+        except Exception:
+            if self._worker is worker:
+                self._worker = self._opening = None
+                worker.shutdown(wait=False)
             raise
 
     async def close(self) -> None:
-        worker, self._worker = self._worker, None
+        worker, self._worker, self._opening = self._worker, None, None
         if worker is None:
             return
         try:
@@ -376,15 +517,17 @@ class SqliteStore(CodeStore):
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
-            db.execute("PRAGMA journal_mode = WAL")
-            with _transaction(db, "IMMEDIATE"):
-                for statement in _SCHEMA:
-                    db.execute(statement)
-                db.executemany(
-                    "INSERT OR IGNORE INTO metadata(key, value) VALUES(?, ?)",
-                    (("epoch", new_id()), ("cursor", "0")),
-                )
-                stored = dict(db.execute("SELECT key, value FROM metadata"))
+            _use_wal(db)
+            stored = _identity(db)
+            if stored is None:
+                with _transaction(db, "IMMEDIATE"):
+                    for statement in _SCHEMA:
+                        db.execute(statement)
+                    db.executemany(
+                        "INSERT OR IGNORE INTO metadata(key, value) VALUES(?, ?)",
+                        (("epoch", fresh_id()), ("cursor", "0")),
+                    )
+                    stored = dict(db.execute("SELECT key, value FROM metadata"))
             self._epoch = stored["epoch"]
             self._cursor = int(stored["cursor"])
         except BaseException:
@@ -410,12 +553,12 @@ class SqliteStore(CodeStore):
         """
         worker = self._worker
         if worker is None:
-            raise RuntimeError("the code store is not started")
+            raise RuntimeError("the dialogue store is not started")
 
         def job() -> T:
             db = self._db
             if db is None:
-                raise RuntimeError("the code store is not started")
+                raise RuntimeError("the dialogue store is not started")
             cursor = None
             with _transaction(db, "IMMEDIATE" if writes or advances else "DEFERRED"):
                 result = work(db)
@@ -434,241 +577,218 @@ class SqliteStore(CodeStore):
 
         return await asyncio.get_running_loop().run_in_executor(worker, job)
 
-    # ----------------------------------------------------------------- sessions
+    # ---------------------------------------------------------------- dialogues
 
-    async def create(self, session: CodeSession) -> CodeSession:
-        def work(db: sqlite3.Connection) -> CodeSession:
-            _insert(db, "code_sessions", _row_of(session))
-            return _session(db, session.id)
+    async def find(self, dialogue_id: str) -> Dialogue:
+        return await self._run(lambda db: _dialogue(db, dialogue_id))
 
-        return await self._run(work, writes=True)
-
-    async def get_session(self, session_id: str) -> CodeSession:
-        return await self._run(lambda db: _session(db, session_id))
-
-    async def list_sessions(
-        self, cursor: tuple[int, str] | None, limit: int, query: str = ""
-    ) -> CodePage:
+    async def browse(
+        self, search: str = "", *, after: DialogueMark | None = None, limit: int
+    ) -> DialoguePage:
         clauses: list[str] = []
         parameters: list[object] = []
-        if cursor is not None:
+        if after is not None:
             clauses.append("(r.updated_at, r.id) < (?, ?)")
-            parameters.extend(cursor)
-        if query:
+            parameters.extend(after)
+        if search:
             # `instr`, not `LIKE`: what is searched for has no wildcards.
             clauses.append(
                 "(instr(r.title_search, ?) > 0 OR instr(r.cwd_search, ?) > 0)"
             )
-            parameters.extend((query.casefold(),) * 2)
+            parameters.extend((search.casefold(),) * 2)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
-        def work(db: sqlite3.Connection) -> CodePage:
+        def work(db: sqlite3.Connection) -> DialoguePage:
             # One more than asked tells whether another page follows.
             found = _select(
                 db,
-                CodeSession,
-                f"FROM code_sessions r {where} "
-                "ORDER BY r.updated_at DESC, r.id DESC LIMIT ?",
+                _DIALOGUES,
+                f"{where} ORDER BY r.updated_at DESC, r.id DESC LIMIT ?",
                 (*parameters, limit + 1),
             )
             page = found[:limit]
+            older = None
             if len(found) > limit and page:
-                return CodePage(page, (page[-1].updated_at, page[-1].id))
-            return CodePage(page)
+                older = DialogueMark(page[-1].stamp.changed_at, page[-1].id)
+            return DialoguePage(dialogues=page, older=older)
 
         return await self._run(work)
 
-    async def update_settings(
-        self, session: CodeSession, expected_revision: int
-    ) -> CodeSession:
-        def work(db: sqlite3.Connection) -> CodeSession:
-            _store_settings(db, session, expected_revision)
-            return _session(db, session.id)
+    async def add(self, dialogue: Dialogue) -> Dialogue:
+        def work(db: sqlite3.Connection) -> Dialogue:
+            _insert(db, _DIALOGUES, dialogue)
+            return _dialogue(db, dialogue.id)
 
         return await self._run(work, writes=True)
 
-    async def delete(self, session_id: str) -> None:
+    async def choose(
+        self, dialogue_id: str, choices: Choices, *, revision: int
+    ) -> Dialogue:
+        def work(db: sqlite3.Connection) -> Dialogue:
+            stored = _dialogue_at(db, dialogue_id, revision)
+            _change(db, stored, "choices", choices)
+            return _dialogue(db, dialogue_id)
+
+        return await self._run(work, writes=True)
+
+    async def remove(self, dialogue_id: str) -> None:
         def work(db: sqlite3.Connection) -> None:
-            db.execute("DELETE FROM code_sessions WHERE id = ?", (session_id,))
+            db.execute("DELETE FROM code_sessions WHERE id = ?", (dialogue_id,))
             db.execute(
-                "INSERT OR IGNORE INTO code_deleted(id) VALUES(?)", (session_id,)
+                "INSERT OR IGNORE INTO code_deleted(id) VALUES(?)", (dialogue_id,)
             )
 
         await self._run(work, writes=True)
 
-    async def is_deleted(self, session_id: str) -> bool:
+    async def was_removed(self, dialogue_id: str) -> bool:
         def work(db: sqlite3.Connection) -> bool:
-            found = db.execute("SELECT 1 FROM code_deleted WHERE id = ?", (session_id,))
+            found = db.execute(
+                "SELECT 1 FROM code_deleted WHERE id = ?", (dialogue_id,)
+            )
             return found.fetchone() is not None
 
         return await self._run(work)
 
-    async def pending_deletions(self) -> tuple[CodeSession, ...]:
+    async def removals_pending(self) -> tuple[Dialogue, ...]:
         return await self._run(
             lambda db: _select(
-                db,
-                CodeSession,
-                "FROM code_sessions r JOIN code_deleted d ON d.id = r.id ORDER BY r.id",
+                db, _DIALOGUES, "JOIN code_deleted d ON d.id = r.id ORDER BY r.id"
             )
         )
 
-    # ----------------------------------------------------- runs, items, prompts
+    # --------------------------------------------- turns, entries and questions
 
-    async def admit_run(
-        self,
-        session: CodeSession,
-        run: CodeRun,
-        item: CodeItem,
-        expected_revision: int,
-    ) -> tuple[CodeSession, CodeRun]:
-        def work(db: sqlite3.Connection) -> tuple[CodeSession, CodeRun]:
-            _store_settings(db, session, expected_revision)
+    async def open_turn(
+        self, turn: Turn, entry: Entry, choices: Choices, *, revision: int
+    ) -> tuple[Dialogue, Turn]:
+        dialogue_id = turn.dialogue_id
+
+        def work(db: sqlite3.Connection) -> tuple[Dialogue, Turn]:
+            stored = _dialogue_at(db, dialogue_id, revision)
             busy = db.execute(
-                f"SELECT 1 FROM code_runs WHERE session_id = ? "
+                "SELECT 1 FROM code_runs WHERE session_id = ? "
                 f"AND status IN ({_ACTIVE})",
-                (session.id,),
+                (dialogue_id,),
             ).fetchone()
             if busy is not None:
-                raise CodeConflictError(
-                    f"code session {session.id} already has an active run"
+                raise DialogueConflict(
+                    f"dialogue {dialogue_id} is busy with another turn"
                 )
-            (ordinal,) = db.execute(
+            _change(db, stored, "choices", choices)
+            (number,) = db.execute(
                 "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM code_runs "
                 "WHERE session_id = ?",
-                (session.id,),
+                (dialogue_id,),
             ).fetchone()
-            admitted = run.model_copy(update={"ordinal": ordinal})
-            _insert(db, "code_runs", _row_of(admitted))
-            _insert(db, "code_items", _row_of(item))
-            return _session(db, session.id), admitted
+            opened = turn.model_copy(update={"number": number})
+            _insert(db, _TURNS, opened)
+            _insert(db, _ENTRIES, entry)
+            return _dialogue(db, dialogue_id), opened
 
         return await self._run(work, advances=True)
 
-    async def save_progress(
+    async def advance(
         self,
-        session: CodeSession,
-        expected_revision: int,
+        dialogue_id: str,
         *,
-        run: CodeRun | None = None,
-        items: Sequence[CodeItem] = (),
-        prompts: Sequence[CodePrompt] = (),
-    ) -> None:
-        def work(db: sqlite3.Connection) -> None:
-            _session_at(db, session.id, expected_revision)
-            if session.revision != expected_revision:
-                _update(db, "code_sessions", _row_of(session), _PROGRESS, ("id",))
-            # A run before its items, an item before its prompt: the keys ask it.
-            if run is not None:
-                _save(
-                    db,
-                    "code_runs",
-                    run,
-                    frozenset({"ordinal", "text", "model", "mode", "created_at"}),
-                )
-            for item in items:
-                _save(db, "code_items", item, frozenset({"run_id", "sequence"}))
-            for prompt in prompts:
-                _save(db, "code_prompts", prompt, frozenset())
+        revision: int,
+        agent: AgentState | None = None,
+        turn: Turn | None = None,
+        entries: Sequence[Entry] = (),
+        questions: Sequence[Question] = (),
+    ) -> Dialogue:
+        def work(db: sqlite3.Connection) -> Dialogue:
+            stored = _dialogue_at(db, dialogue_id, revision)
+            if agent is not None:
+                _change(db, stored, "agent", agent)
+            # A turn before its entries, an entry before its question: the keys ask it.
+            if turn is not None:
+                _save(db, _TURNS, turn, "progress")
+            for entry in entries:
+                _save(db, _ENTRIES, entry, "content", "origin")
+            for question in questions:
+                changing = ("link", "inquiry", "state", "answer_id", "error")
+                _save(db, _QUESTIONS, question, *changing)
+            return _dialogue(db, dialogue_id)
 
-        await self._run(work, advances=True)
+        return await self._run(work, advances=True)
 
-    async def claim_prompt(
-        self, session_id: str, prompt_id: str, response_id: str, generation: str
-    ) -> CodePrompt:
-        def work(db: sqlite3.Connection) -> CodePrompt:
+    async def claim(
+        self, dialogue_id: str, entry_id: str, *, answer_id: str, link: str
+    ) -> Question:
+        def work(db: sqlite3.Connection) -> Question:
             found = _select(
                 db,
-                CodePrompt,
-                "FROM code_prompts r WHERE r.session_id = ? AND r.id = ?",
-                (session_id, prompt_id),
+                _QUESTIONS,
+                "WHERE r.session_id = ? AND r.id = ?",
+                (dialogue_id, entry_id),
             )
             if not found:
-                raise CodeNotFoundError(f"code prompt not found: {prompt_id}")
-            prompt = found[0]
-            if prompt.generation == generation:
-                if prompt.response_id == response_id:
-                    return prompt
-                if prompt.status == "pending":
-                    claimed = prompt.model_copy(
-                        update={"status": "answering", "response_id": response_id}
-                    )
-                    _save(db, "code_prompts", claimed, frozenset())
-                    return claimed
-            raise CodeConflictError(f"code prompt {prompt_id} is no longer open")
+                raise DialogueMissing(f"question not found: {entry_id}")
+            question = found[0]
+            if question.answer_id == answer_id:
+                # The answer that won, repeated: after a reconnection the caller
+                # has another link, and the claim is still its own.
+                return question
+            if question.state is QuestionState.PENDING and question.link == link:
+                claimed = question.model_copy(
+                    update={"state": QuestionState.ANSWERING, "answer_id": answer_id}
+                )
+                _update(db, _QUESTIONS, claimed, ("status", "response_id"))
+                return claimed
+            raise DialogueConflict(f"question {entry_id} is no longer open")
 
         return await self._run(work, writes=True)
 
-    async def get_run(self, session_id: str, run_id: str) -> CodeRun | None:
+    async def turn(self, dialogue_id: str, turn_id: str | None = None) -> Turn | None:
         found = await self._run(
             lambda db: _select(
                 db,
-                CodeRun,
-                "FROM code_runs r WHERE r.session_id = ? AND r.id = ?",
-                (session_id, run_id),
-            )
-        )
-        return found[0] if found else None
-
-    async def latest_run(self, session_id: str) -> CodeRun | None:
-        found = await self._run(
-            lambda db: _select(
-                db,
-                CodeRun,
-                "FROM code_runs r WHERE r.session_id = ? "
+                _TURNS,
+                "WHERE r.session_id = ? AND r.id = COALESCE(?, r.id) "
                 "ORDER BY r.ordinal DESC LIMIT 1",
-                (session_id,),
+                (dialogue_id, turn_id),
             )
         )
         return found[0] if found else None
 
-    async def runs(self, session_id: str) -> tuple[CodeRun, ...]:
+    async def turns(self, dialogue_id: str) -> tuple[Turn, ...]:
         return await self._run(
             lambda db: _select(
-                db,
-                CodeRun,
-                "FROM code_runs r WHERE r.session_id = ? ORDER BY r.ordinal",
-                (session_id,),
+                db, _TURNS, "WHERE r.session_id = ? ORDER BY r.ordinal", (dialogue_id,)
             )
         )
 
-    async def prompts(self, session_id: str) -> tuple[CodePrompt, ...]:
+    async def questions(self, dialogue_id: str) -> tuple[Question, ...]:
         return await self._run(
             lambda db: _select(
-                db,
-                CodePrompt,
-                "FROM code_prompts r WHERE r.session_id = ? ORDER BY r.id",
-                (session_id,),
+                db, _QUESTIONS, "WHERE r.session_id = ? ORDER BY r.id", (dialogue_id,)
             )
         )
 
-    async def items(
-        self, session_id: str, before: tuple[int, int] | None, limit: int | None
-    ) -> tuple[CodeItem, ...]:
-        found = await self._run(lambda db: _latest_items(db, session_id, before, limit))
-        return tuple(item for _, item in reversed(found))
-
-    async def item_page(
-        self, session_id: str, before: tuple[int, int] | None, limit: int | None
-    ) -> CodeItemPage:
-        def work(db: sqlite3.Connection) -> CodeItemPage:
-            # One more than asked tells whether there are earlier items.
-            found = _latest_items(
-                db, session_id, before, None if limit is None else limit + 1
+    async def transcript(
+        self,
+        dialogue_id: str,
+        *,
+        before: EntryMark | None = None,
+        limit: int | None = None,
+    ) -> Transcript:
+        def work(db: sqlite3.Connection) -> Transcript:
+            # One more than asked tells whether there are earlier entries.
+            found = _latest_entries(
+                db, dialogue_id, before, None if limit is None else limit + 1
             )
             page = found if limit is None else found[:limit]
-            next_before = None
-            if len(found) > len(page) and page:
-                ordinal, oldest = page[-1]
-                next_before = (ordinal, oldest.sequence)
-            items = tuple(item for _, item in reversed(page))
-            run_ids = json.dumps(sorted({item.run_id for item in items}))
-            runs = _select(
+            entries = tuple(entry for _, entry in reversed(page))
+            turn_ids = json.dumps(sorted({entry.turn_id for entry in entries}))
+            turns = _select(
                 db,
-                CodeRun,
-                "FROM code_runs r WHERE r.session_id = ? "
-                "AND r.id IN (SELECT value FROM json_each(?)) ORDER BY r.ordinal",
-                (session_id, run_ids),
+                _TURNS,
+                "WHERE r.session_id = ? AND r.id IN "
+                "(SELECT value FROM json_each(?)) ORDER BY r.ordinal",
+                (dialogue_id, turn_ids),
             )
-            return CodeItemPage(items, runs, next_before)
+            older = page[-1][0] if len(found) > len(page) and page else None
+            return Transcript(entries=entries, turns=turns, older=older)
 
         return await self._run(work)

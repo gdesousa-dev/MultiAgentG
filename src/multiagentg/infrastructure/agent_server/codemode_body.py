@@ -826,13 +826,16 @@ def _leer_pagina(args: Any, cwd: str | None) -> Any:
             "a fetch from inside a running execute script cannot open one, so it "
             "is refused"
         )
+    from multiagentg.infrastructure.agent_server import web_destinations
     from multiagentg.infrastructure.web.fetch import FetchError, read
 
     formato = args.get("format", "markdown")
     if not isinstance(formato, str) or not formato.strip():
         formato = "markdown"
     try:
-        pagina = read(url.strip(), format=formato)
+        pagina = read(
+            url.strip(), format=formato, allowed=web_destinations.of_the_user()
+        )
     except FetchError as exc:
         raise ValueError(str(exc)) from exc
     texto = pagina.text

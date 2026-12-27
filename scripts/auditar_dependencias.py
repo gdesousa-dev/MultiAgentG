@@ -1,20 +1,21 @@
-"""Auditoría de dependencias: la séptima puerta de la CI (job `dependencias`).
+"""Dependency audit: the seventh gate of the CI (job `dependencias`).
 
-El dueño no quiere correos de un robot que actualiza versiones: quiere que la
-CI avise si una dependencia tiene una vulnerabilidad conocida, y que se
-arregle (decisión del 2026-10-01). Este script:
+The owner wants no robot that updates versions: the CI says when a dependency has
+a known vulnerability, and that gets fixed (decision of 2026-10-01). This script:
 
-- exporta el lock de Python (`uv export --frozen`) y lo pasa por `pip-audit`,
-  con la versión fijada en `PIP_AUDIT`;
-- pasa el lock del canvas por `npm audit --omit=dev` (lo que llega al
-  producto; las herramientas de desarrollo no se sirven);
-- descuenta los avisos aceptados en `auditoria_excepciones.toml`, cada uno con
-  su motivo escrito;
-- y sale con 1 si queda alguno, con una anotación `::error::` por aviso para
-  que se lea en el check-run.
+- exports the Python lock (`uv export --frozen`) and gives it to `pip-audit`, at
+  the version pinned in `PIP_AUDIT`;
+- gives the canvas lock to `npm audit --omit=dev` (what reaches the product;
+  development tools are not served);
+- asks OSV, which carries the RustSec advisories, about each registry crate of
+  the desktop app's `Cargo.lock`, without Rust and without compiling;
+- drops the advisories accepted in `auditoria_excepciones.toml`, each with its
+  reason in writing;
+- and exits with 1 if any is left, with one `::error::` annotation each so that
+  it can be read in the check run.
 
-Las dos consultas salen a los mismos registros de donde ya se descargan los
-paquetes (PyPI y el registro de npm); no hay más tráfico.
+PyPI and the npm registry are where the packages already come from. OSV is sent
+the names and versions of the crates, nothing else.
 """
 
 import json
@@ -23,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,6 +33,10 @@ RAIZ = Path(__file__).resolve().parents[1]
 CANVAS = RAIZ / "vendor" / "agent-canvas"
 EXCEPCIONES = Path(__file__).with_name("auditoria_excepciones.toml")
 PIP_AUDIT = "pip-audit==2.10.1"
+CARGO_LOCK = RAIZ / "desktop-tauri" / "Cargo.lock"
+OSV = "https://api.osv.dev/v1"
+# The most queries that one `querybatch` request takes.
+OSV_BATCH = 1000
 
 
 @dataclass(frozen=True)
@@ -196,10 +203,75 @@ def auditar_npm() -> list[Aviso]:
     return avisos_npm(informe)
 
 
+def cargo_packages(lock: Path) -> list[tuple[str, str]]:
+    """The crates of the lock that come from a registry, as `(name, version)`."""
+    data = tomllib.loads(lock.read_text(encoding="utf-8"))
+    found = sorted(
+        {
+            (package["name"], package["version"])
+            for package in data.get("package", [])
+            if package.get("source", "").startswith("registry+")
+        }
+    )
+    if not found:
+        raise RuntimeError(f"{lock.name} names no registry crate: nothing was audited")
+    return found
+
+
+def osv(path: str, body: dict | None = None) -> dict:
+    """One call to the OSV API: a POST when there is a body."""
+    request = urllib.request.Request(
+        f"{OSV}/{path}",
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"OSV could not audit ({path}): {exc}") from exc
+
+
+def cargo_advisories(
+    packages: list[tuple[str, str]], ask: Callable[..., dict]
+) -> list[Aviso]:
+    """The advisories OSV holds for those crates; a withdrawn one does not count."""
+    # `(name, version, page token)`; the first page has no token.
+    pending = [(name, version, "") for name, version in packages]
+    hits = set()
+    while pending:
+        batch, pending = pending[:OSV_BATCH], pending[OSV_BATCH:]
+        queries = []
+        for name, version, token in batch:
+            query = {
+                "package": {"name": name, "ecosystem": "crates.io"},
+                "version": version,
+            }
+            queries.append(query | {"page_token": token} if token else query)
+        results = ask("querybatch", {"queries": queries})["results"]
+        for (name, version, _), result in zip(batch, results, strict=True):
+            hits.update((name, version, v["id"]) for v in result.get("vulns", []))
+            if token := result.get("next_page_token"):
+                pending.append((name, version, token))
+
+    advisories = []
+    for name, version, advisory in sorted(hits):
+        # The batch answers with ids only; the aliases, which the exceptions may
+        # name, and the withdrawal are in the record.
+        record = ask(f"vulns/{advisory}")
+        if "withdrawn" in record:
+            continue
+        ids = (advisory, *record.get("aliases", []))
+        summary = record.get("summary", "")[:160]
+        advisories.append(Aviso("rust", name, version, ids, summary))
+    return advisories
+
+
 def main() -> int:
     aceptados = cargar_excepciones()
     with tempfile.TemporaryDirectory(prefix="auditoria-") as carpeta:
         avisos = auditar_python(Path(carpeta)) + auditar_npm()
+    avisos += cargo_advisories(cargo_packages(CARGO_LOCK), osv)
     quedan = pendientes(avisos, aceptados)
     for aviso in quedan:
         print(f"::error::{aviso.texto()}")

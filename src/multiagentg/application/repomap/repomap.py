@@ -12,6 +12,7 @@ import functools
 import math
 import os
 import re
+import stat
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
@@ -37,6 +38,8 @@ UPDATING_REPO_MAP_MESSAGE = "Updating the repository map..."
 
 _QUERIES = Path(__file__).parent / "queries"
 _KINDS = {"name.definition.": "def", "name.reference.": "ref"}
+#: The capture of a name that some pattern takes for a use and is not one.
+_UNUSED = "name.unused"
 
 # Ranking weights. Only the order they produce matters.
 _MENTIONED_NAME = 10.0
@@ -277,10 +280,15 @@ class RepoMap:
     def get_tags(self, fname: str, rel_fname: str) -> list[Tag]:
         """The tags of a file, parsed again only when the file has changed."""
         path = os.path.abspath(fname)
-        if not os.path.isfile(path):
+        # One question to the disk: between two, the file could go away.
+        try:
+            status = os.stat(path)
+        except OSError:
+            status = None
+        if status is None or not stat.S_ISREG(status.st_mode):
             self._warn_skipped(fname)
             return []
-        mtime = os.path.getmtime(path)
+        mtime = status.st_mtime
         entry = self._with_cache(lambda cache: cache.get(path))
         if entry is not None and entry["mtime"] == mtime:
             return entry["data"]
@@ -301,7 +309,7 @@ class RepoMap:
 
         tree = get_parser(lang).parse(code.encode("utf-8", errors="replace"))
         found: dict[tuple[int, int, str], Tag] = {}
-        ignored: set[tuple[int, int]] = set()
+        not_uses: set[tuple[int, int]] = set()
         for capture, nodes in QueryCursor(query).captures(tree.root_node).items():
             kind = next(
                 (kind for start, kind in _KINDS.items() if capture.startswith(start)),
@@ -309,19 +317,19 @@ class RepoMap:
             )
             for node in nodes:
                 span = (node.start_byte, node.end_byte)
-                if capture == "ignore":
-                    ignored.add(span)
+                if capture == _UNUSED:
+                    not_uses.add(span)
                 if kind is None:
                     continue
                 name = (node.text or b"").decode("utf-8", errors="replace")
                 line = node.start_point[0]
                 found[*span, kind] = Tag(rel_fname, fname, line, name, kind)
         # A declared name is not also a use of it.
-        ignored.update((start, end) for start, end, kind in found if kind == "def")
+        not_uses.update((start, end) for start, end, kind in found if kind == "def")
         tags = [
             found[start, end, kind]
             for start, end, kind in sorted(found)
-            if kind == "def" or (start, end) not in ignored
+            if kind == "def" or (start, end) not in not_uses
         ]
 
         if {tag.kind for tag in tags} == {"def"}:

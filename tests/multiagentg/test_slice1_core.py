@@ -1,7 +1,6 @@
-"""Slice 1 — core data model + contracts + SQLite round-trip.
+"""Slice 1 — dialogue types and their SQLite round trip.
 
-Acceptance criteria: crear sesión, run e item en SQLite y recuperarlos con
-paginación por cursor. Test de round-trip.
+A dialogue, a turn and its entries go into SQLite and come back by pages.
 """
 
 import tempfile
@@ -9,8 +8,18 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.domain.dialogue import (
+    Ask,
+    Choices,
+    Content,
+    Dialogue,
+    DialogueConflict,
+    Entry,
+    Progress,
+    Turn,
+    TurnState,
+)
 from multiagentg.domain.failures import FailureKind
-from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
 from multiagentg.infrastructure.store.sqlite import SqliteStore
 
 
@@ -27,218 +36,98 @@ async def test_failure_kind_has_quota_exhausted():
     assert FailureKind.UPSTREAM
 
 
-@pytest.mark.asyncio
-async def test_session_has_no_hardcoded_codex_harness():
-    # MultiAgentG must not assume a concrete agent
-    session = CodeSession(cwd="/tmp", model="test-model")
-    # harness_type is optional, not Literal["codex"]
-    assert session.harness_type is None
-    # Should allow any harness type
-    s2 = CodeSession(cwd="/tmp", model="test-model", harness_type="custom-executor")
-    assert s2.harness_type == "custom-executor"
-    # Must have revision, version, epoch from first commit
-    assert session.revision == 1
-    assert session.version == 1
-    assert session.epoch
-    assert len(session.epoch) > 0
+def _entry(turn: Turn, position: int, kind: str, text: str) -> Entry:
+    return Entry(
+        dialogue_id=turn.dialogue_id,
+        turn_id=turn.id,
+        position=position,
+        content=Content(kind=kind, text=text, finished=True),
+    )
+
+
+def test_a_dialogue_assumes_no_agent():
+    dialogue = Dialogue(folder="/tmp", choices=Choices(model="test-model"))
+    assert dialogue.choices.driver is None
+    # Any agent program can be named: there is no closed list.
+    custom = Choices(model="test-model", driver="custom-executor")
+    assert custom.driver == "custom-executor"
+    assert (dialogue.stamp.revision, dialogue.stamp.version) == (1, 1)
+    assert dialogue.agent.epoch
 
 
 @pytest.mark.asyncio
-async def test_sqlite_round_trip_session_run_item():
+async def test_sqlite_round_trip_of_a_dialogue():
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "test.db"
-        store = SqliteStore(db_path)
+        store = SqliteStore(Path(tmp) / "test.db")
         await store.start()
 
-        # Create session
-        session = CodeSession(
-            cwd="/tmp", model="claude-sonnet-4-5", title="Test session"
+        choices = Choices(model="claude-sonnet-4-5", title="Test session")
+        dialogue = Dialogue(folder="/tmp", choices=choices)
+        created = await store.add(dialogue)
+        assert created == dialogue
+        fetched = await store.find(dialogue.id)
+        assert (fetched.folder, fetched.choices.title) == ("/tmp", "Test session")
+
+        ask = Ask(text="hola mundo", model="claude-sonnet-4-5")
+        turn = Turn(dialogue_id=dialogue.id, ask=ask)
+        first = _entry(turn, 1, "user", "hola mundo")
+        moved, opened = await store.open_turn(turn, first, choices, revision=1)
+        assert (moved.stamp.revision, moved.stamp.version) == (2, 2)
+        assert (opened.number, opened.ask.text) == (1, "hola mundo")
+
+        running = opened.model_copy(
+            update={"progress": Progress(state=TurnState.RUNNING, submitted=True)}
         )
-        created = await store.create(session)
-        assert created.id == session.id
-        assert created.revision == 1
-        assert created.version == 1
-        assert created.epoch
+        answers = [
+            _entry(turn, 2, "assistant", "respuesta 1"),
+            _entry(turn, 3, "assistant", "respuesta 2"),
+        ]
+        await store.advance(dialogue.id, revision=2, turn=running, entries=answers)
 
-        # Get session back
-        fetched = await store.get_session(session.id)
-        assert fetched.id == session.id
-        assert fetched.cwd == "/tmp"
-        assert fetched.title == "Test session"
+        everything = await store.transcript(dialogue.id)
+        assert everything.entries == (first, *answers)
+        assert everything.turns == (running,)
 
-        # Admit run + item (first turn)
-        run = CodeRun(
-            session_id=session.id,
-            text="hola mundo",
-            model="claude-sonnet-4-5",
-        )
-        item = CodeItem(
-            session_id=session.id,
-            sequence=1,
-            run_id=run.id,
-            kind="user",
-            text="hola mundo",
-            complete=True,
-        )
+        last = await store.transcript(dialogue.id, limit=2)
+        assert last.entries == tuple(answers)
+        assert last.older is not None
+        earlier = await store.transcript(dialogue.id, before=last.older, limit=2)
+        assert (earlier.entries, earlier.older) == ((first,), None)
 
-        updated_session, admitted_run = await store.admit_run(
-            created, run, item, expected_revision=1
-        )
-        assert updated_session.revision == 2
-        assert updated_session.version == 2
-        assert admitted_run.ordinal == 1
-        assert admitted_run.text == "hola mundo"
-
-        # Items with pagination
-        items = await store.items(session.id, before=None, limit=None)
-        assert len(items) == 1
-        assert items[0].text == "hola mundo"
-
-        # Add more items to test cursor pagination
-        # Need to save progress for additional items
-        run2 = admitted_run.model_copy(
-            update={"status": "running", "submission_started": True}
-        )
-        item2 = CodeItem(
-            session_id=session.id,
-            sequence=2,
-            run_id=run.id,
-            kind="assistant",
-            text="respuesta 1",
-            complete=True,
-        )
-        item3 = CodeItem(
-            session_id=session.id,
-            sequence=3,
-            run_id=run.id,
-            kind="assistant",
-            text="respuesta 2",
-            complete=True,
-        )
-
-        await store.save_progress(
-            updated_session, expected_revision=2, run=run2, items=[item2, item3]
-        )
-
-        # Paginated retrieval
-        all_items = await store.items(session.id, before=None, limit=None)
-        assert len(all_items) == 3
-
-        # Page 1: limit 2 from end
-        page1 = await store.item_page(session.id, before=None, limit=2)
-        assert len(page1.items) == 2
-        assert page1.next_before is not None
-        # Should have the last 2 items (seq 2,3) in ascending order
-        assert page1.items[0].sequence == 2
-        assert page1.items[1].sequence == 3
-
-        # Page 2: before cursor from page1
-        page2 = await store.item_page(session.id, before=page1.next_before, limit=2)
-        assert len(page2.items) == 1
-        assert page2.items[0].sequence == 1
-
-        # List sessions with cursor
-        page = await store.list_sessions(cursor=None, limit=10)
-        assert len(page.sessions) == 1
-        assert page.sessions[0].id == session.id
-
-        # Check epoch/cursor properties
+        page = await store.browse(limit=10)
+        assert [found.id for found in page.dialogues] == [dialogue.id]
         assert store.epoch
         assert store.cursor >= 1
-
         await store.close()
 
 
 @pytest.mark.asyncio
 async def test_sqlite_revision_conflict_detection():
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "test.db"
-        store = SqliteStore(db_path)
+        store = SqliteStore(Path(tmp) / "test.db")
         await store.start()
+        choices = Choices(model="test-model")
+        dialogue = await store.add(Dialogue(folder="/tmp", choices=choices))
 
-        session = CodeSession(cwd="/tmp", model="test-model")
-        created = await store.create(session)
+        def next_turn(position: int) -> tuple[Turn, Entry]:
+            ask = Ask(text="test", model="test-model")
+            turn = Turn(dialogue_id=dialogue.id, ask=ask)
+            return turn, _entry(turn, position, "user", "test")
 
-        run = CodeRun(session_id=session.id, text="test", model="test-model")
-        item = CodeItem(
-            session_id=session.id,
-            sequence=1,
-            run_id=run.id,
-            kind="user",
-            text="test",
-            complete=True,
+        _, opened = await store.open_turn(*next_turn(1), choices, revision=1)
+        # A revision somebody else has left behind.
+        with pytest.raises(DialogueConflict):
+            await store.open_turn(*next_turn(2), choices, revision=1)
+        # The right one, while the first turn still occupies the dialogue.
+        with pytest.raises(DialogueConflict):
+            await store.open_turn(*next_turn(2), choices, revision=2)
+
+        completed = opened.model_copy(
+            update={"progress": Progress(state=TurnState.COMPLETED)}
         )
-
-        # First admit with correct revision should succeed
-        updated, _ = await store.admit_run(created, run, item, expected_revision=1)
-
-        # Second admit with stale revision should fail
-        run2 = CodeRun(session_id=session.id, text="test2", model="test-model")
-        item2 = CodeItem(
-            session_id=session.id,
-            sequence=2,
-            run_id=run2.id,
-            kind="user",
-            text="test2",
-            complete=True,
+        fresh = await store.advance(dialogue.id, revision=2, turn=completed)
+        _, second = await store.open_turn(
+            *next_turn(2), choices, revision=fresh.stamp.revision
         )
-        from multiagentg.domain.models import CodeConflictError
-
-        with pytest.raises(CodeConflictError):
-            await store.admit_run(created, run2, item2, expected_revision=1)
-
-        # With correct revision should succeed if no active run
-        # But there is active run (preparing), so it should fail with busy
-        # Let's complete the first run
-        completed_run = CodeRun(
-            session_id=session.id,
-            text="test",
-            model="test-model",
-            ordinal=1,
-            status="completed",
-            id=run.id,
-        )
-        await store.save_progress(updated, expected_revision=2, run=completed_run)
-
-        # Now admit second run with correct revision
-        fresh = await store.get_session(session.id)
-        run2 = CodeRun(session_id=session.id, text="test2", model="test-model")
-        item2 = CodeItem(
-            session_id=session.id,
-            sequence=2,
-            run_id=run2.id,
-            kind="user",
-            text="test2",
-            complete=True,
-        )
-        _updated2, admitted2 = await store.admit_run(
-            fresh, run2, item2, expected_revision=fresh.revision
-        )
-        assert admitted2.ordinal == 2
-
+        assert second.number == 2
         await store.close()
-
-
-@pytest.mark.asyncio
-async def test_harness_protocols_exist():
-    # Ensure protocols are importable and have expected methods
-    from multiagentg.domain.harness import (
-        HarnessConnection,
-        HarnessFactory,
-        HarnessSelection,
-    )
-
-    # Check that they are Protocols (have expected attributes)
-    assert hasattr(HarnessConnection, "__protocol_attrs__") or hasattr(
-        HarnessConnection, "_is_protocol"
-    )
-    # Check methods exist in annotations
-    assert "create_thread" in HarnessConnection.__annotations__ or hasattr(
-        HarnessConnection, "create_thread"
-    )
-    assert "open" in HarnessSelection.__annotations__ or hasattr(
-        HarnessSelection, "open"
-    )
-    assert "catalog" in HarnessFactory.__annotations__ or hasattr(
-        HarnessFactory, "catalog"
-    )

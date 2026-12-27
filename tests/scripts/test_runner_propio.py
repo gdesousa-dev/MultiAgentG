@@ -2,6 +2,7 @@
 propio y ninguno deja abierta una puerta al código ajeno."""
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -66,3 +67,26 @@ def test_checkout_sin_credenciales_persistentes(ruta):
         for paso in job["steps"]:
             if paso.get("uses", "").startswith("actions/checkout@"):
                 assert paso["with"]["persist-credentials"] is False
+
+
+def test_uv_is_pinned_uncached_and_checks_for_malware():
+    flujo = _cargar(RAIZ / ".github" / "workflows" / "tests.yml")
+    manifest = tomllib.loads(
+        (RAIZ / "installer" / "third_party.toml").read_text(encoding="utf-8")
+    )
+    expected = {
+        "UV_MALWARE_CHECK": "1",
+        "UV_PREVIEW_FEATURES": "malware-check",
+        "UV_PYTHON_PREFERENCE": "only-managed",
+    }
+    assert {name: flujo["env"].get(name) for name in expected} == expected
+    steps = [
+        step
+        for job in flujo["jobs"].values()
+        for step in job["steps"]
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert steps
+    pin = manifest["tool"]["uv"]["version"]
+    for step in steps:
+        assert step.get("with") == {"version": pin, "enable-cache": False}

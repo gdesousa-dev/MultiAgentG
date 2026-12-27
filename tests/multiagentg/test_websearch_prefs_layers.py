@@ -3,7 +3,7 @@
 The four knobs of `domain.websearch.WebsearchPolicy` are the product's own
 configuration, so they are read from where the product declares them: the
 `websearch` section of `prefs.toml`, the state folder's first and a project's
-`.mag/prefs.toml` over it (P-120), the project winning key by key. Those are the
+`.mag/prefs.toml` over it (P-120), which only tightens it. Those are the
 same two reads, with the same precedence, that `[presupuesto]` (B-34) is read
 with, through `presupuesto.section_in_force`: one reader for both sections, no
 second configuration store.
@@ -92,15 +92,15 @@ def test_the_state_section_seeds_every_knob(tmp_path, monkeypatch) -> None:
     assert politica.cost_per_query == 0.004
 
 
-def test_the_project_layer_wins_key_by_key(tmp_path, monkeypatch) -> None:
+def test_the_project_layer_tightens_key_by_key(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
     _sembrar(tmp_path, SEMBRADA)
     proyecto = _capa(
         tmp_path / "proyecto", "[websearch]\nenabled = true\ncost_per_query = 0.01\n"
     )
     politica = websearch_route.politica_de_busqueda(str(proyecto))
-    # What the project names wins...
-    assert politica.enabled is True
+    # The user switched it off, so it stays off; a higher price counts more...
+    assert politica.enabled is False
     assert politica.cost_per_query == 0.01
     # ...and everything it does not name keeps the value of the state folder.
     assert politica.provider == "tavily"

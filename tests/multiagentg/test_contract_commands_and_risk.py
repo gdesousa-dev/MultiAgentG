@@ -3,6 +3,11 @@
 import pytest
 from pydantic import ValidationError
 
+from multiagentg.application.command_gate import (
+    Accion,
+    ContextoDePuerta,
+    decidir_comando,
+)
 from multiagentg.domain.commands import (
     ShellCommand,
     ShellWord,
@@ -19,6 +24,8 @@ from multiagentg.domain.risk import (
     NeverConfirm,
     SecurityRisk,
 )
+from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.risk.reglas import Regla
 
 
 def _commands(source: str) -> list[ShellCommand]:
@@ -236,3 +243,89 @@ def test_a_pipeline_hanging_from_a_heredoc_is_not_whole():
     (pipeline,) = iter_pipelines(parse_shell_program("cat <<EOF | sh\nx\nEOF"))
     assert [command_basename(c) for c in pipeline.commands] == ["sh"]
     assert pipeline.complete is False
+
+
+# ------------------------------------------------ descriptors and dropped text
+@pytest.mark.parametrize(
+    ("source", "name", "words", "assignments"),
+    [
+        ("0</dev/null zz -rf /", "zz", ["-rf", "/"], []),
+        ("0</dev/null sudo zz -rf /", "sudo", ["zz", "-rf", "/"], []),
+        ("A=1 0</dev/null zz -rf /", "zz", ["-rf", "/"], ["A=1"]),
+        ("0</dev/null A=1 zz x", "zz", ["x"], ["A=1"]),
+        ("0>f 0<g zz x", "zz", ["x"], []),
+        ("0<<<text zz x", "zz", ["x"], []),
+        ("zz x 0</dev/null y", "zz", ["x", "y"], []),
+        # With a blank before the operator it is a word like any other.
+        ("0 </dev/null zz", "0", ["zz"], []),
+        ("zz 0 </dev/null", "zz", ["0"], []),
+        ("zz a0</dev/null", "zz", ["a0"], []),
+    ],
+)
+def test_the_number_of_a_redirection_is_not_a_command(
+    source: str, name: str, words: list[str], assignments: list[str]
+):
+    (command,) = iter_commands(parse_shell_program(source))
+    assert command.name is not None
+    assert (command.name.text, command.name.node_type) == (name, "command_name")
+    assert command.name.opaque == name.isdigit() and not command.has_error
+    assert [word.text for word in command.words] == words
+    assert [word.text for word in command.assignments] == assignments
+
+
+def test_a_command_after_a_descriptor_counts_in_its_pipeline():
+    (pipeline,) = iter_pipelines(parse_shell_program("x | 0</dev/null zz -rf /"))
+    assert pipeline.complete
+    assert [command_basename(command) for command in pipeline.commands] == ["x", "zz"]
+
+
+def test_a_quoted_name_after_a_descriptor_stays_opaque():
+    (command,) = iter_commands(parse_shell_program('0<f "zz" x'))
+    assert command.name is not None and command.name.opaque
+
+
+def test_a_redirection_alone_with_its_number_is_not_a_command():
+    program = parse_shell_program("0</dev/null")
+    assert list(iter_commands(program)) == []
+
+
+def test_a_named_descriptor_is_read_through_and_doubted():
+    (command,) = iter_commands(parse_shell_program("{fd}>/dev/null zz -rf /"))
+    assert command_basename(command) == "zz"
+    assert command.has_error
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["zz -r - 2>/dev/null", "zz - 2>f - b", "zz - <<E\nq\nE\n", "zz - 2>f | x"],
+)
+def test_text_that_the_grammar_drops_is_a_doubt(source: str):
+    command = next(iter_commands(parse_shell_program(source)))
+    assert command.has_error
+
+
+@pytest.mark.parametrize(
+    "source", ["zz - >f", "zz a \\\n b \\\n 2>f", "zz a 2>f b", "zz -"]
+)
+def test_a_command_that_is_read_whole_is_not_a_doubt(source: str):
+    (command,) = iter_commands(parse_shell_program(source))
+    assert not command.has_error
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "0</dev/null rm -rf /",
+        "0</dev/null sudo rm -rf /",
+        "A=1 0</dev/null rm -rf /",
+        "x | 0</dev/null rm -rf /",
+        "{fd}>/dev/null rm -rf /",
+    ],
+)
+def test_a_deny_rule_reaches_a_command_after_a_descriptor(command: str):
+    context = ContextoDePuerta(
+        agente=AgentMode("build"),
+        permiso=PermissionMode("bypass"),
+        reglas=(Regla("bash", "rm *", "deny"),),
+    )
+    assert decidir_comando(command, context).accion is Accion.DENEGAR

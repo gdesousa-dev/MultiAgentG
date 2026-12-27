@@ -1,3 +1,5 @@
+# Copyright (c) All-Hands-AI. Licencia MIT.
+# Modificado respecto al original (MAG, automatizaciones). Ver THIRD_PARTY_NOTICES.md.
 """Alembic migration environment.
 
 Supports two database backends:
@@ -19,6 +21,7 @@ identical DDL/schema operations.
 """
 
 import os
+from contextlib import ExitStack
 
 from alembic import context
 from sqlalchemy import create_engine, text
@@ -134,7 +137,9 @@ def run_migrations_online():
     engine = get_engine()
     use_sqlite = is_sqlite()
 
-    with engine.begin() as connection:
+    with ExitStack() as cleanup, engine.begin() as connection:
+        # The pool keeps the connection open until the engine is disposed of.
+        cleanup.callback(engine.dispose)
         # Acquire advisory lock for PostgreSQL only
         if not use_sqlite:
             connection.execute(text(f"SELECT pg_advisory_lock({MIGRATION_LOCK_ID})"))

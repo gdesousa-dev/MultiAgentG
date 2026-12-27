@@ -1,22 +1,33 @@
-name: Propuesta de mejora
-description: Sugiere una mejora para MultiAgentG.
-labels:
-  - enhancement
+name: Feature request
+description: Propose a change or something new
+title: "[Feature]: "
+labels: ["enhancement"]
 body:
   - type: textarea
-    id: que
+    id: problem
     attributes:
-      label: ¿Qué?
-      description: ¿Qué te gustaría que hiciera MultiAgentG?
-      placeholder: Describe la funcionalidad.
+      label: Problem
+      description: What you are trying to do and what stops you today.
     validations:
       required: true
-
   - type: textarea
-    id: porque
+    id: proposal
     attributes:
-      label: ¿Por qué?
-      description: ¿Por qué sería útil?
-      placeholder: Describe el problema o el caso de uso que resolvería.
+      label: Proposal
+      description: What the product should do. An example of use helps.
     validations:
       required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What you do now, or other options you considered.
+  - type: checkboxes
+    id: effects
+    attributes:
+      label: Does it affect any of these?
+      options:
+        - label: What the agent may do without asking
+        - label: Network traffic to a new destination
+        - label: How keys or tokens are stored or sent
+        - label: A new dependency

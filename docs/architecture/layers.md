@@ -59,10 +59,10 @@ nor `filelock`: zero. Everything that touches the system is in `infrastructure` 
 What hexagonal **does** add, and is adopted here:
 
 - **Ports live next to whoever consumes them**, not in a shared folder. A
-  port is a `Protocol` in the package that needs it (`CodeStore` in
-  `domain/harness.py`; `UISource` in `infrastructure/api/server.py`).
+  port is a `Protocol` in the package that needs it (`DialogueReads` and
+  `DialogueWrites` in `domain/dialogue.py`; `UISource` in `infrastructure/api/server.py`).
 - **The adapter lives in `infrastructure`** (or in `presentation`, if it is the
-  interface). `SqliteStore` implements `CodeStore`; `presentation/ui` implements
+  interface). `SqliteStore` implements both; `presentation/ui` implements
   `UISource`.
 - **`application` may also ask for ports**, and then their adapter falls in
   `infrastructure`: `RepoIO`, `TokenCounter` and `TagCache` live in
@@ -102,20 +102,13 @@ uv run mag capas --check    # exit 1 if anything goes up a layer (this is what C
 
 | Layer | Package | Files | Components | Imports from |
 |---|---|---:|---|---|
-<<<<<<< HEAD
-| **domain** | `src/multiagentg/domain/` | 39 | `models` (Session, Run, Item, Prompt), `harness` (contracts), `failures` (FailureKind), `json_types`, `brain` (brain profiles as data), `agents` (the catalog of coding agents: which ones, how they are installed and how they are detected; `mag doctor` and the installer read it), `postpr` (corners, severity and triggers of the post-PR loop), `risk` (risk scale, confirmation policies, permission rules and agent modes), `commands` (classifying shell commands without running them, reading what a script launches —unquoted programs, nested `sh -c`/`pwsh -Command` scripts, wrappers and redirections—, recognizing the interface's read-only probes, reading which files a command writes or deletes without redirecting anything —`cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`— and the `git` forms that run a program or destroy) | nothing of the project |
-| **application** | `src/multiagentg/application/` | 33 | `bench` (measuring: 30 deterministic tasks with their checks and the executor over the `LLMTransport` port; the tasks that ask for a function (`instr-1` and the `edit-N` ones) check it by running it through the `EjecutorPython` port, and only with `--ejecutar-codigo`: without an executor they look at the form, without running anything), `ladder` (health + ranking + failover), `brain_routing` (LLM port, router with failover by bands and `sonda`: the `SondaCerebro` port and the health verdict of `mag health`), `patching` (applying patches and fuzzy block replacement), `loops` (loop detector, with its `EventLog` port), `repomap` (repo map, with its `RepoIO`, `TokenCounter` and `TagCache` ports), `postpr` (orchestrator of the post-PR round and its ports), `confirmation` (the gate that asks before touching), `command_gate` (allowing, confirming or denying a command or an action before running it: it crosses risk, mode, permission rules and the `pre_tool` hook), `comandos` (custom commands with templates), `onboarding` (first start), `agent_install` (installing a coding agent: it decides, asks for confirmation and verifies; its `EntornoAgentes` port is fulfilled by `infrastructure/installer`) | domain |
-| **infrastructure** | `src/multiagentg/infrastructure/` | 142 | `api` (FastAPI + security), `store` (SQLite, epoch/cursor), `runner` (subprocess, lock), `git` (reading status, diff and commits; cloning with cache and lock), `agent_server` (mounts the vendored agent-server behind `mag`: bind, auth and base policy, the guard of its session keys, the body, attempt and rate limits, the execution gate, the server's `git` without the repository's executable config and the tolerance of tools the server does not register; it is not the vendored server; `brain_gateway` is the one brain execution pipeline behind `/v1` and `/brain/v1`, and `harness_protocols` is the harness session contract with the bounded Anthropic Messages and OpenAI Responses translations), `repomap` (`diskcache` and disk behind the map's ports), `installer` (runs `npm`/`uv` without a shell to install and remove agents, and deletes the local state with `mag uninstall`: it is world), `doctor`, `boveda` (encrypted local secrets), `brain_profiles`, `brain_discovery` (the model catalog and the query of the models a foreign URL serves, which goes through the probe), `brain_health` (the HTTP probe of `mag health`, which is also the only path that asks a brain for its model list, with a wall-clock deadline, and `destinos`, the two protections of the foreign URL: no cloud metadata and no clear-text key towards public hosts) and `brain_hooks` (profiles and their LiteLLM transport —with the variant bounded in time and tokens that the bench uses—, model catalog and the brain's hook gate), `github` (device flow), `postpr` (adapters of the post-PR round), `sidecar`, `logs`, `web`, `actualizar`, plus loose modules (`env_pool`, `formato`, `ops_historial`, `reglas`, `comandos_tienda`, `shell_env`, `ejecutor_python`: the model's code in an isolated subprocess, without being a sandbox; `proceso_privado`: `prctl(PR_SET_DUMPABLE, 0)` on Linux so that another process of the same user cannot read the server's environment; `git_seguro`: every `git` that mag and the vendored server launch runs without the repository's executable config) and `automatizaciones` (mounts the vendored automation service in local mode behind `mag server`: its configuration derived from the real port and token, its SQLite database with migrations, the lifecycle of its loops, the guard with the session token and the run executor with its caps; it opens no other port) | domain, application |
+| **domain** | `src/multiagentg/domain/` | 41 | `dialogue` (a talk with a coding agent as it is kept: dialogues, turns, entries and questions), `driving` (how an agent program is driven and what it reports), `dialogue_service` (what a client can ask about its dialogues), `failures` (FailureKind), `json_types`, `brain` (brain profiles as data), `agents` (the catalog of coding agents: which ones, how they are installed and how they are detected; `mag doctor` and the installer read it), `postpr` (corners, severity and triggers of the post-PR loop), `risk` (risk scale, confirmation policies, permission rules and agent modes), `commands` (classifying shell commands without running them, reading what a script launches —unquoted programs, nested `sh -c`/`pwsh -Command` scripts, wrappers and redirections—, recognizing the interface's read-only probes, reading which files a command writes or deletes without redirecting anything —`cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`— and the `git` forms that run a program or destroy) | nothing of the project |
+| **application** | `src/multiagentg/application/` | 34 | `bench` (measuring: 30 deterministic tasks with their checks and the executor over the `LLMTransport` port; the tasks that ask for a function (`instr-1` and the `edit-N` ones) check it by running it through the `EjecutorPython` port, and only with `--ejecutar-codigo`: without an executor they look at the form, without running anything), `ladder` (health + ranking + failover), `brain_routing` (LLM port, router with failover by bands and `sonda`: the `SondaCerebro` port and the health verdict of `mag health`), `patching` (applying patches and fuzzy block replacement), `loops` (loop detector, with its `EventLog` port), `repomap` (repo map, with its `RepoIO`, `TokenCounter` and `TagCache` ports), `postpr` (orchestrator of the post-PR round and its ports), `confirmation` (the gate that asks before touching), `command_gate` (allowing, confirming or denying a command or an action before running it: it crosses risk, mode, permission rules and the `pre_tool` hook), `comandos` (custom commands with templates), `onboarding` (first start), `agent_install` (installing a coding agent: it decides, asks for confirmation and verifies; its `EntornoAgentes` port is fulfilled by `infrastructure/installer`) | domain |
+| **infrastructure** | `src/multiagentg/infrastructure/` | 150 | `api` (FastAPI + security), `store` (SQLite, epoch/cursor), `runner` (subprocess, lock), `git` (reading status, diff and commits; cloning with cache and lock), `agent_server` (mounts the vendored agent-server behind `mag`: bind, auth and base policy, the guard of its session keys, the body, attempt and rate limits, the execution gate, the subagents of `agents.toml` over the vendored `task` tool, the server's `git` without the repository's executable config and the tolerance of tools the server does not register; it is not the vendored server; `brain_gateway` is the one brain execution pipeline behind `/v1` and `/brain/v1`, and `harness_protocols` is the harness session contract with the bounded Anthropic Messages and OpenAI Responses translations), `repomap` (`diskcache` and disk behind the map's ports), `installer` (runs `npm`/`uv` without a shell to install and remove agents, and deletes the local state with `mag uninstall`: it is world), `doctor`, `boveda` (encrypted local secrets), `brain_profiles`, `brain_discovery` (the model catalog and the query of the models a foreign URL serves, which goes through the probe), `brain_health` (the HTTP probe of `mag health`, which is also the only path that asks a brain for its model list, with a wall-clock deadline, and `destinos`, the two protections of the foreign URL: no cloud metadata and no clear-text key towards public hosts) and `brain_hooks` (profiles and their LiteLLM transport —with the variant bounded in time and tokens that the bench uses—, model catalog and the brain's hook gate), `github` (device flow), `postpr` (adapters of the post-PR round), `sidecar`, `logs`, `web`, `actualizar`, plus loose modules (`env_pool`, `formato`, `ops_historial`, `reglas`, `comandos_tienda`, `shell_env`, `ejecutor_python`: the model's code in an isolated subprocess, without being a sandbox; `proceso_privado`: `prctl(PR_SET_DUMPABLE, 0)` on Linux so that another process of the same user cannot read the server's environment; `git_seguro`: every `git` that mag and the vendored server launch runs without the repository's executable config) and `automatizaciones` (mounts the vendored automation service in local mode behind `mag server`: its configuration derived from the real port and token, its SQLite database with migrations, the lifecycle of its loops, the guard with the session token and the run executor with its caps; it opens no other port) | domain, application |
 | **presentation** | `src/multiagentg/presentation/` | 4 | `cli` (the `mag` surface), `ui` (where the Agent Canvas build is) | application, infrastructure, tooling |
-=======
-| **domain** | `src/multiagentg/domain/` | 21 | `models` (Session, Run, Item, Prompt), `harness` (contracts), `failures` (FailureKind), `json_types`, `brain` (brain profiles as data), `agents` (the catalog of coding agents: which ones, how they are installed and how they are detected; `mag doctor` and the installer read it), `postpr` (corners, severity and triggers of the post-PR loop), `risk` (risk scale, confirmation policies, permission rules and agent modes), `commands` (classifying shell commands without running them, reading what a script launches —unquoted programs, nested `sh -c`/`pwsh -Command` scripts, wrappers and redirections—, recognizing the interface's read-only probes, reading which files a command writes or deletes without redirecting anything —`cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`— and the `git` forms that run a program or destroy) | nothing of the project |
-| **application** | `src/multiagentg/application/` | 35 | `bench` (measuring: 30 deterministic tasks with their checks and the executor over the `LLMTransport` port; the tasks that ask for a function (`instr-1` and the `edit-N` ones) check it by running it through the `EjecutorPython` port, and only with `--ejecutar-codigo`: without an executor they look at the form, without running anything), `ladder` (health + ranking + failover), `brain_routing` (LLM port, router with failover by bands and `sonda`: the `SondaCerebro` port and the health verdict of `mag health`), `patching` (applying patches and fuzzy block replacement), `loops` (loop detector, with its `EventLog` port), `repomap` (repo map, with its `RepoIO`, `TokenCounter` and `TagCache` ports), `postpr` (orchestrator of the post-PR round and its ports), `confirmation` (the gate that asks before touching), `command_gate` (allowing, confirming or denying a command or an action before running it: it crosses risk, mode, permission rules and the `pre_tool` hook), `comandos` (custom commands with templates), `onboarding` (first start), `agent_install` (installing a coding agent: it decides, asks for confirmation and verifies; its `EntornoAgentes` port is fulfilled by `infrastructure/installer`) | domain |
-| **infrastructure** | `src/multiagentg/infrastructure/` | 75 | `api` (FastAPI + security), `store` (SQLite, epoch/cursor), `runner` (subprocess, lock), `git` (reading status, diff and commits; cloning with cache and lock), `agent_server` (mounts the vendored agent-server behind `mag`: bind, auth and base policy, the guard of its session keys, the body, attempt and rate limits, the execution gate, the subagents of `agents.toml` over the vendored `task` tool, the server's `git` without the repository's executable config and the tolerance of tools the server does not register; it is not the vendored server), `repomap` (`diskcache` and disk behind the map's ports), `installer` (runs `npm`/`uv` without a shell to install and remove agents, and deletes the local state with `mag uninstall`: it is world), `doctor`, `boveda` (encrypted local secrets), `brain_profiles`, `brain_discovery` (the model catalog and the query of the models a foreign URL serves, which goes through the probe), `brain_health` (the HTTP probe of `mag health`, which is also the only path that asks a brain for its model list, with a wall-clock deadline, and `destinos`, the two protections of the foreign URL: no cloud metadata and no clear-text key towards public hosts) and `brain_hooks` (profiles and their LiteLLM transport —with the variant bounded in time and tokens that the bench uses—, model catalog and the brain's hook gate), `github` (device flow), `postpr` (adapters of the post-PR round), `sidecar`, `logs`, `web`, `actualizar`, plus loose modules (`env_pool`, `formato`, `ops_historial`, `reglas`, `comandos_tienda`, `shell_env`, `ejecutor_python`: the model's code in an isolated subprocess, without being a sandbox; `proceso_privado`: `prctl(PR_SET_DUMPABLE, 0)` on Linux so that another process of the same user cannot read the server's environment; `git_seguro`: every `git` that mag and the vendored server launch runs without the repository's executable config) and `automatizaciones` (mounts the vendored automation service in local mode behind `mag server`: its configuration derived from the real port and token, its SQLite database with migrations, the lifecycle of its loops, the guard with the session token and the run executor with its caps; it opens no other port) | domain, application |
-| **presentation** | `src/multiagentg/presentation/` | 3 | `cli` (the `mag` surface), `ui` (where the Agent Canvas build is) | application, infrastructure, tooling |
->>>>>>> origin/feat/026-agent-invocation-modes
 | *tooling* | `src/multiagentg/tooling/` | 2 | `layers` (the map that `mag capas` draws) | everything: it is a development tool |
 
-The numbers are those of `mag capas` as of 2026-09-30 and go stale with every
+The numbers are those of `mag capas` as of 2026-12-27 and go stale with every
 change; the table that does not age is the one the command prints. `installer` is in
 `infrastructure/` and not in `application/`: it launches processes (`npm`, `uv`) and checks
 the environment with `doctor`, and that is talking to the world, not deciding. What decides
@@ -147,7 +140,7 @@ which asks for the edge through a port.
 ### Inside a layer: components and crossings
 
 A layer **is not a unit**: inside there are components (a package, or a loose
-module: `infrastructure.git`, `infrastructure.doctor`, `domain.models`). What
+module: `infrastructure.git`, `infrastructure.doctor`, `domain.dialogue`). What
 happens between them is the part that tangles itself in a large project, so it is
 looked at instead of being forbidden:
 
@@ -155,13 +148,13 @@ looked at instead of being forbidden:
 uv run mag capas --grafo    # each component, whom it talks to and who uses it
 ```
 
-Today there are **34 crossings within the same layer** (those that
-`mag capas --grafo` prints), and none forms a cycle:
+Today there are **72 crossings within the same layer** (those that
+`mag capas --grafo` prints), and none forms a cycle. These are the ones worth a word:
 
 | Crossing | What it is |
 |---|---|
-| `domain.harness` → `domain.models`, `domain.json_types` | the domain uses its own models: it is a graph, not a drawer |
-| `domain.models` → `domain.json_types` | a shared type |
+| `domain.dialogue_service` → `domain.driving`, `domain.dialogue`; `domain.driving` → `domain.dialogue` | one module per boundary (the clients, the agent program, what is kept), and the arrows go one way: what is kept knows neither of the other two |
+| `domain.dialogue`, `domain.driving`, `domain.dialogue_service` → `domain.json_types` | a shared type |
 | `domain.commands` → `domain.risk` | classifying a command uses the scale; the arrow goes one way |
 | `application.brain_routing` → `application.ladder` | the brain router uses the ranking and the failover by bands |
 | `application.bench` → `application.brain_routing`, `application.ladder`, `application.patching` | the bench sends the tasks through the same `LLMTransport` port the router uses, scores the edits with the same patch engine as the agent, and files its measurement through `ladder.vigencia` (`fila_de_bench`), the one place that decides what a row of `model_rankings` means (P-065); the arrow goes one way: `ladder` does not know the bench |
@@ -183,7 +176,7 @@ replaced on their own. That is R5, and it is checked with a graph walk
 
 An example of what is worth fixing, and was fixed: `infrastructure.api`
 imported `infrastructure.store.sqlite.SqliteStore` —a sibling— only for the
-type of the parameter. The port **already existed** in the domain (`CodeStore`), so
+type of the parameter. The port **already existed** in the domain, so
 the server now asks for the port: less coupling, and it can be tested with a
 fake store without starting sqlite.
 
@@ -199,7 +192,7 @@ responsibility:
 |---|---|---|
 | `domain/risk/` | domain | orderable risk, confirmation policies, permission rules and agent modes |
 | `domain/commands/` | domain | classifying a shell command without running it (LOW, HIGH or UNKNOWN) and reading what it launches (`analisis`: unquoted program and words, what is inside `sh -c`, `pwsh -Command`, `eval` and `sudo`/`env`/`xargs`, redirections, and whether a program is only known at run time; `escrituras`: which files a command writes, moves or deletes without redirecting anything, `cp`, `tee`, `sed -i`, `dd of=`, `Set-Content`…; `git_riesgo`: the `git` forms that run a program or destroy, which no `allow` rule waives) |
-| `application/patching/` | application | `apply_patch` (applying text patches) and fuzzy replacement of SEARCH/REPLACE blocks |
+| `application/patching/` | application | `apply_patch` (applying text patches: the engine in `patch.py`, and in `disk.py` the files of the workspace, all changed or none) and fuzzy replacement of SEARCH/REPLACE blocks |
 | `application/loops/` | application | detecting agent loops (`StuckDetector`) |
 | `application/repomap/` | application | repository map: symbols with tree-sitter and PageRank under a token budget |
 | `application/confirmation.py` | application | the gate that turns the confirmation policy into a question |
@@ -216,7 +209,7 @@ Why so:
 
 - `domain/risk` and `domain/commands` are **domain** because they are pure rules:
   ordering a risk and classifying a command open nothing. That the gate
-  (`CodePrompt`) then decides with them is application.
+  (`Question`) then decides with them is application.
 - `application/patching` is **application**: they are use cases (editing) that work
   on text; infrastructure does the writing to disk when the
   time comes.
@@ -305,14 +298,14 @@ every time infrastructure needs something from above: **it is passed, not import
   ports are used where there is something to replace (§1, "What about hexagonal?"), but a
   file of interfaces with one implementation each is a folder with a
   pretty name.
-  **Declared debt:** `domain/harness.py` has three contracts without an adapter
-  yet (`HarnessFactory`, `HarnessConnection`, `CodeApplicationPort`). They are the
-  harness's original contract. The agent-server mount does **not** bring them: it decides
+  **Declared debt:** five contracts have no adapter yet: `AgentDriver`,
+  `ThreadArchive` and `AgentLink` in `domain/driving.py`, and `DialogueQueries` and
+  `DialogueCommands` in `domain/dialogue_service.py`. The agent-server mount does **not** bring them: it decides
   with which policy `mag server` starts (loopback, our auth, a single base),
-  not the harness or the vendored server. That is why they are still out of `PORTS`.
+  not the agent program or the vendored server. That is why they are still out of `PORTS`.
   `EpochStore`, the mount's narrow protocol (only `epoch` and `cursor`),
   does not enter either: it has no adapter of its own; the store that is already there
-  fulfils it (`SqliteStore`, which implements `CodeStore`). As soon as one of the three has
+  fulfils it (`SqliteStore`). As soon as one of the five has
   an adapter, it enters and R6 starts watching it.
 - **It is not a rewrite**: the code that already worked was moved, not
   rewritten. The earlier tests still pass without changing an assertion.
@@ -341,6 +334,6 @@ do not turn `tooling` into a layer.
 wires two adapters directly, both as the composition root this document names in §3
 (ADR-0071): `cli.py:926`, where `SaludSqlite(db).purgar_expirados()` persists the purge that
 `purge_expired` (`application/ladder/health.py:177`) decides behind the port, and
-`cli.py:569`, where `SqliteStore` is built directly for the `CodeStore` port of §1. Both are
+`cli.py:569`, where `SqliteStore` is built directly for the store ports of §1. Both are
 the accepted bridges of `presentation`, not an unplanned layer crossing: what is checked is
 direction (R2), and nothing here goes up.

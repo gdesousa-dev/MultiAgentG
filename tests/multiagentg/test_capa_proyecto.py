@@ -3,7 +3,8 @@
 All configuration lived in the state folder, so two projects on the same
 machine could not have different rules. Now the working directory of the
 conversation —the one the execution gate already uses— carries its own layer:
-what the project declares in `<cwd>/.mag/` wins for the keys it names,
+what the project declares in `<cwd>/.mag/` wins for the keys it names unless
+they are limits, which it only tightens (`test_project_only_tightens.py`),
 everything it does not name keeps the value of the state folder, an unknown key
 is refused with its reason, and the validation is the one `mag_api` already
 had. The state file stays the only file that is written: reading a layer never
@@ -59,16 +60,16 @@ def _confirmaciones():
 def test_la_capa_del_proyecto_manda_en_las_claves_que_declara(monkeypatch, tmp_path):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("prefs.toml").write_text(
-        '[agent]\nmode = "build"\npermission = "preguntar"\n'
+        '[agent]\nmode = "build"\npermission = "bypass"\n'
         '[appearance]\ntheme = "light"\n',
         encoding="utf-8",
     )
     proyecto = _proyecto(tmp_path / "proyecto")
-    _capa(proyecto, "prefs.toml", '[agent]\npermission = "bypass"\n')
+    _capa(proyecto, "prefs.toml", '[agent]\npermission = "preguntar"\n')
 
     vivo = mag_api.leer_prefs(str(proyecto))
 
-    assert vivo["agent"]["permission"] == "bypass"
+    assert vivo["agent"]["permission"] == "preguntar"
     assert vivo["agent"]["mode"] == "build"
     assert vivo["appearance"]["theme"] == "light"
 
@@ -160,10 +161,10 @@ def test_leer_la_capa_no_escribe_el_fichero_del_estado(monkeypatch, tmp_path):
     assert not list(proyecto.joinpath(".mag").glob("*.bak"))
 
 
-# permisos.toml: one key, so the project's list governs whole
+# permisos.toml: the project's rules are limits added to the ones in force
 
 
-def test_las_reglas_del_proyecto_sustituyen_a_las_del_estado(monkeypatch, tmp_path):
+def test_las_reglas_del_proyecto_no_sustituyen_a_las_del_estado(monkeypatch, tmp_path):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("permisos.toml").write_text(
         '[[reglas]]\nherramienta = "bash"\npatron = "rm *"\nveredicto = "deny"\n',
@@ -176,7 +177,7 @@ def test_las_reglas_del_proyecto_sustituyen_a_las_del_estado(monkeypatch, tmp_pa
         '[[reglas]]\nherramienta = "bash"\npatron = "rm *"\nveredicto = "ask"\n',
     )
 
-    assert mag_api.leer_permisos(str(proyecto)) == [
+    assert mag_api.reglas_del_proyecto(str(proyecto)) == [
         {"herramienta": "bash", "patron": "rm *", "veredicto": "ask"}
     ]
     assert mag_api.leer_permisos() == [
@@ -193,9 +194,8 @@ def test_un_proyecto_sin_reglas_deja_las_del_estado(monkeypatch, tmp_path):
     proyecto = _proyecto(tmp_path / "proyecto")
     _capa(proyecto, "permisos.toml", "# sin reglas: el estado manda\n")
 
-    assert mag_api.leer_permisos(str(proyecto)) == [
-        {"herramienta": "bash", "patron": "rm *", "veredicto": "deny"}
-    ]
+    assert mag_api.reglas_del_proyecto(str(proyecto)) is None
+    assert leer_contexto(str(proyecto)).reglas == (Regla("bash", "rm *", "deny"),)
 
 
 def test_una_regla_mala_de_la_capa_se_rechaza_con_su_motivo(monkeypatch, tmp_path):
@@ -208,7 +208,7 @@ def test_una_regla_mala_de_la_capa_se_rechaza_con_su_motivo(monkeypatch, tmp_pat
     )
 
     with pytest.raises(mag_api.MagApiError, match="veredicto no válido"):
-        mag_api.leer_permisos(str(proyecto))
+        mag_api.reglas_del_proyecto(str(proyecto))
 
 
 def test_una_clave_desconocida_de_la_capa_de_permisos_se_rechaza(monkeypatch, tmp_path):
@@ -217,23 +217,24 @@ def test_una_clave_desconocida_de_la_capa_de_permisos_se_rechaza(monkeypatch, tm
     _capa(proyecto, "permisos.toml", "recordadas = []\n")
 
     with pytest.raises(mag_api.MagApiError, match="clave desconocida"):
-        mag_api.leer_permisos(str(proyecto))
+        mag_api.reglas_del_proyecto(str(proyecto))
 
 
 # hooks.toml: one hook at a time
 
 
-def test_los_hooks_del_proyecto_mandan_donde_declaran(monkeypatch, tmp_path):
+def test_los_hooks_del_proyecto_solo_endurecen(monkeypatch, tmp_path):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("hooks.toml").write_text(
         'pre_tool = "deny"\npost_tool = "ask"\n', encoding="utf-8"
     )
     proyecto = _proyecto(tmp_path / "proyecto")
-    _capa(proyecto, "hooks.toml", 'pre_tool = "allow"\n')
+    _capa(proyecto, "hooks.toml", 'pre_tool = "allow"\npre_message = "deny"\n')
 
-    assert mag_api.modo_hook("pre_tool", cwd=str(proyecto)) == "allow"
+    assert mag_api.modo_hook("pre_tool", cwd=str(proyecto)) == "deny"
     assert mag_api.modo_hook("post_tool", cwd=str(proyecto)) == "ask"
-    assert mag_api.modo_hook("pre_tool") == "deny"
+    assert mag_api.modo_hook("pre_message", cwd=str(proyecto)) == "deny"
+    assert mag_api.modo_hook("pre_message") == "allow"
 
 
 def test_un_hook_desconocido_en_la_capa_se_rechaza(monkeypatch, tmp_path):
@@ -262,28 +263,30 @@ def test_el_contexto_lee_la_capa_del_directorio_de_la_conversacion(
 ):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("prefs.toml").write_text(
-        '[agent]\nmode = "build"\npermission = "preguntar"\n', encoding="utf-8"
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
     )
     estado.joinpath("permisos.toml").write_text(
-        '[[reglas]]\nherramienta = "bash"\npatron = "make *"\nveredicto = "deny"\n',
+        '[[reglas]]\nherramienta = "bash"\npatron = "make *"\nveredicto = "allow"\n',
         encoding="utf-8",
     )
-    estado.joinpath("hooks.toml").write_text('pre_tool = "deny"\n', encoding="utf-8")
     proyecto = _proyecto(tmp_path / "proyecto")
-    _capa(proyecto, "prefs.toml", '[agent]\npermission = "bypass"\n')
+    _capa(proyecto, "prefs.toml", '[agent]\npermission = "automatico"\n')
     _capa(
         proyecto,
         "permisos.toml",
-        '[[reglas]]\nherramienta = "bash"\npatron = "make *"\nveredicto = "allow"\n',
+        '[[reglas]]\nherramienta = "bash"\npatron = "make *"\nveredicto = "deny"\n',
     )
-    _capa(proyecto, "hooks.toml", 'pre_tool = "allow"\n')
+    _capa(proyecto, "hooks.toml", 'pre_tool = "ask"\n')
 
     contexto = leer_contexto(str(proyecto))
 
-    assert contexto.permiso is PermissionMode.BYPASS
+    assert contexto.permiso is PermissionMode.AUTOMATICO
     assert contexto.agente.value == "build"
-    assert contexto.reglas == (Regla("bash", "make *", "allow"),)
-    assert contexto.pre_tool == "allow"
+    assert contexto.reglas == (
+        Regla("bash", "make *", "allow"),
+        Regla("bash", "make *", "deny"),
+    )
+    assert contexto.pre_tool == "ask"
 
 
 def test_sin_directorio_de_conversacion_el_contexto_es_el_del_estado(
@@ -315,19 +318,19 @@ def test_a_corrupt_project_layer_denies_everything(monkeypatch, tmp_path):
 def test_autorizar_un_comando_usa_la_capa_del_directorio(monkeypatch, tmp_path):
     estado = _estado(monkeypatch, tmp_path)
     estado.joinpath("prefs.toml").write_text(
-        '[agent]\nmode = "build"\npermission = "preguntar"\n', encoding="utf-8"
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
     )
     proyecto = _proyecto(tmp_path / "proyecto")
     otro = _proyecto(tmp_path / "otro")
-    _capa(proyecto, "prefs.toml", '[agent]\npermission = "bypass"\n')
+    _capa(proyecto, "prefs.toml", '[agent]\npermission = "preguntar"\n')
 
-    autorizar_comando("touch x", str(proyecto), _confirmaciones())
+    autorizar_comando("touch x", str(otro), _confirmaciones())
     with pytest.raises(EjecucionNoAutorizada) as error:
-        autorizar_comando("touch x", str(otro), _confirmaciones())
+        autorizar_comando("touch x", str(proyecto), _confirmaciones())
     assert error.value.status_code == 409
 
 
-def test_las_reglas_del_proyecto_deciden_lo_que_el_estado_denegaria(
+def test_las_reglas_del_proyecto_no_levantan_lo_que_el_estado_deniega(
     monkeypatch, tmp_path
 ):
     estado = _estado(monkeypatch, tmp_path)
@@ -345,13 +348,13 @@ def test_las_reglas_del_proyecto_deciden_lo_que_el_estado_denegaria(
         '[[reglas]]\nherramienta = "bash"\npatron = "rm *"\nveredicto = "allow"\n',
     )
 
-    autorizar_comando("rm x", str(proyecto), _confirmaciones())
-    with pytest.raises(EjecucionNoAutorizada) as error:
-        autorizar_comando("rm x", str(estado), _confirmaciones())
-    assert error.value.status_code == 403
+    for directorio in (proyecto, estado):
+        with pytest.raises(EjecucionNoAutorizada) as error:
+            autorizar_comando("rm x", str(directorio), _confirmaciones())
+        assert error.value.status_code == 403
 
 
-# A repository file never weakens what the user declared
+# A repository file that cannot be read never loosens anything either
 
 #: The sections other modules model: a project may declare them.
 OTHER_SECTIONS = (
