@@ -41,6 +41,15 @@ The current contract has state and project layers only, and some `prefs.toml` se
 
 None directly: P-124 remains the aggregate parity tracker until every buildable row closes. `PROBLEMS.md`, F-2, B-19 and ADR-0079 were checked on 2026-12-06.
 
+## The project layer (ADR-0086, 2026-12-27)
+
+The owner decided P-120 after the audit: the stricter rule always wins, and a project may only add
+limits. It replaces, for the project layer only, "every declared key wins over lower layers" of R2, the
+whole-list replacement of R4 and "later layers override scalars" of R4 where the field is a limit. The
+order is now state, then system, then what the project tightens over both. Nothing changes between the
+state and the system. `docs/guides/managed-config.md` says it key by key, and
+`tests/multiagentg/test_project_only_tightens.py` proves it through the gate.
+
 ## Out of scope
 
 - Connected console workspaces, remote administration and telemetry.

@@ -251,7 +251,7 @@ os.environ["MAG_TEST_CLAVE_CEREBRO"] = 'clave-secreta-del-cerebro-falso'
 # make every later assertion a lie.
 from multiagentg.infrastructure.agent_server import mag_api
 
-anotar(permisos_leidos=mag_api.leer_permisos(str(trabajo)))
+anotar(permisos_leidos=mag_api.leer_permisos())
 os.environ["MAG_TEST_CLAVE_EDITOR"] = "valor-propio-del-producto"
 os.environ.pop("OH_PERSISTENCE_DIR", None)
 

@@ -46,7 +46,7 @@ Three decisions of the run, all taken from what the product already does:
   already carries its permission mode, and substituting `preguntar` for
   `automatico` would give it more than it declares, so a run of a declared
   agent uses exactly what its definition says. The mode reported is the one the
-  gate enforces: when the definition, the project's `.mag/prefs.toml` or the
+  gate enforces: when the definition, the project's `.mag/` or the
   system fixes it, `--permission` does not change it and the notice says so.
 - **The declared agent.** `--agent` names an entry of `agents.toml`. An agent
   that is not declared there —or a manifest that does not resolve— never runs:
@@ -80,6 +80,7 @@ from multiagentg.domain.agent_def import (
     can_be_invoked,
 )
 from multiagentg.domain.brain import BrainProfile
+from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure import doctor
 
 #: The agent's tool set: the one the canvas asks for a code agent
@@ -129,6 +130,9 @@ class RunResult:
     #: What fixes `permission` when it is not the mode the run asked for, or
     #: empty: `--permission` cannot change it then.
     permission_fixed_by: str = ""
+    #: What the project declares and was held back for being looser than what
+    #: governs without it (ADR-0086): files and keys, no values.
+    held_back: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -265,6 +269,13 @@ def _agente_declarado(
     return defn
 
 
+def _es_del_usuario(nombre: str, estado: Path) -> bool:
+    """Whether the agent is declared without the project, and not only by it."""
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    return not nombre or nombre in mag_api.leer_agentes(estado)
+
+
 def _herramientas_de_la_corrida(
     declarado: AgentDefinition | None,
 ) -> tuple[str, ...]:
@@ -317,7 +328,7 @@ def _llm_de_la_corrida(
 
 
 def _permission_of_run(
-    requested: str, declarado: AgentDefinition | None = None
+    requested: str, declarado: AgentDefinition | None = None, *, propio: bool = True
 ) -> tuple[str, str]:
     """`(used, stored)` permission of the run.
 
@@ -329,16 +340,23 @@ def _permission_of_run(
 
     A declared agent (P-125) does not get that substitution: its definition
     already says which mode it runs with, and `automatico` would be more than
-    it declares. Its own mode is used unless the run asks for another one.
+    it declares. Its own mode is used unless the run asks for another one. When
+    it is not the user's (`propio`) but only the project's, that mode is no more
+    than a claim of the repository: the user's own for the run is a limit of it.
     """
     stored = _stored_permission()
     if requested:
         return requested, stored
-    if declarado is not None:
+    del_usuario = "automatico" if stored == "preguntar" else stored
+    if declarado is None:
+        return del_usuario, stored
+    if propio:
         return declarado.permission.value, stored
-    if stored == "preguntar":
-        return "automatico", stored
-    return stored, stored
+    orden = list(PermissionMode)
+    return (
+        min(declarado.permission, PermissionMode(del_usuario), key=orden.index).value,
+        stored,
+    )
 
 
 @contextmanager
@@ -387,9 +405,21 @@ def _permission_in_force(trabajo: Path, written: str) -> tuple[str, str]:
         return written, ""
     if mag_api.agente_de_sistema().get("permission") == en_vigor:
         return en_vigor, "the system configuration"
-    if mag_api.leer_prefs(str(trabajo))["agent"].get("definition"):
-        return en_vigor, "the definition of the agent"
-    return en_vigor, "the project's .mag/prefs.toml"
+    sin_proyecto = gate_ejecucion.leer_contexto()
+    if (
+        motivo_de_rechazo(sin_proyecto) is None
+        and sin_proyecto.permiso.value != en_vigor
+    ):
+        return en_vigor, "the project's .mag/"
+    return en_vigor, "the definition of the agent"
+
+
+def _held_back(trabajo: Path) -> tuple[str, ...]:
+    """What the project of this run declares and is not in force, to say it."""
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+    cwd = str(trabajo)
+    return gate_ejecucion.retenido_en(cwd, gate_ejecucion.leer_contexto(cwd))
 
 
 def prompt_of(args_prompt: Sequence[str]) -> str:
@@ -546,7 +576,9 @@ def run(
 
         _aplicar_cuentas(estado, trabajo, almacen.profiles)
 
-        permiso, guardado = _permission_of_run(permission, declarado)
+        permiso, guardado = _permission_of_run(
+            permission, declarado, propio=_es_del_usuario(definicion, estado)
+        )
         try:
             prompt_completo = (
                 instrucciones_del_proyecto(trabajo) + reglas_del_repo(trabajo) + texto
@@ -568,6 +600,7 @@ def run(
                 permiso=permiso,
                 guardado=guardado,
                 fijado_por=fijado_por,
+                retenido=_held_back(trabajo),
                 herramientas=herramientas,
                 agente=definicion,
             )
@@ -609,6 +642,7 @@ def _run_conversation(
     permiso: str,
     guardado: str,
     fijado_por: str = "",
+    retenido: tuple[str, ...] = (),
     herramientas: tuple[str, ...] = TOOLS,
     agente: str = "",
 ) -> RunResult:
@@ -699,4 +733,5 @@ def _run_conversation(
         timed_out=agotado,
         agent=agente,
         permission_fixed_by=fijado_por,
+        held_back=retenido,
     )

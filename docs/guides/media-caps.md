@@ -39,7 +39,7 @@ max_base64_bytes = 1048576
 
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120):
-# what the project declares wins for the keys it names, everything else keeps
+# it lowers the caps it names and does not raise them; everything else keeps
 # the value of the state folder.
 [media.image]
 auto_resize = false

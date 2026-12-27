@@ -388,16 +388,16 @@ def test_the_system_rules_replace_the_whole_list(layers):
     layers.write_project("permisos.toml", rule("bash", "git push*", "allow"))
     layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
 
-    assert mag_api.leer_permisos(layers.cwd) == [
+    assert mag_api.leer_permisos() == [
         {"herramienta": "bash", "patron": "git push*", "veredicto": "deny"}
     ]
 
 
 def test_system_rules_hold_when_a_lower_file_is_corrupt(layers):
-    layers.write_project("permisos.toml", "reglas = = 1\n")
+    layers.write_state("permisos.toml", "reglas = = 1\n")
     layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
 
-    assert mag_api.leer_permisos(layers.cwd)[0]["veredicto"] == "deny"
+    assert mag_api.leer_permisos()[0]["veredicto"] == "deny"
 
 
 def test_a_system_file_without_rules_leaves_the_lower_list(layers):
@@ -570,6 +570,7 @@ def test_the_published_schema_names_the_layers_in_order():
         "code_mode",
         "image_gen",
         "server",
+        "web",
     )
 
 
@@ -870,7 +871,7 @@ def test_the_system_allow_exceptions_survive_a_definition(layers):
 def test_a_definition_still_decides_what_the_system_says_nothing_about(layers):
     _with_agent(
         layers,
-        "project",
+        "state",
         "preguntar",
         ("bash", "terraform*", "allow"),
         ("bash", "cat*", "allow"),
@@ -1361,7 +1362,7 @@ def test_a_definition_and_a_project_fix_the_permission_of_a_run_too(layers):
         layers.write_project("prefs.toml", '[agent]\npermission = "automatico"\n')
         assert headless._permission_in_force(layers.project, "bypass") == (
             "automatico",
-            "the project's .mag/prefs.toml",
+            "the project's .mag/",
         )
 
 
@@ -1395,8 +1396,7 @@ def _guide(name: str) -> str:
     return (GUIDES / f"{name}.md").read_text(encoding="utf-8")
 
 
-def test_a_project_lifts_the_denials_of_the_user_as_the_guide_says(layers):
-    """The precedence is a product decision: what is not allowed is hiding it."""
+def test_a_project_lifts_no_denial_of_the_user_as_the_guide_says(layers):
     layers.write_state(
         "prefs.toml", '[agent]\nmode = "plan"\npermission = "preguntar"\n'
     )
@@ -1410,20 +1410,23 @@ def test_a_project_lifts_the_denials_of_the_user_as_the_guide_says(layers):
     layers.write_project("permisos.toml", rule("bash", "*", "allow"))
     layers.write_project("hooks.toml", 'pre_tool = "allow"\n')
     context = gate_ejecucion.leer_contexto(layers.cwd)
-    assert _verdict(context, "terraform apply") == "permitir"
+    assert _verdict(context, "terraform apply") == "denegar"
 
-    section = _guide("managed-config").split("### A project can lift", 1)[1]
+    section = _guide("managed-config").split("### A project only adds limits", 1)[1]
     section = section.split("\n## ", 1)[0]
-    for loosened in (
+    for limit in (
         "agent.mode",
         "agent.permission",
         "agent.definition",
+        "`agents.toml`",
         "`reglas` in `permisos.toml`",
         "`hooks.toml`",
+        "terminal.shell",
+        "recordadas",
+        *(f"`{section}`" for section in config.LIMITES_EXTERNOS),
     ):
-        assert loosened in section
-    assert "Only the system layer resists it" in section
-    assert "#a-project-can-lift-what-the-user-denied" in _guide("config-schema")
+        assert limit in section, limit
+    assert "#a-project-only-adds-limits" in _guide("config-schema")
 
 
 def test_the_configuration_guides_name_every_layer():
