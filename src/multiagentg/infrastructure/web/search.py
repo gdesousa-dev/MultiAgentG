@@ -29,8 +29,8 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from multiagentg.domain.websearch import SearchProvider, WebsearchPolicy
 from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
+from multiagentg.domain.websearch import SearchProvider, WebsearchPolicy
 from multiagentg.infrastructure.brain_health import destinos
 from multiagentg.infrastructure.web.providers import names, provider_of
 
