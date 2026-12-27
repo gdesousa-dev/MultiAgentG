@@ -274,7 +274,10 @@ class Registro:
         if igual and partes is None:
             return Vigente(cargado=entrada.cargado)
         try:
-            plugin = partes(ruta, entrada.cargado) if igual else cargar(ruta)
+            de_nuevo = partes if igual else None
+            plugin = (
+                cargar(ruta) if de_nuevo is None else de_nuevo(ruta, entrada.cargado)
+            )
         except PluginNoCargable as exc:
             if huella and (entrada is None or _misma_clase(entrada.huella, huella)):
                 # The folder is there but its declaration cannot be read: what
@@ -326,7 +329,10 @@ class Registro:
         if igual and partes is None:
             return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
         try:
-            plugin = partes(ruta, entrada.cargado) if igual else cargar(ruta)
+            de_nuevo = partes if igual else None
+            plugin = (
+                cargar(ruta) if de_nuevo is None else de_nuevo(ruta, entrada.cargado)
+            )
         except PluginNoCargable as exc:
             return Inspeccion(motivo=str(exc), estado="fallo", base=base)
         if igual and plugin == entrada.cargado:
