@@ -32,8 +32,8 @@ def machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_the_default_set_leaves_web_pages_as_they_were() -> None:
-    assert "webfetch" not in tool_set.DEFAULT
+def test_the_default_set_reads_web_pages() -> None:
+    assert "webfetch" in tool_set.DEFAULT
     assert tool_set.offered(attended=True, search=True, node=True) == tool_set.DEFAULT
 
 
@@ -43,7 +43,7 @@ def test_the_base_request_is_completed_and_a_narrow_one_is_not(machine: Path) ->
     full = tool_set_mount.tools_for_conversation(BASE, repo, {}, ())
     planner = tool_set_mount.tools_for_conversation(["glob", "grep"], repo, {}, ())
 
-    assert full == [*BASE, "glob", "grep", "pregunta", "execute"]
+    assert full == [*BASE, "glob", "grep", "webfetch", "pregunta", "execute"]
     assert planner == ["glob", "grep"]
 
 
@@ -119,7 +119,7 @@ def test_a_headless_run_declares_the_default_set_without_the_question(
 
     chosen = headless._herramientas_de_la_corrida(None, available)
 
-    assert chosen == (*tool_set.BASE, "glob", "grep", "execute")
+    assert chosen == (*tool_set.BASE, "glob", "grep", "webfetch", "execute")
 
 
 def test_a_subagent_keeps_the_base_tools() -> None:
@@ -146,7 +146,7 @@ def test_a_server_conversation_is_created_with_the_default_set(
     with tool_set_hook.creating(request, str(machine), ()) as started:
         names = [tool.name for tool in started.agent.tools]
 
-    assert names == [*BASE, "glob", "grep", "pregunta", "execute"]
+    assert names == [*BASE, "glob", "grep", "webfetch", "pregunta", "execute"]
 
 
 #: `POST /api/conversations` in a process of its own, with `vendor/` on the path
@@ -199,7 +199,7 @@ def test_the_server_creates_a_conversation_with_the_set(machine: Path) -> None:
 
     assert ran.returncode == 0, ran.stderr[-3000:]
     full, narrowed = json.loads(ran.stdout.strip().splitlines()[-1])
-    assert full == [*BASE, "glob", "grep", "pregunta", "execute"]
+    assert full == [*BASE, "glob", "grep", "webfetch", "pregunta", "execute"]
     assert narrowed == ["terminal", "grep"]
 
 
@@ -237,4 +237,4 @@ def test_a_profile_without_a_list_gets_the_set_and_a_written_list_stays(
             agent, *_ = service._resolve_agent_from_profile(profile)
         seen.append([item.name for item in agent.tools])
 
-    assert seen == [[*BASE, "glob", "grep", "pregunta", "execute"], BASE]
+    assert seen == [[*BASE, "glob", "grep", "webfetch", "pregunta", "execute"], BASE]

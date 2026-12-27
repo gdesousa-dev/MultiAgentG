@@ -101,9 +101,9 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   mode, `bypass` included. Each file is checked on its own, so a project list that leaves out a
   `deny` of the state does not remove it.
 - **Environment files.** The default denial of `*.env` applies until one of these agents governs:
-  `build` and `explore` ask instead, in `preguntar` and in `automatico`, for the file tools and for
-  what a shell command reads, and `bypass` reads them. To keep them closed, declare
-  `read *.env deny`. The `.env` of the state directory is denied always.
+  `build` and `explore` ask instead in `preguntar`, for the file tools and for what a shell command
+  reads; `automatico` and `bypass` read them unasked. To keep them closed, declare `read *.env deny`
+  (or `ask`). The `.env` of the state directory is denied always.
 - **`plan` writes its own files and no other.** The file tools may create and change files strictly
   inside `<state>/plan/` (the state directory with links resolved); a shell command may not, nor may
   any other agent whose execution is `plan`. Its system prompt gains one instruction: to write a
@@ -124,8 +124,8 @@ What their rules add, in the names a rule of `permisos.toml` uses:
 
 ## The tools of a conversation
 
-A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `grep`, `websearch`,
-`pregunta` and `execute` ([ADR-0087](../adr/0087-the-default-tool-set-of-the-agent.md)).
+A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `grep`, `webfetch`,
+`websearch`, `pregunta` and `execute` ([ADR-0087](../adr/0087-the-default-tool-set-of-the-agent.md)).
 
 | Tool | Offered when |
 |---|---|
@@ -137,6 +137,10 @@ A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `gr
 the files the agent could not read without being asked, and say how many. An agent's `tools` and
 the `--tools` flag of `mag run` and `mag tui` only narrow the set. A subagent without declared
 `tools` keeps `terminal`, `file_editor` and `task_tracker`.
+
+In `automatico` only dangerous commands are asked: those of high or unknown risk, plus a fixed list
+(`domain/commands/dangerous.py`) that no `allow` rule dispenses. The other default tools run
+unasked. A `deny` rule, an `ask` rule you or the project wrote and the `pre_tool` hook still hold.
 
 ## Rules that name a tool, and `*`
 

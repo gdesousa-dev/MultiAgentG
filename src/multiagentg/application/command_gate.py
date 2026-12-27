@@ -116,6 +116,7 @@ from multiagentg.domain.commands.analisis import (
     Palabra,
     analizar_guion,
 )
+from multiagentg.domain.commands.dangerous import dangerous
 from multiagentg.domain.commands.escrituras import (
     destinos_de_escritura,
     escribe_sin_destino,
@@ -242,6 +243,13 @@ class ContextoDePuerta:
     #: The limits of the agent in force that are looser than the user's own, and
     #: are held back for that. It decides nothing: it is what a report says.
     retenido: tuple[str, ...] = ()
+
+    #: The lists somebody wrote (files and agent declarations), each one apart:
+    #: an `ask` in one of them is asked in `automatico` too.
+    written_rules: tuple[tuple[Regla, ...], ...] = ()
+    #: A tool of the default set (spec 043): in `automatico` it asks for nothing
+    #: but a written `ask` rule and the `pre_tool` hook.
+    only_dangerous_asks: bool = False
 
     def rule_lists(self) -> tuple[tuple[Regla, ...], ...]:
         """Every list a `deny` may win in: the rules in force, the declared and
@@ -872,6 +880,8 @@ def decidir_comando(
             pregunta=not sonda,
         )
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
+    if not sonda and dangerous(comando) is not None:
+        riesgo = SecurityRisk.HIGH
 
     negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
@@ -928,12 +938,20 @@ def decidir_comando(
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
 
-    if frontera is not None and frontera[0] == "ask":
+    # In `automatico` a command that is not dangerous asks only for a rule
+    # somebody wrote.
+    automatico = contexto.permiso == PermissionMode.AUTOMATICO
+    calm = automatico and riesgo not in (SecurityRisk.HIGH, SecurityRisk.UNKNOWN)
+    if automatico:
+        escrita = _written_ask_of_command(analisis, contexto, cwd)
+        if escrita is not None:
+            return Decision(Accion.CONFIRMAR, riesgo, escrita)
+    if not calm and frontera is not None and frontera[0] == "ask":
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
         return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
 
-    lectura = _read_to_confirm(guion, contexto, cwd)
+    lectura = None if calm else _read_to_confirm(guion, contexto, cwd)
     if lectura is not None:
         return Decision(Accion.CONFIRMAR, riesgo, lectura)
 
@@ -974,6 +992,60 @@ def decidir_comando(
     if peligro is not None:
         motivo += f"; {peligro}"
     return Decision(Accion.CONFIRMAR, riesgo, motivo)
+
+
+def only_dangerous(contexto: ContextoDePuerta) -> ContextoDePuerta:
+    """The context of a tool of the default set, in every one of its readings."""
+    return replace(
+        contexto,
+        only_dangerous_asks=True,
+        topes=tuple(only_dangerous(tope) for tope in contexto.topes),
+    )
+
+
+def _written_ask(
+    recurso: tuple[str, str] | None, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """Why an `ask` rule somebody wrote governs this resource, or None."""
+    if recurso is None:
+        return None
+    herramienta, entrada = recurso
+    for reglas in contexto.written_rules:
+        if herramienta in _HERRAMIENTAS_DE_RUTA:
+            regla = regla_de_ruta(herramienta, entrada, reglas, contexto.variables, cwd)
+            if any(
+                r.herramienta == "external_directory" and r.veredicto == "ask"
+                for r in reglas
+            ):
+                fuera = _frontera_de_herramienta(
+                    recurso, replace(contexto, reglas=reglas), cwd
+                )
+                if fuera is not None:
+                    return fuera[1]
+        else:
+            regla = regla_ganadora(reglas, herramienta, entrada)
+        if regla is not None and regla.veredicto == "ask":
+            return f"a written rule asks first ({regla.herramienta} {regla.patron})"
+    return None
+
+
+def _written_ask_of_command(
+    analisis: "_Analisis", contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """The same for a command: its written `ask` rules, read as the denials are."""
+    for reglas in contexto.written_rules:
+        if not any(regla.veredicto == "ask" for regla in reglas):
+            continue
+        como_deny = tuple(
+            replace(regla, veredicto="deny") if regla.veredicto == "ask" else regla
+            for regla in reglas
+        )
+        denied = _command_denied_by_rules(
+            analisis, replace(contexto, reglas=como_deny), cwd
+        )
+        if denied is not None:
+            return "a written rule asks first"
+    return None
 
 
 def _declared_denial(
@@ -1228,6 +1300,16 @@ def decidir_herramienta(
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
 
+    if contexto.only_dangerous_asks and contexto.permiso == PermissionMode.AUTOMATICO:
+        escrita = _written_ask(recurso, contexto, cwd)
+        if escrita is not None:
+            return Decision(Accion.CONFIRMAR, riesgo, escrita)
+        return Decision(
+            Accion.PERMITIR,
+            riesgo,
+            "modo automatico: only dangerous commands are asked",
+        )
+
     if frontera is not None and frontera[0] == "ask":
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
@@ -1414,7 +1496,7 @@ def decidir_shell(
     del_directorio = decidir_recursos(
         solo_lectura=True,
         riesgo=riesgo,
-        contexto=contexto,
+        contexto=only_dangerous(contexto),
         recursos=(("read", directorio),),
         cwd=directorio,
     )

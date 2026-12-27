@@ -9,11 +9,19 @@ from collections.abc import Collection, Sequence
 BASE = ("terminal", "file_editor", "task_tracker")
 
 #: The default set of a conversation (spec 043).
-DEFAULT = (*BASE, "glob", "grep", "websearch", "pregunta", "execute")
+DEFAULT = (
+    *BASE,
+    "glob",
+    "grep",
+    "webfetch",
+    "websearch",
+    "pregunta",
+    "execute",
+)
 
 #: The names a declaration or a flag can narrow. Anything else in a request
 #: (delegation, client and MCP tools) is offered as before.
-NARROWABLE = frozenset({*DEFAULT, "webfetch"})
+NARROWABLE = frozenset(DEFAULT)
 
 
 class UnknownTool(ValueError):

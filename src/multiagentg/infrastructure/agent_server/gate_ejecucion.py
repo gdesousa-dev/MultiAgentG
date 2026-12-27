@@ -110,6 +110,7 @@ from multiagentg.application.command_gate import (
     decidir_recursos,
     is_plan_file,
     motivo_de_rechazo,
+    only_dangerous,
     refused_by_name,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO, forma_canonica
@@ -152,6 +153,7 @@ from multiagentg.domain.risk.reglas import Regla
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
+from multiagentg.domain.tool_set import NARROWABLE
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import (
     callers,
@@ -346,7 +348,10 @@ def _contexto_de_las_capas(
         # The declared lists stay in `propio`: without them here, the refusal
         # that wins over the project's `allow` says the project did not lift it.
         con_las_suyas = replace(
-            propio, reglas=(*propio.reglas, *suyas), declared_lists=()
+            propio,
+            reglas=(*propio.reglas, *suyas),
+            declared_lists=(),
+            written_rules=(*propio.written_rules, suyas),
         )
         lecturas.insert(0, con_las_suyas)
     pasos = [uno.steps_maximo for uno in lecturas if uno.steps_maximo is not None]
@@ -480,6 +485,10 @@ def _contexto_en(
     del_sistema = None
     perfil = None
     declaradas = ()
+    escritas = tuple(
+        tuple(Regla(**fila) for fila in lista)
+        for lista in mag_api.declared_rule_lists(cwd)
+    )
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and the system's
@@ -499,8 +508,12 @@ def _contexto_en(
                 tuple(Regla(**fila) for fila in lista)
                 for lista in mag_api.declared_rule_lists(cwd)
             )
+            # What a declaration with the profile's id adds to it.
+            propias = tuple(r for r in defn.reglas if r not in ENVIRONMENT_ASKS)
+            escritas = (*escritas, propias)
         else:
             reglas = defn.reglas
+            escritas = (reglas,)
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -512,6 +525,7 @@ def _contexto_en(
         steps_maximo=steps,
         builtin_profile=perfil,
         declared_lists=declaradas,
+        written_rules=escritas,
         confirming_rules=ENVIRONMENT_ASKS if perfil else (),
         plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
         plan_directory=mag_api.plan_directory() if perfil == PLAN else None,
@@ -1906,6 +1920,8 @@ def decidir_accion(
     recurso_ejecuta = _recurso_de_ejecuta(accion)
     if recurso_ejecuta is not None:
         recursos = (*recursos, recurso_ejecuta)
+    if accion.tool_name in NARROWABLE:
+        contexto = only_dangerous(contexto)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))

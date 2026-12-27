@@ -1,7 +1,7 @@
 # Spec 043 · Default tool set of the agent
 
-- **Status:** draft
-- **Approval:** pending
+- **Status:** approved
+- **Approval:** orchestrator, 2026-12-27 (with R5); R11 to R13 carry the owner's decisions of the same day
 - **Topic:** Give the normal agent the tools the product already has, let the user narrow them, and keep every call behind the execution gate.
 - **Decisions:** Uses ADR-0002, ADR-0007, ADR-0037, ADR-0075 and ADR-0078. T3 writes the ADR of the default set.
 
@@ -32,21 +32,30 @@ A normal conversation gets `terminal`, `file_editor` and `task_tracker` (`headle
 | R9 | No subagent gets a tool it does not get today: without declared `tools` it keeps `terminal`, `file_editor`, `task_tracker`; `explore` keeps its six. | Child tool lists equal the current ones for `general`, `explore` and a user definition. |
 | R10 | `file_editor create` replaces an existing file only if this conversation viewed it whole (or created it) and its content has not changed since. Otherwise it refuses and says to read it. A ranged or truncated view does not count; the record is not restored after a restart. `undo_edit` returns the previous content. No vendor file changes. | Unread, ranged, read, changed after read, other conversation, restart, undo. |
 | R11 | Every call of every tool above passes the gate as in the table below, and the `plan` execution stays read-only. | Gate matrix per tool, mode, execution and attended/unattended; a `deny` rule by tool name removes each one in every mode. |
+| R12 | In `automatico` a default tool asks only for an `ask` rule somebody wrote (files or an agent declaration) and for the `pre_tool` hook. A command asks when its risk is high or unknown, and otherwise only for a written `ask` rule or the hook. Denials and `preguntar`, `bypass` and `plan` are unchanged. Tools outside the set (MCP, `apply_patch`, subagent calls) ask as before. | One case per source of confirmation: edit, external path, built-in env rule, risk, written rules, hook, deny. |
+| R13 | A fixed list of dangerous commands, data in `domain/commands/dangerous.py` read over the gate's command parser, has high risk: asked in `automatico` even with an `allow` rule, refused where nobody can answer, run by `bypass`. It covers both shells: recursive or forced deletion; disk format, partition and raw writes; destructive git; elevation; shutdown and reboot; registry, service and scheduled task changes; recursive permission or owner changes; a download piped to an interpreter; publishing or deleting remote things; bulk infrastructure destroy. It is a safety net, not a sandbox: evasions are not chased. | A case per entry and harmless look-alikes. |
 
 ## Security effect of each new default
 
-The gate's rules do not change. "Asks" becomes a refusal when unattended.
+"Asks" becomes a refusal when unattended. A `deny` rule, a protected path and a written `ask` rule
+hold in the three modes (`bypass` asks nothing).
 
 | Tool | `preguntar` | `automatico` | `bypass` | `plan` | Network |
 |---|---|---|---|---|---|
 | `grep`, `glob` | with `path`: the read rules; without: asks | runs | runs | runs | none; R3 bounds what is read |
-| `webfetch` | asks unless an allow rule | **runs unasked** | runs | runs | GET to the URL the model writes; no credential sent; private and metadata addresses refused |
-| `websearch` | asks unless an allow rule | asks if the declared risk is high or unknown | runs | refused (except `explore`) | the query to the configured provider |
+| `webfetch` | asks unless an allow rule | runs unasked | runs | runs | GET to the URL the model writes; no credential sent; private and metadata addresses refused |
+| `websearch` | asks unless an allow rule | runs unasked | runs | refused (except `explore`) | the query to the configured provider |
 | `pregunta` | runs under `build`/`plan` (their allow rule), else asks first | runs | runs | runs | none |
-| `execute` | asks once per script | asks if the declared risk is high or unknown | runs | refused | each inner call is gated as its own tool; an inner call that would ask is refused. `fetch` follows the `webfetch` rules. The Node child is not a security sandbox |
-| `create` over a read file | asks (`edit`) | asks if the declared risk is high or unknown | runs | refused | none |
+| `execute` | asks once per script | runs unasked | runs | refused | each inner call is gated as its own tool; an inner call that would ask is refused |
+| `file_editor`, `create` over a read file | asks (`edit`) | runs unasked, outside the project too | runs | refused | none |
+| `terminal` | asks | asks for high or unknown risk and the list of R13 | runs | low risk only | what the command does |
 
-`mag run` turns a stored `preguntar` into `automatico`, so an unattended run fetches pages without asking.
+What `automatico` accepts, by the owner's decision: a `.env` file is read unasked (the built-in env
+rule was not written by the user), and `webfetch` can carry what was read out in a URL; a file
+outside the project is read and edited unasked; `execute` runs a script unasked, and its Node child
+is not a security sandbox. `grep` and `glob` still leave out `.env` forms.
+
+`mag run` turns a stored `preguntar` into `automatico`.
 
 ## Problems this spec closes
 
