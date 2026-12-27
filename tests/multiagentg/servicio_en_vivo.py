@@ -32,6 +32,8 @@ from multiagentg.presentation import cli
 LONG = {PLAZO_HOLGADO_S!r}
 folder, port = Path(os.environ["MULTIAGENTG_HOME"]), int(sys.argv[1])
 doctor.DEFAULT_PORT = port
+# The scenario stands for a user at a terminal who says yes to the credentials.
+cli._user_takes_the_credentials = lambda: True
 WINDOWS = sys.platform == "win32"
 timing = lifecycle.Timing(ready_s={PLAZO_PROCESO_S!r}, release_s=LONG, health_s=LONG)
 lifecycle.Timing = lambda: timing

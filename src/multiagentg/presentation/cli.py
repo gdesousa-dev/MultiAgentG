@@ -2138,6 +2138,7 @@ def _run_service(args: argparse.Namespace) -> int:
 
     The output is a contract, byte for byte: the state, or the credential frame,
     on the standard output; and one `error:` line on the other when it failed.
+    The frame only goes to a terminal whose user asks for it (`start`, `restart`).
     """
     from multiagentg.infrastructure.service.lifecycle import Service
     from multiagentg.infrastructure.service.log import one_line
@@ -2150,6 +2151,15 @@ def _run_service(args: argparse.Namespace) -> int:
         elif args.service_cmd == "stop":
             service.stop()
             _escribir_exacto(sys.stdout, "stopped\n")
+        elif not _user_takes_the_credentials():
+            # Refused before anything starts or stops: a service whose
+            # credentials nobody receives is of no use.
+            _escribir_exacto(
+                sys.stderr,
+                f"error: {args.service_cmd} prints the service's credentials: "
+                "run it in a terminal and answer yes\n",
+            )
+            return 1
         else:
             launch = service.start if args.service_cmd == "start" else service.restart
             _escribir_exacto(sys.stdout, launch().decode("utf-8"))
@@ -2157,6 +2167,18 @@ def _run_service(args: argparse.Namespace) -> int:
         _escribir_exacto(sys.stderr, f"error: {one_line(str(e))}\n")
         return 1
     return 0
+
+
+def _user_takes_the_credentials() -> bool:
+    """Whether someone at a terminal says yes to printing the credentials there."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    _escribir_exacto(
+        sys.stderr,
+        "The credentials of the service will be printed on this terminal. "
+        "Type yes to go on: ",
+    )
+    return sys.stdin.readline().strip().lower() == "yes"
 
 
 def _escribir_exacto(stream, texto: str) -> None:

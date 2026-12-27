@@ -745,8 +745,10 @@ def typed(
     monkeypatch: pytest.MonkeyPatch,
     capfdbinary: pytest.CaptureFixture[bytes],
 ) -> Callable[..., tuple[int, bytes, bytes]]:
-    """`mag service ...` as it is typed, with the bytes it wrote."""
+    """`mag service ...` as it is typed, with the bytes it wrote, by a user who
+    says yes to the credentials."""
     monkeypatch.setattr(lifecycle, "Service", lambda _folder: service)
+    monkeypatch.setattr(cli, "_user_takes_the_credentials", lambda: True)
 
     def run(*words: str) -> tuple[int, bytes, bytes]:
         try:
@@ -757,6 +759,61 @@ def typed(
         return code, written.out, written.err
 
     return run
+
+
+class _Keyboard(io.StringIO):
+    def __init__(self, typed_line: str, terminal: bool) -> None:
+        super().__init__(typed_line)
+        self.terminal = terminal
+
+    def isatty(self) -> bool:
+        return self.terminal
+
+
+@pytest.mark.parametrize("command", ["start", "restart"])
+@pytest.mark.parametrize(
+    ("typed_line", "from_terminal", "to_terminal"),
+    [
+        ("yes\n", False, True),
+        ("yes\n", True, False),
+        ("\n", True, True),
+        ("no\n", True, True),
+    ],
+    ids=["piped input", "redirected output", "no answer", "refused"],
+)
+def test_the_credentials_go_only_to_a_terminal_where_the_user_says_yes(
+    service: Service,
+    worker: FakeWorker,
+    monkeypatch: pytest.MonkeyPatch,
+    capfdbinary: pytest.CaptureFixture[bytes],
+    command: str,
+    typed_line: str,
+    from_terminal: bool,
+    to_terminal: bool,
+) -> None:
+    monkeypatch.setattr(lifecycle, "Service", lambda _folder: service)
+    monkeypatch.setattr(sys, "stdin", _Keyboard(typed_line, from_terminal))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: to_terminal)
+    assert cli.main(["service", command]) == 1
+    written = capfdbinary.readouterr()
+    assert written.out == b""
+    assert b"error: " in written.err
+    assert worker.launches == []
+
+
+def test_a_yes_at_the_terminal_prints_the_frame(
+    service: Service,
+    worker: FakeWorker,
+    monkeypatch: pytest.MonkeyPatch,
+    capfdbinary: pytest.CaptureFixture[bytes],
+) -> None:
+    monkeypatch.setattr(lifecycle, "Service", lambda _folder: service)
+    monkeypatch.setattr(sys, "stdin", _Keyboard("yes\n", True))
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert cli.main(["service", "start"]) == 0
+    written = capfdbinary.readouterr()
+    assert written.out == worker.stdin.sent
+    assert b"Type yes" in written.err
 
 
 def test_the_four_states_are_one_word_and_exit_zero(

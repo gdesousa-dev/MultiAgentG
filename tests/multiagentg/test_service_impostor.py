@@ -81,7 +81,9 @@ starter = subprocess.Popen(
     [sys.executable, "-c",
      "import sys; from multiagentg.infrastructure import doctor; "
      "doctor.DEFAULT_PORT = int(sys.argv[1]); "
-     "from multiagentg.presentation import cli; cli.main(['service', 'start'])",
+     "from multiagentg.presentation import cli; "
+     "cli._user_takes_the_credentials = lambda: True; "
+     "cli.main(['service', 'start'])",
      str(port)],
     stdout=subprocess.DEVNULL,
     # The interpreter itself: the one of an environment is only its launcher.

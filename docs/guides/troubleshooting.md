@@ -179,7 +179,9 @@ chooses another state folder; there is no option for the host or the port.
 When a command cannot do its job it prints one `error: ...` line on the error output and exits
 with `1`. A command that is written wrong exits with `2`.
 
-**The frame is a secret.** `start` and `restart` answer with one line,
+**The frame is a secret.** `start` and `restart` only work typed in a terminal: they ask there
+and go on when you answer `yes`; with the input or the output redirected they change nothing and
+exit with `1`. They answer with one line,
 `mag-canal-v1 {"token":"...","approval":"..."}`: the session token and the approval credential of
 this run. It is printed once and kept nowhere, neither on disk nor in the log, so whoever starts
 the service has to hand it to the client that will use it. If it is lost, `mag service restart`
