@@ -233,3 +233,20 @@ fn a_refusal_of_the_server_leaves_the_numbers_of_the_others() {
 fn a_well_known_user_is_written_as_its_alias() {
     assert_eq!(acl::as_written("S-1-5-18").unwrap(), "SY");
 }
+
+/// A conditional entry lets somebody else in as well as a plain one does.
+#[cfg(windows)]
+#[test]
+fn a_folder_with_a_conditional_entry_is_not_owner_only() {
+    let state = temporary("conditional");
+    let directory = folder(&state).unwrap();
+    let mine = acl::user_sid().unwrap();
+    let list = format!("D:P(A;OICI;FA;;;{mine})(XA;OICI;FA;;;WD;(Member_of {{SID(BA)}}))");
+    acl::set(&directory, &list).unwrap();
+
+    assert!(!owner_only(&directory).unwrap());
+    assert!(folder(&state).is_err());
+
+    restrict(&directory).unwrap();
+    let _ = std::fs::remove_dir_all(state);
+}

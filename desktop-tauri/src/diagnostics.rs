@@ -582,7 +582,10 @@ fn owner_only(path: &Path) -> std::io::Result<bool> {
     Ok(!entries.is_empty()
         && entries.iter().all(|entry| {
             let fields: Vec<&str> = entry.trim_end_matches(')').split(';').collect();
-            fields.first() != Some(&"A") || fields.get(5) == Some(&mine.as_str())
+            // Only a denial or the user's own entry: any other kind of entry
+            // (conditional, per object) may let somebody else in.
+            fields.first() == Some(&"D")
+                || (fields.first() == Some(&"A") && fields.get(5) == Some(&mine.as_str()))
         }))
 }
 
