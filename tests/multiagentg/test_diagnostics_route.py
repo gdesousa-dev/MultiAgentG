@@ -521,3 +521,27 @@ def test_the_server_takes_the_signals_while_it_runs(server, monkeypatch):
         "services down",
     ]
     assert server.app.state.mag_diagnostics.stop.is_set()
+
+
+def test_a_model_at_another_port_is_not_the_servers_own(server):
+    (server.state / "brains.toml").write_text(
+        'default_profile = "a"\n[[profiles]]\nname = "a"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "x"\n'
+        'api_key_env = ""\n',
+        encoding="utf-8",
+    )
+    conversation(
+        server,
+        SimpleNamespace(
+            model="openai/a",
+            base_url="http://127.0.0.1:1234/v1",
+            api_key="x",
+            num_retries=0,
+        ),
+    )
+    server.app.state.__dict__["puerto_propio"] = 4321
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 403, answer.text
+    assert "llm.api_key" in answer.json()["detail"]

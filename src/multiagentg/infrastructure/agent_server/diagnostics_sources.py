@@ -8,10 +8,9 @@ None, which refuses.
 
 import json
 import os
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from multiagentg.infrastructure import clave_secretos
 from multiagentg.infrastructure.agent_server import mag_api, request_overlay
@@ -76,24 +75,6 @@ def _models(agent) -> Iterator[Any]:
         yield agent.llm
 
 
-def _holds_the_session_token(
-    llm, own: Collection[str], brains: Collection[str]
-) -> bool:
-    """Whether this model is one the product points at its own `/v1`."""
-    base = str(getattr(llm, "base_url", "") or "").rstrip("/")
-    if base in own:
-        return True
-    address = urlsplit(base)
-    provider, _, name = str(getattr(llm, "model", "")).partition("/")
-    return (
-        address.hostname == "127.0.0.1"
-        and address.path == "/v1"
-        and provider == "openai"
-        and name.split("/")[0] in brains
-        and getattr(llm, "num_retries", None) == 0
-    )
-
-
 def _directories(conversations) -> set[str | None]:
     folders: set[str | None] = {None}
     for conversation, stored, _ in conversations:
@@ -123,7 +104,6 @@ def _calls(app, conversations) -> tuple[list, list]:
     port = getattr(app.state, "puerto_propio", None)
     if port:
         own.add(f"http://127.0.0.1:{port}/v1")
-    brains = _brains()
     for agent in _agents(conversations):
         for llm in _models(agent):
             maps.append(getattr(llm, "extra_headers", None) or {})
@@ -133,7 +113,9 @@ def _calls(app, conversations) -> tuple[list, list]:
                 for field in _CLOUD_FIELDS
                 if getattr(llm, field, None) is not None
             ]
-            if _holds_the_session_token(llm, own, brains):
+            # A model the product points at its own `/v1`, at the port it serves
+            # on, holds the session token by construction: it is not read.
+            if str(getattr(llm, "base_url", "") or "").rstrip("/") in own:
                 continue
             key = getattr(llm, "api_key", None)
             if key is None:
@@ -155,13 +137,6 @@ def _calls(app, conversations) -> tuple[list, list]:
     hooks = getattr(getattr(app.state, "config", None), "webhooks", None) or []
     maps += [getattr(hook, "headers", None) or {} for hook in hooks]
     return maps, bindings
-
-
-def _brains() -> frozenset[str]:
-    try:
-        return frozenset(mag_api._almacen_de_cerebros(None).profiles)
-    except Exception:
-        return frozenset()
 
 
 def _settings_understood() -> bool:
