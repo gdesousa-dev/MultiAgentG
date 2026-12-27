@@ -19,8 +19,8 @@
 | T7 | A021-01: a query is never run as a command of Claude Code | `claude_agent.py`, the guide, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R3 | test-driven-development | done | `60c616e4` |
 | T8 | A021-02: the list of what `mag` added reaches the agent's terminal | `launch_environment.py`, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R4 | test-driven-development | done | `e52dcf53` |
 | T9 | A021-06: a relative `OPENCODE_CLAUDE_PATH` is refused | `claude_agent.py`, the guide, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R2 | test-driven-development | done | `dc285819` |
-| T10 | A021-03 and A021-04: no descendant escapes, on Windows or Linux | `bounded_process.py`, `linux_supervisor.py`, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R5 | test-driven-development | done | see the log |
-| T11 | A021-07: a batch file in a folder with signs is launched | `bounded_process.py`, their tests, `spec.md`, `design.md`, release surfaces | API contract | R2 | test-driven-development | done | see the log |
+| T10 | A021-03 and A021-04: no descendant escapes, on Windows or Linux | `bounded_process.py`, `linux_supervisor.py`, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R5 | test-driven-development | done | `50f5e669` |
+| T11 | A021-07: a batch file in a folder with signs is launched | `bounded_process.py`, their tests, `spec.md`, `design.md`, release surfaces | API contract | R2 | test-driven-development | done | `e453ba4c` |
 
 Skills for the brief: `test-driven-development`, `systematic-debugging`, `work-unit-commits`.
 
@@ -103,4 +103,4 @@ No findings yet. Independent spec-review findings B-1–B-4, I-1–I-6 and M-1 w
 
 - 2026-12-14 · Independent review returned 4 blocks, 6 important and 1 minor; every proposal was applied and spec approved autonomously under ADR-0078. Tasks r1 opened; implementation/branch/worktree remain blocked until specs 015 and 020 merge.
 - 2026-12-26 · T1 `887b9490`, T2 `4941cc54`, T3 `a6a60eb0`. Outside the listed files, `web/bounded_process.py` and its test hold the process wall, caps and tree end. The program is looked for only in the absolute folders of PATH, because a bare `shutil.which` starts in the current folder on Windows.
-- 2026-12-27 · Audit 1 (`audit-021.md`): seven findings, six real. A021-01 `60c616e4`, A021-02 `e52dcf53`, A021-06 `dc285819`; A021-03 and A021-04 in the commit that cites them, and A021-07 in the next one. A021-05 was refuted: the message layer already cuts what reaches the model.
+- 2026-12-27 · Audit 1 (`audit-021.md`): seven findings, six real. A021-01 `60c616e4`, A021-02 `e52dcf53`, A021-06 `dc285819`; A021-03 and A021-04 `50f5e669`, A021-07 `e453ba4c`. A021-05 was refuted: the message layer already cuts what reaches the model.
