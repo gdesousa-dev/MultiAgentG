@@ -109,7 +109,8 @@ class Captures:
         except Exception as exc:
             _LOG.warning("diagnostic %s capture failed: %s", kind, type(exc).__name__)
         else:
-            _LOG.info("diagnostic %s capture written: %s", kind, path)
+            # The name alone: the folders above it name the user.
+            _LOG.info("diagnostic %s capture written: %s", kind, path.name)
 
 
 @contextlib.asynccontextmanager

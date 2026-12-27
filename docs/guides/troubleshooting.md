@@ -343,8 +343,9 @@ paths of your code. Opt in with `[diagnostics]` in the state folder's `prefs.tom
 enabled = true
 ```
 
-A project's `.mag/prefs.toml` can only switch it off, and `enabled = false` in the system file
-wins over everything.
+A capture is of the whole server, so only the state folder and the system file decide: a
+project's `.mag/prefs.toml` cannot switch it on, and it is not asked to switch it off.
+`enabled = false` in the system file wins over everything.
 
 ```text
 mag debug heap [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
@@ -358,7 +359,7 @@ only as a header. The command starts no server and prints one line with `path` a
 parameter and no body. The CPU profile takes ten seconds; the server keeps answering meanwhile.
 
 On Linux and macOS the running server also takes `SIGPROF` (CPU) and `SIGUSR1` (heap): the same
-opt-in and check, written to the default folder, and the result or the refusal in the server's
+opt-in and check, written to the default folder, and the file name or the refusal in the server's
 log. Windows has no such signals: use the command or the route.
 
 | File | Format | Content |

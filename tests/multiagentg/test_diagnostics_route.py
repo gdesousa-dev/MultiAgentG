@@ -1,6 +1,7 @@
 """The diagnostic routes of a running server and the command that asks them."""
 
 import asyncio
+import contextlib
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from multiagentg.infrastructure.agent_server import (
     agent_server,
     diagnostics_route,
     diagnostics_sources,
+    mag_api,
 )
 from multiagentg.infrastructure.logs import bitacora
 from multiagentg.presentation import cli
@@ -143,6 +145,8 @@ def test_a_signal_capture_ends_in_a_record(server, caplog):
     assert "residency refused" in caplog.text
     assert "capture-already-running" in caplog.text
     assert SENTINEL not in caplog.text
+    # The record names the file, never the folders above it.
+    assert str(server.state) not in caplog.text
     name = f"heap-{os.getpid()}-1700000000.heap.json"
     assert os.listdir(server.state / "diagnostics") == [name]
 
@@ -407,3 +411,113 @@ def test_the_command_refuses_another_machine_and_a_missing_token(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         cli.build_parser().parse_args(["debug"])
     assert stop.value.code == 2
+
+
+def stored_secret(server, monkeypatch):
+    record = SimpleNamespace(agent=None, secrets={"KEPT": None}, workspace=None)
+    server.app.state.conversation_service._conversation_records["old"] = (
+        SimpleNamespace(stored=record)
+    )
+
+
+def tool_server(**declared):
+    def place(server, monkeypatch):
+        conversation(server, None)
+        one = server.app.state.conversation_service._event_services["one"]
+        entry = {"env": None, "headers": None, "auth": None} | declared
+        one.stored.agent.mcp_config["tool"] = SimpleNamespace(**entry)
+
+    return place
+
+
+def webhook(server, monkeypatch):
+    hook = SimpleNamespace(headers={"Authorization": "x"})
+    server.app.state.config = SimpleNamespace(webhooks=[hook])
+
+
+def cloud_key(server, monkeypatch):
+    llm = SimpleNamespace(
+        model="bedrock/x", base_url=None, api_key=None, aws_secret_access_key="x"
+    )
+    conversation(server, llm)
+
+
+def agent_request(server, monkeypatch):
+    (server.state / "brains.toml").write_text(
+        'default_profile = "b"\n[[profiles]]\nname = "b"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "x"\n'
+        'api_key_env = ""\n',
+        encoding="utf-8",
+    )
+    (server.state / "agents.toml").write_text(
+        '[[agents]]\nname = "a"\nbrain = "b"\nmode = "primary"\n'
+        'permission = "bypass"\n[agents.request.headers]\nX-Auth-Key = "x"\n',
+        encoding="utf-8",
+    )
+
+
+def newer_settings(server, monkeypatch):
+    monkeypatch.setenv("OH_PERSISTENCE_DIR", str(server.state))
+    (server.state / "settings.json").write_text(
+        '{"schema_version": 99}', encoding="utf-8"
+    )
+
+
+def unlocked_vault(server, monkeypatch):
+    server.app.state.boveda_clave = {str(mag_api._base()): b"key"}
+
+
+@pytest.mark.parametrize(
+    ("place", "told"),
+    [
+        (stored_secret, "conversation-secrets (KEPT)"),
+        (tool_server(auth="oauth"), "credential-bindings (mcp.tool.auth)"),
+        (tool_server(env={"PGPASSWORD": "x"}), "request-fields (PGPASSWORD)"),
+        (tool_server(headers={"X-Auth-Key": "x"}), "request-fields (X-Auth-Key)"),
+        (webhook, "request-fields (Authorization)"),
+        (cloud_key, "credential-bindings (llm.aws_secret_access_key)"),
+        (agent_request, "request-fields (X-Auth-Key)"),
+        (newer_settings, "residency-unknown in request-fields"),
+        (unlocked_vault, "vault-unlocked in vault"),
+    ],
+)
+def test_every_store_of_the_server_is_looked_into(server, monkeypatch, place, told):
+    place(server, monkeypatch)
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 403, answer.text
+    assert told in answer.json()["detail"]
+
+
+def test_the_server_takes_the_signals_while_it_runs(server, monkeypatch):
+    seen = []
+
+    @contextlib.asynccontextmanager
+    async def installed(ask):
+        seen.append("installed")
+        yield
+        seen.append("restored")
+
+    @contextlib.asynccontextmanager
+    async def vendor(app):
+        seen.append("services up")
+        yield
+        seen.append("services down")
+
+    monkeypatch.setattr(diagnostics_route.signals, "installed", installed)
+
+    async def run():
+        async with agent_server._ciclo_con_bucle_del_servidor(vendor)(server.app):
+            seen.append("serving")
+
+    asyncio.run(run())
+
+    assert seen == [
+        "services up",
+        "installed",
+        "serving",
+        "restored",
+        "services down",
+    ]
+    assert server.app.state.mag_diagnostics.stop.is_set()
