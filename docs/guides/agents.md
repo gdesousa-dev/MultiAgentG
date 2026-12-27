@@ -141,9 +141,15 @@ the `--tools` flag of `mag run` and `mag tui` only narrow the set. A subagent wi
 `file_editor create` replaces an existing file only after the conversation viewed it whole (or
 created it) and while it has not changed; `undo_edit` brings the previous content back.
 
-In `automatico` only dangerous commands are asked: those of high or unknown risk, plus a fixed list
-(`domain/commands/dangerous.py`) that no `allow` rule dispenses. The other default tools run
-unasked. A `deny` rule, an `ask` rule you or the project wrote and the `pre_tool` hook still hold.
+In `automatico` only dangerous commands are asked: those of a high risk, declared or classified, and
+those of a fixed list (`domain/commands/dangerous.py`), which no `allow` rule dispenses. A risk
+nobody can tell does not ask, for any tool or command. A `deny` rule, an `ask` rule you or the
+project wrote and the `pre_tool` hook still hold.
+
+Reading or changing a secret file (`.env` forms, `.gitcredentials`, `oh_secret_key`) and writing outside
+the project also ask. Answer once (`ctrl+a` in `mag tui`), always (`ctrl+s`, or "Permitir siempre" in
+the Canvas) or no. Always is one file or one folder, kept in your `permisos.toml`; the confirmations
+screen lists and revokes it. Where nobody can answer, it is refused.
 
 ## Rules that name a tool, and `*`
 

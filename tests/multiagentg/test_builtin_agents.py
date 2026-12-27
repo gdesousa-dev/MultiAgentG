@@ -440,10 +440,7 @@ def test_reading_an_environment_file_asks_except_in_bypass(
     state, project, name, permission
 ):
     context = _context(project, name, permission.value, state)
-    # Only `preguntar` asks: in `automatico` the shipped rule asks no more.
-    asked = (
-        Accion.CONFIRMAR if permission is PermissionMode.PREGUNTAR else Accion.PERMITIR
-    )
+    asked = Accion.PERMITIR if permission is PermissionMode.BYPASS else Accion.CONFIRMAR
     for action in (
         _view(project / ".env"),
         _view(project / ".env.local"),

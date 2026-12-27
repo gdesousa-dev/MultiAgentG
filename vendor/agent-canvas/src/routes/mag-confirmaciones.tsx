@@ -16,6 +16,7 @@ import { Button } from "@heroui/react";
 
 import {
   useConfirmaciones,
+  useRecordadas,
   useResolverConfirmaciones,
 } from "#/hooks/query/use-confirmaciones";
 import { intentar, magToken, saveMagToken } from "./mag-api";
@@ -62,7 +63,7 @@ function Fila({
   const resuelta =
     ocupada === "denegar"
       ? t(I18nKey.MAG$CONFIRMATIONS_DENIED)
-      : ocupada === "aprobar"
+      : ocupada === "aprobar" || ocupada === "siempre"
         ? t(I18nKey.MAG$CONFIRMATIONS_APPROVED)
         : ocupada === ""
           ? ""
@@ -120,6 +121,15 @@ function Fila({
             {t(I18nKey.MAG$CONFIRMATIONS_APPROVE)}
           </Button>
         )}
+        {!pregunta && (pendiente.permisos?.length ?? 0) > 0 && (
+          <Button
+            size="sm"
+            isDisabled={ocupada !== ""}
+            onPress={() => resolver("siempre")}
+          >
+            {t(I18nKey.MAG$CONFIRMATIONS_ALWAYS)}
+          </Button>
+        )}
         <Button
           size="sm"
           isDisabled={ocupada !== ""}
@@ -140,7 +150,9 @@ export default function MagConfirmaciones() {
   const [token, setToken] = React.useState(magToken);
   const [error, setError] = React.useState("");
   const { data: pendientes, isLoading } = useConfirmaciones();
-  const { aprobar, denegar, responder } = useResolverConfirmaciones();
+  const { data: recordadas } = useRecordadas();
+  const { aprobar, siempre, olvidar, denegar, responder } =
+    useResolverConfirmaciones();
 
   const resolver = (pendiente: ConfirmacionPendiente, veredicto: string) => {
     const esPregunta = (pendiente.opciones?.length ?? 0) > 0;
@@ -151,7 +163,9 @@ export default function MagConfirmaciones() {
         ? denegar.mutateAsync
         : esPregunta
           ? () => responder.mutateAsync({ id: pendiente.id, opcion: veredicto })
-          : aprobar.mutateAsync;
+          : veredicto === "siempre"
+            ? siempre.mutateAsync
+            : aprobar.mutateAsync;
     const respaldo =
       veredicto === "denegar"
         ? t(I18nKey.MAG$CONFIRMATIONS_FAILED_DENY)
@@ -234,6 +248,31 @@ export default function MagConfirmaciones() {
           />
         ))}
       </ul>
+      {(recordadas ?? []).length > 0 && (
+        <div>
+          <h2 className="text-base font-semibold">
+            {t(I18nKey.MAG$CONFIRMATIONS_REMEMBERED)}
+          </h2>
+          <ul className="mt-2 flex flex-col gap-2">
+            {(recordadas ?? []).map((recordada) => (
+              <li
+                key={recordada.huella}
+                className="flex items-center justify-between gap-2"
+              >
+                <span className="font-mono text-sm break-all">
+                  {recordada.operacion}
+                </span>
+                <Button
+                  size="sm"
+                  onPress={() => olvidar.mutate(recordada.huella)}
+                >
+                  {t(I18nKey.MAG$CONFIRMATIONS_FORGET)}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -104,6 +104,7 @@ from multiagentg.application.command_gate import (
     Accion,
     ContextoDePuerta,
     Decision,
+    ask_for_work_dir,
     decidir_comando,
     decidir_entrada,
     decidir_herramienta,
@@ -150,6 +151,7 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import Regla
+from multiagentg.domain.secret_files import KINDS, Grant
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
@@ -527,6 +529,7 @@ def _contexto_en(
         declared_lists=declaradas,
         written_rules=escritas,
         confirming_rules=ENVIRONMENT_ASKS if perfil else (),
+        granted=_granted_by_the_user(),
         plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
         plan_directory=mag_api.plan_directory() if perfil == PLAN else None,
     )
@@ -600,6 +603,56 @@ def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) 
         return "ask" if nombre in HOOKS_ANTERIORES else "deny"
 
 
+#: How long an "always" lasts: it is revoked by the user, not by time.
+_GRANT_S = 100 * 365 * 86400.0
+
+
+def _granted_by_the_user() -> tuple[Grant, ...]:
+    """The "always" answers of the user, from the state's `permisos.toml`."""
+    return tuple(
+        Grant(str(row.get("origen")), str(row.get("contexto")))
+        for row in _MemoriaEnPermisos().recordadas()
+        if row.get("origen") in KINDS
+    )
+
+
+def _remember_grants(memory: MemoriaDeAprobaciones, grants: Sequence[dict]) -> None:
+    for grant in grants:
+        one = Grant(grant["kind"], grant["target"])
+        memory.recordar(
+            {
+                "huella": huella_de_operacion(one.kind, {"target": one.target}),
+                "operacion": one.described(),
+                "origen": one.kind,
+                "contexto": one.target,
+                "segundos": _GRANT_S,
+            }
+        )
+
+
+def _as_rows(grants: Sequence[Grant]) -> list[dict]:
+    return [{"kind": grant.kind, "target": grant.target} for grant in grants]
+
+
+#: What an "always" would grant to each conversation that is waiting.
+_PENDING_GRANTS: dict[str, list[dict]] = {}
+
+
+def pending_grants(conversation: str) -> list[dict]:
+    """What the user may answer "always" to in a waiting conversation."""
+    return list(_PENDING_GRANTS.get(conversation.replace("-", ""), ()))
+
+
+def grant_pending(conversation: str) -> list[dict]:
+    """Remember what a waiting conversation asks for; empty if it asks nothing.
+
+    The action itself is accepted apart, by the conversation's own route.
+    """
+    grants = _PENDING_GRANTS.pop(conversation.replace("-", ""), [])
+    _remember_grants(_MemoriaEnPermisos(), grants)
+    return grants
+
+
 def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     """El `.env` del estado y `/proc/*/environ`…, y las variables con que se nombran.
 
@@ -625,6 +678,7 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         str(estado / ".env"),
         str(estado / "prefs.toml"),
         str(estado / "agente" / "settings.json"),
+        str(estado / "permisos.toml"),
     ]
     # Where the store writes: its own reading of the variable, `~` and the folder
     # a relative value is anchored to included.
@@ -938,7 +992,13 @@ class Confirmaciones:
         pendiente = self._pendientes.get(clave)
         if pendiente is None:
             return False
-        if recordar and pendiente.huella:
+        # A dangerous command is asked every time; a question about a file or a
+        # folder is remembered for it, not for the operation that raised it.
+        if recordar and pendiente.detalle.get("riesgo") == SecurityRisk.HIGH.value:
+            recordar = False
+        if recordar and pendiente.detalle.get("permisos"):
+            _remember_grants(self._memoria, pendiente.detalle["permisos"])
+        elif recordar and pendiente.huella:
             self._memoria.recordar(
                 {
                     "huella": pendiente.huella,
@@ -947,8 +1007,13 @@ class Confirmaciones:
                     "contexto": pendiente.contexto,
                 }
             )
-        pendiente.aprobada = True
-        pendiente.caduca = self._reloj() + self._caducidad_s
+        if recordar and pendiente.detalle.get("permisos"):
+            # The permission answers from now on: no one-use approval is left to
+            # outlive a revocation of it.
+            del self._pendientes[clave]
+        else:
+            pendiente.aprobada = True
+            pendiente.caduca = self._reloj() + self._caducidad_s
         self._avisar()
         return True
 
@@ -1232,6 +1297,8 @@ def autorizar_comando(
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
+    if decision.grants:
+        detalle["permisos"] = _as_rows(decision.grants)
     retenido = retenido_en(cwd or None, contexto)
     if retenido:
         detalle["retenido"] = list(retenido)
@@ -1371,6 +1438,22 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+    @app.get("/api/confirmaciones/conversaciones/{conversation}")
+    async def grants_of_a_conversation(conversation: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        return {"permisos": pending_grants(conversation)}
+
+    @app.post("/api/confirmaciones/conversaciones/{conversation}/siempre")
+    async def grant_a_conversation(conversation: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        try:
+            granted = grant_pending(conversation)
+        except mag_api.MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not granted:
+            raise HTTPException(status_code=404, detail="nothing to grant there")
+        return {"permisos": granted}
 
     @app.post("/api/confirmaciones/recordadas/{huella}/olvidar")
     async def olvidar_recordada(huella: str, request: Request):
@@ -1890,7 +1973,13 @@ def decidir_accion(
             if tecla.accion is Accion.DENEGAR:
                 return tecla
             return refused_by_name("bash", contexto) or tecla
-        return decidir_comando(comando, contexto, cwd)
+        decision = decidir_comando(
+            comando, contexto, cwd, declared=_riesgo_declarado(accion)
+        )
+        work_dir = getattr(accion.action, "work_dir", None)
+        if work_dir and decision.accion is Accion.PERMITIR:
+            return ask_for_work_dir(comando, contexto, work_dir, cwd) or decision
+        return decision
     recursos = _recursos_de(accion)
     contexto = _without_linked_plan_files(recursos, contexto, cwd)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
@@ -2098,13 +2187,21 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
+    offered: list[Grant] = []
+    every_question_is_a_grant = True
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
             state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
-        elif decision.accion is Accion.CONFIRMAR and puede_pedir:
+        elif decision.accion is Accion.CONFIRMAR and not puede_pedir:
+            # An agent that never asks does not get a permission unasked.
+            if decision.grants:
+                state.block_action(accion.id, decision.motivo)
+        elif decision.accion is Accion.CONFIRMAR:
+            offered.extend(decision.grants)
+            every_question_is_a_grant &= bool(decision.grants)
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
@@ -2114,8 +2211,12 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
                 )
             else:
                 hay_que_pedir = True
+    conversation = _clave_de_conversacion(state).replace("-", "")
+    _PENDING_GRANTS.pop(conversation, None)
     if hay_que_pedir:
         state.execution_status = espera
+        if offered and every_question_is_a_grant:
+            _PENDING_GRANTS[conversation] = _as_rows(tuple(dict.fromkeys(offered)))
     return hay_que_pedir
 
 

@@ -298,6 +298,7 @@ def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(
         str(estado / ".env"),
         str(estado / "prefs.toml"),
         str(estado / "agente" / "settings.json"),
+        str(estado / "permisos.toml"),
         *RUTAS_DE_PROCESO,
     )
     variables = dict(contexto.variables)

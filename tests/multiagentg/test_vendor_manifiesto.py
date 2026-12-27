@@ -125,6 +125,8 @@ CANVAS_MODIFICADOS = frozenset(
         "src/hooks/use-app-title.test.tsx",
         "src/hooks/use-app-title.ts",
         "src/i18n/translation.json",
+        # "Always allow" for a secret file or an outside folder (spec 043).
+        "src/components/shared/buttons/conversation-confirmation-buttons.tsx",
         "src/root.tsx",
         "src/routes.ts",
         "src/routes/llm-settings.tsx",

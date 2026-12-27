@@ -558,9 +558,23 @@ class ClienteTui:
             raise ErrorTui(0, "GET /api/confirmaciones: respuesta no válida")
         return pendientes
 
-    def aprobar(self, clave: str) -> None:
-        """Approve a pending one: the request that got the 409 goes, once."""
-        self._post(f"/api/confirmaciones/{clave}")
+    def aprobar(self, clave: str, recordar: bool = False) -> None:
+        """Approve a pending one: the request that got the 409 goes, once.
+
+        `recordar` is "always": the server keeps it as a permission of the user.
+        """
+        cuerpo = {"recordar": True} if recordar else None
+        self._post(f"/api/confirmaciones/{clave}", json=cuerpo)
+
+    def permisos_ofrecidos(self, conversacion: str) -> list[dict[str, str]]:
+        """What "always" would grant to a waiting conversation; empty if nothing."""
+        datos = self._get(f"/api/confirmaciones/conversaciones/{conversacion}")
+        permisos = datos.get("permisos") if isinstance(datos, dict) else None
+        return permisos if isinstance(permisos, list) else []
+
+    def permitir_siempre(self, conversacion: str) -> None:
+        """Remember what the waiting conversation asks for; accept it apart."""
+        self._post(f"/api/confirmaciones/conversaciones/{conversacion}/siempre")
 
     def denegar(self, clave: str) -> None:
         """Deny it: it leaves the tray and nothing is remembered as refused."""

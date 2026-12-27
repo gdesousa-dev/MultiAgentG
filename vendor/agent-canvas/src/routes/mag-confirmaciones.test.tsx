@@ -305,4 +305,43 @@ describe("MagConfirmaciones — la bandeja", () => {
     // Sin opciones, la fila se aprueba o se deniega como las de siempre.
     expect(screen.getByText("Aprobar")).toBeTruthy();
   });
+
+  it("offers always for a secret file and lists what can be revoked", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((ruta: string) =>
+      ruta === "/api/confirmaciones"
+        ? Promise.resolve(
+            json({
+              pendientes: [
+                {
+                  ...PENDIENTE,
+                  permisos: [{ kind: "secret-file", target: "/w/.env" }],
+                },
+                DE_MCP,
+              ],
+              recordadas: [{ huella: "f".repeat(32), operacion: "read /w/a" }],
+            }),
+          )
+        : Promise.resolve(json({ ok: true })),
+    );
+    montar();
+    await screen.findAllByTestId("mag-confirmacion");
+
+    expect(screen.getAllByText("Permitir siempre")).toHaveLength(1);
+    await user.click(screen.getByText("Permitir siempre"));
+    await user.click(await screen.findByText("Revocar"));
+
+    await waitFor(() => {
+      const posted = fetchMock.mock.calls.filter(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(posted.map(([ruta, init]) => [ruta, init.body])).toEqual([
+        ["/api/confirmaciones/abc123", '{"recordar":true}'],
+        [
+          `/api/confirmaciones/recordadas/${"f".repeat(32)}/olvidar`,
+          undefined,
+        ],
+      ]);
+    });
+  });
 });

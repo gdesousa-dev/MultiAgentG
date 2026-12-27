@@ -18,8 +18,13 @@ own. The entry that chose its set says so in the `magtools` tag, which can only 
 
 In `automatico` mag asks about nothing except dangerous commands (owner, 2026-12-27): a default tool
 asks only for an `ask` rule the user or a project wrote and for the `pre_tool` hook; a command asks
-when its risk is high or unknown. A fixed list of dangerous commands (`domain/commands/dangerous.py`)
+only when its risk is high. An unknown risk asks for nothing: the classifier gives it to nearly every
+command. A fixed list of dangerous commands (`domain/commands/dangerous.py`)
 is high risk whatever a rule allows. Denials do not change. It is a safety net, not a sandbox.
+
+Two things still ask in `automatico` (owner, 2026-12-28): reading or changing a secret file and writing
+outside the project. The user answers once, always or no; always is one file or one folder, kept in
+the user's state, listed and revocable in the tray. A dangerous command is asked every time.
 
 Subagents keep what they had, and every call still passes the execution gate.
 
@@ -29,6 +34,8 @@ Subagents keep what they had, and every call still passes the execution gate.
   or the entry passes `--tools`.
 - A resumed conversation keeps the tools it was created with.
 - An install with no search key sends no query anywhere.
-- In `automatico`, `.env` files and paths outside the project are read and edited unasked, pages
-  are fetched unasked and Code Mode scripts run unasked. `grep` and `glob` still skip `.env` forms.
-- The built-in `ask` on env files of spec 027 now confirms in `preguntar` only.
+- In `automatico`, what nobody evaluated runs: commands, MCP tools, and the commands of hooks,
+  skills and MCP servers, those a project declares included.
+- In `automatico`, paths outside the project are read unasked, pages are fetched unasked and Code Mode
+  scripts run unasked. Secrets are recognised by file name: it is a safety net, not a sandbox.
+- The built-in `ask` on env files of spec 027 confirms in `preguntar` and `automatico`.

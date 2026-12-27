@@ -49,13 +49,13 @@ def politica_de_permiso(modo: PermissionMode) -> ConfirmationPolicyBase:
     """La política de dominio que cumple el modo de permisos.
 
     Es la que decide si un comando, ya clasificado, necesita confirmación:
-    preguntar lo pide siempre, automatico solo cuando el riesgo es HIGH o
-    UNKNOWN (la política por defecto del dominio) y bypass nunca.
+    preguntar lo pide siempre, automatico solo cuando el riesgo es HIGH (lo
+    no evaluado pasa) y bypass nunca.
     """
     if modo == PermissionMode.PREGUNTAR:
         return AlwaysConfirm()
     if modo == PermissionMode.AUTOMATICO:
-        return ConfirmRisky()
+        return ConfirmRisky(confirm_unknown=False)
     return NeverConfirm()
 
 

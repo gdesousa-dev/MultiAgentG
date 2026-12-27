@@ -1,5 +1,10 @@
 import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
+import {
+  permisosDeConversacion,
+  permitirSiempre,
+} from "#/api/mag-confirmaciones";
 import { I18nKey } from "#/i18n/declaration";
 import { AgentState } from "#/types/agent-state";
 import { ActionTooltip } from "../action-tooltip";
@@ -35,6 +40,15 @@ export function ConversationConfirmationButtons() {
       return curAgentState === AgentState.AWAITING_USER_CONFIRMATION;
     });
 
+  const waiting = curAgentState === AgentState.AWAITING_USER_CONFIRMATION;
+  const { data: grants } = useQuery({
+    queryKey: ["mag-grants", conversation?.id, awaitingAction?.id],
+    queryFn: () =>
+      permisosDeConversacion(conversation!.id, conversation!.session_api_key),
+    enabled: waiting && !!conversation && !!awaitingAction,
+    retry: false,
+  });
+
   const handleConfirmation = useCallback(
     (accept: boolean) => {
       if (!awaitingAction || !conversation) {
@@ -56,6 +70,14 @@ export function ConversationConfirmationButtons() {
     },
     [awaitingAction, conversation, addSubmittedEventId, respondToConfirmation],
   );
+
+  // Nothing is accepted unless the permission could be remembered.
+  const handleAlways = () => {
+    if (!conversation) return;
+    void permitirSiempre(conversation.id, conversation.session_api_key).then(
+      () => handleConfirmation(true),
+    );
+  };
 
   // Handle keyboard shortcuts
   useEffect(() => {
@@ -125,6 +147,16 @@ export function ConversationConfirmationButtons() {
             type="reject"
             onClick={() => handleConfirmation(false)}
           />
+          {(grants?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              className="text-sm underline text-white"
+              title={grants!.map((grant) => grant.target).join("\n")}
+              onClick={handleAlways}
+            >
+              {t(I18nKey.MAG$CONFIRMATIONS_ALWAYS)}
+            </button>
+          )}
           <ActionTooltip
             type="confirm"
             onClick={() => handleConfirmation(true)}

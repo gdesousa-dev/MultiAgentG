@@ -143,7 +143,7 @@ def test_una_regla_allow_dispensa_la_confirmacion_en_todos_los_modos(permiso):
     assert decision.accion is Accion.PERMITIR
 
 
-@pytest.mark.parametrize("permiso", ["preguntar", "automatico"])
+@pytest.mark.parametrize("permiso", ["preguntar"])
 def test_el_motivo_de_lo_permitido_nombra_la_regla_que_lo_permitio(permiso):
     # `bypass` asks for nothing, so there the mode is the reason; where the rule
     # is what dispenses, what is shown says which one.
@@ -163,9 +163,9 @@ def test_el_riesgo_declarado_bajo_deja_pasar_en_automatico():
 
 @pytest.mark.parametrize("permiso", MODOS)
 def test_sin_regla_la_herramienta_mcp_sigue_como_siempre(permiso):
-    # The risk of an action nobody evaluated is UNKNOWN: `automatico` asks.
+    # The risk of an action nobody evaluated is UNKNOWN: only `preguntar` asks.
     herramientas, accion = _una()
-    esperado = Accion.PERMITIR if permiso == "bypass" else Accion.CONFIRMAR
+    esperado = Accion.CONFIRMAR if permiso == "preguntar" else Accion.PERMITIR
     assert decidir_accion(herramientas, accion, _contexto(permiso)).accion is esperado
 
 
