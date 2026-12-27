@@ -1,5 +1,5 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
-pair, install-agent, uninstall, bench, ladder, health, reset, capas,
+service, pair, install-agent, uninstall, bench, ladder, health, reset, capas,
 loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
 secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
@@ -130,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Además emite un enlace de emparejamiento: un solo uso, cinco "
         "minutos, solo de loopback (B-37).",
     )
+    server_parser.add_argument(
+        "--daemon-instance",
+        default=argparse.SUPPRESS,
+        metavar="UUID",
+        help="Internal: how `mag service` names the worker it launches.",
+    )
     # B-15: los knobsdel servidor en el estado. `mag server` a secas arranca el
     # servidor; con `set`/`unset`/`get` cambia la configuración persistida y
     # reinicia el servidor que esté corriendo, que es la única forma de que un
@@ -194,6 +200,20 @@ def build_parser() -> argparse.ArgumentParser:
         "get", help="Lo guardado, por nombre: ningún valor de variable se imprime."
     )
     _argumentos_de_los_knobs(get_parser)
+
+    # Spec 028: the same server, detached from the terminal. No option chooses the
+    # folder, the host or the port: one service per state folder, on loopback.
+    service_parser = subparsers.add_parser(
+        "service", help="The background server of this user: one per state folder."
+    )
+    service_sub = service_parser.add_subparsers(dest="service_cmd", required=True)
+    for verb, text in (
+        ("status", "Print running, stopped, failed or unmanaged."),
+        ("start", "Launch it and print its private credential frame."),
+        ("stop", "Stop it. Only the process that `start` launched."),
+        ("restart", "Stop it and start it with new credentials."),
+    ):
+        service_sub.add_parser(verb, help=text)
 
     # B-37: el emparejamiento es `server` con el enlace emitido. No es un
     # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
@@ -1767,6 +1787,69 @@ def _cerrar_fila(stream) -> None:
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
+    # Spec 028: the worker of `mag service` has no terminal, so its output goes
+    # to its log from the first line, before anything here can print.
+    instancia = getattr(args, "daemon_instance", "")
+    registro_del_servicio = None
+    if instancia:
+        from multiagentg.infrastructure.logs import bitacora
+        from multiagentg.infrastructure.service import log, process, state
+
+        if not state.is_instance(instancia):
+            stream.write("Error: --daemon-instance is not a UUID\n")
+            return 1
+        args.data_dir = Path(args.data_dir or doctor.default_state_dir()).resolve()
+        process.give_children_a_hidden_console()
+        registro_del_servicio = log.redirect_output(
+            bitacora.del_servicio(args.data_dir)
+        )
+        stream = sys.stdout
+    es_relevo = bool(os.environ.get("MAG_RELEVO"))
+    if instancia or es_relevo:
+        # Only for the launch: the programs the agent runs do not need it.
+        os.environ.pop("PYTHONSAFEPATH", None)
+
+    # Spec 028: one server per state folder. The lock is held until this one
+    # stops serving, and the one that already has it is never touched. Taken
+    # before anything is loaded, so that a refusal is immediate; a replacement
+    # takes it later, because it can load while its predecessor leaves.
+    from multiagentg.infrastructure.service import state as service_state
+
+    carpeta = Path(args.data_dir or doctor.default_state_dir()).expanduser().resolve()
+    candado = service_state.lifetime_lock(carpeta)
+    try:
+        if not es_relevo and not candado.acquire(
+            wait=True, timeout=_ESPERA_DEL_CANDADO_S
+        ):
+            stream.write(_carpeta_ocupada(carpeta))
+            return 1
+        return _preparar_servidor(
+            args, stream, candado, registro_del_servicio, emparejar=emparejar
+        )
+    finally:
+        candado.release()
+
+
+#: Longer than the instant for which `mag doctor` takes the lock to look at it.
+_ESPERA_DEL_CANDADO_S = 2.0
+
+
+def _carpeta_ocupada(carpeta: Path) -> str:
+    return (
+        f"Error: another MultiAgentG server is using {carpeta}; it was left "
+        "running. Close it first (`mag service stop` if it is the service).\n"
+    )
+
+
+def _preparar_servidor(
+    args: argparse.Namespace,
+    stream,
+    candado,
+    registro_del_servicio,
+    *,
+    emparejar: bool,
+) -> int:
+    """Read what the server starts with, and serve once the folder is its own."""
     from multiagentg.infrastructure import canal_token
 
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
@@ -1836,6 +1919,10 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     except canal_token.ChannelError as e:
         stream.write(f"Error: el canal privado del token no se pudo leer: {e}\n")
         return 1
+    if registro_del_servicio is not None:
+        registro_del_servicio.hide(
+            auth_token, aprobacion, os.environ.get("OH_SECRET_KEY")
+        )
     if not auth_token:
         stream.write(
             "Error: sin token de sesión. Entrégalo por el canal privado —una "
@@ -1868,6 +1955,30 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     # fija antes de entrar, porque `--data-dir` puede ser relativo.
     legacy_cfg.data_dir = Path(legacy_cfg.data_dir).expanduser().resolve()
     legacy_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+
+    # Already taken, unless this is a replacement: its predecessor is on its way
+    # out, and frees it when it ends.
+    if not candado.acquire(wait=True, timeout=relevo.ESPERA_S):
+        stream.write(_carpeta_ocupada(legacy_cfg.data_dir))
+        return 1
+    # The mark has done its work: a server the agent starts has no predecessor.
+    os.environ.pop(relevo.MARCA, None)
+    return _servir(args, stream, legacy_cfg, host, aprobacion, emparejar=emparejar)
+
+
+def _servir(
+    args: argparse.Namespace,
+    stream,
+    legacy_cfg,
+    host: str,
+    aprobacion: str | None,
+    *,
+    emparejar: bool,
+) -> int:
+    """Mount the server on its state folder and serve until it is asked to stop."""
+    from multiagentg.infrastructure.agent_server import relevo
+
+    instancia = getattr(args, "daemon_instance", "")
     os.chdir(legacy_cfg.data_dir)
 
     try:
@@ -1897,7 +2008,17 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     # lee el registro: `entorno_servidor` la resuelve igual
     # (`_carpeta_de_estado`), y un registro en otra carpeta sería un servidor que
     # el comando que lo busca no encontraría.
-    registro = relevo.escribir(doctor.default_state_dir(), legacy_cfg.port, host)
+    # Unless somebody is serving that folder, and then the record there is of
+    # that server: this one, of another folder, leaves its own in its own.
+    casa = doctor.default_state_dir().resolve()
+    if instancia or (casa != legacy_cfg.data_dir and _otro_la_sirve(casa)):
+        casa = legacy_cfg.data_dir
+    registro = relevo.escribir(
+        casa,
+        legacy_cfg.port,
+        host,
+        instancia,
+    )
 
     try:
         import uvicorn
@@ -1972,7 +2093,7 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             # B-15: el objeto servidor queda a mano de `relevo`, que es lo que
             # `POST /api/motor/reiniciar` usa para pedir la salida elegante.
             relevo.instalar_servidor(servidor)
-            hilo = threading.Thread(target=servidor.run, daemon=True)
+            hilo = threading.Thread(target=relevo.servir, args=(servidor,), daemon=True)
             hilo.start()
             # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
             # esta ventana, el hilo muere y con él el servidor.
@@ -1988,7 +2109,32 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
         )
         relevo.instalar_servidor(servidor)
-        servidor.run()
+        if not instancia:
+            relevo.servir(servidor)
+            return 0
+        from multiagentg.infrastructure.service import farewell, lifecycle
+
+        # What `mag service stop` does: `SIGTERM` on POSIX, which uvicorn hears
+        # by itself, and this request on Windows. A browser that keeps a stream
+        # open must not make either of them long.
+        servidor.config.timeout_graceful_shutdown = relevo.DRENAJE_AL_PARAR_S
+        relevo.anunciar_con(
+            lambda pid: lifecycle.announce(
+                legacy_cfg.data_dir, instancia, mount.host, mount.port, pid
+            )
+        )
+        try:
+            farewell.listen(
+                instancia,
+                os.getpid(),
+                lambda: relevo.solicitar_salida(relevo.DRENAJE_AL_PARAR_S),
+            )
+        except OSError as e:
+            stream.write(f"Warning: `mag service stop` will have to force: {e}\n")
+        with lifecycle.publication(
+            legacy_cfg.data_dir, instancia, mount.host, mount.port, servidor
+        ):
+            relevo.servir(servidor, dedicado=True)
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
@@ -1996,6 +2142,70 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
 
         stream.write(traceback.format_exc() + "\n")
         return 1
+
+
+def _run_service(args: argparse.Namespace) -> int:
+    """`mag service status/start/stop/restart` (spec 028).
+
+    The output is a contract, byte for byte: the state, or the credential frame,
+    on the standard output; and one `error:` line on the other when it failed.
+    The frame only goes to a terminal whose user asks for it (`start`, `restart`).
+    """
+    from multiagentg.infrastructure.service.lifecycle import Service
+    from multiagentg.infrastructure.service.log import one_line
+    from multiagentg.infrastructure.service.state import ServiceError
+
+    service = Service(doctor.default_state_dir().resolve())
+    try:
+        if args.service_cmd == "status":
+            service.status(lambda word: _escribir_exacto(sys.stdout, f"{word}\n"))
+        elif args.service_cmd == "stop":
+            service.stop()
+            _escribir_exacto(sys.stdout, "stopped\n")
+        elif not _user_takes_the_credentials():
+            # Refused before anything starts or stops: a service whose
+            # credentials nobody receives is of no use.
+            _escribir_exacto(
+                sys.stderr,
+                f"error: {args.service_cmd} prints the service's credentials: "
+                "run it in a terminal and answer yes\n",
+            )
+            return 1
+        else:
+            launch = service.start if args.service_cmd == "start" else service.restart
+            _escribir_exacto(sys.stdout, launch().decode("utf-8"))
+    except (ServiceError, OSError) as e:
+        _escribir_exacto(sys.stderr, f"error: {one_line(str(e))}\n")
+        return 1
+    return 0
+
+
+def _user_takes_the_credentials() -> bool:
+    """Whether someone at a terminal says yes to printing the credentials there."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    _escribir_exacto(
+        sys.stderr,
+        "The credentials of the service will be printed on this terminal. "
+        "Type yes to go on: ",
+    )
+    return sys.stdin.readline().strip().lower() == "yes"
+
+
+def _escribir_exacto(stream, texto: str) -> None:
+    """Write these bytes: a text stream of Windows would change the newlines."""
+    stream.flush()
+    stream.buffer.write(texto.encode("utf-8"))
+    stream.buffer.flush()
+
+
+def _otro_la_sirve(carpeta: Path) -> bool:
+    from multiagentg.infrastructure.service import state
+
+    try:
+        return state.lifetime_lock_held(carpeta)
+    except state.StateError:
+        return True
 
 
 _AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
@@ -2952,12 +3162,26 @@ def _reinicio_del_servidor(args: argparse.Namespace, stream) -> int:
     restarts nor announces (B-15). The answer is the one measured by
     `relevo.solicitar_reinicio`, never an assumption: the process that served
     the port stopped answering and a different run answers it now.
+
+    When that server is the per-user service (spec 028), the restart is one more
+    lifecycle command: it takes its turn, and it ends when the replacement is the
+    one `mag service` knows.
     """
     from multiagentg.infrastructure.agent_server import relevo
+    from multiagentg.infrastructure.service.lifecycle import Service
+    from multiagentg.infrastructure.service.state import ServiceError
 
+    carpeta = _carpeta_de_los_knobs(args)
+    registro = relevo.leer(carpeta)
     try:
-        resultado = relevo.solicitar_reinicio(carpeta=_carpeta_de_los_knobs(args))
-    except relevo.RelevoError as e:
+        if registro is not None and registro.instancia:
+            with Service(Path(registro.carpeta)).handoff() as reemplazado:
+                resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+                if resultado.estado == "reiniciado":
+                    reemplazado()
+        else:
+            resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+    except (relevo.RelevoError, ServiceError) as e:
         stream.write(f"Aviso: el cambio está guardado, pero {e}\n")
         return 1
     if resultado.estado == "sin-servidor":
@@ -4909,6 +5133,8 @@ def _ejecutar(argv: Sequence[str] | None) -> int:
         if getattr(args, "server_cmd", ""):
             return _run_server_knobs(args, sys.stdout)
         return _run_server(args, sys.stdout, emparejar=args.pair)
+    if args.command == "service":
+        return _run_service(args)
     if args.command == "pair":
         return _run_server(args, sys.stdout, emparejar=True)
     if args.command == "install-agent":

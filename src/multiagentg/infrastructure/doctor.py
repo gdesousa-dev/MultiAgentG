@@ -133,7 +133,8 @@ def check_lock(base: Path | None = None) -> Check:
         "instancia",
         Status.WARN,
         "otra instancia de MultiAgentG parece estar activa",
-        "Ciérrala con `mag stop` antes de arrancar el servidor.",
+        "Ciérrala antes de arrancar otra: `mag service stop` si es el servicio; "
+        "si no, su ventana o su terminal.",
     )
 
 
