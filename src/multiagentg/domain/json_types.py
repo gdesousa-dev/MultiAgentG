@@ -1,7 +1,7 @@
-"""Shared JSON value vocabulary for wire and persistence boundaries."""
+"""Names for the shapes that decoded JSON takes."""
 
 from typing import Any, TypeAlias
 
-JsonScalar: TypeAlias = bool | int | float | str | None
 JsonValue: TypeAlias = Any
 JsonObject: TypeAlias = dict[str, JsonValue]
+JsonScalar: TypeAlias = bool | int | float | str | None
