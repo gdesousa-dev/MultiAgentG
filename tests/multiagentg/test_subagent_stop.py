@@ -1,0 +1,71 @@
+"""Stopping a conversation stops its subagents, on a real server.
+
+Each test runs one scenario of `subagent_stop_probe.py` in a process of its own:
+the vendored server, a scripted brain and the HTTP API the interface uses.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from tests.multiagentg.plazos import PLAZO_PROCESO_S
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = Path(__file__).with_name("subagent_stop_probe.py")
+
+
+def _run(tmp_path, scenario):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT / "vendor")])
+    for name in ("MULTIAGENTG_HOME", "HOME", "USERPROFILE"):
+        env[name] = str(home)
+    env.pop("OH_PERSISTENCE_DIR", None)
+    arguments = [str(tmp_path / "data"), str(PLAZO_PROCESO_S / 10), scenario]
+    process = subprocess.run(
+        [sys.executable, "-c", PROBE.read_text(encoding="utf-8"), *arguments],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=PLAZO_PROCESO_S,
+    )
+    lines = [x for x in process.stdout.splitlines() if x.startswith("RESULT ")]
+    assert lines, process.stdout[-3000:] + process.stderr[-6000:]
+    return json.loads(lines[-1][len("RESULT ") :])
+
+
+def _stopped(notice):
+    assert notice["state"] == "error"
+    assert notice["sessionID"]
+
+
+def test_interrupt_stops_a_background_child(tmp_path):
+    result = _run(tmp_path, "interrupt-background")
+    assert result["files"] == ["f1"]
+    [notice] = result["notices"]
+    _stopped(notice)
+
+
+def test_interrupt_stops_a_foreground_child_and_says_which_it_was(tmp_path):
+    result = _run(tmp_path, "interrupt-foreground")
+    assert result["files"] == ["f1"]
+    # The call was cut short, so its answer comes as a notice.
+    [notice] = result["notices"]
+    _stopped(notice)
+
+
+def test_pause_stops_a_foreground_child(tmp_path):
+    result = _run(tmp_path, "pause-foreground")
+    assert result["files"] == ["f1"]
+    [observation] = result["observed"]
+    _stopped(observation)
+
+
+def test_interrupt_stops_a_child_of_the_task_tool(tmp_path):
+    assert _run(tmp_path, "interrupt-task")["files"] == ["f1"]

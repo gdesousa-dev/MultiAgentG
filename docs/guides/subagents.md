@@ -57,6 +57,9 @@ A child is continued while its conversation is open in the server; after a resta
 - **Depth.** A subagent starts no other. The tools `subagent`, `task` and `delegate` are left out of
   a child, whether its declaration names them or another tool brings them, and a call from a child is
   refused.
+- **Stopping.** Pausing or interrupting the conversation stops its children, of both tools, those in
+  the background too: they start no other action. After an interrupt each child of `subagent` also
+  ends with a message, since the answer of a call that was waiting for it is lost.
 - **Closing.** When the conversation closes, its children are stopped and waited for, 10 seconds in
   all. One that is waiting for its model may take longer: it stops when that answer arrives, and
   closes itself then.

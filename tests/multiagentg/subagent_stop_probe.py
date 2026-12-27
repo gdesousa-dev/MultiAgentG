@@ -1,0 +1,346 @@
+"""A real server, a scripted brain and one scenario of stopping or ordering.
+
+Run by `test_subagent_stop.py` in a process of its own:
+`python -c <this file> <data> <limit> <scenario>`. It prints one `RESULT` line.
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure.agent_server import agent_server
+
+data = Path(sys.argv[1])
+LIMIT = float(sys.argv[2])
+SCENARIO = sys.argv[3]
+home = Path(os.environ["MULTIAGENTG_HOME"])
+work = data / "work"
+work.mkdir(parents=True)
+out = {}
+#: The requests whose tool calls are not followed at once by their results.
+broken = []
+asked = []
+gates = {name: threading.Event() for name in ("one", "two")}
+held = {name: threading.Event() for name in gates}
+
+
+def text_of(message):
+    content = message.get("content")
+    if isinstance(content, list):
+        return " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return str(content or "")
+
+
+def in_order(messages):
+    waiting = set()
+    for message in messages:
+        if message["role"] == "tool":
+            waiting.discard(message["tool_call_id"])
+        elif waiting:
+            return False
+        waiting |= {call["id"] for call in message.get("tool_calls") or []}
+    return True
+
+
+def hold(name):
+    held[name].set()
+    gates[name].wait(LIMIT)
+
+
+def write(name):
+    path = str(work / name)
+    return ("file_editor", {"command": "create", "path": path, "file_text": "x"})
+
+
+def child_call(said, done):
+    # `STEPS g`: a file in each of three steps, the second model call held on `g`.
+    # `READ n`: n different reads. `HOLD g`: held, then one file.
+    word, _, rest = said.partition(" ")
+    if word == "STEPS" and done < 3:
+        if done == 1:
+            hold(rest)
+        return write(f"f{done + 1}")
+    if word == "READ" and done < int(rest):
+        return ("file_editor", {"command": "view", "path": str(work / f"r{done}")})
+    if word == "HOLD" and done == 0:
+        hold(rest)
+        return write(f"held_{rest}")
+    return None
+
+
+class Brain(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        messages, model = body["messages"], body["model"]
+        if not in_order(messages):
+            broken.append([m["role"] for m in messages])
+        users = [(i, text_of(m)) for i, m in enumerate(messages) if m["role"] == "user"]
+        tools = {t["function"]["name"]: t["function"] for t in body.get("tools", [])}
+        asked.append(model)
+        call = None
+        if model == "parent":
+            last, said = users[-1]
+            if not any(m["role"] == "tool" for m in messages[last + 1 :]):
+                if "TASK " in said:
+                    call = ("task", json.loads(said.split("TASK ", 1)[1]))
+                elif "CALL " in said:
+                    call = ("subagent", json.loads(said.split("CALL ", 1)[1]))
+                elif said.startswith("WRITE "):
+                    call = write(said.split(" ", 1)[1])
+        elif users:
+            done = sum(m["role"] == "tool" for m in messages)
+            call = child_call(users[0][1], done)
+        message = {"role": "assistant", "content": "done"}
+        if call is not None:
+            name, arguments = call
+            properties = tools.get(name, {}).get("parameters", {}).get("properties", {})
+            if "security_risk" in properties:
+                arguments["security_risk"] = "LOW"
+            function = {"name": name, "arguments": json.dumps(arguments)}
+            calls = [{"id": f"c{len(asked)}", "type": "function", "function": function}]
+            message = {"role": "assistant", "content": None, "tool_calls": calls}
+        reply = json.dumps(
+            {
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": message,
+                        "finish_reason": "tool_calls" if call else "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+
+brain = ThreadingHTTPServer(("127.0.0.1", 0), Brain)
+brain.daemon_threads = True
+threading.Thread(target=brain.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{brain.server_address[1]}/v1"
+(home / "brains.toml").write_text(
+    'default_profile = "fake"\n[[profiles]]\nname = "fake"\nkind = "local"\n'
+    f'band = "B"\nbase_url = "{URL}"\nmodel = "fake-model"\napi_key_env = ""\n',
+    encoding="utf-8",
+)
+AGENTS = {
+    "boss": ("primary", "bypass"),
+    "careful": ("primary", "preguntar"),
+    "aide": ("subagent", "bypass"),
+    "asker": ("subagent", "preguntar"),
+}
+(home / "agents.toml").write_text(
+    "".join(
+        f'[[agents]]\nname = "{name}"\nbrain = "fake"\nmode = "{mode}"\n'
+        f'permission = "{permission}"\ntools = ["file_editor"]\n'
+        + (
+            '[[agents.reglas]]\nherramienta = "edit"\npatron = "*"\n'
+            'veredicto = "allow"\n'
+            if name == "asker"
+            else ""
+        )
+        for name, (mode, permission) in AGENTS.items()
+    ),
+    encoding="utf-8",
+)
+
+
+def select(name):
+    (home / "prefs.toml").write_text(
+        f'[agent]\ndefinition = "{name}"\n', encoding="utf-8"
+    )
+
+
+select("boss")
+server = agent_server.create_app(
+    auth_token="t" * 32,
+    conversations_path=data / "conversations",
+    workspace_path=data / "server-work",
+)
+SESSION = {"X-Session-API-Key": "t" * 32}
+
+
+def until(condition, what):
+    limit = time.monotonic() + LIMIT
+    while time.monotonic() < limit:
+        value = condition()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise SystemExit(f"never happened: {what}")
+
+
+def settle():
+    # Until no model has been asked anything for a while.
+    seen, since = len(asked), time.monotonic()
+    while time.monotonic() - since < LIMIT / 20:
+        time.sleep(0.1)
+        if len(asked) != seen or any(
+            t.name.startswith("mag-subagent-") for t in threading.enumerate()
+        ):
+            seen, since = len(asked), time.monotonic()
+
+
+def conversation(**extra):
+    body = {
+        "agent": {
+            "llm": {
+                "model": "openai/parent",
+                "base_url": URL,
+                "api_key": "k",
+                "usage_id": "agent",
+            },
+            "tools": [
+                {"name": "subagent"},
+                {"name": "task_tool_set"},
+                {"name": "file_editor"},
+            ],
+        },
+        "workspace": {"working_dir": str(work)},
+        "autotitle": False,
+        "security_analyzer": {"kind": "LLMSecurityAnalyzer"},
+        **extra,
+    }
+    created = client.post("/api/conversations", headers=SESSION, json=body)
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+def post(cid, path, **body):
+    answer = client.post(f"/api/conversations/{cid}/{path}", headers=SESSION, json=body)
+    assert answer.status_code in (200, 201), answer.text
+
+
+def say(cid, text):
+    content = [{"type": "text", "text": text}]
+    post(cid, "events", role="user", content=content, run=True)
+
+
+def call(cid, **arguments):
+    arguments = {"agent": "aide", "description": "a task", **arguments}
+    say(cid, "CALL " + json.dumps(arguments))
+
+
+def events(cid):
+    page = client.get(
+        f"/api/conversations/{cid}/events/search?limit=100", headers=SESSION
+    )
+    return page.json()["items"]
+
+
+def status(cid):
+    answer = client.get(f"/api/conversations/{cid}", headers=SESSION)
+    return answer.json()["execution_status"]
+
+
+def notices(cid):
+    return [
+        json.loads(e["llm_message"]["content"][0]["text"])
+        for e in events(cid)
+        if e["kind"] == "MessageEvent" and e["source"] == "environment"
+    ]
+
+
+def observed(cid):
+    return [e["observation"] for e in events(cid) if e["kind"] == "ObservationEvent"]
+
+
+def files():
+    return sorted(path.name for path in work.iterdir() if path.is_file())
+
+
+def folder(cid):
+    return data / "conversations" / cid.replace("-", "")
+
+
+def later(seconds, action):
+    timer = threading.Timer(seconds, action)
+    timer.start()
+
+
+def stop_background(how):
+    cid = conversation()
+    call(cid, prompt="STEPS one")
+    assert held["one"].wait(LIMIT)
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    post(cid, how)
+    gates["one"].set()
+    settle()
+    out.update(files=files(), notices=notices(cid))
+
+
+def stop_foreground(how):
+    cid = conversation()
+    call(cid, prompt="STEPS one", background=False)
+    assert held["one"].wait(LIMIT)
+    # `pause` answers when the parent's step ends, so the model is let go apart.
+    later(1.0, gates["one"].set)
+    post(cid, how)
+    settle()
+    out.update(files=files(), notices=notices(cid), observed=observed(cid))
+
+
+def stop_task_child():
+    cid = conversation()
+    asked_for = {"subagent_type": "aide", "description": "d", "prompt": "STEPS one"}
+    say(cid, "TASK " + json.dumps(asked_for))
+    assert held["one"].wait(LIMIT)
+    later(1.0, gates["one"].set)
+    post(cid, "interrupt")
+    settle()
+    out.update(files=files())
+
+
+def delete(background):
+    cid = conversation()
+    call(cid, prompt="STEPS one", background=background)
+    assert held["one"].wait(LIMIT)
+    # The child's model has not answered: the delete must not wait for it.
+    later(LIMIT / 2, gates["one"].set)
+    answer = client.delete(f"/api/conversations/{cid}", headers=SESSION)
+    out.update(deleted=answer.status_code, model_still_held=not gates["one"].is_set())
+    gates["one"].set()
+    settle()
+    out.update(files=files(), folder=folder(cid).exists())
+
+
+SCENARIOS = {
+    "interrupt-background": lambda: stop_background("interrupt"),
+    "interrupt-foreground": lambda: stop_foreground("interrupt"),
+    "interrupt-task": stop_task_child,
+    "pause-foreground": lambda: stop_foreground("pause"),
+    "delete-foreground": lambda: delete(False),
+    "delete-background": lambda: delete(True),
+}
+
+with TestClient(server, base_url="http://127.0.0.1") as client:
+    SCENARIOS[SCENARIO]()
+    for gate in gates.values():
+        gate.set()
+    out["broken"] = broken
+    out["calls_of_children"] = sum(model != "parent" for model in asked)
+
+brain.shutdown()
+print("RESULT " + json.dumps(out), flush=True)
+os._exit(0)

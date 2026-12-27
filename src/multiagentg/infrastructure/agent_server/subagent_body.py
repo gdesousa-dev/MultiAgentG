@@ -17,6 +17,8 @@ What holds throughout:
   very result, so writing first would stop both for good;
 - a background round tells the parent once. A foreground one answers and tells
   nothing, unless a background prompt joined it: that one was promised a notice;
+- stopping the parent stops every child at work, and a call that was being admitted
+  starts nothing;
 - closing takes no new work, stops the children and waits for them with one deadline.
   What does not stop in time is named and kept, and closing again tries again.
 """
@@ -144,6 +146,10 @@ class Children(Protocol):
         """Close the conversation of the child; its record stays."""
         ...
 
+    def cancel(self, handle: Any) -> None:
+        """Have the child do nothing more than it is doing, without waiting."""
+        ...
+
     def pause(self, handle: Any) -> None:
         """Ask the child to stop; it may wait for the step in progress."""
         ...
@@ -200,6 +206,8 @@ class SubagentRounds:
         self._close_timeout_s = close_timeout_s
         self._lock = threading.Lock()
         self._closing = False
+        #: How many times the parent was stopped; a call that saw fewer starts nothing.
+        self._stops = 0
         self._children: dict[str, _Child] = {}
         #: Every live thread of this manager, with the child it works for.
         self._threads: dict[threading.Thread, str] = {}
@@ -222,15 +230,16 @@ class SubagentRounds:
         if session_id is not None:
             check_session_id(session_id)
         self._refuse_if_closing()
+        stops = self._stops
         if session_id is None:
             handle, new_id = self._port.create(agent, description)
             child = _Child(handle, new_id, agent)
             round_ = _Round(owed=background, inline=not background)
             with child.lock:
-                self._admit(child, round_, prompt)
+                self._admit(child, round_, prompt, stops)
         else:
             child = self._known(session_id, agent)
-            round_ = self._follow_up(child, prompt, background)
+            round_ = self._follow_up(child, prompt, background, stops)
         if background:
             return Answer(child.session_id, child.agent, RUNNING)
         if round_.inline and round_.owner == threading.get_ident():
@@ -255,7 +264,9 @@ class SubagentRounds:
             )
         return child
 
-    def _follow_up(self, child: _Child, prompt: str, background: bool) -> _Round:
+    def _follow_up(
+        self, child: _Child, prompt: str, background: bool, stops: int
+    ) -> _Round:
         with child.lock:
             self._port.check(child.handle, child.agent)
             active = child.round
@@ -267,24 +278,25 @@ class SubagentRounds:
                 return active
             self._port.reopen(child.handle, child.agent)
             round_ = _Round(owed=background, inline=not background)
-            self._admit(child, round_, prompt)
+            self._admit(child, round_, prompt, stops)
             return round_
 
-    def _admit(self, child: _Child, round_: _Round, prompt: str) -> None:
-        """Take the round on, or close the child when the manager is closing.
+    def _admit(self, child: _Child, round_: _Round, prompt: str, stops: int) -> None:
+        """Take the round on, or close the child when it may no longer start.
 
         A background round starts here, in a thread of its own. The other kind is
         run by the caller, once it has let go of the child's lock.
         """
         with self._lock:
-            if not self._closing:
+            if not self._closing and stops == self._stops:
                 self._children[child.session_id] = child
                 child.round = round_
                 if not round_.inline:
                     self._start(child, self._work, child, round_, prompt)
                 return
+            why = _CLOSED if self._closing else _STOPPED
         self._port.release(child.handle)
-        raise SubagentError(_CLOSED)
+        raise SubagentError(why)
 
     def _refuse_if_closing(self) -> None:
         with self._lock:
@@ -329,11 +341,12 @@ class SubagentRounds:
             failure = exc
         finally:
             round_.sent.set()
-        if failure is None:
+        if failure is None and not round_.stopping:
             joined, failure = self._run_once(child, round_)
         while True:
             with child.lock:
-                if round_.joined == joined or not self._left_unread(child):
+                done = round_.stopping or round_.joined == joined
+                if done or not self._left_unread(child):
                     return self._finish(child, round_, failure)
             joined, failure = self._run_once(child, round_)
 
@@ -404,6 +417,30 @@ class SubagentRounds:
 
     # --- The end --------------------------------------------------------------
 
+    def stop(self, tell: bool = False) -> None:
+        """Stop every child at work, without waiting for any.
+
+        With `tell`, whoever waits for one may never read its answer, so each of
+        them also ends with a notice.
+        """
+        with self._lock:
+            self._stops += 1
+            for child in self._children.values():
+                round_ = child.round
+                if round_ is not None:
+                    round_.owed = round_.owed or tell
+                    self._stop_round(child, round_)
+
+    def _stop_round(self, child: _Child, round_: _Round) -> None:
+        """Stop this round; the manager's lock is held by the caller."""
+        try:
+            self._port.cancel(child.handle)
+        except Exception:
+            _LOG.exception("subagent %s: cannot be cancelled", child.session_id)
+        if not round_.stopping:
+            round_.stopping = True
+            self._start(child, self._stop, child, round_)
+
     def close(self) -> None:
         """Stop every child and wait for them, all within one deadline.
 
@@ -417,9 +454,7 @@ class SubagentRounds:
             children = list(self._children.values())
             active = [(c, c.round) for c in children if c.round is not None]
             for child, round_ in active:
-                if not round_.stopping:
-                    round_.stopping = True
-                    self._start(child, self._stop, child, round_)
+                self._stop_round(child, round_)
         for _, round_ in active:
             round_.done.wait(_left(deadline))
         with self._lock:
@@ -452,3 +487,4 @@ def _left(deadline: float) -> float:
 
 
 _CLOSED = "the conversation is closing: no subagent is started or continued"
+_STOPPED = "the conversation was stopped: no subagent is started or continued"

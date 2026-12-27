@@ -136,6 +136,9 @@ class SubagentTaskManager(TaskManager):
     def close(self) -> None:
         self.rounds.close()
 
+    def stop_children(self, tell: bool) -> None:
+        self.rounds.stop(tell)
+
     # --- The conversations of the children --------------------------------------
 
     def create(self, agent: str, description: str) -> tuple[str, str]:
@@ -252,6 +255,9 @@ class SubagentTaskManager(TaskManager):
             return
         self._unpaid[handle] = self._metrics_of(task)
         self._evict_task(task)
+
+    def cancel(self, handle: str) -> None:
+        subagentes.cancel_run(self._tasks[handle].conversation)
 
     def pause(self, handle: str) -> None:
         conversation = self._tasks[handle].conversation

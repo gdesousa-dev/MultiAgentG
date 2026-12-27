@@ -89,6 +89,9 @@ class FakeChildren:
         self.children[handle].open = False
         self.log.append(("release",))
 
+    def cancel(self, handle):
+        self.log.append(("cancel",))
+
     def pause(self, handle):
         self.log.append(("pause",))
 

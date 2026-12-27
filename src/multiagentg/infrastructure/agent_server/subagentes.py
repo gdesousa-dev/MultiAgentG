@@ -22,6 +22,8 @@ import contextlib
 import functools
 import json
 import logging
+import threading
+import time
 from collections.abc import Iterator
 from contextvars import ContextVar
 from pathlib import Path
@@ -65,6 +67,8 @@ _BOUND = "_mag_subagent_destination"
 #: The directory whose catalog a `task` tool of a conversation describes.
 _TOOL_CWD = "_mag_catalog_cwd"
 _MARK = "_mag_subagents"
+#: Where a conversation keeps the task managers that work for it.
+_MANAGERS = "_mag_task_managers"
 
 #: The tools that start another agent, by the name a model calls them. `delegate`
 #: is of no tool here: it is what somebody else's factory may call its own.
@@ -367,6 +371,7 @@ def _wrap_manager() -> None:
     start = task_manager.start_task
     create = task_manager._get_conversation
     resume_task = task_manager._resume_task
+    ensure_parent = task_manager._ensure_parent
     evict = task_manager._evict_task
 
     def start_task(
@@ -381,6 +386,11 @@ def _wrap_manager() -> None:
         check_parent_rules(parent, subagent_type)
         with context_of(parent):
             return start(self, prompt, subagent_type, resume, description, conversation)
+
+    def _ensure_parent(self, conversation):
+        ensure_parent(self, conversation)
+        parent = self.parent_conversation
+        setattr(parent, _MANAGERS, {*_managers_of(parent), self})
 
     def _get_conversation(self, *args, **kwargs):
         child = create(self, *args, **kwargs)
@@ -417,10 +427,85 @@ def _wrap_manager() -> None:
         resumed.conversation.max_budget_per_run = parent.max_budget_per_run
         return resumed
 
+    task_manager._ensure_parent = _ensure_parent
+    task_manager.stop_children = _stop_task_children
     task_manager.start_task = start_task
     task_manager._get_conversation = _get_conversation
     task_manager._resume_task = _resume_task
     task_manager._evict_task = _evict_task
+
+
+def cancel_run(conversation) -> None:
+    """Have this conversation start no other tool call in the run it is in."""
+    token = getattr(conversation, "cancel_token", None)
+    if token is not None:
+        token.cancel()
+
+
+def _stop_task(manager, task_id: str, child) -> None:
+    """Stop a child of the `task` tool, again while it is open: a run that had not
+    started when it was asked undoes the pause."""
+    while manager._tasks[task_id].conversation is child:
+        try:
+            cancel_run(child)
+            child.interrupt()
+        except Exception:
+            _LOG.exception("subagent %s: cannot be stopped", task_id)
+        time.sleep(0.2)
+
+
+def _stop_task_children(manager, tell: bool) -> None:
+    """`TaskManager.stop_children`: its call waits for the child, so it is told."""
+    for task_id, task in list(manager._tasks.items()):
+        if task.conversation is not None:
+            cancel_run(task.conversation)
+            threading.Thread(
+                target=_stop_task,
+                args=(manager, task_id, task.conversation),
+                daemon=True,
+            ).start()
+
+
+def _managers_of(conversation) -> tuple:
+    """The task managers that have started subagents for this conversation.
+
+    Kept on the conversation itself: its tools may be wrapped by others.
+    """
+    return tuple(getattr(conversation, _MANAGERS, ()))
+
+
+def _stop_children(conversation, tell: bool) -> None:
+    """Stop the subagents at work for this conversation, without waiting for them.
+
+    It goes before the vendor's own stop, which may wait for the very step that is
+    waiting for one of them.
+    """
+    for manager in _managers_of(conversation):
+        manager.stop_children(tell)
+
+
+def _wrap_stop() -> None:
+    """Stopping a conversation stops the subagents it has at work.
+
+    `interrupt` drops the call in progress, so what its children ended with would
+    be lost: each of them ends with a notice too.
+    """
+    from openhands.sdk.conversation.impl.local_conversation import LocalConversation
+
+    pause, interrupt = LocalConversation.pause, LocalConversation.interrupt
+
+    @functools.wraps(pause)
+    def stopping_pause(self):
+        _stop_children(self, tell=False)
+        return pause(self)
+
+    @functools.wraps(interrupt)
+    def stopping_interrupt(self):
+        _stop_children(self, tell=True)
+        return interrupt(self)
+
+    LocalConversation.pause = stopping_pause
+    LocalConversation.interrupt = stopping_interrupt
 
 
 def _without_delegation(tools: list) -> list:
@@ -664,6 +749,7 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
         _wrap_manager()
         _wrap_task_tool()
         _wrap_final_tools()
+        _wrap_stop()
         request_overlay.install()
         _wrap_calls()
         _wrap_listing()
