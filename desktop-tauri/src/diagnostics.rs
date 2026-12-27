@@ -429,7 +429,7 @@ mod acl {
     };
     use windows_sys::Win32::Security::{
         GetTokenInformation, SetFileSecurityW, TokenUser, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -502,6 +502,46 @@ mod acl {
         }
     }
 
+    /// `sid` as an access list shows it: a well-known one comes out as an alias
+    /// (the built-in administrator is `LA`, not its `S-1-5-21-…-500`).
+    pub fn as_written(sid: &str) -> Result<String> {
+        let sddl = wide(format!("D:(A;;FA;;;{sid})").as_ref());
+        // SAFETY: the string ends in zero; the descriptor is freed once.
+        unsafe {
+            let mut descriptor = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
+            ) == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            let text = text_of(descriptor);
+            LocalFree(descriptor);
+            let text = text?;
+            let field = text.rsplit(';').next().unwrap_or_default();
+            Ok(field.trim_end_matches(')').to_string())
+        }
+    }
+
+    /// The access list of a descriptor as SDDL text.
+    unsafe fn text_of(descriptor: PSECURITY_DESCRIPTOR) -> Result<String> {
+        let mut text = null_mut();
+        if ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            null_mut(),
+        ) == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(take(text))
+    }
+
     /// The access list of `path` as SDDL text.
     pub fn read(path: &Path) -> Result<String> {
         // SAFETY: as above; both allocations are freed once.
@@ -520,19 +560,7 @@ mod acl {
             if error != 0 {
                 return Err(Error::from_raw_os_error(error as i32));
             }
-            let mut text = null_mut();
-            let done = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor,
-                1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
-                null_mut(),
-            );
-            let outcome = if done == 0 {
-                Err(Error::last_os_error())
-            } else {
-                Ok(take(text))
-            };
+            let outcome = text_of(descriptor);
             LocalFree(descriptor);
             outcome
         }
@@ -548,7 +576,7 @@ fn restrict(path: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn owner_only(path: &Path) -> std::io::Result<bool> {
-    let mine = acl::user_sid()?;
+    let mine = acl::as_written(&acl::user_sid()?)?;
     let list = acl::read(path)?;
     let entries: Vec<&str> = list.split('(').skip(1).collect();
     Ok(!entries.is_empty()

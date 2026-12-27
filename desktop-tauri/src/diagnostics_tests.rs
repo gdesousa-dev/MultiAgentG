@@ -227,3 +227,9 @@ fn a_refusal_of_the_server_leaves_the_numbers_of_the_others() {
     assert!(report.path.is_some());
     let _ = std::fs::remove_dir_all(state);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_well_known_user_is_written_as_its_alias() {
+    assert_eq!(acl::as_written("S-1-5-18").unwrap(), "SY");
+}

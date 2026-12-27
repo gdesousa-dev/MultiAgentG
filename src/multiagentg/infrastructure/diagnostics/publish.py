@@ -141,10 +141,49 @@ def owner_only(path: Path) -> bool:
     if sys.platform != "win32":
         info = os.stat(path)
         return info.st_uid == os.getuid() and not info.st_mode & 0o077
-    mine = current_user_sid()
+    mine = _as_written(current_user_sid())
     entries = _dacl(path).split("(")[1:]
     allowed = [e.rstrip(")").split(";") for e in entries]
     return bool(allowed) and all(e[0] != "A" or e[5] == mine for e in allowed)
+
+
+def _as_written(sid: str) -> str:
+    """`sid` as an access list shows it: a well-known one comes out as an alias
+    (the built-in administrator is `LA`, not its `S-1-5-21-…-500`)."""
+    sddl = _as_sddl(f"D:(A;;FA;;;{sid})")
+    return sddl.rsplit(";", 1)[1].rstrip(")")
+
+
+def _as_sddl(sddl: str) -> str:
+    """`sddl` as Windows writes it back."""
+    if sys.platform != "win32":
+        raise OSError("access lists of this kind only exist on Windows")
+    ctypes, advapi32, kernel32 = _advapi32()
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, _SDDL_REVISION, ctypes.byref(descriptor), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return _text_of(descriptor)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _text_of(descriptor) -> str:
+    """The access list of a descriptor as SDDL text."""
+    if sys.platform != "win32":
+        raise OSError("access lists of this kind only exist on Windows")
+    ctypes, advapi32, kernel32 = _advapi32()
+    text = ctypes.c_void_p()
+    if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, _SDDL_REVISION, _DACL, ctypes.byref(text), None
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.wstring_at(text)
+    finally:
+        kernel32.LocalFree(text)
 
 
 def _advapi32():
@@ -226,14 +265,6 @@ def _dacl(path: Path) -> str:
     if error:
         raise ctypes.WinError(error)
     try:
-        text = ctypes.c_void_p()
-        if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor, _SDDL_REVISION, _DACL, ctypes.byref(text), None
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            return ctypes.wstring_at(text)
-        finally:
-            kernel32.LocalFree(text)
+        return _text_of(descriptor)
     finally:
         kernel32.LocalFree(descriptor)

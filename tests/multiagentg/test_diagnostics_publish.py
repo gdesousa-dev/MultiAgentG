@@ -144,3 +144,22 @@ def test_a_filesystem_without_links_publishes_nothing(tmp_path, roots, monkeypat
         publish.publish(directory, "a.json", b"x")
 
     assert os.listdir(directory) == []
+
+
+def test_a_well_known_user_is_recognised_by_its_alias(tmp_path, monkeypatch):
+    """The built-in administrator, which hosted runners run as, is written `LA`
+    in an access list; the local system account stands for it here."""
+    if sys.platform != "win32":
+        assert publish.owner_only(tmp_path) is (not os.stat(tmp_path).st_mode & 0o077)
+        return
+    assert publish._as_written("S-1-5-18") == "SY"
+    folder = tmp_path / "aliased"
+    folder.mkdir()
+    mine = publish.current_user_sid()
+    # Its own user keeps the right to remove what the test made.
+    publish._set_dacl(folder, f"D:P(A;OICI;FA;;;SY)(D;;FX;;;{mine})")
+    monkeypatch.setattr(publish, "current_user_sid", lambda: "S-1-5-18")
+    try:
+        assert publish.owner_only(folder)
+    finally:
+        publish._set_dacl(folder, f"D:P(A;OICI;FA;;;{mine})")

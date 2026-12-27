@@ -4,6 +4,8 @@ import asyncio
 import io
 import json
 import os
+import subprocess
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -160,14 +162,10 @@ def untouchable(monkeypatch):
         monkeypatch.setattr(owner, name, fail)
 
 
-@pytest.mark.parametrize("vendor", [True, False])
-def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch, vendor):
-    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
-    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", vendor)
+def refused_before_anything(state, vendor: bool) -> None:
     app = agent_server.create_app(auth_token="t", approval_token="approve")
+    assert app.state.vendor_available is vendor
     client = TestClient(app, client=("127.0.0.1", 50000))
-    untouchable(monkeypatch)
-
     for headers in (
         {"host": "127.0.0.1"},
         {"host": "127.0.0.1", "Authorization": "Bearer wrong"},
@@ -179,7 +177,47 @@ def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch, vendor
             client.get("/api/diagnostico", headers=headers),
         ):
             assert answer.status_code in (401, 403), answer.text
-    assert not (tmp_path / "diagnostics").exists()
+    assert not (state / "diagnostics").exists()
+
+
+def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", False)
+    untouchable(monkeypatch)
+
+    refused_before_anything(tmp_path, vendor=False)
+
+
+#: The same checks in a process that has the vendored server, which this one may
+#: not: it is found at the first import.
+_WITH_VENDOR = """
+import sys, pytest, test_diagnostics_route as tests
+from pathlib import Path
+with pytest.MonkeyPatch.context() as patch:
+    tests.untouchable(patch)
+    tests.refused_before_anything(Path(sys.argv[1]), vendor=True)
+"""
+
+
+def test_the_vendored_app_answers_no_credential_before_anything(tmp_path):
+    here = Path(__file__).resolve()
+    paths = [here.parents[2] / "src", here.parents[2] / "vendor", here.parent]
+    environment = os.environ | {
+        "PYTHONPATH": os.pathsep.join(map(str, paths)),
+        "MULTIAGENTG_HOME": str(tmp_path),
+    }
+
+    done = subprocess.run(
+        [sys.executable, "-c", _WITH_VENDOR, str(tmp_path)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=300,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr[-3000:]
 
 
 @pytest.mark.parametrize("path", [HEAP, "/api/diagnostico"])
