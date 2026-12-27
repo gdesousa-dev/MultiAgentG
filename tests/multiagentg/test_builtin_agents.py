@@ -813,6 +813,33 @@ def test_a_link_inside_the_plan_directory_opens_nothing(state, project):
 
 
 @pytest.mark.parametrize(
+    "layer", ["a rule of the project", "a build the project selects"]
+)
+def test_a_project_layer_does_not_open_a_link_in_the_plan_directory(
+    state, project, layer
+):
+    """With a `.mag/` the gate decides reading by reading: each one follows the link."""
+    plans = Path(mag_api.plan_directory())
+    plans.mkdir()
+    _link(plans / "out", project)
+    if layer == "a rule of the project":
+        _permissions(project / ".mag", ("bash", "nothing*", "deny"))
+        context = _context(project, "plan", "bypass", state)
+    else:
+        (state / "prefs.toml").write_text(
+            '[agent]\nmode = "plan"\npermission = "bypass"\n', encoding="utf-8"
+        )
+        _declare(state, "build", permission="bypass")
+        (project / ".mag" / "prefs.toml").write_text(
+            '[agent]\ndefinition = "build"\n', encoding="utf-8"
+        )
+        context = gate_ejecucion.leer_contexto(str(project))
+    assert context.topes
+    assert _decide(context, project, _edit(plans / "out" / "x.py")) is Accion.DENEGAR
+    assert _decide(context, project, _edit(plans / "x.md")) is not Accion.DENEGAR
+
+
+@pytest.mark.parametrize(
     "rule",
     [
         ("edit", "*.md", "deny"),

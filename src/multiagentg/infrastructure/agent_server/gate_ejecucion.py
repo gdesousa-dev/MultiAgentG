@@ -1763,8 +1763,14 @@ def _without_linked_plan_files(
 
     The rules compare the path as a shell reads it. A link inside the directory
     would take the write elsewhere, and so would a `~` the file tools do not
-    expand, so the path is also followed on the disk here.
+    expand, so the path is also followed on the disk here. With `topes` each
+    reading decides with its own directory, so each one is checked.
     """
+    if contexto.topes:
+        topes = tuple(
+            _without_linked_plan_files(recursos, tope, cwd) for tope in contexto.topes
+        )
+        return replace(contexto, topes=topes)
     if contexto.plan_directory is None:
         return contexto
     for tipo, ruta in recursos:
