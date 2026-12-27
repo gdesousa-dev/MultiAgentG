@@ -937,6 +937,165 @@ def _ejecutar_fase(
     )
 
 
+# --- El servicio de segundo plano (spec 028, A028-behaviour-03) --------------
+
+
+def _f1_con_servicio(
+    repo_root: Path,
+    tmp_path: Path,
+    estado: str,
+    codigo: int = 0,
+    parada: int = 0,
+    **entorno: str,
+) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
+    """F1 de verdad sobre un perfil falso cuyo `mag` anota lo que le piden.
+
+    Responde la salida, lo que se le pidio a `mag` con su carpeta de estado, y la
+    carpeta del programa que F1 habria creado."""
+    fuente, perfil = tmp_path / "fuente", tmp_path / "perfil"
+    fuente.mkdir()
+    perfil.mkdir()
+    (fuente / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    notas = tmp_path / "notas.txt"
+    _programa_falso(
+        tmp_path / "bin",
+        "mag",
+        f'echo %* en %MULTIAGENTG_HOME%>>"{notas}"\n'
+        f'if "%2"=="stop" (echo error: no se deja 1>&2& exit /b {parada})\n'
+        f"echo {estado}{' 1>&2' if codigo else ''}\nexit /b {codigo}",
+        f'echo "$* en $MULTIAGENTG_HOME" >> "{notas}"\n'
+        f'if [ "$2" = stop ]; then echo "error: no se deja" >&2; exit {parada}; fi\n'
+        f'echo "{estado}"{" >&2" if codigo else ""}\nexit {codigo}',
+    )
+    hecho = _ejecutar_fase(
+        repo_root,
+        perfil,
+        "F1",
+        {
+            "MAG_LOCAL_SOURCE": str(fuente),
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+            "MULTIAGENTG_HOME": "",
+            "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        }
+        | entorno,
+    )
+    pedido = notas.read_text(encoding="utf-8").split("\n") if notas.exists() else []
+    return (
+        hecho,
+        [linea.strip() for linea in pedido if linea.strip()],
+        (perfil / "MultiAgentG"),
+    )
+
+
+@pytest.mark.parametrize("estado", ["running", "failed"])
+def test_f1_para_el_servicio_antes_de_cambiar_el_programa(repo_root, tmp_path, estado):
+    hecho, pedido, programa = _f1_con_servicio(repo_root, tmp_path, estado)
+    assert hecho.returncode == 0, hecho.stdout + hecho.stderr
+    carpeta = tmp_path / "perfil" / ".multiagentg"
+    assert pedido == [f"service status en {carpeta}", f"service stop en {carpeta}"]
+    assert "mag service start" in hecho.stdout, "no dice como volver a arrancarlo"
+    assert (programa / "pyproject.toml").is_file()
+
+
+def test_las_condiciones_del_preprocesador_del_setup_cierran(repo_root):
+    """Un `#endif` de sobra impedia compilar el setup, y nada lo decia: ISCC
+    solo corre al publicar."""
+    abiertas = 0
+    for numero, linea in enumerate(_iss(repo_root).splitlines(), 1):
+        directiva = linea.split()[:1]
+        abiertas += directiva in (["#if"], ["#ifdef"], ["#ifndef"])
+        abiertas -= directiva == ["#endif"]
+        assert abiertas >= 0, f"#endif sin #if en la linea {numero}"
+    assert abiertas == 0
+
+
+def test_el_setup_y_el_desinstalador_paran_el_servicio_antes_de_tocar_nada(repo_root):
+    """A028-behaviour-08: el desinstalador borraba el estado bajo un servicio en
+    marcha, que seguia sirviendo y ya no se podia parar con ninguna orden.
+
+    El codigo se ha ejecutado de verdad en un setup de prueba que no instala nada
+    (spec 028, tasks-r1); aqui se vigila que nadie quite las llamadas."""
+    iss = _iss(repo_root)
+
+    def cuerpo(cabecera: str) -> str:
+        return iss[iss.index(cabecera) :].split("\nend;\n", 1)[0]
+
+    # Inno llama a estas dos antes de copiar o de borrar el primer fichero.
+    assert "PararServicio(Motivo)" in cuerpo("function PrepareToInstall(")
+    desinstalar = cuerpo("function InitializeUninstall(")
+    assert "Result := PararServicio(Motivo)" in desinstalar
+    # En silencio y al actualizar tambien se para: solo se calla el aviso.
+    assert "UPGRADE" not in desinstalar.split("Result :=", 1)[1]
+    borrado = cuerpo("procedure CurUninstallStepChanged(")
+    assert borrado.index("PararServicio(Motivo)") < borrado.index("DelTree(Estado")
+
+
+def test_f1_para_tambien_el_servicio_de_la_carpeta_elegida(repo_root, tmp_path):
+    otra = tmp_path / "otra"
+    hecho, pedido, _programa = _f1_con_servicio(
+        repo_root, tmp_path, "running", MULTIAGENTG_HOME=str(otra)
+    )
+    assert hecho.returncode == 0, hecho.stdout + hecho.stderr
+    assert f"service stop en {otra}" in pedido
+    assert len(pedido) == 4
+
+
+@pytest.mark.parametrize(
+    ("estado", "codigo", "parada", "motivo"),
+    [
+        ("running", 0, 1, "no se deja"),
+        ("unmanaged", 0, 0, "cierralo"),
+        ("error: daemon.json is not valid", 1, 0, "daemon.json is not valid"),
+    ],
+    ids=["no-se-para", "ventana-abierta", "estado-ilegible"],
+)
+def test_f1_no_cambia_nada_si_el_servicio_sigue(
+    repo_root, tmp_path, estado, codigo, parada, motivo
+):
+    hecho, _pedido, programa = _f1_con_servicio(
+        repo_root, tmp_path, estado, codigo, parada
+    )
+    assert hecho.returncode != 0
+    # Windows PowerShell parte el mensaje segun el ancho de la consola.
+    dicho = "".join((hecho.stdout + hecho.stderr).split())
+    assert "".join(motivo.split()) in dicho
+    assert not programa.exists()
+    marcas = tmp_path / "perfil" / ".multiagentg" / ".mag-install"
+    assert not (marcas / "f1-repo.ok").exists()
+
+
+@pytest.mark.parametrize(
+    ("estado", "codigo"),
+    [("stopped", 0), ("usage: mag", 2), ("No Python at C:", 103)],
+    ids=["parado", "version-sin-servicio", "programa-roto"],
+)
+def test_f1_sigue_si_no_hay_servicio_que_parar(repo_root, tmp_path, estado, codigo):
+    hecho, pedido, programa = _f1_con_servicio(repo_root, tmp_path, estado, codigo)
+    assert hecho.returncode == 0, hecho.stdout + hecho.stderr
+    assert len(pedido) == 1
+    assert programa.is_dir()
+
+
+def test_el_humo_comprueba_el_puerto_en_el_que_prueba(repo_root, tmp_path):
+    """`mag doctor` miraba el 8082, que con el servicio en marcha esta ocupado, y
+    la instalacion acababa ahi. Se ejecuta F7 con un `mag` que se niega."""
+    notas = tmp_path / "notas.txt"
+    _programa_falso(
+        tmp_path / "bin",
+        "mag",
+        f'echo %*>>"{notas}"\nexit /b 1',
+        f'echo "$*" >> "{notas}"\nexit 1',
+    )
+    perfil = tmp_path / "perfil"
+    perfil.mkdir()
+    entorno = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    assert _ejecutar_fase(repo_root, perfil, "F7", entorno).returncode != 0
+    [pedido] = notas.read_text(encoding="utf-8").split("\n")[:-1]
+    orden, opcion, puerto = pedido.split()
+    assert (orden, opcion) == ("doctor", "--port")
+    assert int(puerto) != 8082
+
+
 def test_f6_borra_el_fichero_de_respuestas_aunque_falle(repo_root, tmp_path):
     """El fichero de respuestas lleva la clave del proveedor en claro. Se borraba
     solo si F6 terminaba bien: si fallaba (modelo que no baja, clave que no vale),

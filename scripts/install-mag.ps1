@@ -231,6 +231,76 @@ function Get-MagExe {
     throw "No se encontro 'mag' en PATH ni en el venv del checkout; completa F3 (Invoke-UvSync) antes."
 }
 
+function Invoke-MagService {
+    # `mag service <orden>` sobre una carpeta de estado: su codigo y lo que dijo.
+    # Windows PowerShell 5.1 convierte el stderr redirigido en un error, y con
+    # "Stop" eso abortaria la fase: aqui manda el codigo de salida.
+    param([string] $MagPath, [string] $Carpeta, [string] $Orden)
+
+    $previousPreference = $ErrorActionPreference
+    $previousHome = $env:MULTIAGENTG_HOME
+    try {
+        $env:MULTIAGENTG_HOME = $Carpeta
+        $ErrorActionPreference = "Continue"
+        $global:LASTEXITCODE = 0
+        $lineas = @(& $MagPath service $Orden 2>&1 | ForEach-Object { "$_".Trim() })
+        return @{ Codigo = $LASTEXITCODE; Texto = ($lineas -join " ").Trim() }
+    }
+    finally {
+        $ErrorActionPreference = $previousPreference
+        $env:MULTIAGENTG_HOME = $previousHome
+    }
+}
+
+function Stop-ServicioDeMag {
+    # El servicio de segundo plano (`mag service`) ejecuta el programa que F1 y F3
+    # van a cambiar y ocupa la carpeta de estado en la que F7 lo prueba: se para
+    # antes de tocar nada, o no se toca nada. Solo se para el servicio; un
+    # servidor que abrio el usuario (la ventana, `mag server`) lo cierra el.
+    if ($DryRun) {
+        Write-Host "+ mag service status (y mag service stop si esta en marcha)"
+        return
+    }
+    # Primero el programa que se va a actualizar; si no, el que haya en el PATH.
+    $magPath = Join-Path $script:RepoDir ".venv\Scripts\mag.exe"
+    if (-not (Test-Path -LiteralPath $magPath)) {
+        $magCommand = Get-ApplicationCommand "mag"
+        if (-not $magCommand) {
+            return
+        }
+        $magPath = $magCommand.Source
+    }
+    $carpetas = @($script:StateDir)
+    if ((-not [string]::IsNullOrWhiteSpace($env:MULTIAGENTG_HOME)) -and ($env:MULTIAGENTG_HOME -ne $script:StateDir)) {
+        $carpetas += $env:MULTIAGENTG_HOME
+    }
+    foreach ($carpeta in $carpetas) {
+        $estado = Invoke-MagService -MagPath $magPath -Carpeta $carpeta -Orden "status"
+        if ($estado.Codigo -eq 2) {
+            return # Una version anterior a `mag service`: no hay servicio.
+        }
+        if (($estado.Codigo -ne 0) -and ($estado.Texto -notmatch "error: ")) {
+            Write-Warning "El programa instalado no contesta si hay un servicio en marcha; se sigue para repararlo."
+            return
+        }
+        if ($estado.Codigo -ne 0) {
+            throw "No se pudo saber si el servicio de MultiAgentG esta en marcha, y no se ha cambiado nada: $($estado.Texto)"
+        }
+        if ($estado.Texto -eq "unmanaged") {
+            throw "MultiAgentG esta abierto (la ventana o 'mag server') y no se ha cambiado nada: cierralo y vuelve a instalar."
+        }
+        if ($estado.Texto -eq "stopped") {
+            continue
+        }
+        Write-Host "El servicio de MultiAgentG esta en marcha: se para para actualizar el programa."
+        $parada = Invoke-MagService -MagPath $magPath -Carpeta $carpeta -Orden "stop"
+        if ($parada.Codigo -ne 0) {
+            throw "El servicio de MultiAgentG no se pudo parar, y no se ha cambiado nada: $($parada.Texto)"
+        }
+        Write-Host "Servicio parado. Al terminar, arrancalo de nuevo con 'mag service start'."
+    }
+}
+
 function Get-ApplicationCommand {
     param([string] $Name)
 
@@ -808,6 +878,7 @@ function Write-MarcaDeCarpetaPropia {
 function Ensure-Repo {
     Write-InstallProgress "Preparando carpeta del programa"
     Write-Step "Paso 1 de 8: preparando la carpeta del programa"
+    Stop-ServicioDeMag
     # Fuente local (setup.exe de Inno): MAG_LOCAL_SOURCE con el árbol ya
     # extraído evita el clone y fija la versión empaquetada, no main.
     $localSource = $env:MAG_LOCAL_SOURCE
@@ -1302,7 +1373,7 @@ function Invoke-FinalSmoke {
         $sondaDePuerto.Stop()
     }
     if ($DryRun) {
-        Write-Host "+ mag doctor"
+        Write-Host "+ mag doctor --port <puerto libre>"
         Write-Host "+ mag server --port <puerto libre> (token de usar y tirar por el canal privado, sin imprimirlo)"
         Write-Host "+ GET http://127.0.0.1:$smokePort/v1/models (200 con auth)"
         Write-Host "+ POST http://127.0.0.1:$smokePort/v1/chat/completions (chat real, timeout 120s)"
@@ -1310,7 +1381,8 @@ function Invoke-FinalSmoke {
     }
     else {
         $magPath = Get-MagExe
-        Invoke-NativeCommand -FilePath $magPath -Arguments @("doctor")
+        # El mismo puerto que la prueba: el 8082 puede ser de otro programa.
+        Invoke-NativeCommand -FilePath $magPath -Arguments @("doctor", "--port", "$smokePort")
         $tokenBytes = New-Object byte[] 32
         (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($tokenBytes)
         $smokeToken = [Convert]::ToBase64String($tokenBytes)
