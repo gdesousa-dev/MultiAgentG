@@ -38,6 +38,10 @@ Order: T1, T2, T3, T4. Each task, test first. T1 to T4 each increment the patch 
 - The arrays concatenate in state → project → system → managed order, each control with its layer as origin.
 - `options`: every accepted type nested; datetime, date, time, NaN, both infinities and a non-table refused with the dotted key and the type, never the value; defaults independent per declaration.
 - `runtime`: `"javascript"` or absent; every other type and spelling refused.
+- A state file with `control` before the first `[[plugins]]` gives both the declarations and the controls.
+- A declaration, source, hooks, options or runtime in a non-state document is refused; no source is loaded and no control applied after a schema failure, a failed substitution or an unresolved secret, and the reason carries no value.
+- The managed document: the same refusals as the other higher layers, and no MDM probe outside macOS (blocked by question 1).
+- The server-side grammar table of R1: dotted ids accepted, names with surrounding blanks refused.
 - `PluginDeclarado` with three positional arguments still works.
 - `mag plugin remove` keeps `control`, comments and siblings byte for byte; `add` writes name and source only.
 
@@ -46,7 +50,10 @@ Order: T1, T2, T3, T4. Each task, test first. T1 to T4 each increment the patch 
 - The matrix of R4 with the fake loader: a disabled candidate is not loaded, takes no cap slot and stays listed; a re-enabled one returns to its own position; cap 1 with an early disabled candidate, an early enabled one and a failed load.
 - No non-state document adds a source, a hook, an option or a grant.
 - Warnings: exact text with and without inventory, duplicates in one layer and across layers, order after the reload notices, none for a matched candidate the cap or the loader refuses.
-- `MAG_PLUGINS=0`: the reads of every document and folder are replaced by a function that fails.
+- `MAG_PLUGINS=0` in the selection, the route and the terminal: the reads of every document and folder are replaced by a function that fails.
+- `MAG_PLUGINS=0` in `mag plugin list`, `add` and `remove`: spec 018's disabled behaviour stays, rows and file changes included.
+- The complete hook and transform order with cap 1, and again after a re-enable.
+- Removal and re-add: a discovery that remains and no candidate left, exact and wildcard controls, warning counts and order, re-add by hand and by the CLI, no source evaluated by the mutation.
 - Status objects: every field of R7 with each origin, layer and winner; existing fields unchanged; a disabled plugin has `version=""` and `hooks=[]`.
 - `redacted_options`: nested tables and arrays, one-character credentials, known token shapes, ordinary values unchanged; the same sentinel absent from the route, both CLI families and the TUI.
 - A control or option with `\n`, `\t` and ESC adds no line and no field to any output.
