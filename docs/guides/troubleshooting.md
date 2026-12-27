@@ -348,16 +348,23 @@ wins over everything.
 
 ```text
 mag debug heap [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
+mag debug cpu  [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
 ```
 
 The session token is read from `MAG_AUTH_TOKEN`, removed from the command's environment and sent
 only as a header. The command starts no server and prints one line with `path` and `format`;
 `path` is a file of the server's machine, nothing is downloaded. The route behind it is
-`POST /api/debug/heap-dump`, with an optional `directory` query parameter and no body.
+`POST /api/debug/heap-dump` or `POST /api/debug/cpu-profile`, with an optional `directory` query
+parameter and no body. The CPU profile takes ten seconds; the server keeps answering meanwhile.
+
+On Linux and macOS the running server also takes `SIGPROF` (CPU) and `SIGUSR1` (heap): the same
+opt-in and check, written to the default folder, and the result or the refusal in the server's
+log. Windows has no such signals: use the command or the route.
 
 | File | Format | Content |
 |---|---|---|
 | `heap-<pid>-<utc seconds>.heap.json` | `heap-json-v1` | collector counters, total size and count, and the 25 largest groups by `file.py:line` or `<redacted>` |
+| `cpu-<pid>-<utc seconds>.cpuprofile` | `chrome-cpuprofile-v1` | 200 samples of every thread, one each 50 ms: function, `file.py` and line, or `<redacted>`; a profile viewer opens it |
 
 The default folder is `diagnostics` in the state folder. A `directory` of your own has to be an
 absolute path under your home or the state folder, through no link, and only you may have access

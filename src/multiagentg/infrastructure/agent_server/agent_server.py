@@ -1533,7 +1533,12 @@ def _ciclo_con_bucle_del_servidor(ciclo_del_vendor):
     async def ciclo(app):
         app.state.__dict__["mag_bucle"] = asyncio.get_running_loop()
         async with ciclo_del_vendor(app):
-            yield
+            # SIGPROF and SIGUSR1, only once the conversation service is there
+            # and gone before it stops.
+            from multiagentg.infrastructure.agent_server import diagnostics_route
+
+            async with diagnostics_route.listening(app):
+                yield
 
     return ciclo
 

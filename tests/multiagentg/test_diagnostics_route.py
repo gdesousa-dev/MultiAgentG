@@ -1,5 +1,6 @@
 """The diagnostic routes of a running server and the command that asks them."""
 
+import asyncio
 import io
 import json
 import os
@@ -124,6 +125,24 @@ def test_a_cpu_profile_is_published_and_one_runs_at_a_time(server, monkeypatch):
     assert seen[0].startswith("mag-cpu-profile")
     assert seen[1].status_code == 409
     assert seen[1].json() == {"detail": "capture-already-running"}
+
+
+def test_a_signal_capture_ends_in_a_record(server, caplog):
+    captures = server.app.state.mag_diagnostics
+    caplog.set_level("INFO", logger="multiagentg.agent_server")
+
+    asyncio.run(captures.asked(server.app, "heap"))
+    server.environment["SOME_TOKEN"] = SENTINEL
+    asyncio.run(captures.asked(server.app, "heap"))
+    captures.running.add("cpu")
+    asyncio.run(captures.asked(server.app, "cpu"))
+
+    assert "diagnostic heap capture written" in caplog.text
+    assert "residency refused" in caplog.text
+    assert "capture-already-running" in caplog.text
+    assert SENTINEL not in caplog.text
+    name = f"heap-{os.getpid()}-1700000000.heap.json"
+    assert os.listdir(server.state / "diagnostics") == [name]
 
 
 def untouchable(monkeypatch):

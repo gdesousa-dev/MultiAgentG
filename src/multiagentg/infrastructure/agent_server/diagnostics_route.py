@@ -1,4 +1,4 @@
-"""`POST /api/debug/heap-dump`, `.../cpu-profile` and the admission the log export shares.
+"""`POST /api/debug/heap-dump`, `.../cpu-profile`, their signals and the admission the log export shares.
 
 Layer: infrastructure. Authentication first, then the opt-in, then the residency
 check, and only then the filesystem and the producer. Errors say a bounded
@@ -6,6 +6,7 @@ reason and never a value, a path or an exception's text.
 """
 
 import asyncio
+import contextlib
 import functools
 import logging
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -24,6 +26,7 @@ from multiagentg.infrastructure.diagnostics import (
     heap,
     policy,
     publish,
+    signals,
 )
 from multiagentg.infrastructure.logs import bitacora
 
@@ -96,6 +99,29 @@ class Captures:
             )
         finally:
             self.running.discard(kind)
+
+    async def asked(self, app, kind: str) -> None:
+        """A capture a signal asked for: it ends in a record, never in an error."""
+        try:
+            path = await self.run(app, kind, None)
+        except HTTPException as exc:
+            _LOG.warning("diagnostic %s capture: %s", kind, exc.detail)
+        except Exception as exc:
+            _LOG.warning("diagnostic %s capture failed: %s", kind, type(exc).__name__)
+        else:
+            _LOG.info("diagnostic %s capture written: %s", kind, path)
+
+
+@contextlib.asynccontextmanager
+async def listening(app):
+    """SIGPROF and SIGUSR1 while the server runs."""
+    captures: Captures = app.state.mag_diagnostics
+    captures.stop = threading.Event()
+    async with signals.installed(partial(captures.asked, app)):
+        try:
+            yield
+        finally:
+            captures.stop.set()
 
 
 def register(app, token: str) -> None:
