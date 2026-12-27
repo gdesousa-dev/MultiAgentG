@@ -12,14 +12,15 @@ state another one is halfway through changing.
 
 import contextlib
 import enum
-import http.client
 import io
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -37,8 +38,10 @@ from multiagentg.infrastructure.service.state import ServiceError, ServiceRecord
 #: of a relay, which would make it wait for a predecessor it does not have.
 _NOT_INHERITED = ("MAG_AUTH_TOKEN", "MAG_RELEVO")
 
+#: For the whole question, however the answer comes.
 _PROBE_TIMEOUT_S = 5.0
-_PROBE_LIMIT = 65_536
+#: The real answer has a few hundred bytes.
+_PROBE_LIMIT = 16_384
 _PUBLISH_POLL_S = 0.25
 
 
@@ -46,7 +49,9 @@ _PUBLISH_POLL_S = 0.25
 class Timing:
     """Every wait of the lifecycle, in seconds."""
 
-    ready_s: float = 30.0
+    #: What the window allows the same server (`LISTO_TIMEOUT_SEGS`): a worker
+    #: that dies or cannot have the port is noticed at once anyway.
+    ready_s: float = 180.0
     stop_s: float = process.STOP_WAIT_S
     #: A worker that is busy for a moment is not a failed one.
     health_s: float = 10.0
@@ -61,26 +66,49 @@ class Health(enum.Enum):
     FOREIGN = "foreign"
 
 
+def _ask(host: str, port: int) -> bytes:
+    """The bare answer of `/api/server_info`, in `_PROBE_TIMEOUT_S` or not at all.
+
+    By hand, because the timeout of an HTTP client is for each read: a listener
+    that sends a byte now and then would keep the command waiting for days.
+    """
+    deadline = time.monotonic() + _PROBE_TIMEOUT_S
+    request = (
+        f"GET /api/server_info HTTP/1.0\r\nHost: {host}:{port}\r\n"
+        "Accept: */*\r\nConnection: close\r\n\r\n"
+    )
+    answer = b""
+    with socket.create_connection((host, port), timeout=_PROBE_TIMEOUT_S) as server:
+        server.sendall(request.encode("ascii"))
+        while len(answer) <= _PROBE_LIMIT:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("the answer did not end in time")
+            server.settimeout(left)
+            chunk = server.recv(_PROBE_LIMIT)
+            if not chunk:
+                break
+            answer += chunk
+    return answer
+
+
 def probe(host: str, port: int, instance: str) -> Health:
     """What serves this address: this instance, nothing yet, or something else.
 
     Asked with a bare connection: neither a proxy of the environment nor a
     redirect can put another server's answer in its place.
     """
-    connection = http.client.HTTPConnection(host, port, timeout=_PROBE_TIMEOUT_S)
     try:
-        connection.request("GET", "/api/server_info", headers={"Accept": "*/*"})
-        answer = connection.getresponse()
-        body = answer.read(_PROBE_LIMIT)
-        if answer.status != 200:
-            return Health.FOREIGN
-        data = json.loads(body)
+        answer = _ask(host, port)
     except OSError:
         return Health.SILENT
-    except http.client.HTTPException, ValueError, RecursionError:
+    head, _blank, body = answer.partition(b"\r\n\r\n")
+    if len(answer) > _PROBE_LIMIT or head.split(b" ")[1:2] != [b"200"]:
         return Health.FOREIGN
-    finally:
-        connection.close()
+    try:
+        data = json.loads(body)
+    except ValueError, RecursionError:
+        return Health.FOREIGN
     if isinstance(data, dict) and instance and data.get("daemon_instance") == instance:
         return Health.READY
     return Health.FOREIGN
@@ -292,8 +320,9 @@ class Service:
             self._discard(child, instance)
             raise
         if problem:
+            ended = child.poll() is not None
             self._discard(child, instance)
-            told = log.failure_reason(log_path, log_start, (token, approval))
+            told = log.failure_reason(log_path, log_start, (token, approval), ended)
             raise ServiceError(f"start failed: {problem}{told and f': {told}'}")
         return canal_token.frame(token, approval)
 

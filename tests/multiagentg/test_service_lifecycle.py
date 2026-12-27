@@ -7,6 +7,7 @@ state of the user nor the default port.
 """
 
 import asyncio
+import contextlib
 import dataclasses
 import http.server
 import io
@@ -94,6 +95,9 @@ class FakeWorker:
 
     def probe(self, _host: str, _port: int, _instance: str) -> Health:
         return self.health
+
+
+RAIZ = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(params=["win32", "linux"])
@@ -255,10 +259,10 @@ def test_a_slow_worker_is_waited_for(
 @pytest.mark.parametrize(
     ("health", "code", "why"),
     [
-        (Health.SILENT, None, "not ready in 30 s"),
+        (Health.SILENT, None, "not ready in 180 s"),
         (Health.FOREIGN, None, "port 8082 is served by another program"),
         (Health.SILENT, 3, "exited with code 3"),
-        (Health.READY, None, "not ready in 30 s"),
+        (Health.READY, None, "not ready in 180 s"),
     ],
     ids=["timeout", "occupied", "early-exit", "never-recorded"],
 )
@@ -319,6 +323,18 @@ def test_the_reason_of_a_failure_is_one_clean_line(
     assert "cannot bind" in text
     assert text.isprintable()
     assert len(text) < 500
+
+
+def test_a_slow_start_quotes_no_unrelated_line(
+    service: Service, worker: FakeWorker
+) -> None:
+    """A028-behaviour-06: the message ended in a fragment of the scheduler's
+    log. When nothing failed there is nothing to quote."""
+    worker.serves, worker.health = False, Health.SILENT
+    worker.prints = b"INFO: polling every 10 seconds (batch_size=10)\n"
+    with pytest.raises(state.ServiceError) as failure:
+        service.start()
+    assert str(failure.value) == "start failed: the server was not ready in 180 s"
 
 
 def test_the_reason_of_a_failure_carries_no_credential(
@@ -909,6 +925,47 @@ def test_only_the_instance_itself_is_ready(
     assert lifecycle.probe("127.0.0.1", port, "") is Health.FOREIGN
 
 
+@pytest.mark.parametrize(
+    "head",
+    [b"", b"HTTP/1.1 200 OK\r\nContent-Length: 4000\r\n\r\n"],
+    ids=["head", "body"],
+)
+def test_a_listener_that_drips_does_not_hold_the_command(
+    head: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A028-security-04: each byte renewed the wait, and one question lasted as
+    long as the listener wanted, with every other command waiting behind it."""
+    monkeypatch.setattr(lifecycle, "_PROBE_TIMEOUT_S", 0.3)
+    over = threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+
+        def drip() -> None:
+            connection, _address = listener.accept()
+            with connection, contextlib.suppress(OSError):
+                connection.sendall(head)
+                while not over.wait(0.05):
+                    connection.sendall(b"x")
+
+        thread = threading.Thread(target=drip)
+        thread.start()
+        try:
+            # It answers while the listener is still at it: that is the bound.
+            port = listener.getsockname()[1]
+            assert lifecycle.probe("127.0.0.1", port, RECORD.instance) is Health.SILENT
+            assert thread.is_alive()
+        finally:
+            over.set()
+            thread.join(PLAZO_HOLGADO_S)
+
+
+def test_an_answer_that_is_too_long_is_not_the_worker(
+    answering: Callable[[int, bytes], int],
+) -> None:
+    long = json.dumps({"daemon_instance": RECORD.instance, "x": "x" * 100_000})
+    port = answering(200, long.encode())
+    assert lifecycle.probe("127.0.0.1", port, RECORD.instance) is Health.FOREIGN
+
+
 def test_a_port_nobody_serves_is_silent() -> None:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
@@ -1274,6 +1331,11 @@ def test_the_real_relay_prints_no_value_and_keeps_one_log(relayed: dict) -> None
 
 
 def test_the_waits_of_the_product_are_the_ones_of_the_spec() -> None:
-    assert Timing().ready_s == 30.0
+    # The window waits as long for the same server (A028-behaviour-06).
+    window = (RAIZ / "desktop-tauri/src/motor.rs").read_text(encoding="utf-8")
+    assert f"LISTO_TIMEOUT_SEGS: u64 = {Timing().ready_s:.0f};" in window
+    # A command waits for the longest one that may be in progress: a relay.
+    longest = relevo.ESPERA_ARRANQUE_S + Timing().ready_s
+    assert longest < state.OPERATION_WAIT_S
     assert Timing().stop_s == relevo.ESPERA_S
     assert relevo.DRENAJE_S < relevo.ESPERA_S

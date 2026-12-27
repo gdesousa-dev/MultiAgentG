@@ -45,8 +45,8 @@ _RECORD_LIMIT = 65_536
 _INSIST_S = 5.0
 
 #: How long a command waits for the one in progress. The longest is a restart by
-#: relay: 60 s for the predecessor, plus the boot of a whole server.
-OPERATION_WAIT_S = 300.0
+#: relay: 240 s for the new server to answer and 180 s more to be recorded.
+OPERATION_WAIT_S = 600.0
 
 #: `mag doctor` takes `mag.lock` for an instant to look at it. A holder that
 #: outlasts this wait is a server.

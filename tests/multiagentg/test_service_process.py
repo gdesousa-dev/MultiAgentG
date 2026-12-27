@@ -124,6 +124,15 @@ def test_a_live_pid_alone_is_never_the_worker(found: process.ProcessInfo) -> Non
     assert process.identify(RECORD, found) is process.Identity.FOREIGN
 
 
+def test_a_process_that_only_shows_its_start_is_told_apart_by_it() -> None:
+    """A028-behaviour-05: a pid that a system process has now. Its start is
+    enough to say it is not the worker, and not enough to say it is."""
+    other = process.ProcessInfo("start:2", None)
+    assert process.identify(RECORD, other) is process.Identity.FOREIGN
+    with pytest.raises(process.IdentityError):
+        process.identify(RECORD, dataclasses.replace(OURS, command=None))
+
+
 # --- The stop sequence -------------------------------------------------------
 
 
@@ -281,6 +290,40 @@ def test_the_query_of_a_system_without_proc_also_tells_them_apart(
     assert found is not None
     record = dataclasses.replace(RECORD, pid=child.pid, start_identity=found.start)
     assert process.identify(record, query(child.pid)) is process.Identity.MATCH
+
+
+def test_every_process_of_the_system_can_be_told_from_the_worker() -> None:
+    """Those of other users and of the system included: after a reboot any of
+    them may have the recorded pid."""
+    system = process.System()
+    if sys.platform == "win32":
+        pids = [entry.pid for entry in process._windows_processes()]
+        assert 4 in pids
+    else:
+        pids = [int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()]
+        assert 1 in pids
+    recorded = {
+        process.identify(dataclasses.replace(RECORD, pid=pid), system.inspect(pid))
+        for pid in pids
+        if pid > 1 or sys.platform != "win32"
+    }
+    assert process.Identity.MATCH not in recorded
+    assert process.Identity.FOREIGN in recorded
+
+
+def test_the_two_ways_of_reading_a_start_agree(
+    child: subprocess.Popen[bytes],
+) -> None:
+    if sys.platform != "win32":
+        # There the start is readable for every process: there is one way only.
+        found = process.from_proc(1, Path("/proc"))
+        assert found is not None
+        assert found.start.startswith("proc:")
+        return
+    found = process.System().inspect(child.pid)
+    assert found is not None
+    starts = {entry.pid: entry.start for entry in process._windows_processes()}
+    assert starts[child.pid] == found.start
 
 
 def test_two_real_processes_have_different_identities(

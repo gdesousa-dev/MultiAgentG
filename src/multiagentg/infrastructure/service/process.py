@@ -6,7 +6,9 @@ the instance UUID in its own command line; the three are asked of the operating
 system again right before each signal.
 
 An answer that could not be obtained is an `IdentityError`, which is neither
-"gone" nor "somebody else": whoever asked stops there.
+"gone" nor "somebody else": whoever asked stops there. A process of somebody else
+does not show its command line, but the system tells its start to anybody, and
+another start is enough to know that it is not the worker.
 """
 
 import contextlib
@@ -56,10 +58,13 @@ class Identity(enum.Enum):
 
 @dataclass(frozen=True, slots=True)
 class ProcessInfo:
-    """`start` is opaque: it only means something compared with another one."""
+    """`start` is opaque: it only means something compared with another one.
+
+    `command` is None when this user may not read it.
+    """
 
     start: str
-    command: str
+    command: str | None
 
 
 class System:
@@ -110,14 +115,16 @@ def identify(record: ServiceRecord, found: ProcessInfo | None) -> Identity:
     """Whether the process found under the recorded pid is the recorded worker."""
     if found is None:
         return Identity.ABSENT
+    if found.start != record.start_identity:
+        return Identity.FOREIGN
+    if found.command is None:
+        raise IdentityError(f"process {record.pid} does not show its command line")
     words = found.command.split()
     named = any(
         flag == INSTANCE_FLAG and value == record.instance
         for flag, value in itertools.pairwise(words)
     )
-    if found.start == record.start_identity and named and ENTRY_POINT in words:
-        return Identity.MATCH
-    return Identity.FOREIGN
+    return Identity.MATCH if named and ENTRY_POINT in words else Identity.FOREIGN
 
 
 def stop(record: ServiceRecord, system: System, wait_s: float = STOP_WAIT_S) -> None:
@@ -267,12 +274,73 @@ def from_ps(code: int, output: str, errors: str) -> ProcessInfo | None:
 _QUERY_LIMITED_INFORMATION = 0x1000
 _SYNCHRONIZE = 0x0010_0000
 _COMMAND_LINE_INFORMATION = 60
+_PROCESS_INFORMATION = 5
+_INFO_LENGTH_MISMATCH = 0xC000_0004
 _ERROR_INVALID_PARAMETER = 87
 _WAIT_OBJECT_0 = 0x0
 _WAIT_TIMEOUT = 0x102
 _ENDING_MS = 10_000
 #: A command line has at most 32767 UTF-16 units, after its header.
 _COMMAND_LINE_BYTES = 70_000
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    pid: int
+    start: str
+
+
+def _windows_processes() -> list[_Entry]:
+    """The pid and the start of every process, which needs no permission on them."""
+    if sys.platform != "win32":
+        raise IdentityError("this query only exists on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        # SYSTEM_PROCESS_INFORMATION, up to the last field that is used here.
+        _fields_ = [
+            ("next_entry", wintypes.ULONG),
+            ("threads", wintypes.ULONG),
+            ("private_working_set", ctypes.c_longlong),
+            ("hard_faults", wintypes.ULONG),
+            ("threads_peak", wintypes.ULONG),
+            ("cycles", ctypes.c_ulonglong),
+            ("created", ctypes.c_longlong),
+            ("user", ctypes.c_longlong),
+            ("kernel", ctypes.c_longlong),
+            ("name_length", wintypes.USHORT),
+            ("name_maximum", wintypes.USHORT),
+            ("name", ctypes.c_void_p),
+            ("priority", ctypes.c_long),
+            ("pid", ctypes.c_void_p),
+        ]
+
+    query = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+    query.restype = wintypes.LONG
+    query.argtypes = [
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    size, status = wintypes.ULONG(1_000_000), _INFO_LENGTH_MISMATCH
+    buffer = ctypes.create_string_buffer(0)
+    for _ in range(10):
+        # The list grows between the question about its size and the list itself.
+        buffer = ctypes.create_string_buffer(size.value + 100_000)
+        status = query(_PROCESS_INFORMATION, buffer, len(buffer), ctypes.byref(size))
+        if status & 0xFFFF_FFFF != _INFO_LENGTH_MISMATCH:
+            break
+    if status:
+        raise IdentityError("the system did not list its processes")
+    entries, offset = [], 0
+    while True:
+        entry = Entry.from_buffer(buffer, offset)
+        entries.append(_Entry(entry.pid or 0, f"windows:{entry.created}"))
+        if not entry.next_entry:
+            return entries
+        offset += entry.next_entry
 
 
 def _inspect_windows(pid: int) -> ProcessInfo | None:
@@ -319,7 +387,15 @@ def _inspect_windows(pid: int) -> ProcessInfo | None:
     if not handle:
         if ctypes.get_last_error() == _ERROR_INVALID_PARAMETER:
             return None
-        raise IdentityError(f"process {pid} cannot be queried")
+        # A process of the system or of another user.
+        return next(
+            (
+                ProcessInfo(start=entry.start, command=None)
+                for entry in _windows_processes()
+                if entry.pid == pid
+            ),
+            None,
+        )
     try:
         # A process that ended keeps its pid while anybody holds a handle to it.
         waited = kernel32.WaitForSingleObject(handle, 0)

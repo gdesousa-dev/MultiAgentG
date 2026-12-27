@@ -149,11 +149,12 @@ def redirect_output(path: Path) -> LogFile:
     return file
 
 
-def failure_reason(path: Path, start: int, secrets: Iterable[str]) -> str:
+def failure_reason(path: Path, start: int, secrets: Iterable[str], ended: bool) -> str:
     """One clean line about why a worker failed, from what it wrote after `start`.
 
     The last line that speaks of an error, because a server that cannot serve
-    still says goodbye politely afterwards; without one, the last line.
+    still says goodbye politely afterwards. Without one, the last line of a
+    worker that ended by itself; one that was only slow has nothing to explain.
     """
     try:
         with open(path, "rb") as file:
@@ -164,7 +165,9 @@ def failure_reason(path: Path, start: int, secrets: Iterable[str]) -> str:
     except OSError:
         return ""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    telling = [line for line in lines if "error" in line.lower()] or lines
+    telling = [line for line in lines if "error" in line.lower()]
+    if ended and not telling:
+        telling = lines
     return one_line(redacted(telling[-1], secrets)) if telling else ""
 
 
