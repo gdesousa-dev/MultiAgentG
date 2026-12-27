@@ -150,6 +150,21 @@ patron = "aide"
 veredicto = "deny"
 
 [[agents]]
+name = "strict"
+brain = "fake"
+permission = "bypass"
+[[agents.reglas]]
+herramienta = "edit"
+patron = "*forbidden*"
+veredicto = "deny"
+
+[[agents]]
+name = "bounded"
+brain = "fake"
+permission = "bypass"
+tools = ["terminal", "subagent"]
+
+[[agents]]
 name = "aide"
 brain = "fake"
 mode = "subagent"
@@ -472,6 +487,25 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
         if k.startswith(("task:", "subagent:"))
     )
 
+    # What binds the parent binds its child: in the background, and continued.
+    def write(name):
+        return f"WRITE {(work / name).as_posix()}"
+
+    select("strict")
+    strict = conversation()
+    started = ask(strict, prompt=write("forbidden-background.txt"))
+    out["inherited_notice"] = told(strict, 1)[0]["llm_message"]["content"][0]["text"]
+    bound = started["observed"][0]["sessionID"]
+    ask(strict, prompt=write("forbidden-again.txt"), sessionID=bound, background=False)
+    out["forbidden"] = sorted(p.name for p in work.glob("forbidden*"))
+    select("bounded")
+    before = len(asked)
+    out["bounded"] = ask(conversation(), prompt="list", background=False)
+    out["bounded_tools"] = [
+        sorted(a["tools"]) for a in asked[before:] if a["model"] == "fake-model"
+    ]
+    select("boss")
+
     # Closing the parent waits for the child at work.
     last = conversation()
     ask(last, prompt="HOLD close")
@@ -714,3 +748,15 @@ def test_a_child_spends_within_what_is_left_to_its_parent(result):
 def test_closing_the_parent_leaves_no_child_at_work(result):
     assert result["alive_after_close"] == []
     assert len(result["closed_notice"]) == 1
+
+
+def test_a_child_is_bound_by_its_parent_in_the_background_and_continued(result):
+    assert result["forbidden"] == []
+    assert "denies" in result["inherited_notice"] or (
+        "deniega" in result["inherited_notice"]
+    )
+
+
+def test_a_child_has_no_tool_its_parent_does_not_declare(result):
+    [tools] = result["bounded_tools"]
+    assert "file_editor" not in tools

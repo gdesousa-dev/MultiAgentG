@@ -144,6 +144,7 @@ from multiagentg.domain.risk.mcp import (
     servidor_y_herramienta,
 )
 from multiagentg.domain.risk.modes import (
+    POLITICA_VENDOR,
     AgentMode,
     PermissionMode,
     politica_minima_conversacion,
@@ -524,8 +525,8 @@ def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
 
     They are the ones `callers.believed_tags` answers, never those of a conversation
     as they are: any client of the API writes tags. Without identity tags it is the ordinary primary. A subagent's conversation
-    is decided with the agent its tags name, and one whose tags are incomplete
-    or unknown runs nothing.
+    is decided with the agent its tags name, bound by everyone that launched it
+    (ADR-0087), and one whose tags are incomplete or unknown runs nothing.
     """
     if tags == callers.UNRECORDED:
         return _refused_context(
@@ -540,7 +541,57 @@ def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
         return _refused_context(invocation_refusal=f"{exc}: nothing runs")
     if identity is None:
         return leer_contexto(cwd)
-    return leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+    own = leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+    return _bound_by_launchers(own, callers.launchers_of(tags), cwd)
+
+
+def _launcher_context(launcher: callers.Launcher, cwd: str | None) -> ContextoDePuerta:
+    """What governs one link of the chain now, its conversation's policy included."""
+    if launcher.agent is None:
+        context = leer_contexto(cwd)
+    else:
+        context = leer_contexto(cwd, launcher.agent, AgentInvocation.SUBAGENT)
+    policy = type(getattr(launcher.state, "confirmation_policy", None)).__name__
+    mode = next(
+        (mode for mode, name in POLITICA_VENDOR.items() if name == policy), None
+    )
+    return context if mode is None else _capped(context, mode)
+
+
+def _capped(context: ContextoDePuerta, mode: PermissionMode) -> ContextoDePuerta:
+    """The context with no looser permission mode than this, in every reading."""
+    return replace(
+        context,
+        permiso=min(context.permiso, mode, key=_PERMISOS.index),
+        topes=tuple(_capped(reading, mode) for reading in context.topes),
+    )
+
+
+def _bound_by_launchers(
+    own: ContextoDePuerta,
+    launchers: tuple[callers.Launcher, ...],
+    cwd: str | None,
+) -> ContextoDePuerta:
+    """A subagent's context under those of everyone that launched it.
+
+    Each is decided apart, with its own rules and mode, and the strictest verdict
+    wins, so nobody's `allow` lifts what another one denies or asks about. They are
+    read again on every decision: what a parent is refused later, so is its child.
+    """
+    readings = [own, *(_launcher_context(launcher, cwd) for launcher in launchers)]
+    refused = next((reading for reading in readings if _rechazado(reading)), None)
+    if refused is not None:
+        return refused
+    steps = [r.steps_maximo for r in readings if r.steps_maximo is not None]
+    return replace(
+        own,
+        agente=min((r.agente for r in readings), key=_MODOS.index),
+        permiso=min((r.permiso for r in readings), key=_PERMISOS.index),
+        pre_tool=max((r.pre_tool for r in readings), key=_DUREZA.index),
+        steps_maximo=min(steps, default=None),
+        topes=tuple(readings),
+        motivo_del_tope="the agent that launched this subagent does not allow it",
+    )
 
 
 #: The tags of the conversation whose tool is running, set around each tool.
