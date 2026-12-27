@@ -18,6 +18,9 @@ class OpsError(ValueError):
 def _git(repo, *args):
     salido = subprocess.run(
         endurecer(["git", "-C", str(repo), *args]),
+        # No input: on Windows a git that inherits a pipe this process is reading
+        # waits for that read (`mag acp` reads its own all the time).
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,

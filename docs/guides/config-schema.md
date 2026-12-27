@@ -1,7 +1,8 @@
 # The configuration schema: what `prefs.toml` accepts, and how it is read
 
 All of the product's configuration lives in ONE TOML file, `prefs.toml`, read
-from the state folder with a project's own layer over it (P-120). Until B-18
+from the state folder with a project's own layer (P-120) and the machine
+administrator's layers over it. Until B-18
 the contract of that file was implicit in a reader: nothing outside it could
 say what the file accepts without reading its code, and a value that did not
 fit was refused by a hand-written check nobody could look up.
@@ -17,9 +18,9 @@ from multiagentg.domain import config
 schema = config.esquema()
 ```
 
-The answer carries the file the schema governs, the two layers with their
-precedence, the two substitution forms, every section with its keys and the
-migration table.
+The answer carries the file the schema governs, the four layers —state, project,
+system and managed— with their precedence, the two substitution forms, every
+section with its keys and the migration table.
 
 The reader (`infrastructure/agent_server/mag_api.py`) derives its defaults, its
 valid keys and its validation FROM that schema: what a read projects where the
@@ -66,9 +67,12 @@ A value outside its type or its closed list is refused with the reason naming
 the key (`agent.mode debe ser plan o build`), from the schema: the same
 refusal the state file, a project's layer and the API write give.
 
-## The two layers, and which one wins
+## The layers, and which one wins
 
-The same file name is read from two folders, and a project's layer wins per key:
+Lowest first: the state folder, the project, the system directory and, on macOS,
+the managed preferences, which this version publishes and does not read yet. The
+same file name is read from each folder and each later layer wins per key. This
+is the project's layer over the state folder:
 
 ```toml
 # The state folder (where 'mag doctor' says prefs.toml lives): every
@@ -82,7 +86,8 @@ tabs = "vertical"
 
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120).
-# What the project declares wins for the keys it names; everything it does
+# What the project declares wins for the keys it names, except that it only
+# tightens the ones that are limits (see below); everything it does
 # not name keeps the value of the state folder.
 [appearance]
 theme = "dark"
@@ -92,8 +97,18 @@ Read with a working directory, that project gets `theme = "dark"` (the project
 declared it) and `tabs = "vertical"` (the project did not, so the state folder
 keeps it). A key the schema does not have is refused with its reason —a typo
 must not silently configure nothing— and a section the schema does not have
-too. Reading never writes: the state file stays the only file that is written
-(P-120), and the merged result is what the gate, the caps and the canvas read.
+too. In the state file the readers drop such a key, but the execution gate does
+not: it denies everything until the file is right. Reading never writes: the
+state file stays the only file that is written (P-120), and the merged result is
+what the gate, the caps and the canvas read.
+
+A key that is a limit is different: the schema publishes it with a `limite`, and
+there a project only tightens. A looser value is held back and the one below it
+stays, default included. They are `agent.mode`, `agent.permission`,
+`general.auto_accept`, the caps of `media.image` and `tool_output`, and
+`terminal.shell`, which a project does not set at all. The same holds for its
+rules, hooks and agents in the other files:
+[managed-config.md](managed-config.md#a-project-only-adds-limits).
 
 Above both sits the machine administrator's system directory, which wins per
 key over the project and the state folder and is never written: where it is, its
@@ -157,14 +172,24 @@ one; `test_b18_config_schema.py` proves the mechanism with an entry of its own.
 ## What is NOT in this schema
 
 `prefs.toml` also carries sections whose models live in their own modules and
-whose readers read the file directly, each with the same two layers and the
-same precedence. They are named here so the published schema is not mistaken
-for the whole file:
+whose readers share one reading of the file (`mag_api.seccion_en_capas`), with the same
+layers and the same precedence. They are named here so the published schema is
+not mistaken for the whole file:
 
 | Section | Model | Reader | Guide |
 |---|---|---|---|
 | `[presupuesto]` | `domain/budget.py` | `infrastructure/agent_server/presupuesto.py` | `monthly-budget.md` |
 | `[websearch]` | `domain/websearch.py` | `infrastructure/agent_server/websearch_route.py` | `web-search.md` |
+| `[code_mode]` | `domain/codemode.py` | `infrastructure/agent_server/codemode_body.py` | `code-mode.md` |
+| `[image_gen]` | `domain/imagegen.py` | `infrastructure/agent_server/imagegen_body.py` | `image-generation.md` |
+| `[server]` | `domain/server_env.py` | `infrastructure/agent_server/entorno_servidor.py` | |
+| `[web]` | `domain/private_destinations.py` | `infrastructure/agent_server/web_destinations.py` | `network-and-tls.md` |
+
+`[web]` is the one section whose layers do not merge. It says which private
+destinations the reads made for the model may reach, and only the state folder's
+file allows any: a project that declares it is refused with its whole
+`prefs.toml`, so the execution gate denies everything there until the section is
+gone, and a system file that declares it only takes away from the user's list.
 
 `mag_api`'s writer does not know those sections, so `PUT /api/prefs` refuses
 them and the read of `/api/prefs` does not return them: they are written by
@@ -185,5 +210,5 @@ part of this schema: `permisos.toml` (rules and remembered approvals),
 | `shortcuts.*` | the keybind map of the interface |
 | `general.*`, `notifications.enabled` | the UI (`/api/prefs`) |
 
-`mag doctor --proyecto <dir>` prints the two configuration sources and the
-merged result, so what a machine actually has in force is one command away.
+`mag doctor --proyecto <dir>` prints the configuration sources of every layer and
+the merged result, so what a machine actually has in force is one command away.

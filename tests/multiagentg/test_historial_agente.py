@@ -10,6 +10,8 @@ un rehacer lo reaplica, sin estados fantasma y sin perder nada en silencio.
 """
 
 import subprocess
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -17,6 +19,7 @@ import pytest
 
 from multiagentg.infrastructure import ops_historial as ops
 from multiagentg.infrastructure.agent_server import historial_agente
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S
 
 
 def _repo(tmp_path):
@@ -40,13 +43,23 @@ class _EstadoFalso:
         self.blocked_actions = {}
         self.workspace = types.SimpleNamespace(working_dir=str(repo))
         self.guardados = 0
+        # Reentrante por hilo, como el del vendor.
+        self._cerrojo = threading.RLock()
+
+    def acquire(self, blocking=True):
+        return self._cerrojo.acquire(blocking)
+
+    def release(self):
+        self._cerrojo.release()
 
     def __enter__(self):
+        self.acquire()
         return self
 
     def __exit__(self, *excinfo):
         # El estado real persiste al salir del `with`: aquí se cuenta.
         self.guardados += 1
+        self.release()
         return None
 
 
@@ -188,6 +201,20 @@ def test_el_registro_sobrevive_al_ida_y_vuelta():
     hist.marcar_deshecho("paso-2")
     vuelta = historial_agente.HistorialDePasos.de_registro(hist.como_registro())
     assert vuelta.payload() == hist.payload()
+
+
+def test_changing_a_history_leaves_the_record_it_was_read_from_alone():
+    """The state compares the new record with the old one to decide if it saves.
+
+    A step changed in place changes both, and the comparison sees nothing new.
+    """
+    registro = {"pasos": [_paso(1)], "punto": 1, "descartados": []}
+    hist = historial_agente.HistorialDePasos.de_registro(registro)
+
+    hist.marcar_deshecho("paso-1")
+
+    assert registro["pasos"] == [_paso(1)]
+    assert hist.pasos[0]["estado"] == historial_agente.DESHECHO
 
 
 def test_un_registro_roto_no_inventa_un_historial():
@@ -377,6 +404,83 @@ def test_sin_espacio_git_no_hay_historial_pero_la_escritura_sigue(tmp_path):
 
     assert objetivo.read_text(encoding="utf-8") == "edit del agente\n"
     assert historial_agente.CLAVE not in estado.agent_state
+
+
+def test_a_write_does_not_wait_for_the_state_its_own_step_holds(tmp_path):
+    """The step holds the state and waits for the tool, which runs elsewhere.
+
+    The write ends, whoever asks sees its step, and the record reaches the
+    state when the step lets go of it, next to what the step itself left there.
+    """
+    repo = _repo(tmp_path)
+    estado = _EstadoFalso("conv-held", repo)
+    clase = _agente()
+    historial_agente._envolver_ejecucion(clase)
+    herramienta = threading.Thread(
+        target=clase()._execute_action_event,
+        args=(_conversacion(estado), _escritura(repo / "a.txt")),
+        daemon=True,
+    )
+    with estado:
+        herramienta.start()
+        herramienta.join(PLAZO_HOLGADO_S)
+        assert not herramienta.is_alive(), "the write waits for its own step"
+        assert historial_agente._historial_de(estado).punto == 1
+        assert historial_agente.CLAVE not in estado.agent_state
+        estado.agent_state = {**estado.agent_state, "de_otro": 1}
+
+    limite = time.monotonic() + PLAZO_HOLGADO_S
+    while historial_agente.CLAVE not in estado.agent_state:
+        assert time.monotonic() < limite, "the record never reached the state"
+        time.sleep(0.01)
+    assert estado.agent_state["de_otro"] == 1
+    assert estado.agent_state[historial_agente.CLAVE]["punto"] == 1
+    assert historial_agente._historial_de(estado).punto == 1
+
+
+def test_undoing_does_not_wait_for_a_held_state_and_counts_each_step_once(tmp_path):
+    """Two undos in a row before the state is free: each returns its own step."""
+    repo = _repo(tmp_path)
+    estado = _EstadoFalso("conv-twice", repo)
+    for contenido in ("one\n", "two\n"):
+        clase = _agente(contenido=contenido)
+        historial_agente._envolver_ejecucion(clase)
+        clase()._execute_action_event(_conversacion(estado), _escritura(repo / "a.txt"))
+    vistos = []
+
+    def deshacer_dos():
+        for _ in range(2):
+            historial_agente._operar(estado, str(repo), "deshacer")
+            vistos.append((repo / "a.txt").read_text(encoding="utf-8"))
+
+    desde_fuera = threading.Thread(target=deshacer_dos, daemon=True)
+    with estado:
+        desde_fuera.start()
+        desde_fuera.join(PLAZO_HOLGADO_S)
+        assert vistos == ["one\n", "v1\n"]
+        assert historial_agente._historial_de(estado).punto == 0
+
+
+def test_a_tool_that_fails_runs_once_and_what_it_wrote_can_be_undone(tmp_path):
+    repo = _repo(tmp_path)
+    estado = _EstadoFalso("conv-fails", repo)
+    veces = []
+
+    class Agente:
+        def _execute_action_event(self, conversation, action_event):
+            veces.append(action_event.id)
+            Path(action_event.action.path).write_text("half\n", encoding="utf-8")
+            raise ValueError("the edit failed")
+
+    historial_agente._envolver_ejecucion(Agente)
+    with pytest.raises(ValueError, match="the edit failed"):
+        Agente()._execute_action_event(
+            _conversacion(estado), _escritura(repo / "a.txt")
+        )
+
+    assert veces == ["act-1"]
+    historial_agente._operar(estado, str(repo), "deshacer")
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "v1\n"
 
 
 def test_el_envoltorio_es_idempotente():

@@ -29,6 +29,7 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
 from multiagentg.domain.websearch import (
     ProviderAnswer,
     SearchProvider,
@@ -119,7 +120,9 @@ def provider_for(policy: WebsearchPolicy) -> SearchProvider:
     return provider
 
 
-def destination_reason(provider: SearchProvider) -> str:
+def destination_reason(
+    provider: SearchProvider, allowed: PrivateDestinations = NOTHING
+) -> str:
     """Why this provider's address is not gone out to, or '' if it is (P-117).
 
     The rule is the one `webfetch` already applies, so a search and a page read
@@ -128,7 +131,7 @@ def destination_reason(provider: SearchProvider) -> str:
     """
     if provider.transport != "https":
         return ""
-    return destinos.motivo_de_bloqueo_web(provider.endpoint)
+    return destinos.motivo_de_bloqueo_web(provider.endpoint, allowed)
 
 
 def key_of(provider: SearchProvider, environ: Mapping[str, str] | None = None) -> str:
@@ -154,6 +157,7 @@ def run(
     provider: SearchProvider | None = None,
     limiter: Limiter | None = None,
     ledger: Ledger | None = None,
+    allowed: PrivateDestinations = NOTHING,
     environ: Mapping[str, str] | None = None,
 ) -> SearchAnswer:
     """One query under `policy`: results, and its cost if a price is declared.
@@ -174,7 +178,7 @@ def run(
         raise SearchOff(off)
     if provider is None:
         provider = provider_for(policy)
-    motivo = destination_reason(provider)
+    motivo = destination_reason(provider, allowed)
     if motivo:
         raise SearchBlocked(f"{provider.label}: {motivo}")
     if limiter is not None:

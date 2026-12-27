@@ -1387,32 +1387,24 @@ def _linea_gestionada(plataforma: str) -> str:
 
 def _origen_de_las_reglas(
     estado: Path,
-    proyecto: str,
     definicion: str,
     no_declarado: str | None = None,
 ) -> str:
     """Which layer the rule set in force comes from, said with its own file.
 
-    It is the same reading the resolver does, not a second resolution: the
-    project's `reglas` is ONE key (P-120), an agent definition carries its own
-    rules (P-125) and, with neither, the state's file or the default set is
-    what governs.
+    It is the same reading the resolver does, not a second resolution: an agent
+    definition carries its own rules (P-125) and, without one, the system's file,
+    the state's or the default set is what governs. The rules of a project are
+    listed apart: they are limits added to these (ADR-0086).
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
     if no_declarado:
         return "the defaults (the agent named is not declared)"
     if definicion:
-        negadas = (
-            " and the deny rules of the system's permisos.toml"
-            if mag_api.denegaciones_de_sistema()
-            else ""
-        )
-        return f"the agent definition {definicion!r} of agents.toml{negadas}"
-    if mag_api._reglas_de_sistema() is not None:
+        return f"the agent definition {definicion!r} of agents.toml"
+    if mag_api.reglas_de_sistema() is not None:
         return "the system's permisos.toml"
-    if proyecto and mag_api._capa_de_permisos(proyecto) is not None:
-        return "the project layer (.mag/permisos.toml)"
     if (estado / "permisos.toml").is_file():
         return "the state's permisos.toml"
     return "the defaults (no permisos.toml declares any rule)"
@@ -1427,6 +1419,8 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     (`_valor_imprimible`); the exit code stays the environment's, so a broken
     configuration file is reported here and the checks above still decide.
     """
+    from multiagentg.application.command_gate import motivo_de_rechazo
+    from multiagentg.domain.risk.reglas import Regla
     from multiagentg.infrastructure import managed_config
     from multiagentg.infrastructure.agent_server import mag_api
     from multiagentg.infrastructure.managed_config import ManagedConfigError
@@ -1475,7 +1469,13 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         ocultas = mag_api.claves_sustituidas(proyecto or None)
         definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
         origen_reglas = _origen_de_las_reglas(
-            estado, proyecto, definicion, contexto.agente_no_declarado
+            estado, definicion, contexto.agente_no_declarado
+        )
+        retenido = gate_ejecucion.retenido_en(proyecto or None, contexto)
+        suyas = (
+            tuple(Regla(**fila) for fila in mag_api.reglas_del_proyecto(proyecto) or ())
+            if proyecto and motivo_de_rechazo(contexto) is None
+            else ()
         )
     except (mag_api.MagApiError, ManagedConfigError) as exc:
         salida.append(f"  merged result   cannot be read: {exc}")
@@ -1513,12 +1513,40 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     salida.append(
         "    hooks     " + ", ".join(f"{hook['name']}={hook['mode']}" for hook in hooks)
     )
-    salida.append(f"    rules     {len(contexto.reglas)}, from {origen_reglas}")
-    for numero, regla in enumerate(contexto.reglas, start=1):
+    if retenido:
         salida.append(
-            f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
-            f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+            f"    held back {', '.join(retenido)}: looser than what governs "
+            "without the project"
         )
+    en_vigor = contexto.reglas[: len(contexto.reglas) - len(suyas)]
+    listas = [(en_vigor, origen_reglas)]
+    if suyas:
+        listas.append(
+            (
+                suyas,
+                "the project layer (.mag/permisos.toml): they only add limits, the "
+                "stricter verdict wins",
+            )
+        )
+    listas += [
+        (reglas, "what governs without the project: the stricter verdict wins")
+        for reglas in dict.fromkeys(tope.reglas for tope in contexto.topes)
+        if reglas not in (contexto.reglas, en_vigor)
+    ]
+    if contexto.reglas_del_sistema is not None:
+        listas.append(
+            (
+                contexto.reglas_del_sistema,
+                "the system's permisos.toml: the stricter verdict of the two wins",
+            )
+        )
+    for reglas, origen_de_estas in listas:
+        salida.append(f"    rules     {len(reglas)}, from {origen_de_estas}")
+        for numero, regla in enumerate(reglas, start=1):
+            salida.append(
+                f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
+                f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+            )
     return salida
 
 
@@ -2654,7 +2682,18 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
         if resultado.agent:
             stream.write(f"(agente declarado: {resultado.agent})\n")
         stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
-    if resultado.permission != resultado.stored_permission:
+    if resultado.held_back:
+        sys.stderr.write(
+            "Aviso: the project asks for more than you have without it, and it is "
+            f"held back: {', '.join(resultado.held_back)}.\n"
+        )
+    if resultado.permission_fixed_by:
+        sys.stderr.write(
+            f"Aviso: the run used the permission mode «{resultado.permission}»: "
+            f"{resultado.permission_fixed_by} fixes it, and --permission does not "
+            "change it.\n"
+        )
+    elif resultado.permission != resultado.stored_permission:
         # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
         # dice en voz alta en vez de cambiarlo en silencio.
         sys.stderr.write(

@@ -179,3 +179,45 @@ def test_el_preset_se_empaqueta_con_sus_caracteres_y_el_producto_lo_admite():
     assert "ADMITIDA True" in resultado.stdout, (
         resultado.stdout + resultado.stderr[-2000:]
     )
+
+
+# --- the migrations close what they open --------------------------------------
+
+
+SONDA_MIGRACIONES = """
+import gc
+import sys
+import warnings
+from pathlib import Path
+
+from multiagentg.infrastructure.automatizaciones import servicio
+from multiagentg.infrastructure.automatizaciones.config import ConfigAutomatizaciones
+
+servicio.preparar_vendor()
+gc.collect()
+abiertas = []
+sys.unraisablehook = lambda aviso: abiertas.append(str(aviso.exc_value))
+warnings.simplefilter("error", ResourceWarning)
+config = ConfigAutomatizaciones(carpeta=Path(sys.argv[1]), puerto=51234, token="t" * 32)
+servicio._migrar(config)
+gc.collect()
+print("MIGRADA", config.base_de_datos.is_file(), "ABIERTAS", abiertas)
+"""
+
+
+def test_las_migraciones_cierran_su_conexion(tmp_path):
+    """Every start of the server migrates: a connection left open each time was
+    closed by the collector, in the middle of whatever ran then."""
+    entorno = dict(os.environ)
+    entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
+    resultado = subprocess.run(
+        [sys.executable, "-c", SONDA_MIGRACIONES, str(tmp_path)],
+        env=entorno,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    assert "MIGRADA True ABIERTAS []" in resultado.stdout, (
+        resultado.stdout[-2000:] + resultado.stderr[-2000:]
+    )

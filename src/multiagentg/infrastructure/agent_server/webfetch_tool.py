@@ -38,6 +38,7 @@ from openhands.sdk.tool import (
 )
 from pydantic import Field
 
+from multiagentg.infrastructure.agent_server import web_destinations
 from multiagentg.infrastructure.web.fetch import TOOL_NAME as NAME
 from multiagentg.infrastructure.web.fetch import FetchError, read
 
@@ -89,7 +90,11 @@ class WebbfetchExecutor(ToolExecutor[WebbfetchAction, WebbfetchObservation]):
         conversation: "LocalConversation | None" = None,
     ) -> WebbfetchObservation:
         try:
-            page = read(action.url, format=action.format)
+            page = read(
+                action.url,
+                format=action.format,
+                allowed=web_destinations.of_the_user(),
+            )
         except FetchError as exc:
             return WebbfetchObservation.from_text(text=str(exc), is_error=True)
         text = page.text

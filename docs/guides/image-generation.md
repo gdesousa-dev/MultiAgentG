@@ -36,8 +36,8 @@ cost_per_image = 0.04
 
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120):
-# what the project declares wins for the keys it names, everything else keeps
-# the value of the state folder.
+# it switches the surface off or lowers its limits, and does not switch it on;
+# everything it does not name keeps the value of the state folder.
 [image_gen]
 enabled = false
 ```
@@ -81,7 +81,7 @@ behind —no request, no socket, no file, no line in the accounting:
 3. **the provider** — the one the policy names, from the closed list, or the
    refusal with the valid names.
 4. **the destination** — the same rule the agent's `webfetch` tool applies
-   (P-117): loopback, link-local and the cloud metadata address are not the web.
+   (P-117): only a public address is the web.
 5. **the prompt, the references and the path** — a prompt with no text, more
    references than the policy allows, a reference that does not exist and an
    empty save path are refused before anyone is asked.

@@ -57,7 +57,9 @@ def test_a_loopback_client_enters(client: str):
     require_loopback_admin(client, "localhost", None)
 
 
-@pytest.mark.parametrize("client", [None, "", "0.0.0.0", "::", "host.example"])
+@pytest.mark.parametrize(
+    "client", [None, "", "0.0.0.0", "::", "host.example", "::ffff:127.0.0.1"]
+)
 def test_any_other_client_is_403(client: str | None):
     with pytest.raises(SecurityError) as error:
         require_loopback_admin(client, "localhost", None)
@@ -86,4 +88,9 @@ def test_a_malformed_or_mixed_origin_is_refused(origin: str):
 
 @pytest.mark.parametrize("host", ["[::1", "127.0.0.1:99999", "127.0.0.1#a", "0.0.0.0"])
 def test_a_malformed_or_wildcard_host_is_refused(host: str):
+    assert not host_allowed(host)
+
+
+@pytest.mark.parametrize("host", ["localhost:", "127.0.0.1:", "[::ffff:127.0.0.1]:80"])
+def test_an_empty_port_and_a_mapped_address_are_not_a_local_host(host: str):
     assert not host_allowed(host)

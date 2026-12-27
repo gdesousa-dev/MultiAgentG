@@ -6,7 +6,8 @@ map reads these captures, each put on the node whose text is the name:
 
 - `name.definition.<kind>`: the file declares the name.
 - `name.reference.<kind>`: the file uses the name.
-- `ignore`: the node is not a use, whatever another pattern says.
+- `name.unused`: the node looks like a use and is not one, whatever another
+  pattern says.
 
 `<kind>` is free and only documents the pattern. Any other capture name is a
 helper, usually for a predicate. A node captured as a definition is never a use

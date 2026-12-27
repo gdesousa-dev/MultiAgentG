@@ -33,6 +33,7 @@ it. The name pattern is `domain.brain.PROFILE_NAME`, the one every other name
 of the product already answers to.
 """
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -71,11 +72,28 @@ PRECEDENCIA = (
     "state, then project, then system, then managed: each later layer wins, per "
     "key, for the keys it declares, so the project layer wins over the state "
     "folder and the administrator's layers win over both; a key a layer does "
-    "not declare keeps the value below it"
+    "not declare keeps the value below it. A key with a `limite` is one a "
+    "project may only tighten: a looser value of it is held back and the "
+    "user's, default included, stays"
 )
 
+#: How a value of a project is compared with the user's when the key is a limit
+#: (ADR-0086). `Clave.valores` in order, the strictest first.
+LIMITE_ORDEN = "order"
+#: A switch that opens something: off is the strict side.
+LIMITE_APAGADO = "off"
+#: A number: the smaller, the stricter. No value is no limit.
+LIMITE_MENOR = "lower"
+#: The same, where 0 is written for "no limit".
+LIMITE_MENOR_O_CERO = "lower, 0 = none"
+#: A price the accounting adds up: the higher, the stricter. No value is none.
+LIMITE_MAYOR = "higher"
+#: Not comparable: only the user and the administrator set it.
+LIMITE_PROPIO = "never"
+
 #: The sections of `prefs.toml` that other modules read with models of their own
-#: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`).
+#: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`,
+#: `[web]`).
 #: With `SECCIONES` they are the closed set a system or managed document may
 #: declare: a section outside it is refused there.
 SECCIONES_EXTERNAS = (
@@ -84,7 +102,38 @@ SECCIONES_EXTERNAS = (
     "code_mode",
     "image_gen",
     "server",
+    "web",
 )
+
+#: The limits of the sections other modules model. A key that is not here is a
+#: choice and not a limit, as the provider of a search is.
+LIMITES_EXTERNOS: dict[str, dict[str, str]] = {
+    "presupuesto": {
+        "monthly_workspace": LIMITE_MENOR,
+        "monthly_user": LIMITE_MENOR,
+        "monthly_agent": LIMITE_MENOR,
+    },
+    "websearch": {
+        "enabled": LIMITE_APAGADO,
+        "max_per_minute": LIMITE_MENOR,
+        "cost_per_query": LIMITE_MAYOR,
+    },
+    "code_mode": {
+        "max_code_bytes": LIMITE_MENOR,
+        "timeout_s": LIMITE_MENOR,
+        "cost_per_execution": LIMITE_MAYOR,
+    },
+    "image_gen": {
+        "enabled": LIMITE_APAGADO,
+        "max_references": LIMITE_MENOR,
+        "cost_per_image": LIMITE_MAYOR,
+    },
+    "server": {
+        "hostname": LIMITE_PROPIO,
+        "cors": LIMITE_PROPIO,
+        "env": LIMITE_PROPIO,
+    },
+}
 
 #: The two forms a text value may be written with to not carry its value.
 SUSTITUCION = (
@@ -146,6 +195,9 @@ class Clave:
     `razon` is the reason of the key when the product's own words are not the
     generic ones of its type (`idle.unload_after debe ser segundos (0 =
     nunca)`): it replaces the type's reason, never the name of the key.
+
+    `limite` says that a project may only tighten the key, and how the two values
+    are compared (`afloja`); empty is a key a project sets freely.
     """
 
     tipo: str
@@ -155,6 +207,7 @@ class Clave:
     minimo: int = 1
     vacio: bool = False
     razon: str = ""
+    limite: str = ""
     tabla: dict[str, "Clave"] = field(default_factory=dict)
 
     @property
@@ -185,7 +238,9 @@ SECCIONES: dict[str, dict[str, Clave]] = {
         ),
     },
     "general": {
-        "auto_accept": Clave(tipo="bool", defecto=False, como="auto_accept"),
+        "auto_accept": Clave(
+            tipo="bool", defecto=False, como="auto_accept", limite=LIMITE_APAGADO
+        ),
         "wrap_lines": Clave(tipo="bool", defecto=True, como="wrap_lines"),
         "pinch_zoom": Clave(tipo="bool", defecto=False, como="pinch_zoom"),
         "terminal_placement": Clave(
@@ -228,15 +283,18 @@ SECCIONES: dict[str, dict[str, Clave]] = {
             valores=("plan", "build"),
             defecto="build",
             como="mode",
+            limite=LIMITE_ORDEN,
         ),
         "permission": Clave(
             tipo="enum",
             valores=("preguntar", "automatico", "bypass"),
             defecto="preguntar",
             como="permission",
+            limite=LIMITE_ORDEN,
         ),
         # P-125: valid without a value in the default. Absent means no agent
-        # in force, which is a decision, so no key is invented for it.
+        # in force, which is a decision, so no key is invented for it. It is not
+        # a limit of its own: the execution gate caps what the agent named may do.
         "definition": Clave(tipo="nombre"),
     },
     # B-26: the caps of `media.image`, whose model is `domain.media.ImageCaps`.
@@ -246,9 +304,11 @@ SECCIONES: dict[str, dict[str, Clave]] = {
             como="media.image",
             tabla={
                 "auto_resize": Clave(tipo="bool", defecto=True),
-                "max_width": Clave(tipo="entero", defecto=2000),
-                "max_height": Clave(tipo="entero", defecto=2000),
-                "max_base64_bytes": Clave(tipo="entero", defecto=5242880),
+                "max_width": Clave(tipo="entero", defecto=2000, limite=LIMITE_MENOR),
+                "max_height": Clave(tipo="entero", defecto=2000, limite=LIMITE_MENOR),
+                "max_base64_bytes": Clave(
+                    tipo="entero", defecto=5242880, limite=LIMITE_MENOR
+                ),
             },
         ),
     },
@@ -261,8 +321,10 @@ SECCIONES: dict[str, dict[str, Clave]] = {
     # guide `docs/guides/runtime-settings.md` says what each one does.
     "terminal": {
         # An empty value is a value: "the mount decides", which is what the
-        # product has always done when nothing is written.
-        "shell": Clave(tipo="texto", defecto="", vacio=True),
+        # product has always done when nothing is written. A project does not set
+        # it: the shell is a program that runs with the first command allowed, and
+        # the gate judges the command and not what reads it.
+        "shell": Clave(tipo="texto", defecto="", vacio=True, limite=LIMITE_PROPIO),
     },
     "updates": {
         "mode": Clave(
@@ -279,12 +341,14 @@ SECCIONES: dict[str, dict[str, Clave]] = {
             tipo="entero",
             defecto=0,
             minimo=0,
+            limite=LIMITE_MENOR_O_CERO,
             razon="debe ser entero >= 0 (0 = sin tope)",
         ),
         "max_bytes": Clave(
             tipo="entero",
             defecto=0,
             minimo=0,
+            limite=LIMITE_MENOR_O_CERO,
             razon="debe ser entero >= 0 (0 = sin tope)",
         ),
     },
@@ -349,7 +413,43 @@ def _clave_publicada(entrada: Clave) -> dict[str, Any]:
     if entrada.defecto is not SIN_DEFECTO:
         publicada["defecto"] = entrada.defecto
     publicada["sustituible"] = entrada.sustituible
+    if entrada.limite:
+        publicada["limite"] = entrada.limite
     return publicada
+
+
+def afloja(limite: str, propio: Any, ajeno: Any, valores: tuple[str, ...] = ()) -> bool:
+    """Whether a project's value (`ajeno`) is looser than the user's (`propio`).
+
+    A value of the user that cannot be compared is kept, so its own refusal is
+    the one that is read; one of the project is let through for the same reason:
+    whoever validates it says what is wrong.
+    """
+    if limite == LIMITE_PROPIO:
+        return ajeno != propio
+    if limite == LIMITE_APAGADO:
+        return ajeno is True and propio is not True
+    if limite == LIMITE_ORDEN:
+        if ajeno not in valores:
+            return False
+        return propio not in valores or valores.index(ajeno) > valores.index(propio)
+    if limite not in (LIMITE_MENOR, LIMITE_MENOR_O_CERO, LIMITE_MAYOR):
+        return False
+    if not _es_numero(ajeno):
+        return False
+    if propio is not None and not _es_numero(propio):
+        return True
+    if limite == LIMITE_MAYOR:
+        return not ajeno >= (-math.inf if propio is None else propio)
+    sin_tope = (None, 0) if limite == LIMITE_MENOR_O_CERO else (None,)
+    # `not <=` and not `>`: a NaN is below nothing.
+    return not (math.inf if ajeno in sin_tope else ajeno) <= (
+        math.inf if propio in sin_tope else propio
+    )
+
+
+def _es_numero(valor: Any) -> bool:
+    return isinstance(valor, int | float) and not isinstance(valor, bool)
 
 
 def defectos() -> dict[str, dict[str, Any]]:
