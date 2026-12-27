@@ -108,10 +108,9 @@ def apply_search_replace(
     Si ninguno cuadra devuelve `None`, nunca un fichero a medias: lo que no se
     encuentra, no se escribe.
     """
-    before_text = strip_quoted_wrapping(search, fname, fence)
-    after_text = strip_quoted_wrapping(replace, fname, fence)
-
-    if not before_text.strip():
-        return content + after_text
-
-    return replace_most_similar_chunk(content, before_text, after_text)
+    wanted = strip_quoted_wrapping(search, fname, fence)
+    wording = strip_quoted_wrapping(replace, fname, fence)
+    if wanted.strip():
+        return replace_most_similar_chunk(content, wanted, wording)
+    # Nothing to look for: the new text goes right after what is there.
+    return content + wording
