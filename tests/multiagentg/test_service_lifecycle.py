@@ -1318,9 +1318,8 @@ def test_the_real_restart_renews_the_worker_and_keeps_the_conversations(
 
 def test_the_real_worker_writes_its_log(seen: dict) -> None:
     assert "MultiAgentG server en http://127.0.0.1:" in seen["log"]
-    # Only POSIX has a request that a process without a window can answer.
-    graceful = "Application shutdown complete" in seen["log"]
-    assert graceful is (sys.platform != "win32")
+    # A028-behaviour-02: the stop is a request the worker answers, on Windows too.
+    assert "Application shutdown complete" in seen["log"]
 
 
 @pytest.fixture(scope="module")
