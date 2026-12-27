@@ -61,8 +61,9 @@ What was held back is told where the value in force is told: `mag doctor
 or pending command the list `retenido`, all with the file and the key and never
 the value. A refusal that the project's rules did not lift says so in its reason.
 
-The protected paths (the `.env` of the state folder, the environment of the
-processes) are not part of any layer: no file lifts them. A project file that
+The protected paths (the `.env`, the `prefs.toml` and the store's `settings.json`,
+the environment of the processes) are not part of any layer: no
+file lifts them. Nor can a project declare `[web]`. A project file that
 cannot be read or is not valid does not loosen anything either: the gate denies
 everything (below).
 
@@ -88,9 +89,13 @@ Each `.toml` file may instead be written as its `.jsonc` twin; with both, the
 
 The sections of `prefs.toml` accepted there are the ones of
 [config-schema.md](config-schema.md) plus `presupuesto`, `websearch`,
-`code_mode`, `image_gen` and `server`. Any other section or key is refused, a
-mistyped key of those five and of a nested table (`media.image`) included. The
+`code_mode`, `image_gen`, `server` and `web`. Any other section or key is refused, a
+mistyped key of those six and of a nested table (`media.image`) included. The
 names under `server.env` are the administrator's own.
+
+`[web]` caps instead of winning: `private_destinations` there is the most a user
+may allow, `[]` allows nobody anything, and an entry the user did not write opens
+nothing. What an entry is: [network-and-tls.md](network-and-tls.md#private-destinations).
 
 A definition of an agent does not loosen what the system declares.
 `agent.mode = "plan"` and `agent.permission` cap the definition's. The `reglas`
@@ -123,7 +128,7 @@ or a reference that cannot be resolved, is an error. No lower layer and no
 default takes its place:
 
 - the execution gate denies everything and says why, except for an invalid value
-  of `presupuesto`, `websearch`, `code_mode`, `image_gen` or `server`, which the
+  of `presupuesto`, `websearch`, `code_mode`, `image_gen`, `server` or `web`, which the
   gate does not use: that one stops what reads the section, and `mag doctor`
   reports it;
 - `mag server` and the other commands that need the setting stop with the reason;

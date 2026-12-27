@@ -15,16 +15,25 @@ El loopback y las redes privadas siguen permitidos: Ollama en esta máquina, o e
 otra del LAN por http, es el caso normal.
 
 Lo que sale a la web en nombre del agente es otra cosa (P-117) y tiene su propia
-restricción, `motivo_de_bloqueo_web`: a esa sí se le veta el loopback. No es un
-segundo sitio donde se decida a qué se sale —es esta misma función con una lista
-más de redes—, porque dos validaciones de destinos acaban diciendo cosas
-distintas sobre la misma dirección.
+restricción, `motivo_de_bloqueo_web`: esa solo sale a direcciones públicas. It
+refuses this machine, the link, the metadata services, the private, carrier-grade
+NAT and unique-local networks and every other address that is not public; only the
+user's own list (`domain.private_destinations`) opens one. No es un segundo sitio
+donde se decida a qué se sale, porque dos validaciones de destinos acaban diciendo
+cosas distintas sobre la misma dirección.
 """
 
 import ipaddress
+import re
 import socket
 import urllib.parse
 import urllib.request
+
+from multiagentg.domain.private_destinations import (
+    NOTHING,
+    PrivateDestinations,
+    normal_name,
+)
 
 Direccion = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -53,8 +62,30 @@ _SIN_ESPECIFICAR = (
     ipaddress.ip_network("::/128"),
 )
 
-# Lo que no alcanza la herramienta web del agente (P-117).
-_DEL_AGENTE = (*_ENLACE_LOCAL, *_LOOPBACK, *_SIN_ESPECIFICAR)
+#: Metadata services outside the link-local range: each hands out what the machine
+#: may do to whoever asks from inside it.
+_METADATOS = (
+    ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("168.63.129.16/32"),
+    ipaddress.ip_network("192.0.0.192/32"),
+    ipaddress.ip_network("fd20:ce::254/128"),
+)
+
+#: What nobody goes out to, the brain probe included.
+_NUNCA = (*_ENLACE_LOCAL, *_METADATOS)
+
+#: Where the user's list opens only what it names by address: a name or a wide
+#: network does not reach them.
+_SENSIBLES = (*_NUNCA, *_LOOPBACK, *_SIN_ESPECIFICAR)
+
+#: The only block of IPv6 whose addresses are public.
+_UNICAST_GLOBAL = ipaddress.ip_network("2000::/3")
+
+#: The names that are a known address without a resolver saying so.
+_METADATA_NAMES = frozenset({"metadata.google.internal"})
+
+#: One part of an IPv4 address as `inet_aton` reads it: hexadecimal or digits.
+_PARTE = re.compile(r"0x[0-9a-f]*|[0-9]+")
 
 
 def _resolver(host: str, puerto: int) -> list[str]:
@@ -171,12 +202,12 @@ def _frase(ip: Direccion) -> str:
     )
 
 
-def bloqueo_de(destinos: list[Direccion], *, redes: tuple = _ENLACE_LOCAL) -> str:
+def bloqueo_de(destinos: list[Direccion], *, redes: tuple = _NUNCA) -> str:
     """Por qué no se sale a estas direcciones ('' si se puede).
 
     `redes` es la lista de redes vetadas. La de por defecto es la de la sonda de
     cerebros, que sale al loopback y al LAN sin problemas; lo que sale a la web
-    en nombre del agente pasa `_DEL_AGENTE` (P-117).
+    en nombre del agente se juzga en `bloqueo_web` (P-117).
     """
     for ip in destinos:
         if any(ip in red for red in redes):
@@ -207,22 +238,96 @@ def es_loopback(destinos: list[Direccion]) -> bool:
     return any(ip in red for ip in destinos for red in _LOOPBACK)
 
 
-def bloqueo_web(destinos: list[Direccion]) -> str:
-    """Why the agent does not go to these addresses ('' when it does): the web's
-    list, for the gate of before a request and for the connection itself."""
-    return bloqueo_de(destinos, redes=_DEL_AGENTE)
+def _es_publica(ip: Direccion) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        return ip in _UNICAST_GLOBAL and ip.is_global
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
-def motivo_de_bloqueo_web(url: str) -> str:
+def _frase_web(ip: Direccion) -> str:
+    """Why the web surface refuses `ip`, and how its user opens it."""
+    if any(ip in red for red in (*_LOOPBACK, *_SIN_ESPECIFICAR)):
+        porque = _frase(ip)
+    elif any(ip in red for red in _NUNCA):
+        porque = f"{ip} es de enlace local o de un servicio de metadatos"
+    else:
+        porque = (
+            f"{ip} no es una dirección pública (red privada, CGNAT, ULA o reservada)"
+        )
+    return (
+        f"{porque}. Solo tú puedes permitirlo, en [web] private_destinations del "
+        "prefs.toml de tu carpeta de estado"
+    )
+
+
+def bloqueo_web(
+    destinos: list[Direccion],
+    host: str = "",
+    allowed: PrivateDestinations = NOTHING,
+) -> str:
+    """Why the agent does not go to these addresses of `host` ('' when it does),
+    for the gate of before a request and for the connection itself. One refused
+    address refuses them all."""
+    for ip in destinos:
+        sensible = next((red for red in _SENSIBLES if ip in red), None)
+        if sensible is None and _es_publica(ip):
+            continue
+        if not allowed.allows(ip, host, sensitive=sensible):
+            return f"destino no permitido: {_frase_web(ip)}"
+    return ""
+
+
+def _como_inet_aton(nombre: str, *, octal: bool) -> str | None:
+    """The IPv4 address `nombre` writes in one to four parts, or None."""
+    partes = nombre.split(".")
+    if len(partes) > 4 or not all(_PARTE.fullmatch(parte) for parte in partes):
+        return None
+    valores = []
+    for parte in partes:
+        if parte.startswith("0x"):
+            valores.append(int(parte[2:] or "0", 16))
+        elif octal and len(parte) > 1 and parte.startswith("0"):
+            if set(parte) - set("01234567"):
+                return None
+            valores.append(int(parte, 8))
+        else:
+            valores.append(int(parte))
+    *primeras, ultima = valores
+    libres = 4 - len(primeras)
+    if any(valor > 255 for valor in primeras) or ultima >= 256**libres:
+        return None
+    octetos = bytes(primeras) + ultima.to_bytes(libres, "big")
+    return str(ipaddress.IPv4Address(octetos))
+
+
+def direcciones_escritas(host: str) -> list[Direccion]:
+    """What the text of a host says it is, whatever this machine's resolver reads:
+    an address in any base, this machine by its name or a metadata service by its
+    own. A proxy would read it even where nothing here resolves it."""
+    nombre = normal_name(host)
+    if nombre == "localhost" or nombre.endswith(".localhost"):
+        return direcciones_de(["127.0.0.1"])
+    if nombre in _METADATA_NAMES:
+        return direcciones_de(["169.254.169.254"])
+    leidas = [_como_inet_aton(nombre, octal=octal) for octal in (True, False)]
+    return direcciones_de([nombre, *(leida for leida in leidas if leida)])
+
+
+def motivo_de_bloqueo_web(url: str, allowed: PrivateDestinations = NOTHING) -> str:
     """Por qué el agente no sale a esta URL ('' si se puede).
 
-    Es `motivo_de_bloqueo` con el loopback también vetado (P-117): lo que escucha
-    en esta máquina no es la web. Se resuelve el host, no se lee el texto de la
-    URL, así que un nombre que apunte al loopback se veta igual que la dirección
-    escrita. A name that does not resolve here passes: what the connection then
-    resolves is checked again (`web.guarded`).
+    Solo se sale a direcciones públicas, salvo lo que `allowed`, la lista del
+    propio usuario, abra (P-117). Se resuelve el host, así que un nombre que
+    apunte al loopback se veta igual que la dirección escrita, and the text is
+    read too (`direcciones_escritas`). A name that does not resolve here and
+    writes no address passes: what the connection then resolves is checked again
+    (`web.guarded`).
     """
-    return bloqueo_web(direcciones(url))
+    try:
+        host = _anfitrion(urllib.request.Request(url).host or "")
+    except ValueError:
+        host = ""
+    return bloqueo_web([*direcciones(url), *direcciones_escritas(host)], host, allowed)
 
 
 def clave_iria_en_claro(base_url: str, destinos: list[Direccion]) -> bool:

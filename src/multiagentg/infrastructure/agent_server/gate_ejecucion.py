@@ -88,6 +88,7 @@ vuelve a preguntar.
 import contextlib
 import functools
 import json
+import os
 import re
 import secrets
 import time
@@ -142,6 +143,7 @@ from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
+from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
     ACCION as _WEBSEARCH_ACCION,
 )
@@ -152,6 +154,7 @@ from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.engram.config import warm_up_sdk
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
 
@@ -534,6 +537,10 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     (P-075). Lo protegido no depende de `permisos.toml`: quitar la regla `read
     *.env` para poder leer el `.env` de un proyecto no deja al agente leer el del
     estado.
+
+    So are the files that say which private destinations the user allows, the
+    state's `prefs.toml` (`[web]`), and the settings the user's MCP servers live
+    in: the model must not allow itself a network.
     """
     estado = doctor.default_state_dir()
     variables = [("MULTIAGENTG_HOME", str(estado))]
@@ -543,7 +550,20 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         hogar = ""
     if hogar:
         variables += [("HOME", hogar), ("USERPROFILE", hogar)]
-    return (str(estado / ".env"), *RUTAS_DE_PROCESO), tuple(variables)
+    ficheros = [
+        str(estado / ".env"),
+        str(estado / "prefs.toml"),
+        str(estado / "agente" / "settings.json"),
+    ]
+    # Where the store writes: its own reading of the variable, `~` and the folder
+    # a relative value is anchored to included.
+    if os.environ.get("OH_PERSISTENCE_DIR"):
+        _vendor_on_path()
+        warm_up_sdk()
+        from openhands.sdk.utils.path import get_user_persistence_dir
+
+        ficheros.append(str(get_user_persistence_dir() / "settings.json"))
+    return (*dict.fromkeys(ficheros), *RUTAS_DE_PROCESO), tuple(variables)
 
 
 class _MemoriaEnPermisos:

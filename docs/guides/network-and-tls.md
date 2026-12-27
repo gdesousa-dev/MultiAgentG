@@ -59,6 +59,51 @@ to a third party on the way.
   Without it, a local brain behind a workstation proxy fails with a connection error that
   names the proxy, not Ollama.
 
+## Private destinations
+
+What is read for the model (`webfetch`, a fetch from `execute`, an instruction URL,
+a reference) goes to public addresses only. Refused by default: this machine, the
+link and the metadata services, private, carrier-grade NAT and unique-local
+networks, and everything else that is not a public address, however it is written
+(IPv6 forms that carry an IPv4 address, decimal, hexadecimal, octal and short
+spellings, a final dot, `localhost` and names under it). It is judged before the
+request, on every redirect and on the address the connection is opened to, so a
+name that changes its answer is not followed; one refused answer among several
+refuses them all.
+
+Behind a proxy of the environment the proxy resolves the name and connects: an
+address written in the URL and a name that resolves here to a refused one are still
+refused, but **a name only the proxy resolves is the proxy's to judge**.
+
+The product downloads no image a message names: an image URL travels to the brain's
+provider. MCP servers are covered in [mcp-depth.md](mcp-depth.md).
+
+The user, and nobody else, writes which private destinations the reads made for the
+model may reach, in the `prefs.toml` of the state folder:
+
+```toml
+[web]
+private_destinations = ["192.168.1.20", "10.8.0.0/24", "nas.home.arpa"]
+```
+
+| Entry | What it opens |
+|---|---|
+| an address or a network | its addresses |
+| the name of a host, whole and with no wildcard | the private addresses it resolves to; never this machine, a link-local address or a metadata service, because whoever answers for the name could point it there |
+| `localhost` | this machine |
+| an address of this machine, of the link or of a metadata service, or a network inside theirs | that address. A wider network (`0.0.0.0/0`) does not open them |
+
+An entry has no scheme, port or path. A list with an entry that is not valid allows
+nothing and says so in the log. `PUT /api/prefs` does not write it: it is edited by
+hand.
+
+- **A project** that declares `[web]` is refused with its whole `prefs.toml`.
+- **A plugin, an agent definition or a skill** has no place to declare it.
+- **The model**: the gate protects the file in every mode, as it does the
+  `settings.json` of the store, where the user's MCP servers live, and it refuses
+  the model's `mag mcp add`, `remove`, `auth` and `logout`.
+- **The administrator** can only take away ([managed-config.md](managed-config.md)).
+
 ## A private CA (TLS inspection)
 
 A corporate TLS-inspecting proxy re-signs `https://` with its own root CA, which the

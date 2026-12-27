@@ -92,7 +92,8 @@ LIMITE_MAYOR = "higher"
 LIMITE_PROPIO = "never"
 
 #: The sections of `prefs.toml` that other modules read with models of their own
-#: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`).
+#: (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`,
+#: `[web]`).
 #: With `SECCIONES` they are the closed set a system or managed document may
 #: declare: a section outside it is refused there.
 SECCIONES_EXTERNAS = (
@@ -101,6 +102,7 @@ SECCIONES_EXTERNAS = (
     "code_mode",
     "image_gen",
     "server",
+    "web",
 )
 
 #: The limits of the sections other modules model. A key that is not here is a

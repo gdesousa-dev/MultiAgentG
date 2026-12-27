@@ -144,12 +144,11 @@ nota     = "guidelines of the dependency"
 - **A URL** is a destination, and it is refused by the destination gate the
   agent's own `webfetch` goes through (`brain_health.destinos.motivo_de_bloqueo_web`,
   P-117), because the instruction layer has no more reach than the agent has.
-  Refused: this machine (loopback, `0.0.0.0`, `::`) and link-local addresses
-  (cloud metadata), however they are written, IPv6 forms that carry an IPv4
-  address included. It is checked on the declared address, on every redirect and
-  on the address the connection is about to reach. **Private network addresses
-  (`192.168.x.x`, `10.x.x.x`) are reached.** Behind a proxy of the environment the
-  proxy resolves the name, so only the check made before the request applies.
+  Only public addresses are reached; a private one (`192.168.x.x`, `10.x.x.x`), this
+  machine or a metadata service takes the user's own list
+  ([network-and-tls.md](network-and-tls.md#private-destinations), which also says
+  what a proxy of the environment changes). It is checked on the declared address,
+  on every redirect and on the address the connection is about to reach.
   Only http(s) is read, a declared address that carries a credential is refused (a
   signed address a server redirects to is followed), no credential of the user is
   sent (nor the proxy's password past the proxy), the answer is cut at 2 MiB, each

@@ -22,6 +22,7 @@ import threading
 import urllib.request
 from collections.abc import Callable
 
+from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
 from multiagentg.infrastructure.brain_health import destinos, sonda
 
 #: How long a cut read is given to end. With its sockets cut it ends at once; one
@@ -90,6 +91,7 @@ def _connect(
     deadline: Deadline,
     *,
     judged: bool,
+    allowed: PrivateDestinations = NOTHING,
 ) -> socket.socket:
     """The TCP connection to `address`, each of its addresses in turn.
 
@@ -100,7 +102,7 @@ def _connect(
     host, port = address
     answers = destinos._resolver(host, port)
     if judged:
-        refusal = destinos.bloqueo_web(destinos.direcciones_de(answers))
+        refusal = destinos.bloqueo_web(destinos.direcciones_de(answers), host, allowed)
         if refusal:
             raise RefusedDestination(refusal)
     last = OSError(f"{host} gave no address")
@@ -129,12 +131,14 @@ def _connect(
 def opener(
     *handlers: type[urllib.request.BaseHandler],
     deadline: Deadline,
+    allowed: PrivateDestinations = NOTHING,
 ) -> urllib.request.OpenerDirector:
     """`urllib`'s opener, proxies of the environment included, whose connections
     to a destination only reach an address the gate accepts.
 
     `handlers` are added to it: what a redirect does is the caller's to say. TLS
-    still asks for, and checks, the certificate of the name.
+    still asks for, and checks, the certificate of the name. `allowed` is what the
+    user opens of the private addresses, judged as before the request.
     """
 
     class Plain(http.client.HTTPConnection):
@@ -145,7 +149,7 @@ def opener(
             super().connect()
 
         def _create(self, address, timeout=None, source_address=None):
-            return _connect(address, deadline, judged=self.judged)
+            return _connect(address, deadline, judged=self.judged, allowed=allowed)
 
     class Secure(Plain, http.client.HTTPSConnection):
         pass

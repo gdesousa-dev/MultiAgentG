@@ -5,7 +5,7 @@
 
 [project]
 name = "multiagentg"
-version = "6.2.472"
+version = "6.2.473"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -265,5 +265,7 @@ allowed-unresolved-imports = [
     "openhands.sdk.subagent.schema",
     "openhands.sdk.tool",
     "openhands.sdk.tool.registry",
+    "openhands.sdk.utils",
+    "openhands.sdk.utils.path",
     "openhands.tools.task",
 ]

@@ -183,6 +183,13 @@ not mistaken for the whole file:
 | `[code_mode]` | `domain/codemode.py` | `infrastructure/agent_server/codemode_body.py` | `code-mode.md` |
 | `[image_gen]` | `domain/imagegen.py` | `infrastructure/agent_server/imagegen_body.py` | `image-generation.md` |
 | `[server]` | `domain/server_env.py` | `infrastructure/agent_server/entorno_servidor.py` | |
+| `[web]` | `domain/private_destinations.py` | `infrastructure/agent_server/web_destinations.py` | `network-and-tls.md` |
+
+`[web]` is the one section whose layers do not merge. It says which private
+destinations the reads made for the model may reach, and only the state folder's
+file allows any: a project that declares it is refused with its whole
+`prefs.toml`, so the execution gate denies everything there until the section is
+gone, and a system file that declares it only takes away from the user's list.
 
 `mag_api`'s writer does not know those sections, so `PUT /api/prefs` refuses
 them and the read of `/api/prefs` does not return them: they are written by

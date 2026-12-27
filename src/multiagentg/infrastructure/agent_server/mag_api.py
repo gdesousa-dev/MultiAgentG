@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
-from multiagentg.domain import config
+from multiagentg.domain import config, private_destinations
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     CAMPOS,
@@ -244,6 +244,7 @@ def _defectos_externos() -> dict[str, dict[str, object]]:
             server_env.CLAVE_CORS: [],
             server_env.CLAVE_ENV: {},
         },
+        private_destinations.SECTION: {private_destinations.KEY: []},
     }
 
 
@@ -503,6 +504,12 @@ def _capa_de_prefs(cwd: str | None) -> dict:
     if not len(doc):
         return {}
     _rechazar_secretos(doc, "prefs.toml")
+    if private_destinations.SECTION in doc:
+        raise MagApiError(
+            f"[{private_destinations.SECTION}] cannot be declared by a project: "
+            "only the user's own prefs.toml says which private destinations are "
+            "allowed"
+        )
     # The sections other modules model are their readers' (`seccion_en_capas`):
     # a project that declares one is not declaring an unknown section.
     return {
@@ -700,6 +707,9 @@ def _revisar_prefs_de_sistema() -> None:
         "code_mode": CodeModePolicy.from_dict,
         "image_gen": ImageGenPolicy.from_dict,
         "server": exigir_politica_del_sistema,
+        private_destinations.SECTION: (
+            private_destinations.PrivateDestinations.from_dict
+        ),
     }
     for seccion, valores in externas.items():
         try:
@@ -830,7 +840,8 @@ def seccion_en_capas(
     (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`):
     a section has one meaning in every layer and one reading of each. A project
     only tightens what the other two say: a looser value, or one looser than the
-    default where neither says anything, is held back (ADR-0086).
+    default where neither says anything, is held back (ADR-0086). `[web]` is the
+    exception: only the user's file allows (`web_destinations`).
     """
     proyectadas, externas = _prefs_de_sistema()
     estado = seccion_de_fichero(

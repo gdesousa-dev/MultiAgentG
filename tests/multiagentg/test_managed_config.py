@@ -570,6 +570,7 @@ def test_the_published_schema_names_the_layers_in_order():
         "code_mode",
         "image_gen",
         "server",
+        "web",
     )
 
 

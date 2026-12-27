@@ -222,10 +222,15 @@ def test_una_url_publica_no_tiene_motivo():
     assert not motivo_de_url("https://example.com/G.md")
 
 
-def test_una_direccion_de_lan_si_se_alcanza():
-    """The destination gate the agent uses refuses loopback and link-local, and a
-    LAN is not one of them: the instruction layer has no MORE reach than the agent."""
-    assert not motivo_de_url("http://192.168.1.10/GUIDELINES.md")
+def test_a_lan_address_takes_the_users_list(tmp_path, monkeypatch):
+    """A repository declares the address: only the user's own list opens the LAN."""
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    url = "http://192.168.1.10/GUIDELINES.md"
+    assert "destino no permitido" in motivo_de_url(url)
+    (tmp_path / "prefs.toml").write_text(
+        '[web]\nprivate_destinations = ["192.168.1.10"]\n', encoding="utf-8"
+    )
+    assert not motivo_de_url(url)
 
 
 @pytest.mark.parametrize("esquema", ["file:///etc/passwd", "ftp://example.com/x"])
