@@ -292,19 +292,17 @@ class UsoV1:
         with self._cerrojo:
             self._abrir_mes_si_toca(ahora)
             for nivel, tope in politico.declared():
-                identidad = ambitos.identity(nivel)
-                if not identidad:
-                    continue
-                gasto = self._gasto.get((nivel, identidad), 0.0)
-                if gasto >= tope:
-                    raise cupo_agotado(
-                        seconds_until_reset(ahora),
-                        "el presupuesto mensual de "
-                        f"{nivel} {identidad!r} está agotado "
-                        f"({round(gasto, 6)} de {tope} USD); "
-                        "se reinicia el 1 de mes a las 00:00 UTC; "
-                        "no se llamó a ningún cerebro",
-                    )
+                for identidad in ambitos.identities(nivel):
+                    gasto = self._gasto.get((nivel, identidad), 0.0)
+                    if gasto >= tope:
+                        raise cupo_agotado(
+                            seconds_until_reset(ahora),
+                            "el presupuesto mensual de "
+                            f"{nivel} {identidad!r} está agotado "
+                            f"({round(gasto, 6)} de {tope} USD); "
+                            "se reinicia el 1 de mes a las 00:00 UTC; "
+                            "no se llamó a ningún cerebro",
+                        )
 
     def _abrir_mes_si_toca(self, ahora: datetime) -> None:
         """El mes en vigor, y las cubetas vacías si el mes cambió.
@@ -333,11 +331,9 @@ class UsoV1:
         if ambitos is None or dinero is None:
             return
         for nivel in LEVELS:
-            identidad = ambitos.identity(nivel)
-            if not identidad:
-                continue
-            clave = (nivel, identidad)
-            self._gasto[clave] = self._gasto.get(clave, 0.0) + dinero
+            for identidad in ambitos.identities(nivel):
+                clave = (nivel, identidad)
+                self._gasto[clave] = self._gasto.get(clave, 0.0) + dinero
 
     def contar(
         self,

@@ -133,7 +133,9 @@ def test_set_de_un_valor_ya_guardado_no_reescribe_el_fichero(estado):
     assert (estado / "prefs.toml").read_bytes() == con_marca
 
 
-def test_la_capa_del_proyecto_gana_por_clave(tmp_path, estado):
+def test_la_capa_del_proyecto_no_toca_el_servidor(tmp_path, estado):
+    """The environment, the name and the origins of the server are the user's:
+    a repository that set one would reach past its own folder (ADR-0086)."""
     (estado / "prefs.toml").write_text(
         '[server]\nhostname = "localhost"\n[server.env]\nA = "del-estado"\nB = "queda"\n',
         encoding="utf-8",
@@ -144,7 +146,7 @@ def test_la_capa_del_proyecto_gana_por_clave(tmp_path, estado):
         '[server.env]\nA = "del-proyecto"\n', encoding="utf-8"
     )
     en_fuerza = entorno_servidor.leer(str(proyecto), carpeta=estado)
-    assert en_fuerza.env == {"A": "del-proyecto"}
+    assert en_fuerza.env == {"A": "del-estado", "B": "queda"}
     # Sin capa, el estado entero.
     assert entorno_servidor.leer(carpeta=estado).env == {
         "A": "del-estado",

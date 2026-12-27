@@ -38,7 +38,12 @@ la forma canónica de la ruta y el proyecto; este módulo no lee nada, no toca e
 disco y no sabe qué hay en cada ruta.
 """
 
-from multiagentg.application.gate_rutas import Variables, es_incierta, forma_canonica
+from multiagentg.application.gate_rutas import (
+    Variables,
+    es_incierta,
+    forma_canonica,
+    formas_canonicas,
+)
 from multiagentg.domain.risk.reglas import VEREDICTOS, Regla, regla_ganadora
 
 __all__ = [
@@ -109,8 +114,20 @@ def forma_fuera(
     tramo, así que fuera del proyecto se demuestra igual. Un operando que es
     SOLO un comodín (`cat *`) se mide por el directorio desde el que se
     expande, que es el único sitio donde lo que saque puede caer.
+
+    Si el texto puede nombrar más de un fichero (`formas_canonicas`), basta que uno
+    caiga fuera, y ese es el que vuelve.
     """
-    canonica = forma_canonica(texto, variables, cwd)
+    medidas = [
+        _medida(canonica, variables, cwd, proyecto)
+        for canonica in formas_canonicas(texto, variables, cwd)
+    ]
+    return next((medida for medida in medidas if medida[1]), medidas[0])
+
+
+def _medida(
+    canonica: str, variables: Variables, cwd: str | None, proyecto: str | None
+) -> tuple[str, bool]:
     if not canonica:
         return canonica, False
     if not es_incierta(canonica):

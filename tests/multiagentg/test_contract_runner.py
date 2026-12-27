@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.domain.models import HarnessEvent
+from multiagentg.domain.driving import Noted, Report, Wrote
 from multiagentg.infrastructure.runner import (
     InterprocessFileLock,
     ManagedProcess,
@@ -215,13 +215,23 @@ def test_without_a_base_the_environment_is_ours(monkeypatch: pytest.MonkeyPatch)
     assert build_managed_env()["MAG_CONTRACT_PROBE"] == "here"
 
 
-async def _events(tmp_path: Path, source: str, expected: int) -> list[HarnessEvent]:
-    events: list[HarnessEvent] = []
+def _notice(report: Report) -> str:
+    assert isinstance(report.body, Noted), report
+    return report.body.text
+
+
+def _item(report: Report) -> Wrote:
+    assert isinstance(report.body, Wrote), report
+    return report.body
+
+
+async def _reports(tmp_path: Path, source: str, expected: int) -> list[Report]:
+    reports: list[Report] = []
     arrived = asyncio.Event()
 
-    async def sink(event: HarnessEvent) -> None:
-        events.append(event)
-        if len(events) == expected:
+    async def sink(report: Report) -> None:
+        reports.append(report)
+        if len(reports) == expected:
             arrived.set()
 
     config = SpawnConfig(cwd=tmp_path, command=[sys.executable, "-c", source])
@@ -233,12 +243,12 @@ async def _events(tmp_path: Path, source: str, expected: int) -> list[HarnessEve
         assert await asyncio.wait_for(managed.process.wait(), timeout=30) == 0
     finally:
         unregister_pid(managed.pid)
-    assert len(events) == expected
-    return events
+    assert len(reports) == expected
+    return reports
 
 
 @pytest.mark.asyncio
-async def test_each_line_becomes_an_event_in_order(tmp_path: Path):
+async def test_each_line_becomes_a_report_in_order(tmp_path: Path):
     lines = [
         json.dumps({"type": "item", "text": "before"}),
         "plain text",
@@ -247,42 +257,42 @@ async def test_each_line_becomes_an_event_in_order(tmp_path: Path):
         json.dumps({"session_id": "s2", "turn_id": "t", "item_id": "i", "title": "T"}),
     ]
     source = f"import os; print(os.getcwd()); print({chr(10).join(lines)!r})"
-    where, first, notice, message, last = await _events(tmp_path, source, 5)
-    assert where.message is not None and Path(where.message).samefile(tmp_path)
-    assert {e.generation for e in (first, notice, message, last)} == {"g"}
-    # The first session id seen is the thread of that event and of the later ones.
-    assert [e.thread_id for e in (first, notice, message, last)] == [
+    where, first, notice, message, last = await _reports(tmp_path, source, 5)
+    assert Path(_notice(where)).samefile(tmp_path)
+    assert {r.link for r in (first, notice, message, last)} == {"g"}
+    # The first session id seen is the thread of that report and of the later ones.
+    assert [r.thread for r in (first, notice, message, last)] == [
         None,
         None,
         "s1",
         "s1",
     ]
-    assert (notice.kind, notice.message, notice.item) == ("notice", "plain text", None)
-    assert first.item is not None and message.item is not None and last.item is not None
-    assert first.kind == message.kind == last.kind == "item"
-    assert (first.item.turn_id, first.item.kind, first.item.text) == (
-        "turn-0",
-        "item",
-        "before",
-    )
-    assert first.item.item_id
-    assert (message.item.kind, message.item.text) == ("message", "body")
-    assert (last.item.turn_id, last.item.item_id, last.item.title) == ("t", "i", "T")
+    assert {r.turn for r in (first, notice, message, last)} == {None}
+    assert (_notice(notice), notice.raw) == ("plain text", {})
+    before = _item(first)
+    assert (before.content.kind, before.content.text) == ("item", "before")
+    assert before.origin.turn == "turn-0"
+    assert before.origin.item
+    body = _item(message).content
+    assert (body.kind, body.text) == ("message", "body")
+    named = _item(last)
+    assert (named.origin.turn, named.origin.item) == ("t", "i")
+    assert named.content.title == "T"
     # Without a text of its own, the item shows the whole object.
-    assert json.loads(last.item.text) == last.raw == last.item.raw
+    assert json.loads(named.content.text) == last.raw == named.content.raw
 
 
 @pytest.mark.asyncio
 async def test_a_child_receives_the_managed_environment(tmp_path: Path):
     source = "import os; print(os.environ['TERM'], os.environ['DISABLE_TELEMETRY'])"
-    (event,) = await _events(tmp_path, source, 1)
-    assert event.message == "dumb 1"
+    (report,) = await _reports(tmp_path, source, 1)
+    assert _notice(report) == "dumb 1"
 
 
 @pytest.mark.asyncio
 async def test_a_program_that_does_not_exist_raises(tmp_path: Path):
-    async def sink(event: HarnessEvent) -> None:
-        raise AssertionError(event)
+    async def sink(report: Report) -> None:
+        raise AssertionError(report)
 
     config = SpawnConfig(cwd=tmp_path, command=[str(tmp_path / "missing-program")])
     with pytest.raises(FileNotFoundError):
@@ -298,26 +308,25 @@ async def test_json_that_is_not_an_object_is_a_notice(tmp_path: Path):
     source = (
         f"lines = {short!r}; lines.insert(4, '[' * 100_000); print(*lines, sep=chr(10))"
     )
-    *notices, after = await _events(tmp_path, source, len(lines))
-    assert [e.kind for e in notices] == ["notice"] * len(notices)
-    assert [e.message for e in notices] == lines[:-1]
-    assert after.item is not None and after.item.text == "after"
+    *notices, after = await _reports(tmp_path, source, len(lines))
+    assert [_notice(report) for report in notices] == lines[:-1]
+    assert _item(after).content.text == "after"
 
 
 @pytest.mark.asyncio
 async def test_a_child_that_fills_standard_error_does_not_hang(tmp_path: Path):
     source = "import sys; sys.stderr.write('e' * 3_000_000); print('done')"
-    (event,) = await _events(tmp_path, source, 1)
-    assert event.message == "done"
+    (report,) = await _reports(tmp_path, source, 1)
+    assert _notice(report) == "done"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("length", [200_000, 16 * 1024 * 1024])
 async def test_a_long_line_arrives_whole(tmp_path: Path, length: int):
     source = f"print('x' * {length}); print('after')"
-    long, after = await _events(tmp_path, source, 2)
-    assert long.message is not None and len(long.message) == length
-    assert after.message == "after"
+    long, after = await _reports(tmp_path, source, 2)
+    assert len(_notice(long)) == length
+    assert _notice(after) == "after"
 
 
 @pytest.mark.asyncio
@@ -326,17 +335,16 @@ async def test_a_line_over_the_limit_is_one_notice(tmp_path: Path, ending: str):
     over = 16 * 1024 * 1024 + 1
     after = "print('after')" if ending else "pass"
     source = f"import sys; sys.stdout.write('x' * {over} + '{ending}'); {after}"
-    events = await _events(tmp_path, source, 2 if ending else 1)
-    assert [e.kind for e in events] == ["notice"] * len(events)
-    message = events[0].message
-    assert message is not None and "16 MiB" in message and len(message) < 200
-    assert [e.message for e in events[1:]] == ["after"] * (len(events) - 1)
+    reports = await _reports(tmp_path, source, 2 if ending else 1)
+    notice, *others = [_notice(report) for report in reports]
+    assert "16 MiB" in notice and len(notice) < 200
+    assert others == (["after"] if ending else [])
 
 
 @pytest.mark.asyncio
 async def test_terminating_a_finished_process_is_harmless(tmp_path: Path):
-    async def sink(event: HarnessEvent) -> None:
-        raise AssertionError(event)
+    async def sink(report: Report) -> None:
+        raise AssertionError(report)
 
     config = SpawnConfig(cwd=tmp_path, command=[sys.executable, "-c", ""])
     managed = await spawn_process(config, sink, generation="g")
@@ -359,3 +367,49 @@ def test_a_foreign_hold_on_an_empty_file_keeps_us_out(tmp_path: Path):
             holder.kill()
     assert lock.acquire(wait=True, timeout=10) is True
     lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "text"),
+    [
+        ({"text": "", "content": "body"}, "body"),
+        ({"text": None, "content": "body"}, "body"),
+        ({"text": "body", "content": "other"}, "body"),
+        ({"text": 0, "content": "other"}, "0"),
+        ({"text": "", "content": ""}, None),
+        ({"text": "", "type": "x"}, None),
+        ({"content": []}, None),
+    ],
+)
+async def test_an_empty_text_does_not_hide_the_rest(
+    tmp_path: Path, payload: dict, text: str | None
+):
+    (report,) = await _reports(tmp_path, f"print({json.dumps(payload)!r})", 1)
+    # `None`: the object itself, because nothing in it says more.
+    shown = json.dumps(payload) if text is None else text
+    assert _item(report).content.text == shown
+
+
+@pytest.mark.asyncio
+async def test_a_line_of_blanks_is_a_notice(tmp_path: Path):
+    (report,) = await _reports(tmp_path, "print('   ')", 1)
+    assert _notice(report) == "   "
+
+
+def test_an_empty_base_environment_is_taken_as_it_is():
+    assert set(build_managed_env({})) == {
+        "TERM",
+        "PYTHONIOENCODING",
+        "PYTHONUNBUFFERED",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+        "DISABLE_AUTOUPDATER",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_child_has_an_empty_standard_input(tmp_path: Path):
+    source = "import sys; print('read', repr(sys.stdin.read()))"
+    (report,) = await _reports(tmp_path, source, 1)
+    assert _notice(report) == "read ''"

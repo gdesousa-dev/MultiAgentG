@@ -29,12 +29,18 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from multiagentg.domain.websearch import SearchProvider, WebsearchPolicy
+from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
+from multiagentg.domain.websearch import (
+    ProviderAnswer,
+    SearchProvider,
+    WebsearchPolicy,
+)
 from multiagentg.infrastructure.brain_health import destinos
 from multiagentg.infrastructure.web.providers import names, provider_of
 
-#: What one query to a provider is: the query text and the key, the results.
-Sender = Callable[[str, str], list[dict[str, str]]]
+#: What one query to a provider is: the query text and the key, and the results,
+#: with the provider's summary of them when it writes one.
+Sender = Callable[[str, str], list[dict[str, str]] | ProviderAnswer]
 
 #: The rate limiter of the route: called before the query goes out, and it
 #: raises when the quota is spent (so a refused query never reaches a provider).
@@ -66,6 +72,8 @@ class SearchAnswer:
     no price —a query is counted either way, and a number that nobody wrote is
     never shown as if it had been measured. `counted` says the answer reached the
     accounting, which is the only way a caller learns that its cost is visible.
+    `summary` is the provider's own text about the whole answer, `None` for a
+    provider that only answers links.
     """
 
     provider: str
@@ -73,14 +81,21 @@ class SearchAnswer:
     results: list[dict[str, str]] = field(default_factory=list)
     cost: float | None = None
     counted: bool = False
+    summary: str | None = None
 
     def payload(self) -> dict[str, object]:
-        """The answer as an API body answers it: results, provider and price."""
-        return {
-            "resultados": list(self.results),
-            "proveedor": self.provider,
-            "coste": self.cost,
-        }
+        """The answer as an API body answers it: results, provider and price.
+
+        A provider that writes a summary has it first, before its links; one that
+        does not has no such key, so its body is the one it always was.
+        """
+        cuerpo: dict[str, object] = {}
+        if self.summary is not None:
+            cuerpo["resumen"] = self.summary
+        cuerpo["resultados"] = list(self.results)
+        cuerpo["proveedor"] = self.provider
+        cuerpo["coste"] = self.cost
+        return cuerpo
 
 
 def reason_if_off(policy: WebsearchPolicy) -> str:
@@ -105,13 +120,18 @@ def provider_for(policy: WebsearchPolicy) -> SearchProvider:
     return provider
 
 
-def destination_reason(provider: SearchProvider) -> str:
+def destination_reason(
+    provider: SearchProvider, allowed: PrivateDestinations = NOTHING
+) -> str:
     """Why this provider's address is not gone out to, or '' if it is (P-117).
 
     The rule is the one `webfetch` already applies, so a search and a page read
-    cannot disagree about which addresses are the web.
+    cannot disagree about which addresses are the web. A provider that is a
+    process of this machine has no address here to ask about.
     """
-    return destinos.motivo_de_bloqueo_web(provider.endpoint)
+    if provider.transport != "https":
+        return ""
+    return destinos.motivo_de_bloqueo_web(provider.endpoint, allowed)
 
 
 def key_of(provider: SearchProvider, environ: Mapping[str, str] | None = None) -> str:
@@ -120,8 +140,11 @@ def key_of(provider: SearchProvider, environ: Mapping[str, str] | None = None) -
     `mag server` loads the keys of the protected store into the environment at
     startup (`infrastructure/clave_secretos.cargar_claves`), so this is the same
     place the search route has always read the key from —and the only one: no
-    key is written to disk by this pipeline and none is returned by it.
+    key is written to disk by this pipeline and none is returned by it. A
+    provider that is a process signs in with its own account and has no key here.
     """
+    if provider.transport != "https":
+        return ""
     entorno = os.environ if environ is None else environ
     return str(entorno.get(provider.secret_name, "") or "")
 
@@ -134,6 +157,7 @@ def run(
     provider: SearchProvider | None = None,
     limiter: Limiter | None = None,
     ledger: Ledger | None = None,
+    allowed: PrivateDestinations = NOTHING,
     environ: Mapping[str, str] | None = None,
 ) -> SearchAnswer:
     """One query under `policy`: results, and its cost if a price is declared.
@@ -154,14 +178,16 @@ def run(
         raise SearchOff(off)
     if provider is None:
         provider = provider_for(policy)
-    motivo = destination_reason(provider)
+    motivo = destination_reason(provider, allowed)
     if motivo:
         raise SearchBlocked(f"{provider.label}: {motivo}")
     if limiter is not None:
         limiter()
     if not consulta:
         raise ValueError("consulta vacía")
-    results = ask(consulta, key_of(provider, environ))
+    answer = ask(consulta, key_of(provider, environ))
+    if not isinstance(answer, ProviderAnswer):
+        answer = ProviderAnswer(results=answer)
     cost = policy.cost_per_query
     counted = False
     if ledger is not None:
@@ -170,7 +196,8 @@ def run(
     return SearchAnswer(
         provider=provider.name,
         query=consulta,
-        results=list(results),
+        results=list(answer.results),
         cost=cost,
         counted=counted,
+        summary=answer.summary,
     )

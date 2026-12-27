@@ -28,14 +28,19 @@ reason, not a silent fallback to another provider.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Literal, get_args
 
 #: Searches per window by default: the number the search route already applies.
 MAX_PER_MINUTE = 10
 
 #: Results one query returns by default, and the ceiling of one.
 MAX_RESULTS = 5
+
+#: How a query reaches its provider: a request to its address, or a Claude Code
+#: process of this machine, which has no address and no search key of its own.
+Transport = Literal["https", "claude-process"]
+TRANSPORTS: tuple[str, ...] = get_args(Transport)
 
 
 class WebsearchPolicyError(ValueError):
@@ -51,6 +56,11 @@ class SearchProvider:
     `secret_name` is the name of the credential in the protected store and in the
     environment: a key is never written in `prefs.toml`, and this is the only
     place the product learns which name to look for.
+
+    `transport` is how the query gets there. A `claude-process` provider is a
+    local program with its own account: it declares neither an address nor a
+    secret, so nobody can check an invented endpoint or ask for a key that does
+    not exist. Every other provider declares both.
     """
 
     name: str
@@ -58,6 +68,31 @@ class SearchProvider:
     endpoint: str
     secret_name: str
     max_results: int = MAX_RESULTS
+    transport: Transport = "https"
+
+    def __post_init__(self) -> None:
+        if self.transport not in TRANSPORTS:
+            raise ValueError(
+                f"unknown search transport {self.transport!r}: "
+                f"use one of {', '.join(TRANSPORTS)}"
+            )
+        if self.transport == "https":
+            if not self.endpoint or not self.secret_name:
+                raise ValueError("an https search provider needs endpoint and secret")
+        elif self.endpoint or self.secret_name:
+            raise ValueError("a process search provider has no endpoint and no secret")
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderAnswer:
+    """What a provider answers when it says more than a list of links.
+
+    `summary` is the provider's own text about the whole answer, or `None` when
+    it gave none. A provider that only has links answers the plain list.
+    """
+
+    results: list[dict[str, str]] = field(default_factory=list)
+    summary: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

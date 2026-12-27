@@ -28,7 +28,7 @@ import pytest
 from multiagentg.application.command_gate import Accion, ContextoDePuerta
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
-from multiagentg.domain.websearch import SearchProvider
+from multiagentg.domain.websearch import ProviderAnswer, SearchProvider
 from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
     websearch_body,
@@ -337,6 +337,43 @@ def test_an_unwired_mount_reports_uncounted_instead_of_a_second_accumulator(
     assert websearch_body._SERVICIOS.contabilidad() is None
     cuerpo = json.loads(websearch_body.buscar("algo").texto)
     assert cuerpo["contado"] is False
+
+
+# --- The text of an observation ----------------------------------------------
+
+
+UNO = {"titulo": "Uno", "url": "https://uno.example/ñ", "resumen": "r1"}
+DOS = {"titulo": "Dos", "url": "https://dos.example/", "resumen": ""}
+UNO_ESCRITO = '{"titulo": "Uno", "url": "https://uno.example/ñ", "resumen": "r1"}'
+DOS_ESCRITO = '{"titulo": "Dos", "url": "https://dos.example/", "resumen": ""}'
+
+
+@pytest.mark.parametrize(
+    ("enlaces", "escritos"),
+    [
+        ([], "[]"),
+        ([UNO], f"[{UNO_ESCRITO}]"),
+        ([UNO, DOS], f"[{UNO_ESCRITO}, {DOS_ESCRITO}]"),
+    ],
+)
+def test_a_summary_is_read_before_the_links_and_the_count_last(
+    enlaces, escritos, tmp_path, monkeypatch
+):
+    _home(tmp_path, monkeypatch, '[websearch]\nprovider = "falso"\n')
+    _provider(monkeypatch, ask=lambda c, k: ProviderAnswer(enlaces, "Año nuevo"))
+    assert websearch_body.buscar("algo").texto == (
+        f'{{"resumen": "Año nuevo", "resultados": {escritos}, '
+        '"proveedor": "falso", "coste": null, "contado": false}'
+    )
+
+
+def test_an_answer_without_a_summary_keeps_its_sorted_text(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch, '[websearch]\nprovider = "falso"\n')
+    _provider(monkeypatch, ask=lambda c, k: [UNO])
+    assert websearch_body.buscar("algo").texto == (
+        '{"contado": false, "coste": null, "proveedor": "falso", "resultados": '
+        '[{"resumen": "r1", "titulo": "Uno", "url": "https://uno.example/ñ"}]}'
+    )
 
 
 # --- R3: the deny half of the gate, and the one confirmation ------------------

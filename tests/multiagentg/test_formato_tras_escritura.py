@@ -54,6 +54,14 @@ def _escritura(path, comando="create", herramienta="file_editor"):
     )
 
 
+def _conversacion(carpeta):
+    """The part of a conversation that says which folder it works in."""
+    import types
+
+    espacio = types.SimpleNamespace(working_dir=str(carpeta))
+    return types.SimpleNamespace(state=types.SimpleNamespace(workspace=espacio))
+
+
 def test_una_escritura_deja_el_fichero_formateado(estado):
     """Tras la escritura el repo pasa el formateador sin ninguna orden adicional."""
     _saltear_si_no_hay_ruff()
@@ -63,7 +71,7 @@ def test_una_escritura_deja_el_fichero_formateado(estado):
     objetivo = estado / "editor.py"
     objetivo.write_text("x=1\n", encoding="utf-8")
 
-    clase()._execute_action_event(None, _escritura(objetivo))
+    clase()._execute_action_event(_conversacion(estado), _escritura(objetivo))
 
     assert objetivo.read_text(encoding="utf-8") == "x = 1\n"
     assert formato.formatear(objetivo, check=True) == ("ok", "formateado")
@@ -80,7 +88,7 @@ def test_no_formatea_lo_que_no_se_toco(estado):
     tocado.write_text("x=1\n", encoding="utf-8")
     otro.write_text("y=2\n", encoding="utf-8")
 
-    clase()._execute_action_event(None, _escritura(tocado))
+    clase()._execute_action_event(_conversacion(estado), _escritura(tocado))
 
     assert tocado.read_text(encoding="utf-8") == "x = 1\n"
     assert otro.read_text(encoding="utf-8") == "y=2\n"
@@ -94,7 +102,9 @@ def test_una_vista_no_se_formatea(estado):
     objetivo = estado / "visto.py"
     objetivo.write_text("x=1\n", encoding="utf-8")
 
-    clase()._execute_action_event(None, _escritura(objetivo, comando="view"))
+    clase()._execute_action_event(
+        _conversacion(estado), _escritura(objetivo, comando="view")
+    )
 
     assert objetivo.read_text(encoding="utf-8") == "x=1\n"
     assert rutas_editadas(_escritura(objetivo, comando="view")) == ()
@@ -120,7 +130,7 @@ def test_apply_patch_formatea_cada_fichero_del_parche(estado):
     clase = _agente([])
     formato_tras_escritura._envolver_ejecucion(clase)
 
-    clase()._execute_action_event(None, accion)
+    clase()._execute_action_event(_conversacion(estado), accion)
 
     assert a.read_text(encoding="utf-8") == "z = 9\n"
     assert b.read_text(encoding="utf-8") == "z = 9\n"
@@ -138,7 +148,7 @@ def test_un_fichero_que_el_parche_borra_no_rompe_el_bucle(estado):
     clase = _agente([], original_escribe=False)
     formato_tras_escritura._envolver_ejecucion(clase)
 
-    eventos = clase()._execute_action_event(None, accion)
+    eventos = clase()._execute_action_event(_conversacion(estado), accion)
 
     assert eventos == [("obs", "apply_patch")]
 
@@ -153,7 +163,7 @@ def test_post_tool_en_deny_o_en_ask_no_formatea(estado, modo):
     objetivo = estado / "frenado.py"
     objetivo.write_text("x=1\n", encoding="utf-8")
 
-    clase()._execute_action_event(None, _escritura(objetivo))
+    clase()._execute_action_event(_conversacion(estado), _escritura(objetivo))
 
     assert objetivo.read_text(encoding="utf-8") == "x=1\n"
 
@@ -166,7 +176,7 @@ def test_sin_hooks_toml_se_formatea_el_default_es_allow(estado):
     objetivo = estado / "defecto.py"
     objetivo.write_text("x=1\n", encoding="utf-8")
 
-    clase()._execute_action_event(None, _escritura(objetivo))
+    clase()._execute_action_event(_conversacion(estado), _escritura(objetivo))
 
     assert objetivo.read_text(encoding="utf-8") == "x = 1\n"
 
@@ -177,3 +187,60 @@ def test_el_envoltorio_es_idempotente_y_devuelve_los_eventos():
     primera = clase._execute_action_event
     formato_tras_escritura._envolver_ejecucion(clase)
     assert clase._execute_action_event is primera
+
+
+# --- The folder of the conversation, and nothing outside it ------------------
+
+
+@pytest.fixture
+def carpetas(estado, monkeypatch):
+    """The folder of the conversation and the one the server runs in."""
+    trabajo, servidor = estado / "trabajo", estado / "servidor"
+    for carpeta in (trabajo, servidor):
+        (carpeta / "src").mkdir(parents=True)
+        (carpeta / "src" / "a.py").write_text("x=1\n", encoding="utf-8")
+    monkeypatch.chdir(servidor)
+    return trabajo, servidor
+
+
+def _tras(accion, conversacion):
+    clase = _agente([], original_escribe=False)
+    formato_tras_escritura._envolver_ejecucion(clase)
+    clase()._execute_action_event(conversacion, accion)
+
+
+def _parche(texto):
+    import types
+
+    return types.SimpleNamespace(
+        tool_name="apply_patch", action=types.SimpleNamespace(patch=texto)
+    )
+
+
+def test_la_ruta_de_un_parche_es_de_la_carpeta_de_la_conversacion(carpetas):
+    """The paths of a patch are relative to the conversation, not to the server."""
+    trabajo, servidor = carpetas
+    _tras(_parche("*** Update File: src/a.py\n"), _conversacion(trabajo))
+    assert (trabajo / "src" / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+    # The server has a file with the same relative path, and it is not touched.
+    assert (servidor / "src" / "a.py").read_text(encoding="utf-8") == "x=1\n"
+
+
+@pytest.mark.parametrize("forma", ["absoluta", "relativa", "enlace"])
+def test_nada_fuera_de_la_carpeta_se_formatea(carpetas, forma):
+    trabajo, servidor = carpetas
+    fuera = servidor / "src" / "a.py"
+    ruta = {"absoluta": str(fuera), "relativa": "../servidor/src/a.py"}.get(forma)
+    if ruta is None:
+        ruta = "enlace.py"
+        (trabajo / ruta).symlink_to(fuera)
+    _tras(_escritura(ruta), _conversacion(trabajo))
+    _tras(_parche(f"*** Update File: {ruta}\n"), _conversacion(trabajo))
+    assert fuera.read_text(encoding="utf-8") == "x=1\n"
+
+
+def test_sin_carpeta_de_conversacion_no_se_formatea_nada(carpetas):
+    _, servidor = carpetas
+    for ruta in ("src/a.py", servidor / "src" / "a.py"):
+        _tras(_escritura(ruta), None)
+    assert (servidor / "src" / "a.py").read_text(encoding="utf-8") == "x=1\n"

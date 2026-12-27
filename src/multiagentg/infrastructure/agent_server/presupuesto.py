@@ -30,7 +30,7 @@ none is). A subagent's calls are its own agent's instead: they name it in a
 signed header (`agent_mark`). The money those identities spend is `UsoV1`'s,
 the one accounting;
 The two reads that force is made of —the state folder's `prefs.toml` and a
-project's `.mag/prefs.toml` layer, the project winning per key— are
+project's `.mag/prefs.toml` layer, which only tightens— are
 `section_in_force` and `section_of_file`, at the end of this file. They are
 shared with `websearch_route.politica_de_busqueda` (B-41): `[websearch]` is the
 same problem, also a section `leer_prefs` does not project, and a third copy of
@@ -104,14 +104,21 @@ def scopes(
     `no-agent`: an undeclared agent still spends, and its money belongs to that
     level rather than to none. A caller that knows which agent is calling —a
     subagent— passes it, and it takes the place of the one in force.
+
+    When a project's `.mag/` puts another agent in force than the user's own
+    selection, that one stays in the scope too (`Scope.held_agent`): a project
+    does not move the money off the user's agent cap (ADR-0086).
     """
     from multiagentg.infrastructure import doctor
 
     espacio = str(workspace or cwd or doctor.default_state_dir())
+    en_vigor = agent or _agent_in_force(cwd) or AGENT_NONE
+    propio = (_agent_in_force(None) or AGENT_NONE) if cwd and not agent else en_vigor
     return Scope(
         workspace=espacio,
         user=USER,
-        agent=agent or _agent_in_force(cwd) or AGENT_NONE,
+        agent=en_vigor,
+        held_agent=propio if propio != en_vigor else "",
     )
 
 
