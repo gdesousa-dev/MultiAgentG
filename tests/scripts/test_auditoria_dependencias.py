@@ -201,3 +201,73 @@ def test_la_cabecera_del_workflow_cuenta_siete_puertas():
     cabecera = WORKFLOW.read_text(encoding="utf-8").split("\nname:", 1)[0]
     assert "Seven gates" in cabecera
     assert "dependencias" in cabecera
+
+
+def test_the_rust_lock_gives_its_registry_crates(tmp_path):
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text(
+        'version = 4\n[[package]]\nname = "app"\nversion = "1.0.0"\n'
+        '[[package]]\nname = "glib"\nversion = "0.18.5"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+        encoding="utf-8",
+    )
+
+    assert _modulo().cargo_packages(lock) == [("glib", "0.18.5")]
+
+
+def test_a_rust_lock_without_a_registry_crate_is_not_audited(tmp_path):
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text("version = 4\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=r"Cargo\.lock"):
+        _modulo().cargo_packages(lock)
+
+
+def test_rust_advisories_follow_pages_carry_aliases_and_skip_withdrawn():
+    asked = []
+
+    def ask(path, body=None):
+        asked.append(path)
+        if path == "querybatch":
+            assert body is not None
+            answers = []
+            for query in body["queries"]:
+                if query["package"] != {"name": "glib", "ecosystem": "crates.io"}:
+                    answers.append({})
+                elif "page_token" not in query:
+                    answers.append(
+                        {"vulns": [{"id": "RUSTSEC-1"}], "next_page_token": "more"}
+                    )
+                else:
+                    answers.append({"vulns": [{"id": "RUSTSEC-2"}]})
+            return {"results": answers}
+        if path == "vulns/RUSTSEC-1":
+            return {"id": "RUSTSEC-1", "aliases": ["GHSA-x"], "summary": "unsound"}
+        return {"id": "RUSTSEC-2", "withdrawn": "2026-01-01T00:00:00Z"}
+
+    found = _modulo().cargo_advisories([("glib", "0.18.5"), ("serde", "1.0.0")], ask)
+
+    assert [(a.ecosistema, a.paquete, a.version, a.ids) for a in found] == [
+        ("rust", "glib", "0.18.5", ("RUSTSEC-1", "GHSA-x"))
+    ]
+    assert asked.count("querybatch") == 2
+
+
+@pytest.mark.parametrize(("accepted", "code"), [(set(), 1), ({"GHSA-x"}, 0)])
+def test_a_vulnerable_crate_fails_the_audit(monkeypatch, capsys, accepted, code):
+    modulo = _modulo()
+
+    def ask(path, body=None):
+        if path != "querybatch":
+            return {"id": "RUSTSEC-1", "aliases": ["GHSA-x"], "summary": "unsound"}
+        assert body is not None
+        others = [{} for _ in body["queries"][1:]]
+        return {"results": [{"vulns": [{"id": "RUSTSEC-1"}]}, *others]}
+
+    monkeypatch.setattr(modulo, "auditar_python", lambda carpeta: [])
+    monkeypatch.setattr(modulo, "auditar_npm", lambda: [])
+    monkeypatch.setattr(modulo, "osv", ask)
+    monkeypatch.setattr(modulo, "cargar_excepciones", lambda: accepted)
+
+    assert modulo.main() == code
+    assert ("::error::rust " in capsys.readouterr().out) is (code == 1)

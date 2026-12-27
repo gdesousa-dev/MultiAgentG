@@ -376,6 +376,11 @@ def test_a_wrong_request_runs_nothing(bench):
     strange = [Options(only=["ty"], raw=["-Bogus"]), Options(raw=["ty"])]
     if bench.is_sh:
         strange += [Options(raw=["--only"]), Options(raw=["--skip"])]
+        lacking = ["--only", "--skip"]
+    else:
+        strange += [Options(raw=["-Only"]), Options(raw=["-Skip", "-DryRun"])]
+        strange += [Options(only=["ty"], raw=["-Only", "ty"])]
+        lacking = ["-Only", "-Skip", "-Only"]
     outcomes = bench.calls(*unknown, *empty, *strange)
     for outcome in outcomes:
         assert outcome.code != 0, outcome
@@ -391,6 +396,8 @@ def test_a_wrong_request_runs_nothing(bench):
     bogus = outcomes[len(unknown) + len(empty)]
     assert "-Bogus" in bogus.err
     assert "usage" in (bogus.out + bogus.err).lower()
+    for outcome, option in zip(outcomes[-len(lacking) :], lacking, strict=True):
+        assert option in outcome.err, outcome
     assert bench.launched == []
 
 

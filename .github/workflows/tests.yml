@@ -28,6 +28,11 @@ concurrency:
 
 env:
   POWERSHELL_TELEMETRY_OPTOUT: "1"
+  # `uv sync` looks its packages up in the known malware before installing them.
+  UV_MALWARE_CHECK: "1"
+  UV_PREVIEW_FEATURES: malware-check
+  # The interpreter is the one `uv` installs, never one that the machine carries.
+  UV_PYTHON_PREFERENCE: only-managed
 
 jobs:
   quality:
@@ -67,6 +72,10 @@ jobs:
       - name: Install uv
         if: matrix.id != 'suppressions'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        # The version the installer pins, and no cache that another run filled.
+        with:
+          version: 0.12.13
+          enable-cache: false
       - name: Install Python
         if: matrix.id != 'suppressions'
         run: uv python install
@@ -137,6 +146,10 @@ jobs:
           persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        # The version the installer pins, and no cache that another run filled.
+        with:
+          version: 0.12.13
+          enable-cache: false
       - name: Install Python
         run: uv python install
       # `npm audit` reads the lock of the interface: nothing of it is installed.

@@ -4,16 +4,8 @@
 # For PowerShell 7 and Windows PowerShell 5.1. ASCII only: 5.1 reads this file in the
 # code page of the machine.
 
-# $Unknown takes whatever no other parameter takes. Without it a stray word would become
-# the value of -Skip, and PowerShell would report a wrong option in its own way.
-[CmdletBinding(PositionalBinding = $false)]
-param(
-    [string[]] $Only,
-    [string[]] $Skip,
-    [switch] $DryRun,
-    [switch] $Help,
-    [Parameter(ValueFromRemainingArguments = $true)] [object[]] $Unknown
-)
+# There is no param block: PowerShell answers a bad call of its own with a stack and a source
+# position, so the words are read here, from $args.
 
 # The caller's preferences reach this script, and a code other than 0 is no exception here.
 $ErrorActionPreference = 'Continue'
@@ -73,20 +65,43 @@ function Find-Program([string] $Name) {
         Select-Object -First 1
 }
 
+$Only = $null
+$Skip = $null
+$DryRun = $false
+$Help = $false
+for ($i = 0; $i -lt $args.Count; $i++) {
+    # Option names do not mind case, and may carry the colon of -Name:value.
+    $option = "$($args[$i])".TrimEnd(':')
+    if ($option -eq '-DryRun') { $DryRun = $true }
+    elseif ($option -eq '-Help') { $Help = $true }
+    elseif ($option -eq '-Only' -or $option -eq '-Skip') {
+        $name = $option.Substring(1)
+        if ($null -ne (Get-Variable -Name $name -ValueOnly)) {
+            Write-Complaint "$option is given twice; separate several ids with commas"
+            exit 2
+        }
+        if ($i + 1 -ge $args.Count -or "$($args[$i + 1])".StartsWith('-')) {
+            Write-Complaint "$option needs the id of a check"
+            exit 2
+        }
+        $i++
+        Set-Variable -Name $name -Value @($args[$i])
+    }
+    else {
+        Write-Complaint "unknown option '$($args[$i])'"
+        [Console]::Error.WriteLine($usage)
+        exit 2
+    }
+}
 if ($Help) {
     $usage
     exit 0
 }
-if ($PSBoundParameters.ContainsKey('Unknown')) {
-    Write-Complaint "unknown option '$($Unknown[0])'"
-    [Console]::Error.WriteLine($usage)
-    exit 2
-}
 
 $wanted = @($checks.Keys)
 $unwanted = @()
-if ($PSBoundParameters.ContainsKey('Only')) { $wanted = @(Split-IdList $Only) }
-if ($PSBoundParameters.ContainsKey('Skip')) { $unwanted = @(Split-IdList $Skip) }
+if ($null -ne $Only) { $wanted = @(Split-IdList $Only) }
+if ($null -ne $Skip) { $unwanted = @(Split-IdList $Skip) }
 foreach ($id in $wanted + $unwanted) {
     if (@($checks.Keys) -cnotcontains $id) {
         Write-Complaint "unknown check '$id'; use one of: $(@($checks.Keys) -join ', ')"
