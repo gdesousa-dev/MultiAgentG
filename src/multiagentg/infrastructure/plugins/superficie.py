@@ -1,7 +1,7 @@
 """The routes of the plugins, over the manifest the state directory already has (P-122).
 
-`GET /api/plugins` answers what the manifest declares and what the gate did with
-it: the admitted plugins with their admitted hooks —each with the point of the
+`GET /api/plugins` answers what the manifest declares, what the discovery finds
+and what the gate did with it: the plugins with their admitted hooks —each with the point of the
 turn, the declared mode and the effect it would have under
 `application.hooks.sentido_de_hook`— and the refusals with their reasons.
 
@@ -28,23 +28,54 @@ it does not hang by itself: `tests/multiagentg/test_vendor_plugins.py` walks
 that cable on the app the product mounts, so a deleted call is not silent.
 """
 
+import threading
 from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
 
+from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
-from multiagentg.infrastructure.plugins.registro import cargar_declarados
+from multiagentg.infrastructure.plugins.registro import (
+    MANIFIESTO,
+    Cargado,
+    cargar_declarados,
+)
+
+#: One read at a time: the registry of the process is not shared between threads.
+_LECTURA = threading.Lock()
+
+
+class ConEspacio(Protocol):
+    """What the route needs of the live session: the workspace in use, or None."""
+
+    def espacio(self) -> str | None: ...
 
 
 def _decision(decision) -> dict:
     return {
         "punto": decision.punto,
         "veredicto": decision.veredicto.value,
-        "motivo": decision.motivo,
+        "motivo": legible(decision.motivo),
         "efecto": decision.sentido.efecto.value if decision.sentido else None,
     }
 
 
-def estado_de_plugins() -> dict:
-    """The plugin system as it is right now: declared, admitted and refused.
+def _nombre(cargado: Cargado) -> str:
+    """The name the answer gives: a discovered plugin is called as its folder.
+
+    Its manifest is a repository's text and could say the name of another
+    plugin. A declared one keeps the name its manifest says.
+    """
+    if cargado.origin == MANIFIESTO:
+        return legible(cargado.cargado.name)
+    return cargado.declaracion.name
+
+
+def estado_de_plugins(cwd: Path | str | None = None) -> dict:
+    """The plugin system as it is right now: found, admitted and refused.
+
+    `cwd` is the project whose `.opencode/plugins/` is discovered as well; with
+    none, only the plugins folder is. Each plugin says its `origin`.
 
     With the switch off (`MAG_PLUGINS=0`) the answer says only that: nothing was
     read, so nothing was loaded. With the vendored tree not materialized the
@@ -55,16 +86,21 @@ def estado_de_plugins() -> dict:
     disk: a plugin that changed is the one that answers, not the one the server
     booted with. `avisos` says the same about a plugin that could not be read
     again and is still running with its last good declaration.
+
+    No control character of a plugin's files travels: an interface that prints
+    the answer as it is does not have to clean it.
     """
-    resultado = cargar_declarados(registro=registro_del_proceso())
+    with _LECTURA:
+        resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
     if not resultado.encendido:
         return {"on": False}
     plugins = [
         {
-            "name": cargado.cargado.name,
-            "version": cargado.cargado.version,
-            "source": cargado.declaracion.source,
+            "name": _nombre(cargado),
+            "version": legible(cargado.cargado.version),
+            "source": legible(cargado.declaracion.source),
             "hooks": [_decision(d) for d in cargado.decisiones],
+            "origin": cargado.origin,
         }
         for cargado in resultado.cargados
     ]
@@ -72,17 +108,28 @@ def estado_de_plugins() -> dict:
         "on": True,
         "plugins": plugins,
         "rechazados": [
-            {"name": nombre, "motivo": motivo}
+            {"name": nombre, "motivo": legible(motivo)}
             for nombre, motivo in resultado.rechazados
         ],
         "avisos": [
-            {"name": nombre, "motivo": motivo} for nombre, motivo in resultado.avisos
+            {"name": nombre, "motivo": legible(motivo)}
+            for nombre, motivo in resultado.avisos
         ],
     }
 
 
-def registrar_rutas(app, token: str, autenticar: Callable[..., None]) -> None:
-    """`GET /api/plugins`, the declared plugins and what the gate decided (P-122).
+def registrar_rutas(
+    app,
+    token: str,
+    autenticar: Callable[..., None],
+    sesion: ConEspacio | None = None,
+) -> None:
+    """`GET /api/plugins`, the plugins and what the gate decided (P-122).
+
+    `sesion` is the live session of the server, and the only place the project
+    comes from: a caller cannot name a folder to look at. With no session, or
+    with no workspace in it, no project is discovered. The disk is read in a
+    worker thread, so a slow folder does not stop the rest of the server.
 
     `autenticar` is the credential check of the product —`autenticar_peticion`
     of `agent_server.gate_ejecucion`, the one the conversation surface uses
@@ -100,11 +147,13 @@ def registrar_rutas(app, token: str, autenticar: Callable[..., None]) -> None:
     nothing here that stops working either.
     """
     from fastapi import HTTPException, Request
+    from fastapi.concurrency import run_in_threadpool
 
     @app.get("/api/plugins")
     async def get_plugins(request: Request):
         autenticar(request, token)
         try:
-            return estado_de_plugins()
+            cwd = sesion.espacio() if sesion is not None else None
+            return await run_in_threadpool(estado_de_plugins, cwd)
         except ValueError as e:
             raise HTTPException(status_code=500, detail=str(e)) from e

@@ -1,6 +1,6 @@
 # Spec 024 · Local plugin discovery
 
-- **Status:** approved; r1 opening waits for the declared dependencies to merge
+- **Status:** in progress
 - **Approval:** orchestrator, 2026-12-26 (autonomous approval under ADR-0078 after applying every review-r1 finding); B-1 decided by the owner on 2026-12-26 (option B)
 - **Topic:** Discover local plugin directories in the configured global plugins folder and `<project>/.opencode/plugins/`, without authorizing their hooks implicitly.
 - **Ticket:** K-4 / active completion goal / existing P-122 local-source boundary
@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-06 | Global/project discovery, explicit-hook precedence, live-workspace route and containment tests | `tasks-r1.md` | not opened |
+| r1 | 2026-12-06 | Global/project discovery, explicit-hook precedence, live-workspace route and containment tests | `tasks-r1.md` | open |
 
 ## Why
 
