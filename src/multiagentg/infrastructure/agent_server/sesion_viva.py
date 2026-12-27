@@ -269,6 +269,11 @@ class SesionViva:
         with self._cerrojo:
             return self._sesion.conversacion
 
+    def espacio(self) -> str | None:
+        """The workspace of the live conversation, or None when there is none."""
+        with self._cerrojo:
+            return self._sesion.espacio or None
+
     # --- The tray ------------------------------------------------------------
 
     def pendientes(self) -> tuple[dict, ...]:

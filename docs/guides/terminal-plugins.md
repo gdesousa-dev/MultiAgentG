@@ -30,7 +30,10 @@ plugins = [
 folder whose name is a valid id —lowercase letters, digits, `.`, `-` and `_`—
 is a plugin. One directory carries both entries together, so the same folder
 can expose hooks for the turn *and* be mounted by the terminal; the two
-families never read each other's manifest.
+families keep their own manifest. A folder this list names, on or off, is
+not discovered for the turn (`docs/guides/plugins.md`, "Discovery"): only an
+entry of `plugins.toml` puts it there. The terminal itself discovers only
+`plugins/`, never a project's `.opencode/plugins/`.
 
 With no `plugins_terminal.toml` nothing runs, which is the safe side, and an
 entry that names nothing is refused with its reason instead of being silently

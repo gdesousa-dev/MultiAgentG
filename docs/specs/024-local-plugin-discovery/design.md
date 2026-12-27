@@ -10,7 +10,7 @@
 
 | Piece | File | Responsibility |
 |---|---|---|
-| Discovery/candidates | `infrastructure/plugins/registro.py`, `infrastructure/plugins/terminal.py` | Scan global/project immediate child directories, create zero-hook candidates, deduplicate by name/source, resolve allowed roots and exclude terminal-only automatic candidates. |
+| Discovery/candidates | `infrastructure/plugins/descubrimiento.py`, `infrastructure/plugins/registro.py`, `infrastructure/plugins/terminal.py` | Scan global/project immediate child directories, create zero-hook candidates, deduplicate by name/source, resolve allowed roots and exclude terminal-only automatic candidates. |
 | Loaded identity | `infrastructure/plugins/registro.py` | Add `Cargado.origin` with default `manifest`, preserving existing construction and consumers. |
 | Live workspace | `infrastructure/agent_server/sesion_viva.py` | Expose the already-recorded workspace through a locked read-only accessor. |
 | Plugin route | `infrastructure/plugins/superficie.py`, `infrastructure/agent_server/agent_server.py` | Pass the existing live session into plugin reads and use its workspace; accept no route path parameter. |
@@ -23,7 +23,7 @@ A private candidate record pairs the ordinary `PluginDeclarado` with its allowed
 
 Discovered declarations use the directory name, absolute path and `hooks=()`. Existing `verificar_plugin` therefore refuses every hook the plugin file exposes. It can be read and listed, but no discovered hook is authorized or executed. An explicit same-name declaration supplies the actual hook modes and replaces the discovered candidate.
 
-The global discovery root is the existing configured plugins folder, including `MAG_PLUGINS_CARPETA`. The project root is exactly `Path(cwd)/.opencode/plugins` when supplied. Only immediate directories participate; wrong-case paths, sibling `plugins/`, nested descendants and root files do not. Resolved containment rejects symlink escapes before loading.
+The global discovery root is the existing configured plugins folder, including `MAG_PLUGINS_CARPETA`. The project root is exactly `Path(cwd)/.opencode/plugins` when supplied. Only immediate directories participate; wrong-case paths, sibling `plugins/`, nested descendants and root files do not. Resolved containment rejects symlink escapes before loading. A link is followed one step at a time and never out of its root, so nothing outside is touched to find out where it leads. The same check covers every link inside a discovered plugin, because the loader opens `skills/`, `hooks/` and the manifest by name and would follow them; and `.opencode/plugins` itself, which must stay inside the resolved `cwd`. A `cwd` that is not absolute names no project. The folder is checked again right before its load, the walk ends at 20,000 entries with a refusal, and the reload fingerprint never enters a link. The loader asks the plugin format for the manifest and the hooks only: the rest of a plugin is not opened, because `.mcp.json` is expanded with the environment and logged when it is invalid.
 
 Explicit relative sources retain their current global-root resolution. An explicit absolute source is accepted only under the global root or the current project discovery root; every other location is refused. Spec 018’s `mag plugin add` remains narrower and accepts only state/global-root directories.
 
