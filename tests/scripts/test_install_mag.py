@@ -1775,3 +1775,222 @@ def test_el_setup_tambien_quita_el_fichero_de_claves_al_salir(repo_root):
     assert "procedure DeinitializeSetup" in iss, "el setup no limpia al salir"
     salida = iss[iss.index("procedure DeinitializeSetup") :]
     assert r"DeleteFile(ExpandConstant('{tmp}\mag-answers.txt'))" in salida
+
+
+#: What the functions that start programs need around them when run alone.
+_NATIVE_HELPERS = (
+    "Write-Detalle",
+    "Format-Argument",
+    "Format-Command",
+    "Invoke-NativeCommand",
+    "Get-ApplicationCommand",
+)
+
+_STRICT = (
+    "Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n"
+    "$DryRun = $false\n$Detallado = $true\n"
+)
+
+
+def _run_installer_functions(
+    repo_root: Path, tmp_path: Path, names: tuple[str, ...], body: str
+) -> list[str]:
+    """Runs `body` under strict mode with those functions; returns its output."""
+    result = _ejecutar_funciones_del_instalador(
+        repo_root, tmp_path, names, _STRICT + body
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("target", ["phase.txt", "."])
+def test_write_step_shows_the_title_and_mirrors_it(repo_root, tmp_path, target):
+    """A status file that cannot be written (here, a folder) does not stop."""
+    status = tmp_path / target
+    if target != ".":
+        status.write_text("an earlier step, much longer than the new one")
+    lines = _run_installer_functions(
+        repo_root,
+        tmp_path,
+        ("Write-Step", "Write-Detalle"),
+        f"$env:MAG_STATUS_FILE = '{status}'\nWrite-Step 'Step one'\n'after'\n",
+    )
+    assert any("Step one" in line for line in lines) and lines[-1] == "after"
+    if target != ".":
+        assert status.read_bytes() == b"Step one"
+
+
+def test_arguments_are_quoted_only_when_powershell_needs_it(repo_root, tmp_path):
+    plain = ["git", "--id", "Git.Git", "C:\\Temp\\a_b.exe", "/S", "3.14", "a=b"]
+    quoted = {"two words": "'two words'", "it's": "'it''s'", "": "''"}
+    quoted |= {value: f"'{value}'" for value in ("a;b", "$x", "a&b", "(x)", "@y")}
+    values = [*plain, *quoted]
+    body = "".join(
+        "Format-Argument '" + value.replace("'", "''") + "'\n" for value in values
+    )
+    body += "Format-Command -FilePath 'a b' -Arguments @('-x', 'c d')\n"
+    body += "Format-Command -FilePath 'uv'\n"
+    lines = _run_installer_functions(
+        repo_root, tmp_path, ("Format-Argument", "Format-Command"), body
+    )
+    assert lines == [*plain, *quoted.values(), "'a b' -x 'c d'", "uv"]
+
+
+def test_a_native_command_reports_its_own_exit_code(repo_root, tmp_path):
+    _programa_falso(tmp_path / "bin", "fails", "echo from-program\nexit /b 3", "exit 3")
+    _programa_falso(tmp_path / "bin", "works", "echo fine", "echo fine")
+    suffix = ".cmd" if os.name == "nt" else ""
+    body = (
+        "$global:LASTEXITCODE = 9\n"
+        "Invoke-NativeCommand -FilePath 'Write-Output' -Arguments @('script')\n"
+        f"Invoke-NativeCommand -FilePath '{tmp_path / 'bin' / ('works' + suffix)}'\n"
+        f"try {{ Invoke-NativeCommand -FilePath "
+        f"'{tmp_path / 'bin' / ('fails' + suffix)}' -Arguments @('--flag') }}\n"
+        "catch { 'CAUGHT ' + $_.Exception.Message }\n"
+        "$DryRun = $true\n"
+        "Invoke-NativeCommand -FilePath 'no-such-program' -Arguments @('a b')\n"
+    )
+    lines = _run_installer_functions(repo_root, tmp_path, _NATIVE_HELPERS, body)
+    assert "script" in lines and "fine" in lines
+    assert "+ no-such-program 'a b'" in lines
+    caught = next(line for line in lines if line.startswith("CAUGHT "))
+    assert "3" in caught and "fails" in caught and "--flag" in caught
+
+
+def test_only_an_application_counts_as_one(repo_root, tmp_path):
+    for folder in ("one", "two"):
+        _programa_falso(tmp_path / folder, "twice", "exit /b 0", "exit 0")
+    body = (
+        "function shadowed { }\n"
+        "Set-Alias -Name aliased -Value Get-Date\n"
+        f"$env:PATH = '{tmp_path / 'one'}' + [IO.Path]::PathSeparator + "
+        f"'{tmp_path / 'two'}'\n"
+        "foreach ($name in 'shadowed', 'aliased', 'absent') {\n"
+        "    'NONE=' + ($null -eq (Get-ApplicationCommand $name))\n}\n"
+        "'FOUND=' + (Get-ApplicationCommand 'twice').Source\n"
+        "'ERRORS=' + $Error.Count\n"
+    )
+    lines = _run_installer_functions(
+        repo_root, tmp_path, ("Get-ApplicationCommand",), body
+    )
+    assert lines[:3] == ["NONE=True"] * 3
+    assert lines[3].startswith(f"FOUND={tmp_path / 'one'}")
+    assert lines[4] == "ERRORS=0"
+
+
+@pytest.mark.parametrize(
+    ("replies", "default", "expected"),
+    [
+        (("y",), False, True),
+        ((" YES ",), False, True),
+        (("n",), True, False),
+        (("No",), True, False),
+        (("",), True, True),
+        (("",), False, False),
+        (("maybe", "n"), True, False),
+    ],
+)
+def test_yes_or_no_answers(repo_root, tmp_path, replies, default, expected):
+    queued = ", ".join(f"'{reply}'" for reply in replies)
+    body = (
+        f"$script:replies = [System.Collections.Queue]::new(@({queued}))\n"
+        "function Read-Host { param($Prompt) Write-Host $Prompt; "
+        "$script:replies.Dequeue() }\n"
+        f"'RESULT=' + (Read-YesNo -Prompt 'Go?' -DefaultYes ${default})\n"
+        "'LEFT=' + $script:replies.Count\n"
+    )
+    lines = _run_installer_functions(repo_root, tmp_path, ("Read-YesNo",), body)
+    assert f"RESULT={expected}" in lines and "LEFT=0" in lines
+    hint = "[Y/n]" if default else "[y/N]"
+    assert any("Go?" in line and hint in line for line in lines)
+
+
+def test_confirming_a_program_that_is_still_missing_names_it(repo_root, tmp_path):
+    body = (
+        "function Update-PathDesdeElRegistro { 'reread' }\n"
+        "$call = @{ CommandName = 'absent-program'; DisplayName = 'The Thing' }\n"
+        "try { Confirm-Application @call } catch { 'CAUGHT ' + $_ }\n"
+        "$DryRun = $true\nConfirm-Application @call\n"
+    )
+    lines = _run_installer_functions(
+        repo_root, tmp_path, ("Confirm-Application", *_NATIVE_HELPERS), body
+    )
+    caught = next(line for line in lines if line.startswith("CAUGHT "))
+    assert "absent-program" in caught and "The Thing" in caught and "PATH" in caught
+    assert lines[-1] == "+ absent-program --version"
+
+
+@pytest.mark.parametrize(
+    ("downloaded", "runs"), [("'ran'", True), ("if (blocked", False)]
+)
+def test_the_uv_installer_is_parsed_run_and_removed(
+    repo_root, tmp_path, downloaded, runs
+):
+    body = (
+        "$UvInstallerUrls = @('https://example.invalid/uv.ps1')\n"
+        "$UvInstallerSha256 = 'abc'\n"
+        "function Save-VerifiedFile { param($Piece, $Urls, $Sha256, $Destination)\n"
+        "    $script:target = $Destination\n"
+        f"    Set-Content -LiteralPath $Destination -Value '{downloaded.replace(chr(39), chr(39) * 2)}'\n"
+        "}\n"
+        "function Invoke-NativeCommand { param($FilePath, $Arguments)\n"
+        "    'RUN ' + ($Arguments -join ' ') }\n"
+        "try { Install-UvSilently } catch { 'CAUGHT ' + $_ }\n"
+        "'TARGET=' + $script:target\n"
+        "'EXISTS=' + (Test-Path -LiteralPath $script:target)\n"
+    )
+    lines = _run_installer_functions(
+        repo_root,
+        tmp_path,
+        ("Install-UvSilently", "Get-ApplicationCommand"),
+        body,
+    )
+    target = next(line for line in lines if line.startswith("TARGET="))[7:]
+    assert target.endswith(".ps1") and "EXISTS=False" in lines
+    if runs:
+        expected = f"RUN -NoProfile -ExecutionPolicy Bypass -File {target}"
+        assert expected in lines
+    else:
+        assert not any(line.startswith("RUN ") for line in lines)
+        assert any(line.startswith("CAUGHT ") and "proxy" in line for line in lines)
+
+
+def test_a_dry_run_of_the_uv_installer_touches_nothing(repo_root, tmp_path):
+    body = (
+        "$DryRun = $true\n"
+        "$MinUvVersion = '0.0.0'\n"
+        "function Save-VerifiedFile { throw 'no download in a dry run' }\n"
+        "Install-UvSilently\n"
+    )
+    lines = _run_installer_functions(repo_root, tmp_path, ("Install-UvSilently",), body)
+    assert lines and all(line.startswith("+ ") for line in lines)
+
+
+def test_a_whole_dry_run_ends_saying_nothing_changed(repo_root, tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    result = subprocess.run(
+        [
+            _powershell_del_instalador(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(repo_root / "scripts" / "install-mag.ps1"),
+            "-DryRun",
+        ],
+        env=os.environ
+        | {"USERPROFILE": str(profile), "LOCALAPPDATA": str(profile)}
+        | {"MAG_STATUS_FILE": "", "MAG_LOCAL_SOURCE": "", "MAG_OFFLINE_DEPS": ""},
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    blank, last = result.stdout.rstrip().splitlines()[-2:]
+    assert blank == "" and "no se ha cambiado nada" in last
+    assert not (profile / ".multiagentg").exists()
+    assert not (profile / "MultiAgentG").exists()

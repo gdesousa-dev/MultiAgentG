@@ -2,9 +2,8 @@
 #
 # Fases: F0 (requisitos) + F1-F8 (repo, Python/uv, sync, Node/UI, Ollama, cerebro, humo final, app desktop lista).
 # Fuente de verdad de las versiones pineadas: installer/third_party.toml (bump trimestral por PR).
-# Autocontenido a proposito: NO hace dot-source de scripts/install.ps1 (ese fichero se ejecuta
-# al cargarse). Los helpers copian sus patrones probados (echo "+ ...", respeto a $DryRun,
-# throw si el exit code != 0).
+# The script is self-contained: it loads no other script. With -DryRun nothing on
+# disk or network changes, and a program that fails stops the installation.
 
 param(
     [switch] $DryRun,
@@ -156,16 +155,19 @@ El instalador hace UNA sola pregunta (cerebro: local, API o ambos) antes de las 
 function Write-Step {
     param([string] $Message)
 
+    # A blank line and a colour set each step apart from what programs print.
     Write-Host ""
-    Write-Host "==> $Message"
-    # Instalador online: espeja la fase en el fichero de estado para la GUI.
-    if (-not [string]::IsNullOrWhiteSpace($env:MAG_STATUS_FILE)) {
-        try {
-            Set-Content -LiteralPath $env:MAG_STATUS_FILE -Value $Message -Encoding UTF8 -ErrorAction Stop
-        }
-        catch {
-            Write-Detalle "Sin espejo de fase ($($_.Exception.Message))."
-        }
+    Write-Host "== $Message ==" -ForegroundColor Cyan
+
+    # The setup window reads the step in progress from this file.
+    if ([string]::IsNullOrWhiteSpace($env:MAG_STATUS_FILE)) {
+        return
+    }
+    try {
+        [IO.File]::WriteAllText($env:MAG_STATUS_FILE, $Message, (New-Object Text.UTF8Encoding $false))
+    }
+    catch {
+        Write-Detalle "No se pudo anotar el paso en MAG_STATUS_FILE: $($_.Exception.Message)"
     }
 }
 
@@ -180,11 +182,13 @@ function Write-Detalle {
 function Format-Argument {
     param([string] $Value)
 
-    if ($Value -match '^[A-Za-z0-9_./:@%+=,\[\]\\-]+$') {
+    # Letters, digits and the punctuation of paths and options mean nothing
+    # special to PowerShell. Anything else goes in single quotes, where only a
+    # quote (straight or typographic) has to be doubled.
+    if ($Value -match '\A[\p{L}\p{Nd}_.:=+~/\\-]+\z') {
         return $Value
     }
-
-    return "'" + ($Value -replace "'", "''") + "'"
+    return "'" + ($Value -replace '[\u0027\u2018-\u201B]', '$0$0') + "'"
 }
 
 function Format-Command {
@@ -193,8 +197,8 @@ function Format-Command {
         [string[]] $Arguments = @()
     )
 
-    $parts = @($FilePath) + $Arguments
-    return ($parts | ForEach-Object { Format-Argument ([string] $_) }) -join " "
+    $words = @($FilePath) + @($Arguments)
+    return @($words | ForEach-Object { Format-Argument $_ }) -join " "
 }
 
 function Invoke-NativeCommand {
@@ -203,17 +207,18 @@ function Invoke-NativeCommand {
         [string[]] $Arguments = @()
     )
 
-    $commandText = Format-Command -FilePath $FilePath -Arguments $Arguments
-    Write-Detalle "+ $commandText"
+    $commandLine = Format-Command -FilePath $FilePath -Arguments $Arguments
+    Write-Detalle "+ $commandLine"
     if ($DryRun) {
         return
     }
 
+    # Whatever sets no exit code must not inherit the previous one.
     $global:LASTEXITCODE = 0
+    # Not captured: what the program says belongs to the caller and the log.
     & $FilePath @Arguments
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) {
-        throw "Command failed with exit code ${exitCode}: $commandText"
+    if ($global:LASTEXITCODE -ne 0) {
+        throw "El programa terminó con error (exit $($global:LASTEXITCODE)): $commandLine"
     }
 }
 
@@ -234,12 +239,13 @@ function Get-MagExe {
 function Get-ApplicationCommand {
     param([string] $Name)
 
-    $commands = @(Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue)
-    if ($commands.Count -eq 0) {
+    # Asking for applications only keeps aliases and functions of the same name
+    # out; of several on the PATH, the first is the one a console would run.
+    $found = @(Get-Command -Name $Name -CommandType Application -ErrorAction Ignore)
+    if ($found.Count -eq 0) {
         return $null
     }
-
-    return $commands[0]
+    return $found[0]
 }
 
 function Read-YesNo {
@@ -248,19 +254,14 @@ function Read-YesNo {
         [bool] $DefaultYes = $true
     )
 
+    # The capital letter is what an empty answer means.
+    $hint = if ($DefaultYes) { "[Y/n]" } else { "[y/N]" }
     while ($true) {
-        $hint = if ($DefaultYes) { "[Y/n]" } else { "[y/N]" }
-        $answer = ([string] (Read-Host "$Prompt $hint")).Trim().ToLowerInvariant()
-        if ($answer -eq "") {
-            return $DefaultYes
-        }
-        if ($answer -in @("y", "yes")) {
-            return $true
-        }
-        if ($answer -in @("n", "no")) {
-            return $false
-        }
-        Write-Host "Please answer Y or N."
+        $reply = ([string] (Read-Host "$Prompt $hint")).Trim()
+        if ($reply -eq "") { return $DefaultYes }
+        if ($reply -in @("y", "yes")) { return $true }
+        if ($reply -in @("n", "no")) { return $false }
+        Write-Host "Responde y (sí) o n (no), o pulsa Intro para la opción en mayúscula."
     }
 }
 
@@ -419,17 +420,16 @@ function Confirm-Application {
         return
     }
 
-    $command = Get-ApplicationCommand $CommandName
-    if (-not $command) {
-        # Recién instalado: su carpeta está en el PATH del registro, no en el de
-        # este proceso.
+    $application = Get-ApplicationCommand $CommandName
+    if (-not $application) {
+        # Just installed: its folder may so far be only in the registry's PATH.
         Update-PathDesdeElRegistro
-        $command = Get-ApplicationCommand $CommandName
+        $application = Get-ApplicationCommand $CommandName
     }
-    if (-not $command) {
-        throw "$DisplayName was installed, but '$CommandName' is not available on PATH."
+    if (-not $application) {
+        throw "$DisplayName se instaló, pero '$CommandName' no está en el PATH. Abre una terminal nueva y repite la instalación."
     }
-    Invoke-NativeCommand -FilePath $command.Source -Arguments @("--version")
+    Invoke-NativeCommand -FilePath $application.Source -Arguments @("--version")
 }
 
 function Update-PathDesdeElRegistro {
@@ -589,10 +589,9 @@ function Test-F0Requirements {
 }
 
 function Save-VerifiedFile {
-    # Descarga una pieza desde sus espejos ordenados verificando el sha256 del
-    # manifiesto ANTES de darla por buena (precedente: Install-Rtk en install.ps1).
-    # Hash que no cuadra u origen caido = siguiente URL; si caen todas, throw
-    # nombrando la pieza. En -DryRun solo imprime, sin red ni disco.
+    # Tries the mirrors in order and keeps a download only if its SHA-256
+    # matches; a failed one leads to the next, and when all have failed the
+    # error names the piece. A dry run only prints.
     param(
         [string] $Piece,
         [string[]] $Urls,
@@ -729,34 +728,33 @@ function Install-GitSilently {
 }
 
 function Install-UvSilently {
-    # uv via install.ps1 del manifiesto: descarga con sha256 verificado ANTES de
-    # usar, parse-check del script (un proxy podria devolver HTML) y ejecucion
-    # (patron Invoke-DownloadedPowerShellInstaller de install.ps1).
     if ($DryRun) {
-        Write-Host "+ download uv install.ps1 (verifica sha256 del manifiesto, con parse-check)"
-        Write-Host "+ powershell -NoProfile -ExecutionPolicy Bypass -File <temporary-script>"
+        Write-Host "+ descargar el instalador de uv $MinUvVersion y verificar su sha256"
+        Write-Host "+ comprobar su sintaxis sin ejecutarlo"
+        Write-Host "+ powershell -NoProfile -ExecutionPolicy Bypass -File <instalador de uv>"
         return
     }
 
-    $temporaryScript = Join-Path ([IO.Path]::GetTempPath()) ("mag-uv-" + [guid]::NewGuid().ToString("N") + ".ps1")
+    $installer = Join-Path ([IO.Path]::GetTempPath()) ("mag-uv-" + [guid]::NewGuid().ToString("N") + ".ps1")
     try {
-        Save-VerifiedFile -Piece "uv" -Urls $UvInstallerUrls -Sha256 $UvInstallerSha256 -Destination $temporaryScript
+        Save-VerifiedFile -Piece "uv" -Urls $UvInstallerUrls -Sha256 $UvInstallerSha256 -Destination $installer
 
+        # Parsing runs nothing; a download with syntax errors is never run.
         $tokens = $null
-        $parseErrors = $null
-        [System.Management.Automation.Language.Parser]::ParseFile($temporaryScript, [ref] $tokens, [ref] $parseErrors) | Out-Null
-        if ($parseErrors.Count -gt 0) {
-            throw "El instalador descargado de 'uv' no es PowerShell valido; un proxy o filtro de red puede haberlo sustituido por otra respuesta."
+        $syntaxErrors = $null
+        [void] [System.Management.Automation.Language.Parser]::ParseFile($installer, [ref] $tokens, [ref] $syntaxErrors)
+        if (@($syntaxErrors).Count -gt 0) {
+            throw "El instalador de uv descargado no es un script de PowerShell válido (¿lo ha sustituido un proxy?): $($syntaxErrors[0].Message)"
         }
 
-        $powerShellCommand = Get-ApplicationCommand "powershell"
-        if (-not $powerShellCommand) {
-            throw "No se encontro 'powershell' en PATH para ejecutar el instalador de 'uv'."
+        $shell = Get-ApplicationCommand "powershell"
+        if (-not $shell) {
+            throw "No se encontró 'powershell' para ejecutar el instalador de uv."
         }
-        Invoke-NativeCommand -FilePath $powerShellCommand.Source -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $temporaryScript)
+        Invoke-NativeCommand -FilePath $shell.Source -Arguments @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $installer)
     }
     finally {
-        Remove-Item -LiteralPath $temporaryScript -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -1537,9 +1535,9 @@ else {
     Invoke-Fase $Phase
 }
 
-Write-Host ""
 if ($DryRun) {
-    Write-Host "Dry run complete. No changes were made."
+    Write-Host ""
+    Write-Host "Fin de la simulación: no se ha cambiado nada en este equipo."
 }
 else {
     # Cierre real solo al final: todo junto, o F8 en modo por fases.
