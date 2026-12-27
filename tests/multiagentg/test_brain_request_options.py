@@ -8,6 +8,7 @@ can tell a normal stop from a capped output.
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -220,6 +221,89 @@ def test_without_a_session_no_affinity_header_leaves():
     peticion = _por_la_libreria(RequestOptions(temperature=0.5))
     assert "x-litellm-session-id" not in peticion.cabeceras
     assert "x-opencode-session" not in peticion.cabeceras
+
+
+# --- a request's effort against the brain's own one (P-103) -------------------
+
+
+def _local(**declaraciones):
+    """A local brain: without an explicit value its calls disable reasoning."""
+    return replace(_perfil(**declaraciones), kind="local")
+
+
+@pytest.mark.parametrize("declarado", [None, "medium"])
+def test_a_requested_effort_wins_over_the_one_of_the_brain(declarado):
+    """The brain's value is what a call gets when it asks for nothing."""
+    perfil = _local(reasoning_effort=declarado)
+    pedido = RequestOptions(reasoning_effort="low")
+    assert _http(perfil=perfil, opciones=pedido)["reasoning_effort"] == "low"
+    trama, _visto = _ws(perfil=perfil, opciones=pedido)
+    assert trama["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("declarado", "esperado"), [(None, "none"), ("medium", "medium")]
+)
+def test_other_options_do_not_drop_the_effort_of_the_brain(declarado, esperado):
+    """A harness that sends its session and a cap says nothing about reasoning."""
+    perfil = _local(reasoning_effort=declarado)
+    otras = RequestOptions(max_tokens=16, session_id="sesion-de-prueba-1")
+    assert _http(perfil=perfil, opciones=otras)["reasoning_effort"] == esperado
+    trama, _visto = _ws(perfil=perfil, opciones=otras)
+    assert trama["reasoning_effort"] == esperado
+
+
+@pytest.mark.parametrize(
+    ("opciones", "esperado"),
+    [(None, "none"), (RequestOptions(reasoning_effort="low"), "low")],
+)
+def test_the_effort_of_a_local_brain_leaves_through_the_library(opciones, esperado):
+    """What the backend receives: the library knows no local model by name."""
+    with ServidorFalso() as servidor:
+        LiteLLMTransport().complete(
+            _local(base_url=servidor.url),
+            [{"role": "user", "content": "hi"}],
+            None,
+            options=opciones,
+        )
+        (peticion,) = servidor.chats()
+    assert peticion.cuerpo["reasoning_effort"] == esperado
+    assert "allowed_openai_params" not in peticion.cuerpo
+
+
+def test_a_local_model_named_like_a_hosted_one_still_gets_its_effort():
+    """The library refuses the field, before calling, for the names it knows.
+
+    A local server may publish its model under one of them, and there the
+    default of the local brains must not turn every call into a refusal.
+    """
+    with ServidorFalso() as servidor:
+        LiteLLMTransport().complete(
+            _local(base_url=servidor.url, modelo="gpt-3.5-turbo"),
+            [{"role": "user", "content": "hi"}],
+            None,
+        )
+        (peticion,) = servidor.chats()
+    assert peticion.cuerpo["reasoning_effort"] == "none"
+
+
+def test_the_websocket_destination_keeps_the_options_and_the_effort():
+    """The model that declares the websocket is called with both."""
+    visto = {}
+
+    class WebsocketQueAnota:
+        def complete(self, profile, messages, api_key, *, tools=None, options=None):
+            visto.update(profile=profile, options=options)
+            return Completion((TextChunk("hola"),))
+
+    LiteLLMTransport(transporte_websocket=WebsocketQueAnota()).complete(
+        _local(transport="websocket", reasoning_effort="medium"),
+        [],
+        None,
+        options=_OPCIONES,
+    )
+    assert visto["profile"].reasoning_effort == "medium"
+    assert visto["options"] == _OPCIONES
 
 
 # --- the websocket transport maps them ---------------------------------------

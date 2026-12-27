@@ -39,6 +39,18 @@ redaction and the no-token-object-inspection boundary. A capture that cannot pro
 refused, not degraded to raw output. ADR-0046's unrestricted non-dumpable policy remains superseded only
 within ADR-0079's scoped exception and this narrower aggregate form.
 
+> Amended 2026-12-26 (owner decision, spec 029 O-1): the server's own secrets key (`OH_SECRET_KEY`),
+> which every running server holds, is exempt from the resident-secret refusal together with the
+> session and approval tokens. This replaces "The only exempt secrets are the mandatory session and
+> approval tokens" in the first bullet. Diagnostic code never reads, serializes, traverses or compares
+> any of the three, whether it is in the environment or in the settings that load it. Every provider
+> credential and user secret still refuses the capture, stored provider keys loaded into the server
+> environment included.
+>
+> Amended 2026-12-26 (owner decision 26): the existing log export (`GET /api/diagnostico`) keeps
+> working when provider keys are resident. It keeps its redaction and every other rule: opt-in, the
+> refusal for any other resident secret and no-overwrite publication.
+
 ## Alternatives discarded
 
 - **Isolated diagnostics worker:** the owner did not choose substituting a credential-free worker's
@@ -56,3 +68,5 @@ within ADR-0079's scoped exception and this narrower aggregate form.
 - [ADR-0046](0046-mag-server-is-not-dumpable.md): historical non-dumpable policy.
 - [ADR-0077](0077-the-session-token-travels-through-a-private-ephemeral-channel.md): mandatory private
   session-token channel.
+- Owner, 2026-12-26, selected option A of spec 029 O-1: the server's own key is exempt.
+- Owner, 2026-12-26, decision 26, option A: resident provider keys do not refuse the log export.

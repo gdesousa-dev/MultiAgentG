@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
-from multiagentg.domain import agent_profiles, config, private_destinations
+from multiagentg.domain import agent_profiles, config, diagnostics, private_destinations
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     CAMPOS,
@@ -247,6 +247,7 @@ def _defectos_externos() -> dict[str, dict[str, object]]:
             server_env.CLAVE_ENV: {},
         },
         private_destinations.SECTION: {private_destinations.KEY: []},
+        diagnostics.SECTION: diagnostics.DiagnosticsPolicy().payload(),
     }
 
 
@@ -712,6 +713,7 @@ def _revisar_prefs_de_sistema() -> None:
         private_destinations.SECTION: (
             private_destinations.PrivateDestinations.from_dict
         ),
+        diagnostics.SECTION: diagnostics.DiagnosticsPolicy.from_dict,
     }
     for seccion, valores in externas.items():
         try:
@@ -2693,24 +2695,6 @@ def register_mag_api(app, token) -> None:
         except ConversacionInexistente as e:
             raise HTTPException(status_code=404, detail=str(e)) from None
         return {"items": eventos, "next_page_id": None}
-
-    @app.get("/api/diagnostico")
-    async def diagnostico_get(request: Request):
-        import tempfile
-        import time
-
-        from fastapi.responses import FileResponse
-
-        from multiagentg.infrastructure.logs import bitacora
-
-        _check_bearer_or_401(request, token)
-        destino = (
-            Path(tempfile.gettempdir()) / f"mag-diagnostico-{int(time.time())}.zip"
-        )
-        await asyncio.to_thread(bitacora.exportar, _base(), destino)
-        return FileResponse(
-            destino, media_type="application/zip", filename=destino.name
-        )
 
     @app.get("/api/permisos")
     async def permisos_get(request: Request):

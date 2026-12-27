@@ -9,6 +9,7 @@ forma real de cada herramienta) y el workflow.
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -271,3 +272,18 @@ def test_a_vulnerable_crate_fails_the_audit(monkeypatch, capsys, accepted, code)
 
     assert modulo.main() == code
     assert ("::error::rust " in capsys.readouterr().out) is (code == 1)
+
+
+def test_both_npm_locks_are_audited(monkeypatch):
+    modulo = _modulo()
+    audited = []
+
+    def run(command, *, cwd, **options):
+        audited.append(cwd.name)
+        return SimpleNamespace(stdout='{"vulnerabilities": {}}', stderr="")
+
+    monkeypatch.setattr(modulo.subprocess, "run", run)
+
+    assert modulo.auditar_npm() == []
+    assert audited == ["agent-canvas", "desktop-tauri"]
+    assert (modulo.DESKTOP / "package-lock.json").is_file()

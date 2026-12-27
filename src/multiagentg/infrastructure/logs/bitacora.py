@@ -1,11 +1,14 @@
 """Bitácora por arranque: fichero por ámbito, rotación, limpieza y export sin credenciales."""
 
+import io
 import json
 import shutil
 import time
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+
+from multiagentg.infrastructure.diagnostics import publish
 
 
 def iniciar(base, max_bytes: int = 5 * 1024 * 1024, max_dias: int = 7) -> Path:
@@ -153,17 +156,14 @@ def enmascarar(linea: str) -> str:
     return json.dumps(limpio, ensure_ascii=False)
 
 
-def exportar(base, destino, runs: list[str] | None = None) -> Path:
-    """Zip con manifiesto + logs para diagnóstico, con todas las líneas
-    enmascaradas.
+def paquete(base, runs: list[str] | None = None) -> bytes:
+    """El zip de `exportar`, en memoria: quien lo publica decide dónde.
 
-    El zip es el artefacto que viaja a un informe, así que ninguna línea se
-    escribe tal cual: `enmascarar` la reconstruye sin credenciales y el
-    manifiesto cuenta cuántas se enmascararon. Con `runs` se limita a esos
-    arranques (por defecto, todos); es lo que usa `mag logs export --run`.
+    Es el artefacto que viaja a un informe, así que ninguna línea se escribe
+    tal cual: `enmascarar` la reconstruye sin credenciales y el manifiesto
+    cuenta cuántas se enmascararon.
     """
     base = Path(base)
-    destino = Path(destino)
     raiz = base / "logs"
     enmascaradas = 0
     contenido = []
@@ -186,11 +186,25 @@ def exportar(base, destino, runs: list[str] | None = None) -> Path:
         "arranques": sorted(runs) if runs is not None else arranques(base),
         "lineas_enmascaradas": enmascaradas,
     }
-    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as zip:
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as zip:
         zip.writestr("manifest.json", json.dumps(manifiesto, indent=2))
         for nombre, texto in contenido:
             zip.writestr(nombre, texto)
-    return destino
+    return salida.getvalue()
+
+
+def exportar(base, destino, runs: list[str] | None = None) -> Path:
+    """Zip con manifiesto + logs para diagnóstico en `destino`, que no existe.
+
+    El zip aparece entero y nunca sustituye a un fichero (`publish.Collision`).
+    Con `runs` se limita a esos arranques (por defecto, todos); es lo que usa
+    `mag logs export --run`.
+    """
+    destino = Path(destino)
+    return publish.publish(
+        destino.parent, destino.name, paquete(base, runs), private=False
+    )
 
 
 def _ahora() -> str:

@@ -35,6 +35,7 @@ never touched is yours too: a project does not raise it.
 | a hook in `hooks.toml` | `allow` to `ask` to `deny` | the way back |
 | `presupuesto`, `websearch`, `code_mode`, `image_gen`, `media.image`, `tool_output` | lower a cap, raise a declared price, switch off | raise a cap, lower a price, switch on |
 | `provider` of `websearch` and `image_gen` | nothing | choose it: a provider spends your credentials or money |
+| `diagnostics` | switch capture off | switch it on: you opt in, or the system does |
 | `terminal.shell`, `server` | nothing | set them: a shell is a program that runs with the first command allowed, and `server` reaches past the project's folder |
 
 The rest of `prefs.toml` (theme, keybinds…) is a choice
@@ -90,8 +91,8 @@ Each `.toml` file may instead be written as its `.jsonc` twin; with both, the
 
 The sections of `prefs.toml` accepted there are the ones of
 [config-schema.md](config-schema.md) plus `presupuesto`, `websearch`,
-`code_mode`, `image_gen`, `server` and `web`. Any other section or key is refused, a
-mistyped key of those six and of a nested table (`media.image`) included. The
+`code_mode`, `image_gen`, `server`, `web` and `diagnostics`. Any other section or key is refused, a
+mistyped key of those seven and of a nested table (`media.image`) included. The
 names under `server.env` are the administrator's own.
 
 `[web]` caps instead of winning: `private_destinations` there is the most a user

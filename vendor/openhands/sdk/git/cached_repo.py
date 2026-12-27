@@ -35,6 +35,13 @@ REMOTE_FETCH_ENABLED = False
 _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
+def _ref_operand(ref: str) -> str:
+    """The ref as git will read it: no branch, tag or commit starts with `-`."""
+    if ref.startswith("-"):
+        raise GitCommandError(f"invalid git ref: {ref!r}", [], 2)
+    return ref
+
+
 class GitHelper:
     """Abstraction for git operations, enabling easy mocking in tests.
 
@@ -74,7 +81,7 @@ class GitHelper:
         if branch:
             cmd.extend(["--branch", branch])
 
-        cmd.extend([url, str(dest)])
+        cmd.extend(["--", url, str(dest)])
 
         run_git_command(cmd, timeout=timeout)
 
@@ -98,7 +105,7 @@ class GitHelper:
         """
         cmd = ["git", "fetch", remote]
         if ref:
-            cmd.append(ref)
+            cmd.append(_ref_operand(ref))
 
         run_git_command(cmd, cwd=repo_path, timeout=timeout)
 
@@ -113,7 +120,8 @@ class GitHelper:
         Raises:
             GitCommandError: If checkout fails.
         """
-        run_git_command(["git", "checkout", ref], cwd=repo_path, timeout=timeout)
+        cmd = ["git", "checkout", _ref_operand(ref)]
+        run_git_command(cmd, cwd=repo_path, timeout=timeout)
 
     def reset_hard(self, repo_path: Path, ref: str, timeout: int = 30) -> None:
         """Hard reset to a ref.
@@ -126,7 +134,8 @@ class GitHelper:
         Raises:
             GitCommandError: If reset fails.
         """
-        run_git_command(["git", "reset", "--hard", ref], cwd=repo_path, timeout=timeout)
+        cmd = ["git", "reset", "--hard", _ref_operand(ref)]
+        run_git_command(cmd, cwd=repo_path, timeout=timeout)
 
     def get_current_branch(self, repo_path: Path, timeout: int = 10) -> str | None:
         """Get the current branch name.

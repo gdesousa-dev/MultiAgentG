@@ -21,6 +21,10 @@ plus the declared suffix), the ``transport`` the model is called over
 are read exactly where the price is: on the model of a ``models`` block, and
 on the profile when it has a single model. None of the three changes the
 ladder or the meaning of a band.
+
+``reasoning_effort`` follows that same single-model/per-model declaration rule
+(P-103). A local profile defaults to ``none`` when it has no explicit value;
+other kinds omit the option. Non-blank provider strings pass through unchanged.
 """
 
 import os
@@ -145,6 +149,7 @@ def _parse_profile(entry: object) -> BrainProfile:
         variants=_parse_variantes(name, entry.get("variants")),
         transport=_parse_transporte(name, entry.get("transport", TRANSPORTE_HTTP)),
         cache_ttl_s=_parse_cache_ttl(name, entry.get("cache")),
+        reasoning_effort=_parse_reasoning_effort(name, entry.get("reasoning_effort")),
     )
 
 
@@ -217,6 +222,17 @@ def _parse_cache_ttl(perfil: str, raw: object) -> float | None:
             f"perfil {perfil!r}: cache.ttl_s debe ser un número de segundos mayor que 0"
         )
     return float(ttl)
+
+
+def _parse_reasoning_effort(perfil: str, raw: object) -> str | None:
+    """Return an explicit provider string unchanged, or refuse a blank one."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise BrainProfilesError(
+            f"perfil {perfil!r}: reasoning_effort debe ser texto no vacío"
+        )
+    return raw
 
 
 def _parse_timeout(perfil: str, raw: object) -> float:
@@ -339,6 +355,9 @@ def _parse_models(perfil: str, raw: object) -> tuple[BrainModel, ...]:
                     perfil, item.get("transport", TRANSPORTE_HTTP)
                 ),
                 cache_ttl_s=_parse_cache_ttl(perfil, item.get("cache")),
+                reasoning_effort=_parse_reasoning_effort(
+                    perfil, item.get("reasoning_effort")
+                ),
             )
         )
     return tuple(modelos)
@@ -434,6 +453,8 @@ def conectar_perfil(
             }
         if modelo.cache_ttl_s is not None:
             fila["cache"] = {"ttl_s": modelo.cache_ttl_s}
+        if modelo.reasoning_effort is not None:
+            fila["reasoning_effort"] = modelo.reasoning_effort
         lista.append(fila)
     tabla["models"] = lista
     perfiles.append(tabla)

@@ -104,6 +104,9 @@ class BrainModel:
     #: declares it (B-40). None when it does not: a cache nobody measured gets
     #: no lifetime invented for it, as with a price.
     cache_ttl_s: float | None = None
+    #: Explicit provider reasoning effort. None leaves resolution to the profile
+    #: kind; no provider-specific value list is imposed here (P-103).
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +136,9 @@ class BrainProfile:
     variants: tuple[ModelVariant, ...] = ()
     transport: str = TRANSPORTE_HTTP
     cache_ttl_s: float | None = None
+    #: Single-model reasoning override. A models block reads each entry instead,
+    #: so this value is never an undocumented default across that block (P-103).
+    reasoning_effort: str | None = None
 
 
 def price_of(perfil: BrainProfile, modelo: str) -> Price | None:
@@ -173,16 +179,28 @@ def variants_of(perfil: BrainProfile, modelo: str) -> tuple[ModelVariant, ...]:
     return ()
 
 
+def _modelo_declarado(perfil: BrainProfile, modelo: str) -> BrainModel | None:
+    """Find one source among exact ids and declared variant results."""
+    candidatos = [
+        entrada
+        for entrada in perfil.models
+        if entrada.id == modelo
+        or any(modelo == entrada.id + variante.suffix for variante in entrada.variants)
+    ]
+    return candidatos[0] if len(candidatos) == 1 else None
+
+
 def transport_of(perfil: BrainProfile, modelo: str) -> str:
     """The transport `modelo` is called over (B-40): `http` unless declared.
 
     Same shape as `variants_of`: per model with a `models` block, the
     profile's own one for the single-model profile, and `http` --the call of
-    always-- when nothing is declared.
+    always-- when nothing is declared. A resolved variant id keeps its source
+    transport only when exactly one declaration can produce that id (P-103).
     """
-    for entrada in perfil.models:
-        if entrada.id == modelo:
-            return entrada.transport
+    entrada = _modelo_declarado(perfil, modelo)
+    if entrada is not None:
+        return entrada.transport
     if not perfil.models and modelo == perfil.model:
         return perfil.transport
     return TRANSPORTE_HTTP
@@ -200,6 +218,26 @@ def cache_ttl_of(perfil: BrainProfile, modelo: str) -> float | None:
     if not perfil.models and modelo == perfil.model:
         return perfil.cache_ttl_s
     return None
+
+
+def reasoning_effort_of(perfil: BrainProfile, modelo: str) -> str | None:
+    """Resolve the declared reasoning effort for `modelo` (P-103).
+
+    A model entry wins inside a models block; the profile value applies only to
+    the single-model form. A unique resolved variant id keeps its declaration;
+    an ambiguous one guesses nothing. Without an explicit value, local brains
+    disable reasoning and other kinds omit the field. No capability is inferred
+    from a model name.
+    """
+    declarado = None
+    entrada = _modelo_declarado(perfil, modelo)
+    if entrada is not None:
+        declarado = entrada.reasoning_effort
+    elif not perfil.models and modelo == perfil.model:
+        declarado = perfil.reasoning_effort
+    if declarado is not None:
+        return declarado
+    return "none" if perfil.kind == "local" else None
 
 
 def cache_a_punto_de_caducar(
