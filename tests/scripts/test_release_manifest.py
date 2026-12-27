@@ -44,10 +44,30 @@ def _product_version() -> str:
 
 
 def _powershell() -> str:
-    pwsh = shutil.which("pwsh") or shutil.which("powershell")
-    if pwsh is None:
-        pytest.skip("PowerShell is not available on this platform")
-    return pwsh
+    """The shell the release script is run with: PowerShell 7 when the machine
+    has it, the one Windows ships otherwise."""
+    for name in ("pwsh", "powershell"):
+        found = shutil.which(name)
+        if found:
+            return found
+    pytest.fail("neither pwsh nor powershell is on PATH; these tests need one")
+
+
+@pytest.mark.parametrize(
+    ("installed", "chosen"),
+    [(("pwsh", "powershell"), "pwsh"), (("powershell",), "powershell")],
+)
+def test_powershell_seven_is_preferred(monkeypatch, installed, chosen):
+    monkeypatch.setattr(
+        shutil, "which", lambda name: name if name in installed else None
+    )
+    assert _powershell() == chosen
+
+
+def test_a_machine_without_powershell_fails_instead_of_skipping(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(pytest.fail.Exception, match="pwsh"):
+        _powershell()
 
 
 def _sha256sum() -> str | None:
