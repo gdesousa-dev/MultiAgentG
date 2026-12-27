@@ -201,8 +201,12 @@ class HostOriginGuard:
 
 
 def _tapar(texto: str) -> str:
-    tapado = _CLAVE_EN_EL_TEXTO.sub(r"\1" + TAPADO, texto)
-    tapado = _CLAVE_DE_PERMISO_EN_EL_TEXTO.sub(TAPADO, tapado)
+    return tapar_conocidos(_CLAVE_EN_EL_TEXTO.sub(r"\1" + TAPADO, texto))
+
+
+def tapar_conocidos(texto: str) -> str:
+    """Hide what is a credential for certain: a permission key, a registered value."""
+    tapado = _CLAVE_DE_PERMISO_EN_EL_TEXTO.sub(TAPADO, texto)
     # And the literal values a declared agent's `request` overlay carries: a
     # credential rides on ONE agent's headers or body fields, and a log line
     # that repeats the seeded LLM —a pydantic error, a traceback— would

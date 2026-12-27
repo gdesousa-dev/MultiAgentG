@@ -150,12 +150,13 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import Regla
-from multiagentg.domain.secretos import hallazgos
+from multiagentg.domain.secretos import hallazgos, sin_valores_secretos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import callers, mag_api, request_overlay
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
+from multiagentg.infrastructure.agent_server.guardia import TAPADO, tapar_conocidos
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
     ACCION as _WEBSEARCH_ACCION,
@@ -2085,17 +2086,33 @@ MOTIVO_SUBAGENTE_NO_APROBADO = (
 
 
 def _asked_text(agent_id: str, conversation: str, accion) -> str:
-    """Which subagent asks, and the whole of what it wants to run."""
+    """Which subagent asks, and the whole of what it wants to run.
+
+    Every field that is not at its default is shown, since each may change what an
+    approval means; only credentials are hidden, and nothing is cut.
+    """
     datos = getattr(accion, "action", None)
-    comando = _comando_de_terminal(accion)
-    if comando is None:
-        dump = getattr(datos, "model_dump", None)
-        datos = dump(mode="json", exclude_none=True) if callable(dump) else datos
-        comando = json.dumps(datos, ensure_ascii=False, default=str)
+    dump = getattr(datos, "model_dump", None)
+    if callable(dump):
+        datos = dump(mode="json", exclude_defaults=True)
+        datos.pop("kind", None)
+    shown = json.dumps(
+        sin_valores_secretos(datos, TAPADO), ensure_ascii=False, default=str
+    )
     return (
         f"subagent {agent_id!r} ({conversation[:8]}) wants to run "
-        f"{accion.tool_name}: {comando}"
+        f"{accion.tool_name}: {tapar_conocidos(shown)}"
     )
+
+
+def _block_what_is_now_denied(herramientas, state, acciones, cwd) -> None:
+    """Decide the batch again after a wait: what governs it may have changed."""
+    contexto = leer_contexto_de(callers.believed_tags(state), cwd)
+    for accion in acciones:
+        if accion.id not in state.blocked_actions:
+            decision = decidir_accion(herramientas, accion, contexto, cwd)
+            if decision.accion is Accion.DENEGAR:
+                state.block_action(accion.id, decision.motivo)
 
 
 def _user_approves(
@@ -2196,6 +2213,7 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
     hay_que_pedir = False
+    waited = False
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
@@ -2204,8 +2222,10 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
             stopped = callers.stop_signal(state)
             if stopped is None or sin_nadie:
                 state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
-            elif not _user_approves(state, accion, decision, cwd, stopped):
-                state.block_action(accion.id, MOTIVO_SUBAGENTE_NO_APROBADO)
+            else:
+                waited = True
+                if not _user_approves(state, accion, decision, cwd, stopped):
+                    state.block_action(accion.id, MOTIVO_SUBAGENTE_NO_APROBADO)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
@@ -2216,6 +2236,8 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
                 )
             else:
                 hay_que_pedir = True
+    if waited:
+        _block_what_is_now_denied(herramientas, state, acciones, cwd)
     if hay_que_pedir:
         state.execution_status = espera
     return hay_que_pedir

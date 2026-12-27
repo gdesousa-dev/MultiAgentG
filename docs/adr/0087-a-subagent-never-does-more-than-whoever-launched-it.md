@@ -28,8 +28,10 @@ strictest one wins: deny, then ask, then allow.
   2026-12-27), never to the parent. With the permission mode `preguntar`, the default, an `allow`
   of the child's own definition lifts nothing its parent asks. A `deny` stays a denial.
 - The question is an entry of the one tray of confirmations: it names the subagent and the whole
-  of what it wants to run, the canvas shows it over any screen and the terminal in its tray. An
+  of what it wants to run (every field of the action that is not at its default, credentials
+  hidden, nothing cut), the canvas shows it over any screen and the terminal in its tray. An
   answer covers that action alone and is never remembered.
+- After the answer the whole batch is decided again: what is denied by then does not run.
 - The child waits inside its run: nothing of the parent is locked for the answer, and its step
   cap holds. The question is withdrawn when the parent is stopped or closed, and after five
   minutes without an answer the action is refused. A prompt sent to a child that waits is refused.

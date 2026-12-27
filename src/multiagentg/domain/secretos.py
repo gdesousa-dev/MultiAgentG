@@ -88,6 +88,47 @@ def hallazgos(texto: str) -> tuple[str, ...]:
     return tuple(nombre for nombre, patron in _PATRONES if patron.search(texto))
 
 
+#: A value that is a credential by its shape. None of them spans a character that
+#: separates or starts a command, so hiding one never hides what would run.
+_VALUE = r"[^\s\"'`;&|()<>$\\]{8,}"
+_SECRET_NAME = r"(?:api[_-]?key|token|secret|password|passwd|clave|authorization)"
+_HIDDEN_VALUES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?<![A-Za-z0-9])(?:" + _PATRONES[0][1].pattern + ")"),
+    re.compile(r"(?i)(?<=bearer )" + _VALUE),
+    re.compile(
+        r"(?i)(?P<name>"
+        + _SECRET_NAME
+        + r"""[a-z0-9_.-]*(?::[ \t]?|=)[\"']?)(?![/.~])"""
+        + _VALUE
+    ),
+    re.compile(r"(?P<name>://[^/\s:@<>\"']+:)" + _VALUE + "(?=@)"),
+)
+
+
+def sin_valores_secretos(dato: object, oculto: str) -> object:
+    """`dato` with each credential replaced by `oculto`, for who has to read it.
+
+    Texts are cleaned wherever they are in a structure, and so is the whole value
+    of a field whose name says it is a secret. Nothing else is cut or left out.
+    """
+    if isinstance(dato, str):
+        for patron in _HIDDEN_VALUES:
+            dato = patron.sub(lambda m: m.groupdict().get("name", "") + oculto, dato)
+        return dato
+    if isinstance(dato, dict):
+        return {
+            nombre: oculto
+            if isinstance(valor, str)
+            and re.search(_SECRET_NAME, str(nombre), re.IGNORECASE)
+            and re.fullmatch(_VALUE, valor)
+            else sin_valores_secretos(valor, oculto)
+            for nombre, valor in dato.items()
+        }
+    if isinstance(dato, list | tuple):
+        return [sin_valores_secretos(valor, oculto) for valor in dato]
+    return dato
+
+
 def contiene_secreto(texto: str) -> bool:
     """True if `texto` carries any of the credential shapes."""
     return bool(hallazgos(texto))

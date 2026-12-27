@@ -7,6 +7,7 @@ and the strictest verdict wins: deny, then ask, then allow.
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 
 from multiagentg.application.command_gate import Accion, decidir_comando
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
@@ -272,3 +273,106 @@ def test_a_child_that_lost_its_parent_runs_nothing(state, what):
         child.state.tags = stored
 
     assert decided(state, child, "ls") is Accion.DENEGAR
+
+
+ASKS = {"permission": "preguntar"}
+
+
+class Terminal(BaseModel):
+    """The fields of the terminal action, as the vendor declares them."""
+
+    command: str
+    is_input: bool = False
+    timeout: float | None = None
+    reset: bool = False
+
+
+class Other(BaseModel):
+    data: dict[str, str] = {}
+
+
+def asking_child(folder):
+    """A child of `boss` on a server a user can reach, and its conversation."""
+    child = conversation(folder, "child")
+    child.cancel_token = None
+    child.state.blocked_actions = {}
+    child.state.block_action = child.state.blocked_actions.__setitem__
+    with subagentes.invocation_context(str(folder), (1, "token")):
+        subagentes._record_opened(child, "aide", conversation(folder, "root"))
+    return child
+
+
+def wanted(id, action, tool="terminal"):
+    return SimpleNamespace(id=id, tool_name=tool, action=action, security_risk="LOW")
+
+
+def answered(monkeypatch, meanwhile=lambda: None):
+    """Answer yes to every question, after `meanwhile`; the texts that were asked."""
+    asked = []
+
+    def verdict(key):
+        asked.extend(
+            entry["operacion"]
+            for entry in gate_ejecucion.CONFIRMACIONES.pendientes()
+            if entry["id"] == key
+        )
+        meanwhile()
+        return True
+
+    monkeypatch.setattr(gate_ejecucion.CONFIRMACIONES, "veredicto", verdict)
+    return asked
+
+
+def gate(child, *actions):
+    gate_ejecucion.pasar_por_la_puerta(
+        {"terminal": None, "file_editor": None}, child.state, list(actions), "wait"
+    )
+    return child.state.blocked_actions
+
+
+def test_the_question_shows_all_that_the_approval_would_cover(state, monkeypatch):
+    declare(state, boss=ASKS)
+    asked = answered(monkeypatch)
+    child = asking_child(state)
+    secret = "sk-" + "a1B2" * 6
+    command = f"mkdir {'long' * 400} API_KEY={secret};rm -rf tail"
+    action = Terminal(command=command, is_input=True, timeout=5, reset=True)
+
+    assert gate(child, wanted("a", action)) == {}
+
+    [text] = asked
+    for part in ("long" * 400, ";rm -rf tail", '"is_input": true', '"reset": true'):
+        assert part in text
+    assert '"timeout": 5' in text
+    assert secret not in text
+
+
+def test_the_question_redacts_a_secret_field_of_any_tool(state, monkeypatch):
+    declare(state, boss=ASKS)
+    asked = answered(monkeypatch)
+    action = Other(data={"api_key": "hunter2hunter2", "path": "kept"})
+
+    gate(asking_child(state), wanted("a", action, "remote_thing"))
+
+    [text] = asked
+    assert "kept" in text
+    assert "hunter2hunter2" not in text
+
+
+def test_what_is_denied_while_the_user_answers_does_not_run(state, monkeypatch):
+    declare(state, boss=ASKS)
+    child = asking_child(state)
+
+    def forbid():
+        denied = [rule("deny"), rule("deny", "touch *")]
+        declare(state, boss={**ASKS, "reglas": denied})
+
+    answered(monkeypatch, forbid)
+
+    blocked = gate(
+        child,
+        wanted("first", Terminal(command="touch made")),
+        wanted("second", Terminal(command="mkdir made")),
+    )
+
+    assert set(blocked) == {"first", "second"}
