@@ -341,7 +341,10 @@ def test_a_subagent_of_a_repository_is_capped_by_the_user(layers):
 
     assert _as_subagent(layers, "theirs", "terraform apply") == "denegar"
     assert _as_subagent(layers, "theirs", "make all") == "confirmar"
-    # The user's own subagent keeps the permissions its definition gives it.
+    # The user's own subagent has its definition's permissions within those of
+    # the conversation that launches it.
+    assert _as_subagent(layers, "mine", "make all") == "confirmar"
+    layers.user(prefs=prefs(permission="bypass"))
     assert _as_subagent(layers, "mine", "make all") == "permitir"
 
 

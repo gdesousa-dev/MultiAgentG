@@ -57,8 +57,8 @@ A child is continued while its conversation is open in the server; after a resta
 - **Never more than its parent.** What the agent that launched a child is denied or has to confirm,
   the child is too: its rules, execution, permission mode, confirmation policy and step cap apply on
   top of the child's own, and the strictest wins. A child also gets no tool that its parent's
-  declared `tools` leave out. With the permission mode `preguntar` a child does only what needs no
-  confirmation and what a rule allows.
+  declared `tools` leave out. With the permission mode `preguntar`, the default, a child does only
+  what its parent would do without asking; the `allow` rules of `explore` lift nothing.
 - **Steps and money.** A child has the parent's limit of iterations and its own `steps`. The only
   money limits of a conversation of the server or of `mag run` are the monthly ones
   ([monthly budget](monthly-budget.md)): neither sets a limit of its own for a conversation, so

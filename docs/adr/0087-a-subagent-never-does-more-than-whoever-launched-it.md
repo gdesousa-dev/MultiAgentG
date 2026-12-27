@@ -25,8 +25,9 @@ strictest one wins: deny, then ask, then allow.
 ## Consequences
 
 - What a parent would have to confirm is refused to its child, which has nobody to confirm with.
-  With the permission mode `preguntar` a child does what needs no confirmation and what a rule
-  allows.
+  With the permission mode `preguntar`, the default, a child does only what its parent would do
+  without asking: an `allow` of the child's own definition, those of `explore` included, lifts
+  nothing. To give a child more, the user allows it to the parent too.
 - A restriction that reaches a parent after it launched a child reaches the child too.
 - The tools that narrow are the declared ones of an agent, not the list a client sends for one
   conversation. A child that is already open keeps its tools, as its parent does.
