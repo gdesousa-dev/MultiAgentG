@@ -1803,7 +1803,9 @@ class EventService:
 
         # Drain in-flight run before teardown so MCP close doesn't race
         # with a tool call mid-step.
-        if self._run_task is not None and not self._run_task.done():
+        run_task = self._run_task
+        if run_task is not None and not run_task.done():
+            # Held here: the run can end, and drop its task, while this waits.
             if self._conversation is not None and self._conversation._arun_task:
                 # An async run holds the state lock for its whole step: asking it
                 # to pause would wait for the tool that is running, for as long as
@@ -1822,9 +1824,9 @@ class EventService:
             # transition to PAUSED cleanly.  For the legacy thread-pool
             # path the underlying thread keeps running but the wrapper
             # task still settles, unblocking the wait below.
-            self._run_task.cancel()
+            run_task.cancel()
             try:
-                await asyncio.wait_for(self._run_task, timeout=10.0)
+                await asyncio.wait_for(run_task, timeout=10.0)
             except asyncio.CancelledError:
                 pass  # Expected after cancel()
             except Exception as exc:
