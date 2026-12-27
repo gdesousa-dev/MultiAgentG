@@ -15,7 +15,7 @@
 ;   ISCC /DMagRef=<commit> /DDesktopExe=<ruta al exe> installer\install-mag-online.iss
 ; → installer\Output\setup-MultiAgentG-online-*.exe. El exe NO se commitea.
 
-#define AppVersion "6.2.500"
+#define AppVersion "6.2.501"
 
 ; Commit o etiqueta que F1 deja en el equipo; sin él, una compilación de
 ; desarrollo sigue la rama principal.
@@ -23,10 +23,6 @@
   #define MagRef "main"
 #endif
 #define AppName "MultiAgentG"
-
-
-  #define MagRef "main"
-#endif
 ; La ventana de escritorio compilada (cargo build --release en desktop-tauri).
 #ifndef DesktopExe
   #define DesktopExe "..\desktop-tauri\target\release\multiagentg-desktop.exe"
@@ -177,6 +173,78 @@ begin
     Exec(RemoveQuotes(Desinstalador), '/SILENT /NORESTART /UPGRADE=1', '', SW_HIDE, ewWaitUntilTerminated, Codigo);
 end;
 
+// --- El servicio de segundo plano (`mag service`) ---
+// Ejecuta el programa que se va a cambiar o a borrar y usa la carpeta de estado:
+// se para antes de tocar nada y, si no se deja, no se toca nada. `mag service
+// stop` solo para el servicio que arrancó el usuario; con la ventana o un
+// `mag server` abiertos se niega, y entonces los tiene que cerrar él.
+var
+  ServicioParado: Boolean;
+
+function MagInstalado(): String;
+begin
+  Result := ExpandConstant('{%USERPROFILE}\MultiAgentG\.venv\Scripts\mag.exe');
+end;
+
+function OrdenAlServicio(const Orden, Carpeta: String; var Texto: String): Integer;
+var
+  Salida: String;
+  Contenido: AnsiString;
+begin
+  Texto := '';
+  Salida := ExpandConstant('{tmp}\mag-servicio.txt');
+  if not Exec(ExpandConstant('{cmd}'), '/d /s /c "set "MULTIAGENTG_HOME=' + Carpeta + '" && "' + MagInstalado() + '" service ' + Orden + ' > "' + Salida + '" 2>&1"', '', SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
+  if LoadStringFromFile(Salida, Contenido) then
+    Texto := Trim(String(Contenido));
+  DeleteFile(Salida);
+end;
+
+function PararServicioDe(const Carpeta: String; var Motivo: String): Boolean;
+begin
+  if (OrdenAlServicio('status', Carpeta, Motivo) = 0) and (Motivo = 'running') then
+    ServicioParado := True;
+  // Una versión sin `mag service` sale con 2, y un programa roto con lo que sea:
+  // ninguno de los dos tiene un servicio que parar. El que se niega lo dice.
+  Result := (OrdenAlServicio('stop', Carpeta, Motivo) = 0) or (Pos('error: ', Motivo) = 0);
+end;
+
+function PararServicio(var Motivo: String): Boolean;
+var
+  Carpeta, Elegida: String;
+begin
+  Result := True;
+  Motivo := '';
+  if not FileExists(MagInstalado()) then
+    exit;
+  Carpeta := ExpandConstant('{%USERPROFILE}\.multiagentg');
+  Result := PararServicioDe(Carpeta, Motivo);
+  Elegida := GetEnv('MULTIAGENTG_HOME');
+  if Result and (Elegida <> '') and (CompareText(Elegida, Carpeta) <> 0) then
+    Result := PararServicioDe(Elegida, Motivo);
+end;
+// --- Fin del servicio ---
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Motivo: String;
+begin
+  Result := '';
+  if not PararServicio(Motivo) then
+    Result := 'MultiAgentG está en marcha y no se ha cambiado nada. Ciérralo y vuelve a intentarlo.' + #13#10#13#10 + Motivo;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Motivo: String;
+begin
+  // También en silencio y con /UPGRADE=1: sin esto el servicio seguía vivo sobre
+  // un programa borrado, y ya no había orden que lo parara.
+  Result := PararServicio(Motivo);
+  if (not Result) and (not UninstallSilent) then
+    MsgBox('MultiAgentG está en marcha y no se ha desinstalado nada. Ciérralo y vuelve a intentarlo.' + #13#10#13#10 + Motivo, mbError, MB_OK);
+end;
+
 function InitializeSetup(): Boolean;
 var
   Previa, Desinstalador, Actual: String;
@@ -214,7 +282,7 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Estado, Repo: String;
+  Estado, Repo, Motivo: String;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
@@ -229,6 +297,12 @@ begin
     Repo := ExpandConstant('{%USERPROFILE}\MultiAgentG');
     if MsgBox('¿Borrar también tus configuraciones personales (cerebros, hooks, skills, MCPs, claves)?' + #13#10 + 'No = se guardan para la próxima instalación.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin
+      // Pudo arrancarse mientras se desinstalaba: su carpeta no se borra debajo.
+      if not PararServicio(Motivo) then
+      begin
+        MsgBox('MultiAgentG está en marcha: tus configuraciones se han conservado.' + #13#10#13#10 + Motivo, mbError, MB_OK);
+        exit;
+      end;
       DelTree(Estado, True, True, True);
       // La carpeta del programa solo si la creó el instalador (F1 le deja una
       // marca): `MultiAgentG` en el perfil puede ser un clon del usuario.
@@ -368,6 +442,8 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = ProgramsPage.ID then
     RellenarProgramas();
+  if (CurPageID = wpFinished) and ServicioParado then
+    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'El servicio en segundo plano se paró para actualizar. Arráncalo otra vez con: mag service start';
 end;
 
 function CerebroElegido(): String;

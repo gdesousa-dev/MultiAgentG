@@ -1,24 +1,24 @@
 # Tasks r1 · Spec 028 · Per-user service lifecycle
 
-- **Status:** open
+- **Status:** developed, audits pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; locks, identity, startup and the relay handoff are one lifecycle contract
-- **Branch:** `feat/028-per-user-service-lifecycle`, explicit base `origin/main` at `a4f2f0ce5cc263f701211c1909fabe405426e461`, worktree `.claude/worktrees/per-user-service-lifecycle`
+- **Branch:** `feat/028-user-service`, base `migration/public` at `0340f056`, worktree `.claude/worktrees/user-service`
 - **Audit after this revision:** final
 
 ## Tasks
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Instance record, both locks, process identity and signal sequences, as a new infrastructure package | `src/multiagentg/infrastructure/service/__init__.py`, `state.py`, `process.py` (new); `docs/architecture/layers.md`; `tests/multiagentg/test_service_lock.py`, `test_service_process.py` (new); `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, Dependencies, Cross-cutting configuration | R4, R6, R7 (signals) | test-driven-development, work-unit-commits | pending | — |
-| T2 | `mag service status/start/stop/restart`, worker lifetime lock, `--daemon-instance`, instance-bound readiness and the guide. After T1 | `src/multiagentg/infrastructure/service/lifecycle.py` (new), `state.py`, `process.py`; `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/agent_server/agent_server.py`; `tests/multiagentg/test_service_lifecycle.py` (new), `test_service_lock.py`, `test_canal_token.py`, `test_p075_canal_en_vivo.py`; `docs/guides/troubleshooting.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R5, R7, R8 | test-driven-development, work-unit-commits | pending | — |
-| T3 | B-15 relay of a managed worker keeps its logical instance. After T2 | `src/multiagentg/infrastructure/agent_server/relevo.py`; `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/service/lifecycle.py`, `state.py`; `tests/multiagentg/test_b15_relevo.py`, `test_b15_server_env.py`, `test_service_lifecycle.py`; `docs/guides/troubleshooting.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1, R4, R6 | test-driven-development, work-unit-commits | pending | — |
-| T4 | WSL2 real-child receipt for the three lifecycle modules, recorded in Final validation. No runtime change, no version bump. After T3 | `docs/specs/028-per-user-service-lifecycle/spec.md`, `tasks-r1.md` | — | R4, R8 | work-unit-commits | pending | — |
+| T1 | Instance record, both locks, process identity and signal sequences, as a new infrastructure package | `src/multiagentg/infrastructure/service/__init__.py`, `state.py`, `process.py` (new); `docs/architecture/layers.md`; `tests/multiagentg/test_service_lock.py`, `test_service_process.py` (new); `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, Dependencies, Cross-cutting configuration | R4, R6, R7 (signals) | test-driven-development, work-unit-commits | done | `bb4e098c` |
+| T2 | `mag service status/start/stop/restart`, worker lifetime lock, `--daemon-instance`, instance-bound readiness and the guide. After T1 | `src/multiagentg/infrastructure/service/lifecycle.py` (new), `state.py`, `process.py`; `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/agent_server/agent_server.py`; `tests/multiagentg/test_service_lifecycle.py` (new), `test_service_lock.py`, `test_canal_token.py`, `test_p075_canal_en_vivo.py`; `docs/guides/troubleshooting.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1–R5, R7, R8 | test-driven-development, work-unit-commits | done | `259e8b3b` |
+| T3 | B-15 relay of a managed worker keeps its logical instance. After T2 | `src/multiagentg/infrastructure/agent_server/relevo.py`; `src/multiagentg/presentation/cli.py`; `src/multiagentg/infrastructure/service/lifecycle.py`, `state.py`; `tests/multiagentg/test_b15_relevo.py`, `test_b15_server_env.py`, `test_service_lifecycle.py`; `docs/guides/troubleshooting.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1, R4, R6 | test-driven-development, work-unit-commits | done | `ebc98355` |
+| T4 | WSL2 real-child receipt for the three lifecycle modules, recorded in Final validation. No runtime change, no version bump. After T3 | `docs/specs/028-per-user-service-lifecycle/spec.md`, `tasks-r1.md` | — | R4, R8 | work-unit-commits | done | the commit of this line |
 | T5 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
 
-Order: T1 → T2 → T3 → T4, strictly. T1–T3 each bump the next free patch (6.2.209 at the base) on all eight release surfaces and regenerate `uv.lock`. T4 is repeated if a later round changes lifecycle code. Forecast: about 1,500 written lines; T2 exceeds the indicative 400 because the output, readiness and restart matrix is one behavior.
+Order: T1 → T2 → T3 → T4, strictly. T1–T3 each bump the next free patch (6.2.310, 6.2.311 and 6.2.312) on all eight release surfaces and regenerate `uv.lock`. T4 is repeated if a later round changes lifecycle code. Forecast: about 1,500 written lines; T2 exceeds the indicative 400 because the output, readiness and restart matrix is one behavior.
 
 ## Acceptance criteria
 
@@ -85,12 +85,34 @@ None related: `PROBLEMS.md` was checked on 2026-12-26 against the files above; n
 
 ## Spec problems
 
-None yet.
+Read as follows, for the audit to accept or correct:
+
+- **A worker that is alive and does not answer (R5, rule 4).** `status` says `failed` and keeps
+  the record. "Only the stale managed record is removed" is read as a record whose worker is gone:
+  forgetting a live one would leave a process that no command can stop.
+- **`stop` with no record and a foreground server (R5).** It is refused with exit 1, as the
+  foreign case, instead of printing `stopped` while the folder is in use.
+- **Environment launcher on Windows (R2).** The argv and the flags are the ones of the spec, but
+  `Popen` also receives `executable`: the `python.exe` of a virtual environment starts the real
+  interpreter as a child, which with `DETACHED_PROCESS` opened a visible console and had another
+  pid (measured). The worker also asks for a console without a window, so that the programs it
+  runs do not open one each; before Windows 11 24H2 that call does not exist and they do.
+- **Start identity on Linux (R6).** It is read from `/proc` when there is one, because the date
+  of `ps` moves with the wall clock; `ps` is the query of a system without `/proc`.
+- **The stop wait and the open connections (R1, R7).** The replacement of a relay now needs the
+  lock its predecessor holds, so a server that is asked to leave drains its connections for 30 s
+  at most. Before, an open stream could keep the predecessor alive with no limit.
+- **An extra module.** `infrastructure/service/log.py` holds the bounded and redacted log that
+  the design asks for without naming a file.
 
 ## Deviations accepted in the audit
 
 None yet.
 
 ## Log
+
+- 2026-12-26 · T1 to T4 developed. The real Windows scenario found a race that no fake showed: a
+  process that is ending refuses the query of its command line, and `stop` failed right after the
+  kill. Fixed in T2 with a test that reproduces it.
 
 - 2026-12-26 · Owner decided B-2 (keep the automatic relay), B-6 (graceful request, 60 s, recheck, forced), I-2 (WSL2 receipt, no new CI) and I-3 (whole suite, spec 019 as prerequisite); spec approved under ADR-0078 and tasks opened.

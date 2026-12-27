@@ -1,6 +1,6 @@
 // Página de carga y de error de la ventana. El shell (main.rs) la deja en su
 // sitio mientras arranca el motor y vuelve a ella con ?error=...&registro=...
-// si el motor no arranca o se cae.
+// si el motor no arranca o se cae; o con ?servicio=1 y ?parando=1.
 (function () {
   var consulta = new URLSearchParams(window.location.search);
   var error = consulta.get("error");
@@ -13,6 +13,19 @@
     document.getElementById("fallo-detalle").textContent = error;
     document.getElementById("fallo-registro").textContent =
       consulta.get("registro") || "";
+    return;
+  }
+
+  // Con el servicio de segundo plano en marcha la ventana no arranca su motor:
+  // lo dice y ofrece pararlo. El botón lleva a una dirección que el shell
+  // convierte en la orden (main.rs); no se llega a abrir.
+  if (consulta.get("servicio")) {
+    document.getElementById("carga").hidden = true;
+    document.getElementById("servicio").hidden = false;
+    return;
+  }
+  if (consulta.get("parando")) {
+    document.getElementById("estado").textContent = "Parando el servicio…";
     return;
   }
 

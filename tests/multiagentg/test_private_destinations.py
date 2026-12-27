@@ -329,3 +329,35 @@ def test_reading_the_mcp_servers_is_not_refused(folders, command):
         '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
     )
     gate_ejecucion.autorizar_comando(command, str(folders["project"]))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mag service start",
+        "mag service restart",
+        "mag.exe service start",
+        "uv run mag service restart",
+        "bash -c 'mag service start'",
+        "python -m multiagentg.presentation.cli service start",
+        "py -3.14 -m multiagentg.presentation.cli service restart",
+    ],
+)
+def test_the_model_cannot_start_the_users_service(folders, command):
+    (folders["state"] / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as error:
+        gate_ejecucion.autorizar_comando(command, str(folders["project"]))
+    assert "service" in error.value.detalle["motivo"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["mag service status", "mag service stop", "npm run service start"],
+)
+def test_the_other_service_commands_are_not_refused(folders, command):
+    (folders["state"] / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    gate_ejecucion.autorizar_comando(command, str(folders["project"]))

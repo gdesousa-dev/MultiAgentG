@@ -603,6 +603,9 @@ def _riesgo_de_git(guion: Analisis) -> str | None:
 #: What `mag mcp` does to the user's servers. `list` only reads them.
 _MCP_CHANGES = frozenset({"add", "remove", "auth", "logout"})
 
+#: What of `mag service` prints the credentials of the server it starts.
+_SERVICE_STARTS = frozenset({"start", "restart"})
+
 
 def _is_this_product(word: str) -> bool:
     """Whether `word` names the CLI: the program, or its module after `-m`."""
@@ -612,20 +615,18 @@ def _is_this_product(word: str) -> bool:
     return name in ("mag", "multiagentg") or name.startswith("multiagentg.")
 
 
-def _changes_mcp_servers(guion: Analisis) -> bool:
-    """Whether a command of the script changes the user's MCP servers.
-
-    A server is something the user declares, so no command of the model does:
-    it would get the network and the tools of one that nobody chose.
-    """
+def _runs_of_this_product(
+    guion: Analisis, command: str, actions: frozenset[str]
+) -> bool:
+    """Whether a command of the script runs one of `actions` of `mag <command>`."""
     for invocation in guion.invocaciones:
         words = [invocation.programa or "", *(w.texto for w in invocation.palabras)]
         for index, word in enumerate(words):
             rest = words[index + 1 :]
             if (
                 _is_this_product(word)
-                and "mcp" in rest
-                and not _MCP_CHANGES.isdisjoint(rest[rest.index("mcp") + 1 :])
+                and command in rest
+                and not actions.isdisjoint(rest[rest.index(command) + 1 :])
             ):
                 return True
     return False
@@ -813,11 +814,20 @@ def decidir_comando(
     frontera = _frontera_del_guion(guion, contexto, cwd)
     if frontera is not None and frontera[0] == "deny":
         return Decision(Accion.DENEGAR, riesgo, frontera[1])
-    if _changes_mcp_servers(guion):
+    # A server is something the user declares: one the model added would get the
+    # network and the tools that nobody chose.
+    if _runs_of_this_product(guion, "mcp", _MCP_CHANGES):
         return Decision(
             Accion.DENEGAR,
             riesgo,
             "the user's MCP servers are changed by the user only (`mag mcp`)",
+        )
+    if _runs_of_this_product(guion, "service", _SERVICE_STARTS):
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "the service is started by the user only (`mag service`): it prints "
+            "the user's credentials",
         )
 
     if _diff_opaco(guion, contexto):

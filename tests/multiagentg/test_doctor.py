@@ -94,7 +94,7 @@ def test_check_lock_warns_when_another_instance_holds_it(tmp_path) -> None:
     with retiene_el_candado(tmp_path / "mag.lock"):
         result = doctor.check_lock(tmp_path)
     assert result.status is doctor.Status.WARN
-    assert "mag stop" in result.hint
+    assert "mag service stop" in result.hint
 
 
 def test_check_agents_never_fails(tmp_path) -> None:
