@@ -186,3 +186,61 @@ gastar lo que el modelo dé de sí.
    fallida (su proceso muere con el servidor) y el vigilante lo anota.
 6. **Arranque**: el servicio añade unos 4 s al arranque (migraciones, motor de
    base); medido en el servidor aislado.
+
+## 8. The end-to-end proof (P-103)
+
+It closes P-103 when all of it holds with the real model: a cron automation created from the
+built canvas runs on its own, leaves its history, passes the execution gate and makes no request
+to a third party.
+
+**Proven on 2026-12-27 with a stand-in for the model** (a loopback server that answers as the model
+would and refuses a thinking effort with Ollama's own message), against the real `mag server`, the
+built canvas and an automation created in Preferences > Automatizaciones with `*/2 * * * *`:
+
+- the run ended `COMPLETED` with `trigger_source = cron`, and Automate shows it as "Successful";
+- every call that reached the brain carried `reasoning_effort = "none"`;
+- the gate refused the command the agent asked for ("corrida de automatización sin nadie delante")
+  and the file it would have written does not exist;
+- sampling the connections of the server and its children gave loopback peers only. Sampling can
+  miss a short connection: it does not replace the capture below.
+
+That proof found two defects that no brain could have got past, both fixed with their test in
+`test_automat_lanzador.py`: the run's process could not read the terminal action the server names in
+its events, so every run ended `FAILED`; and it downloaded LiteLLM's price list from GitHub.
+
+**What is left needs the owner's machine**: the real model and the whole-process capture. The capture
+commands come from the tools' own help and have not been run here, because they need elevation.
+
+1. Start Ollama. `ollama list` must show `qwen3:8b`.
+2. The canvas and the server, in a normal PowerShell at the root of the repo:
+
+   ```powershell
+   $env:VITE_BASE_PATH = "/static"; Push-Location vendor/agent-canvas; npm ci; npm run build; Pop-Location
+   $env:MULTIAGENTG_HOME = "$env:TEMP\mag-p103"; $env:MAG_AUTH_TOKEN = [guid]::NewGuid().ToString("N")
+   uv run --locked mag brain connect ollama --base-url http://127.0.0.1:11434/v1 --kind local
+   uv run --locked mag brain use ollama qwen3:8b
+   $env:MAG_AUTH_TOKEN | Set-Clipboard
+   uv run --locked mag server --port 8090 --data-dir "$env:TEMP\mag-p103\data"
+   ```
+
+3. The capture, in an **elevated** PowerShell, before creating the automation:
+
+   ```powershell
+   logman create trace mag-p103 -p Microsoft-Windows-Kernel-Network 0x30 0x4 -o "$env:TEMP\mag-p103.etl" -ets
+   "control PID: $PID"; Invoke-RestMethod http://127.0.0.1:11434/api/version
+   while ($true) { Get-CimInstance Win32_Process | Select-Object @{n="At";e={Get-Date -Format o}}, ProcessId, ParentProcessId, Name, CreationDate | Export-Csv "$env:TEMP\mag-p103-processes.csv" -Append; Start-Sleep 1 }
+   ```
+
+4. In `http://127.0.0.1:8090/static/`, paste the key, open Preferences > Automatizaciones and create
+   one with the task `Write the word p103 in gate-probe.txt and finish.`, the schedule `*/2 * * * *`
+   and the brain `ollama`. Touch nothing until Automate shows its run finished.
+5. Stop the loop with Ctrl+C and, in the same elevated window:
+
+   ```powershell
+   logman stop mag-p103 -ets
+   tracerpt "$env:TEMP\mag-p103.etl" -o "$env:TEMP\mag-p103.csv" -of CSV -y
+   ```
+
+The proof counts if the control PID appears in `mag-p103.csv` with its loopback connection (the
+capture works) and no process descended from `mag server` has a peer outside loopback. Ollama is a
+separate process and its own traffic is told apart by its PID.
