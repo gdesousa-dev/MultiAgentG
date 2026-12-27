@@ -504,7 +504,78 @@ def test_quien_se_va_no_espera_mas_que_su_reemplazo(
     relevo.solicitar_salida()
     assert servidor.should_exit is True
     assert servidor.config.timeout_graceful_shutdown == relevo.DRENAJE_S
-    assert relevo.DRENAJE_S < relevo.ESPERA_S
+    # The whole exit fits in the wait of whoever comes next.
+    assert relevo.DRENAJE_S < relevo.SALIDA_S < relevo.ESPERA_S
+    assert relevo.ESPERA_ARRANQUE_S > relevo.ESPERA_S
+
+
+#: A server that has finished and whose process has a thread that never will: the
+#: one that waits for a model. `run` waits for it, as asyncio does.
+TERCO = """
+import asyncio, sys, threading, time
+from multiagentg.infrastructure.agent_server import relevo
+
+
+class Servidor:
+    should_exit = False
+
+    async def serve(self, sockets=None):
+        print("sirve", flush=True)
+        while not self.should_exit:
+            await asyncio.sleep(0.01)
+        print("cerrado", flush=True)
+
+    def run(self):
+        async def todo():
+            asyncio.get_running_loop().run_in_executor(None, threading.Event().wait)
+            await self.serve()
+
+        asyncio.run(todo())
+
+
+relevo.REMATE_S = 0.2
+servidor = Servidor()
+relevo.instalar_servidor(servidor)
+if sys.argv[1] == "pedido":
+    threading.Timer(0.2, relevo.solicitar_salida).start()
+else:
+    servidor.should_exit = True
+relevo.servir(servidor, dedicado=sys.argv[1] == "dedicado")
+"""
+
+
+@pytest.mark.parametrize("como", ["pedido", "dedicado", "a-mano"])
+def test_un_servidor_cerrado_no_sigue_siendo_un_proceso(como: str) -> None:
+    """A028-behaviour-01: the process that waited for a model kept the lock of
+    the folder, and its replacement gave up and left nobody serving."""
+    hecho = subprocess.run(
+        [sys.executable, "-c", TERCO, como],
+        env=os.environ | {"PYTHONPATH": str(RAIZ / "src")},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=PLAZO_PROCESO_S,
+    )
+    assert hecho.returncode == 0, hecho.stderr
+    assert hecho.stdout.split() == ["sirve", "cerrado"]
+    assert "its process is ended" in hecho.stderr
+
+
+def test_un_servidor_que_termina_bien_no_se_lleva_el_proceso() -> None:
+    """Whoever runs the server inside a longer program goes on with it."""
+    codigo = TERCO.replace("threading.Event().wait", "time.sleep, 0") + (
+        "time.sleep(1)\nprint('sigue', flush=True)\nsys.exit(3)\n"
+    )
+    hecho = subprocess.run(
+        [sys.executable, "-c", codigo, "a-mano"],
+        env=os.environ | {"PYTHONPATH": str(RAIZ / "src")},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=PLAZO_PROCESO_S,
+    )
+    assert hecho.returncode == 3, hecho.stderr
+    assert hecho.stdout.split() == ["sirve", "cerrado", "sigue"]
 
 
 @pytest.fixture

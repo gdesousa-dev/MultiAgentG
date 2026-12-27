@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from multiagentg.infrastructure.service import farewell
 from multiagentg.infrastructure.service.state import ServiceError, ServiceRecord
 
 #: How long a worker has to leave on its own: `relevo.ESPERA_S`. Repeated because
@@ -91,6 +92,9 @@ class System:
         except subprocess.SubprocessError as exc:
             raise OSError("taskkill did not do it") from exc
 
+    def farewell(self, instance: str, pid: int) -> None:
+        farewell.ask(instance, pid)
+
     def killpg(self, pid: int, number: int) -> None:
         if sys.platform != "win32":
             os.killpg(pid, number)
@@ -120,13 +124,12 @@ def stop(record: ServiceRecord, system: System, wait_s: float = STOP_WAIT_S) -> 
     """End the recorded worker: ask, wait, check again who it is, and only then force.
 
     Returns once the worker is gone. On POSIX the worker leads its own process
-    group and the signal is for the group; on Windows `taskkill /T` covers the
-    tree. Windows usually refuses the polite request to a process without a
-    window, and the wait is spent whole.
+    group and the signals are for the group. On Windows the request is the event
+    the worker listens to (`farewell`), and `taskkill /T` covers the tree.
     """
     _require_match(record, system)
     with contextlib.suppress(OSError):
-        _request_exit(record.pid, system)
+        _request_exit(record, system)
     if _gone_within(record, system, wait_s):
         return
     _require_match(record, system)
@@ -144,11 +147,11 @@ def kill_tree(pid: int, system: System) -> None:
         system.killpg(pid, SIGKILL)
 
 
-def _request_exit(pid: int, system: System) -> None:
+def _request_exit(record: ServiceRecord, system: System) -> None:
     if system.platform == "win32":
-        system.taskkill("/PID", str(pid), "/T")
+        system.farewell(record.instance, record.pid)
     else:
-        system.killpg(pid, signal.SIGTERM)
+        system.killpg(record.pid, signal.SIGTERM)
 
 
 def _require_match(record: ServiceRecord, system: System) -> None:

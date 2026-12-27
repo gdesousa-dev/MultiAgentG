@@ -43,6 +43,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -80,9 +81,21 @@ SONDEO_S = 0.25
 #: outlast `ESPERA_S`.
 DRENAJE_S = 30
 
+#: The same wait when nobody takes over: a server that is only being stopped.
+DRENAJE_AL_PARAR_S = 10
+
+#: How long a server that was asked to leave may still be a process, in seconds.
+#: Under `ESPERA_S`, which is what its replacement waits for the state folder.
+SALIDA_S = 50.0
+
+#: How long the process may outlive the end of its server, in seconds. What is
+#: left by then is a thread nobody can interrupt, typically the one waiting for
+#: a model to answer: its conversation is already paused and closed.
+REMATE_S = 5.0
+
 #: How long the caller waits for the new run to answer, in seconds: the handover
-#: above plus the boot of a whole server.
-ESPERA_ARRANQUE_S = 180.0
+#: above plus the boot of a whole server, for which the window waits 180 s.
+ESPERA_ARRANQUE_S = ESPERA_S + 180.0
 
 #: The route that asks for a restart. Loopback only, like every route of this
 #: product; the nonce is what makes the request the one this machine asked for.
@@ -489,22 +502,101 @@ def solicitar_reinicio(
 _SERVIDOR: list[Any] = []
 
 
+class Final:
+    """The end of this process, by a moment that can only come closer.
+
+    A server that has closed everything can still be a process: the interpreter
+    waits for its threads, and one of them may be waiting for a model for as long
+    as the model likes. It keeps the lock of the state folder meanwhile, so the
+    server that should follow cannot start.
+    """
+
+    def __init__(self) -> None:
+        self._limite: float | None = None
+        self._cambio = threading.Condition()
+
+    def antes_de(self, segundos: float) -> None:
+        """End the process in `segundos` at most, unless it ends by itself."""
+        limite = time.monotonic() + segundos
+        with self._cambio:
+            nuevo = self._limite is None
+            if self._limite is None or limite < self._limite:
+                self._limite = limite
+            self._cambio.notify()
+        if nuevo:
+            threading.Thread(target=self._vigilar, name="final", daemon=True).start()
+
+    def anular(self) -> None:
+        with self._cambio:
+            self._limite = None
+            self._cambio.notify()
+
+    def _vigilar(self) -> None:
+        with self._cambio:
+            while self._limite is not None:
+                resto = self._limite - time.monotonic()
+                if resto <= 0:
+                    break
+                self._cambio.wait(resto)
+            else:
+                return
+        with contextlib.suppress(Exception):
+            sys.stderr.write("The server is closed and its process is ended.\n")
+            sys.stderr.flush()
+        os._exit(0)
+
+
+#: The end of the process of each server above, in the same order.
+_FINALES: list[Final] = []
+
+
 def instalar_servidor(servidor: Any) -> None:
     """Remember the server this process runs, so a request can stop it."""
     _SERVIDOR.append(servidor)
 
 
-def solicitar_salida() -> None:
+def servir(servidor: Any, dedicado: bool = False) -> None:
+    """Run `servidor`, and do not let the process outlive it for long.
+
+    `dedicado` says that the process exists for this server and nothing follows
+    it, like the worker of the per-user service. Otherwise the end is only forced
+    while `run` has not returned or when a replacement is waiting.
+    """
+    final = Final()
+    _FINALES.append(final)
+    sirve = getattr(servidor, "serve", None)
+    if sirve is not None:
+
+        async def serve(sockets: Any = None) -> None:
+            try:
+                await sirve(sockets)
+            finally:
+                final.antes_de(REMATE_S)
+
+        servidor.serve = serve
+    try:
+        servidor.run()
+    finally:
+        if final in _FINALES:
+            _FINALES.remove(final)
+            if not dedicado:
+                final.anular()
+
+
+def solicitar_salida(drenaje_s: int = DRENAJE_S) -> None:
     """Ask uvicorn to stop serving: the graceful exit of a running server.
 
     uvicorn checks `should_exit` between requests, so a request that answers
-    first —this one— is answered, and the shutdown starts afterwards.
+    first —this one— is answered, and the shutdown starts afterwards. From here
+    on the process has a last moment, and `servir` can no longer lift it.
     """
     for servidor in _SERVIDOR:
         with contextlib.suppress(AttributeError, TypeError):
-            servidor.config.timeout_graceful_shutdown = DRENAJE_S
+            servidor.config.timeout_graceful_shutdown = drenaje_s
         with contextlib.suppress(AttributeError, TypeError):
             servidor.should_exit = True
+    while _FINALES:
+        _FINALES.pop().antes_de(SALIDA_S)
 
 
 def instalar_ruta(app, token: str, aprobacion: str, registro: Registro | None) -> None:

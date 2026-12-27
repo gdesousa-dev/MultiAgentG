@@ -198,11 +198,9 @@ service runs a second `mag server` on the same folder refuses too; neither one c
 
 `stop` ends only the process that `start` launched, which it recognises by its start instant and
 its instance, never by its number alone. It asks first, waits up to 60 seconds and only then
-forces it:
-
-- on Linux and macOS the request is `SIGTERM`, and the server closes in order;
-- on Windows the request is `taskkill` without `/F`. Windows refuses it for a process without a
-  window, so expect `stop` and `restart` to take the 60 seconds there and to end by force.
+forces it. The request is `SIGTERM` on Linux and macOS, and on Windows a system event that only
+your own user can signal. Either way the server closes in order and a stop takes a few seconds:
+an agent that was working is paused, and its conversation is there when the service comes back.
 
 `mag server set` and `mag server unset` also reach the service: the running worker is replaced
 by a new process and the command ends when that one is serving. The service is the same one, so

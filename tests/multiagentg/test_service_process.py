@@ -16,9 +16,10 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure.agent_server import relevo
-from multiagentg.infrastructure.service import process, state
+from multiagentg.infrastructure.service import farewell, process, state
 from tests.multiagentg.plazos import PLAZO_HOLGADO_S
 
+RAIZ = Path(__file__).resolve().parents[2]
 INSTANCE = "0e4e2f8e-5a0f-4a53-9b5e-3f1f6d1f0a11"
 PID = 4242
 COMMAND = (
@@ -37,7 +38,7 @@ RECORD = state.ServiceRecord(
 )
 
 GRACEFUL = {
-    "win32": ("taskkill", "/PID", "4242", "/T"),
+    "win32": ("farewell", INSTANCE, 4242),
     "linux": ("killpg", 4242, 15),
 }
 FORCED = {
@@ -72,6 +73,9 @@ class FakeSystem(process.System):
 
     def taskkill(self, *arguments: str) -> None:
         self._signal(("taskkill", *arguments))
+
+    def farewell(self, instance: str, pid: int) -> None:
+        self._signal(("farewell", instance, pid))
 
     def killpg(self, pid: int, number: int) -> None:
         self._signal(("killpg", pid, number))
@@ -336,6 +340,108 @@ def test_a_real_process_of_another_instance_survives(
     with pytest.raises(process.StopError):
         process.stop(foreign, process.System(), wait_s=0.0)
     assert child.poll() is None
+
+
+# --- The request to leave ----------------------------------------------------
+
+#: A worker that only knows how to be asked to leave, and says how it did.
+POLITE = """
+import os, signal, sys, threading
+from multiagentg.infrastructure.service import farewell
+
+asked = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: asked.set())
+farewell.listen(sys.argv[-1], os.getpid(), asked.set)
+print("up", flush=True)
+while not asked.wait(0.1):
+    pass
+print("asked", flush=True)
+sys.exit(7)
+"""
+
+
+@pytest.fixture
+def polite() -> Iterator[subprocess.Popen[bytes]]:
+    options: dict = {} if sys.platform == "win32" else {"start_new_session": True}
+    environment = os.environ | {"PYTHONPATH": str(RAIZ / "src")}
+    options |= relevo.detached_launch(environment)
+    started = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            POLITE,
+            "multiagentg.presentation.cli",
+            "--daemon-instance",
+            INSTANCE,
+        ],
+        stdout=subprocess.PIPE,
+        **options,
+    )
+    try:
+        assert started.stdout is not None
+        assert started.stdout.readline().strip() == b"up"
+        yield started
+    finally:
+        started.kill()
+        started.communicate(timeout=PLAZO_HOLGADO_S)
+
+
+def test_a_real_worker_leaves_on_its_own_when_it_is_asked(
+    polite: subprocess.Popen[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forced: list[int] = []
+    monkeypatch.setattr(process, "kill_tree", lambda pid, _system: forced.append(pid))
+    process.stop(_record_of(polite.pid), process.System())
+    assert polite.wait(timeout=PLAZO_HOLGADO_S) == 7
+    assert forced == []
+
+
+def test_only_the_user_of_the_worker_may_ask_it() -> None:
+    """The access list names one user and nobody else: neither everyone, nor the
+    administrators, nor the other sessions."""
+    if sys.platform != "win32":
+        # There the request is a signal, and the kernel makes the same check.
+        with pytest.raises(OSError, match="only exist on Windows"):
+            farewell.ask(INSTANCE, os.getpid())
+        return
+    name = farewell._name(INSTANCE, os.getpid())
+    handle = farewell._create_event(name)
+    try:
+        assert _access_list_of(handle) == f"D:P(A;;0x1f0003;;;{farewell._user_sid()})"
+        with pytest.raises(OSError, match=r"."):
+            farewell._create_event(name)
+    finally:
+        farewell._kernel32().CloseHandle(handle)
+    with pytest.raises(OSError, match=r"."):
+        farewell.ask(INSTANCE, os.getpid())
+
+
+def _access_list_of(handle: int) -> str:
+    """The access list the system keeps for an object, in its own notation."""
+    if sys.platform != "win32":
+        raise OSError("access lists only exist on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel_object, dacl = 6, 4
+    descriptor, text = ctypes.c_void_p(), ctypes.c_wchar_p()
+    advapi32.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        *[ctypes.c_void_p] * 4,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    failed = advapi32.GetSecurityInfo(
+        handle, kernel_object, dacl, None, None, None, None, ctypes.byref(descriptor)
+    )
+    assert not failed
+    assert advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, 1, dacl, ctypes.byref(text), None
+    )
+    assert text.value is not None
+    return text.value
 
 
 # --- The two POSIX queries, on text ------------------------------------------

@@ -23,14 +23,15 @@ from typing import Any
 
 import pytest
 
-from multiagentg.infrastructure import canal_token, doctor
+from multiagentg.infrastructure import canal_token
 from multiagentg.infrastructure.agent_server import entorno_servidor, relevo
 from multiagentg.infrastructure.agent_server.agent_server import _server_info_payload
 from multiagentg.infrastructure.service import lifecycle, log, process, state
 from multiagentg.infrastructure.service.lifecycle import Health, Service, Timing
 from multiagentg.presentation import cli
 from tests.multiagentg.otra_instancia import retiene_el_candado
-from tests.multiagentg.plazos import PLAZO_HOLGADO_S, PLAZO_PROCESO_S
+from tests.multiagentg.plazos import PLAZO_HOLGADO_S
+from tests.multiagentg.servicio_en_vivo import run_scenario
 from tests.multiagentg.test_service_process import (
     FORCED,
     GRACEFUL,
@@ -39,8 +40,6 @@ from tests.multiagentg.test_service_process import (
     RECORD,
     FakeSystem,
 )
-
-RAIZ = Path(__file__).resolve().parents[2]
 
 
 class Pipe(io.BytesIO):
@@ -947,73 +946,6 @@ def test_an_instance_that_is_not_a_uuid_is_refused(
 
 # --- The real worker ---------------------------------------------------------
 
-#: What every scenario needs: the commands as they are typed, against a port and
-#: with waits of the test. The port and the waits are the only two things a
-#: person cannot choose, and the only two that change here.
-PRELUDE = f"""
-import contextlib, io, json, os, subprocess, sys, urllib.error, urllib.request
-from pathlib import Path
-
-from multiagentg.infrastructure import canal_token, doctor
-from multiagentg.infrastructure.service import lifecycle, process, state
-from multiagentg.presentation import cli
-
-folder, port = Path(os.environ["MULTIAGENTG_HOME"]), int(sys.argv[1])
-doctor.DEFAULT_PORT = port
-WINDOWS = sys.platform == "win32"
-timing = lifecycle.Timing(
-    ready_s={PLAZO_PROCESO_S!r},
-    # Windows always spends this wait: the worker has no window to close.
-    stop_s=2.0 if WINDOWS else {PLAZO_HOLGADO_S!r},
-    release_s={PLAZO_HOLGADO_S!r},
-    health_s={PLAZO_HOLGADO_S!r},
-)
-lifecycle.Timing = lambda: timing
-system = process.System()
-
-
-def mag(*words):
-    out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8") for _ in range(2))
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = cli.main(list(words))
-    for stream in (out, err):
-        stream.flush()
-    return code, out.buffer.getvalue().decode(), err.buffer.getvalue().decode()
-
-
-def record():
-    return json.loads((folder / "daemon.json").read_text(encoding="utf-8"))
-
-
-def get(route, token=None):
-    headers = {{"Authorization": "Bearer " + token}} if token else {{}}
-    request = urllib.request.Request(f"http://127.0.0.1:{{port}}{{route}}", headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout={PLAZO_HOLGADO_S!r}) as answer:
-            return answer.status, answer.read().decode()
-    except urllib.error.HTTPError as refused:
-        return refused.code, ""
-
-
-def credentials(frame):
-    data = json.loads(frame.split(" ", 1)[1])
-    return [data["token"], data["approval"]]
-
-
-def alive(entry):
-    found = system.inspect(entry["pid"])
-    return found is not None and found.start == entry["start_identity"]
-
-
-seen = {{}}
-try:
-    exec(Path(sys.argv[2]).read_text(encoding="utf-8"))
-finally:
-    seen["cleanup"] = mag("service", "stop")
-    seen["log"] = (folder / "logs/service.log").read_text(encoding="utf-8")
-    print("SEEN " + json.dumps(seen))
-"""
-
 SCENARIO = """
 seen["before"] = mag("service", "status")
 kept = folder / "conversations" / "0123" / "base_state.json"
@@ -1099,42 +1031,6 @@ seen["stop"] = mag("service", "stop")
 seen["last_alive"] = alive(seen["last"])
 seen["after"] = mag("service", "status")
 """
-
-
-def run_scenario(base: Path, scenario: str) -> dict:
-    """Run one scenario in a process of its own, with a state of its own."""
-    folder, script = base / "state", base / "scenario.py"
-    folder.mkdir()
-    script.write_text(scenario, encoding="utf-8")
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in ("MAG_AUTH_TOKEN", "OH_PERSISTENCE_DIR", "OH_SECRET_KEY")
-    }
-    environment |= {
-        "PYTHONPATH": os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")]),
-        "PYTHONUTF8": "1",
-        "MULTIAGENTG_HOME": str(folder),
-        "HOME": str(folder),
-        "USERPROFILE": str(folder),
-    }
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
-    assert port != doctor.DEFAULT_PORT
-    done = subprocess.run(
-        [sys.executable, "-c", PRELUDE, str(port), str(script)],
-        cwd=base,
-        env=environment,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=PLAZO_PROCESO_S * 4,
-    )
-    lines = [x for x in done.stdout.splitlines() if x.startswith("SEEN ")]
-    assert lines, done.stdout + done.stderr
-    assert done.returncode == 0, lines[-1] + done.stderr
-    return json.loads(lines[-1].removeprefix("SEEN "))
 
 
 @pytest.fixture(scope="module")

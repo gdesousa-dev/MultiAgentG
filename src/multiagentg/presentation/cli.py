@@ -2019,7 +2019,7 @@ def _servir(
             # B-15: el objeto servidor queda a mano de `relevo`, que es lo que
             # `POST /api/motor/reiniciar` usa para pedir la salida elegante.
             relevo.instalar_servidor(servidor)
-            hilo = threading.Thread(target=servidor.run, daemon=True)
+            hilo = threading.Thread(target=relevo.servir, args=(servidor,), daemon=True)
             hilo.start()
             # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
             # esta ventana, el hilo muere y con él el servidor.
@@ -2036,16 +2036,26 @@ def _servir(
         )
         relevo.instalar_servidor(servidor)
         if not instancia:
-            servidor.run()
+            relevo.servir(servidor)
             return 0
-        from multiagentg.infrastructure.service import lifecycle
+        from multiagentg.infrastructure.service import farewell, lifecycle
 
-        # A browser that keeps a stream open must not outlast the wait of `stop`.
-        servidor.config.timeout_graceful_shutdown = relevo.DRENAJE_S
+        # What `mag service stop` does: `SIGTERM` on POSIX, which uvicorn hears
+        # by itself, and this request on Windows. A browser that keeps a stream
+        # open must not make either of them long.
+        servidor.config.timeout_graceful_shutdown = relevo.DRENAJE_AL_PARAR_S
+        try:
+            farewell.listen(
+                instancia,
+                os.getpid(),
+                lambda: relevo.solicitar_salida(relevo.DRENAJE_AL_PARAR_S),
+            )
+        except OSError as e:
+            stream.write(f"Warning: `mag service stop` will have to force: {e}\n")
         with lifecycle.publication(
             legacy_cfg.data_dir, instancia, mount.host, mount.port
         ):
-            servidor.run()
+            relevo.servir(servidor, dedicado=True)
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
