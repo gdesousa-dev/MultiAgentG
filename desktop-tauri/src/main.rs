@@ -11,17 +11,25 @@
 
 mod instancia;
 mod motor;
+mod servicio;
 mod trabajo;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tauri::webview::PageLoadEvent;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const ETIQUETA: &str = "principal";
+
+/// Cuánto se espera a que la ventana tenga su primera página. Hasta entonces su
+/// dirección es `about:blank`, y las páginas de error que salían de ella eran
+/// una ventana en blanco (medido el 2026-12-27).
+const PRIMERA_PAGINA: Duration = Duration::from_secs(30);
 
 /// Lo que hay que parar al cerrar: el motor y el objeto que mata a su familia.
 struct Vivo {
@@ -60,7 +68,14 @@ fn parar(vivo: &Compartido, dir_logs: &Path) {
 /// ¿Puede la ventana ir a esta dirección? Solo a su página de carga y al motor;
 /// cualquier otro `http(s)` se abre en el navegador y la ventana se queda donde
 /// estaba, para que el token no llegue a ningún sitio ajeno.
-fn navegacion_permitida(url: &Url, origen_motor: &str) -> bool {
+///
+/// El botón «parar el servicio» de la página de carga es una dirección suya que no
+/// existe: aquí se convierte en el aviso que `arrancar` espera, y no se abre.
+fn navegacion_permitida(url: &Url, origen_motor: &str, parar_servicio: &Sender<()>) -> bool {
+    if es_parar_servicio(url) {
+        let _ = parar_servicio.send(());
+        return false;
+    }
     if matches!(url.scheme(), "tauri" | "about") {
         return true;
     }
@@ -74,6 +89,11 @@ fn navegacion_permitida(url: &Url, origen_motor: &str) -> bool {
         abrir_en_el_navegador(url);
     }
     false
+}
+
+fn es_parar_servicio(url: &Url) -> bool {
+    let de_la_pagina = url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost");
+    de_la_pagina && url.path() == servicio::RUTA_PARAR
 }
 
 fn abrir_en_el_navegador(url: &Url) {
@@ -104,6 +124,43 @@ fn mostrar_error(
     let _ = ventana.navigate(url);
 }
 
+/// Lleva la ventana a su página en uno de sus otros estados: la carga (sin
+/// ninguno), el servicio en marcha o su parada.
+fn mostrar_pagina(ventana: &WebviewWindow, carga: &Url, estado: Option<&str>) {
+    let mut url = carga.clone();
+    url.set_path("/index.html");
+    url.set_query(estado);
+    let _ = ventana.navigate(url);
+}
+
+/// Con el servicio en marcha, lo dice y espera a que se pida pararlo. La
+/// respuesta es si la ventana puede seguir y lanzar su motor.
+fn sin_servicio(a: &Arranque) -> bool {
+    if !servicio::en_marcha(&a.dir_estado) {
+        return true;
+    }
+    bitacora(&a.dir_logs, "el servicio está en marcha: la ventana espera");
+    mostrar_pagina(&a.ventana, &a.carga, Some("servicio=1"));
+    if a.parar_servicio.recv().is_err() {
+        return false; // se está cerrando
+    }
+    mostrar_pagina(&a.ventana, &a.carga, Some("parando=1"));
+    if let Err(motivo) = servicio::parar(&a.motor) {
+        bitacora(&a.dir_logs, &format!("el servicio no se paró: {motivo}"));
+        mostrar_error(
+            &a.ventana,
+            &a.carga,
+            "El servicio no se pudo parar",
+            &motivo,
+            &a.dir_logs,
+        );
+        return false;
+    }
+    bitacora(&a.dir_logs, "servicio parado desde la ventana");
+    mostrar_pagina(&a.ventana, &a.carga, None);
+    true
+}
+
 struct Arranque {
     ventana: WebviewWindow,
     carga: Url,
@@ -112,14 +169,24 @@ struct Arranque {
     token: String,
     aprobacion: String,
     origen: String,
+    dir_estado: PathBuf,
     dir_logs: PathBuf,
     vivo: Compartido,
+    parar_servicio: Receiver<()>,
+    pagina_lista: Receiver<Url>,
 }
 
 /// Lanza el motor, espera a que responda y lleva la ventana a su interfaz. Se
 /// queda vigilando: si el motor muere, la ventana lo dice.
-fn arrancar(a: Arranque) {
+fn arrancar(mut a: Arranque) {
+    if let Ok(primera) = a.pagina_lista.recv_timeout(PRIMERA_PAGINA) {
+        a.carga = primera;
+    }
+    if !sin_servicio(&a) {
+        return;
+    }
     let registro = a.dir_logs.join("motor.log");
+    let desde = std::fs::metadata(&registro).map(|m| m.len()).unwrap_or(0);
     bitacora(
         &a.dir_logs,
         &format!("motor: {:?}, puerto {}", a.motor, a.puerto),
@@ -165,10 +232,13 @@ fn arrancar(a: Arranque) {
             }
         }
         motor::Espera::Murio(codigo) => {
-            let detalle = format!(
-                "El motor se cerró al arrancar ({}).",
-                motor::describir_salida(codigo)
-            );
+            let detalle = match motor::motivo_del_cierre(&registro, desde) {
+                Some(motivo) => format!("El motor se cerró al arrancar: {motivo}"),
+                None => format!(
+                    "El motor se cerró al arrancar ({}).",
+                    motor::describir_salida(codigo)
+                ),
+            };
             bitacora(&a.dir_logs, &detalle);
             mostrar_error(
                 &a.ventana,
@@ -249,13 +319,22 @@ fn main() {
             let origen = format!("http://{}:{}", motor::HOST, puerto);
 
             let origen_navegacion = origen.clone();
+            let (pedir_parada, parar_servicio) = channel();
+            let (avisar_pagina, pagina_lista) = channel();
             let ventana =
                 WebviewWindowBuilder::new(app, ETIQUETA, WebviewUrl::App("index.html".into()))
                     .title("MultiAgentG")
                     .inner_size(1280.0, 800.0)
                     .min_inner_size(900.0, 600.0)
                     .initialization_script(motor::script_de_inicio(&token, &aprobacion, &origen))
-                    .on_navigation(move |url| navegacion_permitida(url, &origen_navegacion))
+                    .on_page_load(move |_, carga| {
+                        if carga.event() == PageLoadEvent::Finished {
+                            let _ = avisar_pagina.send(carga.url().clone());
+                        }
+                    })
+                    .on_navigation(move |url| {
+                        navegacion_permitida(url, &origen_navegacion, &pedir_parada)
+                    })
                     .build()?;
             let carga = ventana.url()?;
 
@@ -268,8 +347,11 @@ fn main() {
                 token,
                 aprobacion,
                 origen,
+                dir_estado: dir_estado.clone(),
                 dir_logs: dir_logs.clone(),
                 vivo: vivo.clone(),
+                parar_servicio,
+                pagina_lista,
             };
             std::thread::spawn(move || arrancar(arranque));
             Ok(())
@@ -292,4 +374,37 @@ fn main() {
         .on_window_event(al_cerrar)
         .run(tauri::generate_context!())
         .expect("error al correr MultiAgentG");
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    const MOTOR: &str = "http://127.0.0.1:5000";
+
+    #[test]
+    fn el_boton_de_la_pagina_pide_parar_y_no_abre_nada() {
+        let (pedir, pedidos) = channel();
+        for pagina in ["http://tauri.localhost", "tauri://localhost"] {
+            let url = Url::parse(&format!("{pagina}{}", servicio::RUTA_PARAR)).unwrap();
+            assert!(!navegacion_permitida(&url, MOTOR, &pedir));
+            assert!(pedidos.try_recv().is_ok());
+        }
+    }
+
+    #[test]
+    fn ir_a_otro_sitio_no_para_el_servicio() {
+        let (pedir, pedidos) = channel();
+        for destino in [
+            "http://tauri.localhost/index.html",
+            "http://127.0.0.1:5000/parar-servicio",
+        ] {
+            assert!(navegacion_permitida(
+                &Url::parse(destino).unwrap(),
+                MOTOR,
+                &pedir
+            ));
+        }
+        assert!(pedidos.try_recv().is_err());
+    }
 }

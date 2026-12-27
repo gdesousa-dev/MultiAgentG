@@ -8,7 +8,7 @@
 //! línea de órdenes, por el entorno del hijo ni por lo que el servidor imprime.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -155,6 +155,27 @@ pub fn describir_salida(codigo: Option<i32>) -> String {
         Some(c) => format!("código {c}"),
         None => "sin código de salida".to_string(),
     }
+}
+
+/// Lo que el motor dijo antes de cerrarse: la última línea `Error: …` que dejó en
+/// su registro a partir de `desde`, que es donde empezó este arranque.
+pub fn motivo_del_cierre(registro: &Path, desde: u64) -> Option<String> {
+    let mut fichero = File::open(registro).ok()?;
+    fichero.seek(SeekFrom::Start(desde)).ok()?;
+    let mut contenido = Vec::new();
+    fichero.take(1_000_000).read_to_end(&mut contenido).ok()?;
+    let texto = String::from_utf8_lossy(&contenido);
+    let linea = texto
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("Error: "))?;
+    Some(
+        linea
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(500)
+            .collect(),
+    )
 }
 
 /// Espera a que el motor responda, a que muera o a que se acabe el plazo.
@@ -442,10 +463,7 @@ mod pruebas {
         // del canal, no una tubería que queda abierta).
         let mut destino: Vec<u8> = Vec::new();
         escribir_marco(&mut destino, "sesion", "aprobacion").unwrap();
-        assert_eq!(
-            destino,
-            marco_del_canal("sesion", "aprobacion").as_bytes()
-        );
+        assert_eq!(destino, marco_del_canal("sesion", "aprobacion").as_bytes());
     }
 
     /// Un servidor mínimo que contesta una vez con `respuesta`.
@@ -484,6 +502,22 @@ mod pruebas {
     fn la_salida_del_motor_se_cuenta_en_castellano() {
         assert_eq!(describir_salida(Some(1)), "código 1");
         assert_eq!(describir_salida(None), "sin código de salida");
+    }
+
+    #[test]
+    fn el_motivo_del_cierre_es_el_de_este_arranque() {
+        let registro = carpeta_temporal("motivo").join("motor.log");
+        std::fs::write(&registro, "Error: de otro dia\n").unwrap();
+        let desde = std::fs::metadata(&registro).unwrap().len();
+        assert_eq!(motivo_del_cierre(&registro, desde), None);
+        let mut f = OpenOptions::new().append(true).open(&registro).unwrap();
+        f.write_all(b"Aviso: algo\r\nError: another server is using it\r\nadios\r\n")
+            .unwrap();
+        assert_eq!(
+            motivo_del_cierre(&registro, desde).as_deref(),
+            Some("another server is using it")
+        );
+        assert_eq!(motivo_del_cierre(Path::new("no-existe"), 0), None);
     }
 
     #[test]

@@ -1782,8 +1782,6 @@ def _cerrar_fila(stream) -> None:
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
-    from multiagentg.infrastructure import canal_token
-
     # Spec 028: the worker of `mag service` has no terminal, so its output goes
     # to its log from the first line, before anything here can print.
     instancia = getattr(args, "daemon_instance", "")
@@ -1801,9 +1799,54 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             bitacora.del_servicio(args.data_dir)
         )
         stream = sys.stdout
-    if instancia or os.environ.get("MAG_RELEVO"):
+    es_relevo = bool(os.environ.get("MAG_RELEVO"))
+    if instancia or es_relevo:
         # Only for the launch: the programs the agent runs do not need it.
         os.environ.pop("PYTHONSAFEPATH", None)
+
+    # Spec 028: one server per state folder. The lock is held until this one
+    # stops serving, and the one that already has it is never touched. Taken
+    # before anything is loaded, so that a refusal is immediate; a replacement
+    # takes it later, because it can load while its predecessor leaves.
+    from multiagentg.infrastructure.service import state as service_state
+
+    carpeta = Path(args.data_dir or doctor.default_state_dir()).expanduser().resolve()
+    candado = service_state.lifetime_lock(carpeta)
+    try:
+        if not es_relevo and not candado.acquire(
+            wait=True, timeout=_ESPERA_DEL_CANDADO_S
+        ):
+            stream.write(_carpeta_ocupada(carpeta))
+            return 1
+        return _preparar_servidor(
+            args, stream, candado, registro_del_servicio, emparejar=emparejar
+        )
+    finally:
+        candado.release()
+
+
+#: Longer than the instant for which `mag doctor` takes the lock to look at it.
+_ESPERA_DEL_CANDADO_S = 2.0
+
+
+def _carpeta_ocupada(carpeta: Path) -> str:
+    return (
+        f"Error: another MultiAgentG server is using {carpeta}; it was left "
+        "running. Close it first (`mag service stop` if it is the service).\n"
+    )
+
+
+def _preparar_servidor(
+    args: argparse.Namespace,
+    stream,
+    candado,
+    registro_del_servicio,
+    *,
+    emparejar: bool,
+) -> int:
+    """Read what the server starts with, and serve once the folder is its own."""
+    from multiagentg.infrastructure import canal_token
+
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
     # Auth siempre activa, token nuestro, loopback, tiempo constante, .env nunca
     # commiteado. Sin telemetría. Persistencia: FileStore vendido (JSON) convive
@@ -1902,30 +1945,14 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     legacy_cfg.data_dir = Path(legacy_cfg.data_dir).expanduser().resolve()
     legacy_cfg.data_dir.mkdir(parents=True, exist_ok=True)
 
-    # Spec 028: one server per state folder. The lock is held until this one
-    # stops serving, and the one that already has it is never touched. Only a
-    # replacement waits long: its predecessor is on its way out.
-    from multiagentg.infrastructure.service import state as service_state
-
-    candado = service_state.lifetime_lock(legacy_cfg.data_dir)
-    es_relevo = bool(os.environ.get(relevo.MARCA))
-    if not candado.acquire(
-        wait=True, timeout=relevo.ESPERA_S if es_relevo else _ESPERA_DEL_CANDADO_S
-    ):
-        stream.write(
-            f"Error: another MultiAgentG server is using {legacy_cfg.data_dir}; it "
-            "was left running. Close it first (`mag service stop` if it is the "
-            "service).\n"
-        )
+    # Already taken, unless this is a replacement: its predecessor is on its way
+    # out, and frees it when it ends.
+    if not candado.acquire(wait=True, timeout=relevo.ESPERA_S):
+        stream.write(_carpeta_ocupada(legacy_cfg.data_dir))
         return 1
-    try:
-        return _servir(args, stream, legacy_cfg, host, aprobacion, emparejar=emparejar)
-    finally:
-        candado.release()
-
-
-#: Longer than the instant for which `mag doctor` takes the lock to look at it.
-_ESPERA_DEL_CANDADO_S = 2.0
+    # The mark has done its work: a server the agent starts has no predecessor.
+    os.environ.pop(relevo.MARCA, None)
+    return _servir(args, stream, legacy_cfg, host, aprobacion, emparejar=emparejar)
 
 
 def _servir(

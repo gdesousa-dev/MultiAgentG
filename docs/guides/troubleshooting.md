@@ -32,6 +32,7 @@ $ mag doctor
 [ ok ] puerto       127.0.0.1:8082 libre
 [ ok ] estado       C:\Users\<you>\.multiagentg
 [ ok ] instancia    lock disponible
+[ ok ] agentes      aider, claude, opencode
 [skip] ollama       no hay nada en 127.0.0.1:11434
              -> Opcional. Solo si quieres ejecución 100% local.
 
@@ -195,6 +196,8 @@ What the four states mean:
 
 A state folder has one server at a time. While the window is open `start` refuses, and while the
 service runs a second `mag server` on the same folder refuses too; neither one closes the other.
+If you open the window while the service is running, it says so and offers to stop it: the
+window cannot use the service yet, because its credentials were handed to whoever started it.
 
 `stop` ends only the process that `start` launched, which it recognises by its start instant and
 its instance, never by its number alone. It asks first, waits up to 60 seconds and only then

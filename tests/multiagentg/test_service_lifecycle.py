@@ -1165,6 +1165,35 @@ def test_a_second_server_of_the_folder_is_refused(
     assert not (tmp_path / "motor.json").exists()
 
 
+def test_a_second_server_is_refused_before_loading_the_first_one_again(
+    tmp_path: Path,
+) -> None:
+    """A028-behaviour-04: the window waited up to 52 s for a server that was not
+    going to start, while it loaded everything to find that out."""
+    code = (
+        "import sys\n"
+        "from multiagentg.presentation import cli\n"
+        "code = cli.main(['server', '--data-dir', sys.argv[1]])\n"
+        "print('LOADED', 'multiagentg.infrastructure.agent_server' in sys.modules)\n"
+        "sys.exit(code)\n"
+    )
+    with retiene_el_candado(tmp_path / "mag.lock"):
+        done = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path)],
+            env=os.environ
+            | {"PYTHONPATH": str(RAIZ / "src"), "MULTIAGENTG_HOME": str(tmp_path)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PLAZO_HOLGADO_S,
+        )
+    assert done.returncode == 1, done.stderr
+    # The window shows what follows this mark (`motivo_del_cierre`).
+    assert done.stdout.startswith("Error: another MultiAgentG server is using ")
+    assert "LOADED False" in done.stdout
+
+
 def test_an_instance_that_is_not_a_uuid_is_refused(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
