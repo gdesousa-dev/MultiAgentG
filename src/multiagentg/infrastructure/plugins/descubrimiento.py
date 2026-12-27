@@ -124,6 +124,9 @@ def destino_dentro(ruta: Path, raiz: Path) -> Path | None:
                 return None
             actual = raiz
             objetivo = objetivo.relative_to(raiz)
+        # On Windows `:` names a hidden stream of a file, not a file.
+        if sys.platform == "win32" and any(":" in p for p in objetivo.parts):
+            return None
         pendientes = [*objetivo.parts, *pendientes]
     return actual
 

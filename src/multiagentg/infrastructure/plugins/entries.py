@@ -275,7 +275,8 @@ def _regular_file(package: Path, segments: tuple[str, ...], label: str) -> Path 
     if real is None:
         raise EntriesRefused(f"{label} es, o atraviesa, un enlace que sale del plugin")
     try:
-        if not escrita_asi(path, package):
+        # As written, and as the links on the way spell it.
+        if not escrita_asi(path, package) or not escrita_asi(real, package):
             return None
         mode = os.lstat(real).st_mode
     except FileNotFoundError, NotADirectoryError:

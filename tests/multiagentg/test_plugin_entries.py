@@ -604,6 +604,26 @@ def test_a_root_file_that_links_inside_gives_the_real_file(package, monkeypatch)
     assert resolve_entries(package).server == package / "real" / "s.js"
 
 
+@pytest.mark.parametrize("target", ["data.txt:evil.js", "data.txt::$DATA"])
+def test_a_link_to_a_hidden_stream_refuses_the_package(target, package, monkeypatch):
+    """On Windows `:` names a stream of a file; elsewhere it is part of a name."""
+    _write(package, "server.js", "data.txt")
+    (package / target).write_text("evil", encoding="utf-8")
+    _fake_file_link(monkeypatch, package / "server.js", target)
+    if os.name != "nt":
+        assert resolve_entries(package).server == package / target
+        return
+    with pytest.raises(EntriesRefused, match="enlace"):
+        resolve_entries(package)
+
+
+@pytest.mark.parametrize("target", ["REAL.JS", "real.js.", "real.js "])
+def test_a_link_spelled_unlike_the_disk_leads_to_no_part(target, package, monkeypatch):
+    _write(package, "server.js", "real.js")
+    _fake_file_link(monkeypatch, package / "server.js", target)
+    assert resolve_entries(package).server is None
+
+
 def test_only_the_manifest_is_opened_and_nothing_is_connected(package, monkeypatch):
     _write(package, "s.js", "t.js", "server.ts", "index.ts")
     _exports(package, server="./s.js", tui="./t.js")
