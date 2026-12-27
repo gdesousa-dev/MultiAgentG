@@ -641,8 +641,10 @@ def _wrap_calls() -> None:
     leaves who is acting and the second takes a ticket for as long as it lasts.
     """
     from openhands.sdk.agent import Agent
+    from openhands.sdk.conversation.impl.local_conversation import LocalConversation
     from openhands.sdk.llm import LLM
 
+    ask = LocalConversation.ask_agent
     step, astep = Agent.step, Agent.astep
     call, acall = LLM._transport_call, LLM._atransport_call
 
@@ -655,6 +657,14 @@ def _wrap_calls() -> None:
     async def acting_astep(self, conversation, *args, **kwargs):
         with callers.acting(_caller_of(conversation)):
             return await astep(self, conversation, *args, **kwargs)
+
+    # A side question calls the brain outside any step.
+    @functools.wraps(ask)
+    def acting_ask(self, *args, **kwargs):
+        with callers.acting(_caller_of(self)):
+            return ask(self, *args, **kwargs)
+
+    LocalConversation.ask_agent = acting_ask
 
     @functools.wraps(call)
     def _transport_call(self, **kwargs):

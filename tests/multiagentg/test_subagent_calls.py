@@ -375,6 +375,12 @@ until(
     ),
     "the notice",
 )
+# A question asked outside a step, as the interface's side questions are.
+reply = client.post(
+    f"/api/conversations/{boss}/ask_agent", json={"question": "what now?"}
+)
+assert reply.status_code == 200, reply.text
+out["side"] = asked[-1]
 out["asked"] = list(asked)
 out["files"] = [exists("by-writer.txt"), exists("by-task.txt")]
 stored = list((data / "conversations").rglob("*.json"))
@@ -516,6 +522,12 @@ def test_the_overlay_of_each_agent_reaches_its_brain(result):
         ("first-model", "boss", "body of boss"),
         ("second-model", "writer", "body of writer"),
     }
+
+
+def test_a_side_question_carries_the_overlay_of_its_agent(result):
+    """A025-027-14: `ask_agent` calls the brain outside a step."""
+    side = result["side"]
+    assert (side["agent"], side["marker"]) == ("boss", "body of boss")
 
 
 def test_what_names_the_caller_stays_in_the_server(result):
