@@ -1,11 +1,14 @@
 import ast
 import contextlib
+import functools
 import http.server
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 import uuid
@@ -93,19 +96,93 @@ def test_brain_defaults_have_review_date():
         assert brains[profile]["modelo"], f"{profile} sin modelo sugerido"
 
 
-# Cuerpo entre llaves de la declaración indicada (misma helper que test_installers.py).
-def _braced_body(text: str, declaration: str) -> str:
-    start = text.index(declaration)
-    brace_start = text.index("{", start)
-    depth = 0
-    for index, char in enumerate(text[brace_start:], start=brace_start):
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace_start + 1 : index]
-    raise AssertionError(f"Unclosed function body for {declaration}")
+# PowerShell's own parser finds where each function starts and ends, so braces
+# inside strings, here-strings and comments need no rules of our own.
+_REPORT_FUNCTIONS = """
+param([string] $Source, [string] $Report)
+$tokens = $null
+$errors = $null
+$tree = [System.Management.Automation.Language.Parser]::ParseFile($Source, [ref] $tokens, [ref] $errors)
+$bodies = @{}
+$isFunction = { param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }
+foreach ($definition in $tree.FindAll($isFunction, $true)) {
+    $bodies[$definition.Name] = $definition.Body.Extent.Text
+}
+$answer = @{ errors = @($errors | ForEach-Object { $_.Message }); bodies = $bodies }
+[System.IO.File]::WriteAllText($Report, (ConvertTo-Json -InputObject $answer -Compress))
+"""
+
+
+@functools.cache
+def _parsed_script(script: str) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Syntax errors of a script, and each function's block with its braces."""
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "source.ps1"
+        # A script read as plain UTF-8 still carries its mark: one is enough.
+        source.write_text(
+            script.removeprefix("\ufeff"), encoding="utf-8-sig", newline=""
+        )
+        reporter = Path(folder) / "report.ps1"
+        reporter.write_text(_REPORT_FUNCTIONS, encoding="utf-8-sig")
+        report = Path(folder) / "report.json"
+        subprocess.run(
+            [
+                _powershell_del_instalador(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(reporter),
+                str(source),
+                str(report),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+        answer = json.loads(report.read_text(encoding="utf-8"))
+    return tuple(answer["errors"]), answer["bodies"]
+
+
+def _function_body(script: str, name: str) -> str:
+    """What `name` holds between its outer braces, `param()` included."""
+    errors, bodies = _parsed_script(script)
+    if errors:
+        pytest.fail(f"cannot read function {name}, the script does not parse: {errors}")
+    if name not in bodies:
+        pytest.fail(f"the script has no function {name}")
+    return bodies[name][1:-1]
+
+
+def test_function_body_ignores_braces_inside_strings_and_comments():
+    body = """
+    param([string] $Name)
+    if ($Name) {
+        Write-Output 'a } single' "a { double } } $($Name)"
+        # a } line comment
+        <# a { block
+           } comment #>
+    }
+    @'
+} literal here-string
+'@
+    @"
+{ expandable } } here-string
+"@
+"""
+    head = '\ufeffparam([string] $First = "")\n'
+    script = head + "function Get-Sample {" + body + "}\nfunction Get-Other {}\n"
+    assert _function_body(script, "Get-Sample") == body
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["function Get-Other { 1 }\n", "function Get-Sample { if ($true) { 1 }\n"],
+)
+def test_function_body_fails_naming_a_missing_or_unclosed_function(script):
+    with pytest.raises(pytest.fail.Exception, match="Get-Sample"):
+        _function_body(script, "Get-Sample")
 
 
 #: The environment variable the session token used to travel in, and that the
@@ -166,7 +243,7 @@ def test_install_mag_has_single_question(repo_root):
     assert text.count("Read-Host") <= 3, (
         "más de una pregunta: local/API/ambos + clave + nada más"
     )
-    ask = _braced_body(text, "function Ask-BrainChoice")
+    ask = _function_body(text, "Ask-BrainChoice")
     assert "local" in ask.lower() and "ambos" in ask.lower()
 
 
@@ -175,7 +252,7 @@ def test_powershell_telemetry_optout_is_offered_not_imposed(repo_root):
     it sets a User environment variable; without an answer it changes nothing,
     because that variable belongs to the user."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    body = _function_body(text, "Confirm-PowerShellTelemetry")
     assert "SetEnvironmentVariable" in body and '"User"' in body
     assert "Test-Sino" in body, (
         "the answer goes through the same yes/no reading as the brain"
@@ -190,7 +267,7 @@ def test_powershell_telemetry_defaults_to_not_touching(repo_root):
     """A silent install changes no persistent variable of the user: without an
     answer there is no value, and the function says so and returns."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    body = _function_body(text, "Confirm-PowerShellTelemetry")
     assert "no se modifica tu variable" in body
 
 
@@ -198,7 +275,7 @@ def test_powershell_telemetry_runs_once_in_f0(repo_root):
     """The consent lives in F0, before anyone opens a terminal, and it is
     idempotent: re-entering F0 on resume does not ask again."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Confirm-PowerShellTelemetry")
+    body = _function_body(text, "Confirm-PowerShellTelemetry")
     assert "ya está en 1" in body, "idempotent: it does not ask again"
     f0 = text[text.index('"F0" {') : text.index('"F1" {')]
     assert "Confirm-PowerShellTelemetry" in f0
@@ -230,14 +307,14 @@ def test_install_mag_phases_in_order(repo_root):
 def test_silent_phases_have_no_prompts(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     for fn in ("Ensure-Repo", "Ensure-PythonUv", "Invoke-UvSync"):
-        body = _braced_body(text, f"function {fn}")
+        body = _function_body(text, fn)
         assert "Read-Host" not in body, f"{fn} pregunta: debe ser silenciosa"
         assert "DryRun" in body, f"{fn} sin soporte -DryRun"
 
 
 def test_ollama_only_runs_on_local_answer(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Ensure-Ollama")
+    body = _function_body(text, "Ensure-Ollama")
     assert "$BrainChoice" in body or "local" in body.lower(), (
         "Ollama sin condición a la respuesta"
     )
@@ -245,7 +322,7 @@ def test_ollama_only_runs_on_local_answer(repo_root):
 
 def test_ui_build_verifies_index(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Ensure-NodeUi")
+    body = _function_body(text, "Ensure-NodeUi")
     assert "VITE_BASE_PATH" in body and "index.html" in body
 
 
@@ -269,7 +346,7 @@ def test_installer_mirrors_manifest_pins(repo_root):
 
 def test_single_question_and_secret_hygiene(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    wizard = _braced_body(text, "function Invoke-BrainWizard")
+    wizard = _function_body(text, "Invoke-BrainWizard")
     assert "local" in wizard.lower() and "ambos" in wizard.lower()
     assert "AsSecureString" in wizard, "clave sin lectura segura"
     for line in wizard.splitlines():
@@ -284,7 +361,7 @@ def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
     transcripción lo recoge todo). La ventana genera el suyo en cada arranque.
     P-075: y ya no viaja por el entorno del hijo, sino por el canal privado."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    smoke = _function_body(text, "Invoke-FinalSmoke")
     imprime = [
         line
         for line in smoke.splitlines()
@@ -307,14 +384,14 @@ def test_el_humo_escribe_el_marco_en_la_entrada_del_hijo(repo_root):
     """The child is born with the pipe, the frame is written and the channel is
     closed: the ephemeral part is the close, and the server reads it once."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    smoke = _function_body(text, "Invoke-FinalSmoke")
     assert "RedirectStandardInput" in smoke, "el hijo no nace con la tuberia"
     assert "StandardInput.WriteLine" in smoke, "el marco no se escribe en el canal"
     assert "StandardInput.Close" in smoke, "el canal no se cierra: deja de ser efimero"
     # The frame's builder is its own function: the mark and the escaping of the
     # protocol live there, and the smoke only calls it.
     assert "Format-ChannelFrame" in smoke, "el humo no arma el marco del canal"
-    assert "mag-canal-v1" in _braced_body(text, "function Format-ChannelFrame"), (
+    assert "mag-canal-v1" in _function_body(text, "Format-ChannelFrame"), (
         "el marco no lleva la marca del protocolo"
     )
 
@@ -364,7 +441,7 @@ def test_el_barrido_del_token_no_es_un_barrido_vacio():
 
 def test_el_humo_usa_un_puerto_libre_y_no_el_8082_fijo(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    smoke = _braced_body(text, "function Invoke-FinalSmoke")
+    smoke = _function_body(text, "Invoke-FinalSmoke")
     assert "TcpListener" in smoke and "LocalEndpoint.Port" in smoke
 
 
@@ -389,14 +466,14 @@ def test_installer_mirrors_manifest_brains(repo_root):
 
 def test_ui_requires_vendored_canvas(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Ensure-NodeUi")
+    body = _function_body(text, "Ensure-NodeUi")
     assert "package.json" in body, "sin guarda de canvas vendido"
     assert "absorb" not in body.lower(), "absorb retirado: el canvas vive en el repo"
 
 
 def test_no_admin_sin_perfil_dividido(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Test-F0Requirements")
+    body = _function_body(text, "Test-F0Requirements")
     assert "PerfilDestino" in body, "F0 no resuelve el perfil real con admin"
     assert "throw" not in body or "administrador" not in body.lower(), (
         "F0 no debe rechazar admin, debe resolver el perfil"
@@ -408,7 +485,7 @@ def test_unattended_answers_sin_preguntas_nuevas(repo_root):
     assert "AnswersFile" in text, "sin canal de respuestas del asistente"
     assert "MAG_LOCAL_SOURCE" in text
     assert text.count("Read-Host") <= 3, "nueva pregunta en PowerShell"
-    body = _braced_body(text, "function Invoke-BrainWizard")
+    body = _function_body(text, "Invoke-BrainWizard")
     assert "Answers" in body, "el wizard no lee respuestas"
 
 
@@ -418,7 +495,7 @@ def test_offline_mode_sin_red_ni_preguntas(repo_root):
     assert "Find-OfflinePiece" in text, "sin buscador offline"
     assert "OfflineEstricto" in text, "sin modo estricto"
     for fn in ("Save-VerifiedFile", "Install-GitSilently", "Ensure-Ollama"):
-        body = _braced_body(text, f"function {fn}")
+        body = _function_body(text, fn)
         assert "Offline" in body, f"{fn} no contempla offline"
     assert text.count("Read-Host") <= 3, "el modo offline no puede preguntar"
 
@@ -467,7 +544,7 @@ def test_online_iss_gui_autonoma_sin_bundle(repo_root):
 
 def test_ps1_espeja_fase_y_marca_online(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    step = _braced_body(text, "function Write-Step")
+    step = _function_body(text, "Write-Step")
     assert "MAG_STATUS_FILE" in step, "Write-Step no espeja fase a la GUI"
     assert text.count("$env:MAG_STATUS_FILE") >= 2, "sin marca de fin online"
 
@@ -482,10 +559,10 @@ def test_ps1_fases_individuales_para_online(repo_root):
 def test_respuestas_del_asistente_sobreviven_hasta_el_ultimo_consumidor(repo_root):
     """Cada fase es un proceso distinto: leer las respuestas no puede borrarlas."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    leer = _braced_body(text, "function Read-AnswersFile")
+    leer = _function_body(text, "Read-AnswersFile")
     assert "Remove-Item" not in leer, "Read-AnswersFile borra el fichero al leerlo"
     assert "function Remove-AnswersFile" in text, "nadie limpia el fichero de claves"
-    fase = _braced_body(text, "function Invoke-Fase")
+    fase = _function_body(text, "Invoke-Fase")
     assert fase.index("Invoke-BrainWizard") < fase.index("Remove-AnswersFile"), (
         "el fichero debe borrarse despues de F6, el ultimo consumidor de la clave"
     )
@@ -506,7 +583,7 @@ def test_estado_del_instalador_es_el_que_lee_el_producto(repo_root):
 
 def test_build_del_canvas_no_envia_telemetria(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    body = _braced_body(text, "function Ensure-NodeUi")
+    body = _function_body(text, "Ensure-NodeUi")
     assert '$env:VITE_DO_NOT_TRACK = "1"' in body
 
 
@@ -524,7 +601,7 @@ def test_f8_no_compila_nada_en_la_maquina_del_usuario(repo_root):
         r"bundle\nsis",
     ):
         assert prohibido.lower() not in text.lower(), prohibido
-    body = _braced_body(text, "function Install-DesktopApp")
+    body = _function_body(text, "Install-DesktopApp")
     assert "MAG_APP_EXE" in body, "F8 no comprueba la ventana que trae el setup"
     assert "app.json" in body and "python" in body and "repo" in body
     assert "UTF8Encoding $false" in body, "app.json sin BOM: lo lee el shell en Rust"
@@ -545,7 +622,7 @@ def test_ninguna_fase_persiste_variables_de_entorno_con_setx(repo_root):
 
 def test_f6_guarda_la_clave_protegida_por_la_entrada_estandar(repo_root):
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    wizard = _braced_body(text, "function Invoke-BrainWizard")
+    wizard = _function_body(text, "Invoke-BrainWizard")
     assert "secreto guardar" in wizard
     assert "$plainKey | & $magExe secreto guardar" in wizard, (
         "la clave debe ir por tubería"
@@ -563,9 +640,9 @@ def test_f1_fija_la_version_y_marca_la_carpeta_que_crea(repo_root):
     carpeta con la marca del instalador se mueve de versión o se borra."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     assert "$env:MAG_RELEASE_REF" in text
-    fijar = _braced_body(text, "function Set-RepoRef")
+    fijar = _function_body(text, "Set-RepoRef")
     assert "checkout" in fijar and "--detach" in fijar and "--ff-only" in fijar
-    repo = _braced_body(text, "function Ensure-Repo")
+    repo = _function_body(text, "Ensure-Repo")
     assert "Write-MarcaDeCarpetaPropia" in repo and "Set-RepoRef" in repo
     assert "--branch" not in repo, "el clon ya no sigue una rama a ciegas"
 
@@ -574,10 +651,10 @@ def test_f0_borra_las_marcas_de_instalaciones_anteriores(repo_root):
     """P-036: con marcas viejas, tras un fallo en una fase la siguiente seguía
     corriendo porque la anterior «ya estaba hecha»."""
     text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    fase = _braced_body(text, "function Invoke-Fase")
+    fase = _function_body(text, "Invoke-Fase")
     f0 = fase[fase.index('"F0"') : fase.index('"F1"')]
     assert f0.index("Clear-InstallMarks") < f0.index('Write-InstallMark -Phase "f0"')
-    limpiar = _braced_body(text, "function Clear-InstallMarks")
+    limpiar = _function_body(text, "Clear-InstallMarks")
     assert "*.ok" in limpiar
 
 
@@ -742,8 +819,7 @@ def _ejecutar_funciones_del_instalador(
     escritas, seguidas de `cuerpo`."""
     texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
     definiciones = "\n".join(
-        f"function {nombre} {{{_braced_body(texto, f'function {nombre}')}}}"
-        for nombre in funciones
+        f"function {nombre} {{{_function_body(texto, nombre)}}}" for nombre in funciones
     )
     guion = tmp_path / "prueba.ps1"
     guion.write_text(definiciones + "\n" + cuerpo + "\n", encoding="utf-8-sig")
@@ -803,9 +879,9 @@ def test_brains_toml_que_escribe_f6_lo_carga_el_producto(repo_root, tmp_path):
 
 
 def test_f6_arma_el_brains_toml_con_las_funciones_probadas(repo_root):
-    cuerpo = _braced_body(
+    cuerpo = _function_body(
         (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8"),
-        "function Invoke-BrainWizard",
+        "Invoke-BrainWizard",
     )
     assert "ConvertTo-BrainsToml" in cuerpo and "New-BrainProfileLines" in cuerpo
     assert "'default_profile = " not in cuerpo, (
@@ -963,9 +1039,9 @@ def test_f6_borra_el_fichero_de_respuestas_aunque_falle(repo_root, tmp_path):
 
 
 def test_f6_escribe_el_brains_toml_con_la_funcion_que_guarda_una_copia(repo_root):
-    cuerpo = _braced_body(
+    cuerpo = _function_body(
         (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8"),
-        "function Invoke-BrainWizard",
+        "Invoke-BrainWizard",
     )
     assert "Save-BrainsToml" in cuerpo
     assert "Set-Content -LiteralPath $brainsPath" not in cuerpo, (
@@ -1289,7 +1365,7 @@ def test_confirmar_un_programa_recien_instalado_relee_el_path_del_registro(
 
 def test_cada_fase_empieza_releyendo_el_path_del_registro(repo_root):
     texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    fase = _braced_body(texto, "function Invoke-Fase")
+    fase = _function_body(texto, "Invoke-Fase")
     assert "Update-PathDesdeElRegistro" in fase
     assert fase.index("Update-PathDesdeElRegistro") < fase.index("switch ($Id)")
 
@@ -1682,10 +1758,10 @@ def test_el_wizard_quita_los_restos_solo_con_la_clave_ya_protegida(repo_root):
     wizard: si F6 falla antes, la clave vieja puede ser la única copia que
     queda, así que no se borran en el camino del fallo."""
     texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
-    wizard = _braced_body(texto, "function Invoke-BrainWizard")
+    wizard = _function_body(texto, "Invoke-BrainWizard")
     assert "Remove-LegacyBrainSecrets" in wizard, "el wizard no limpia los restos"
     assert wizard.index("secreto guardar") < wizard.index("Remove-LegacyBrainSecrets")
-    fase = _braced_body(texto, "function Invoke-Fase")
+    fase = _function_body(texto, "Invoke-Fase")
     assert "Remove-LegacyBrainSecrets" not in fase, (
         "los restos se limpian tras guardar la clave, no en el camino del fallo"
     )
