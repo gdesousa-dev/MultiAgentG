@@ -114,7 +114,7 @@ class Service:
     def status(self, report: Callable[[str], None]) -> None:
         """Report one word, and only then forget a record that names nobody."""
         with state.operation(self.folder):
-            record = state.read_record(self.folder)
+            record = self._settled()
             identity = self._identify(record)
             if record and identity is Identity.MATCH:
                 healthy = self._healthy(record)
@@ -152,22 +152,30 @@ class Service:
         the replacement has put itself in the record.
         """
         with state.operation(self.folder):
-            previous = state.read_record(self.folder)
+            previous = self._settled()
             yield lambda: self._wait_replaced(previous)
 
     def _wait_replaced(self, previous: ServiceRecord | None) -> None:
         deadline = self._system.clock() + self._timing.ready_s
         while True:
-            # The replacement may be writing the file at this very moment.
+            # The replacement may be writing the files at this very moment.
             with contextlib.suppress(state.StateError):
+                pending = state.read_record(self.folder, state.PENDING_NAME)
                 record = state.read_record(self.folder)
                 if (
                     record
                     and record != previous
                     and (previous is None or record.instance == previous.instance)
                     and self._identify(record) is Identity.MATCH
+                    and self._probe(record.host, record.port, record.instance)
+                    is Health.READY
                 ):
                     return
+                if pending and self._identify(pending) is not Identity.MATCH:
+                    state.remove_record(self.folder, pending, state.PENDING_NAME)
+                    raise ServiceError(
+                        "the replacement of the service ended before it could serve"
+                    )
             if self._system.clock() >= deadline:
                 raise ServiceError("the replacement of the service was not recorded")
             self._system.sleep(self._timing.poll_s)
@@ -178,6 +186,33 @@ class Service:
         if record is None:
             return Identity.ABSENT
         return process.identify(record, self._system.inspect(record.pid))
+
+    def _settled(self) -> ServiceRecord | None:
+        """The record, once nobody is on the way to replace it.
+
+        A worker that was announced and does not serve yet will: reading the
+        state now would say `stopped` of a service that comes back in a moment.
+        One that is alive and never gets to serve is the answer itself, and that
+        is how it can be stopped.
+        """
+        deadline = self._system.clock() + self._timing.ready_s
+        while pending := state.read_record(self.folder, state.PENDING_NAME):
+            record = self._recorded(pending.instance)
+            published = record is not None and record.same_process(pending)
+            if published or self._identify(pending) is not Identity.MATCH:
+                state.remove_record(self.folder, pending, state.PENDING_NAME)
+                break
+            if self._system.clock() >= deadline:
+                return pending
+            self._system.sleep(self._timing.poll_s)
+        return state.read_record(self.folder)
+
+    def _forget_the_gone(self) -> None:
+        """Leave no record of a process that is not the worker any more."""
+        for name in (state.PENDING_NAME, state.RECORD_NAME):
+            record = state.read_record(self.folder, name)
+            if record and self._identify(record) is not Identity.MATCH:
+                state.remove_record(self.folder, record, name)
 
     def _healthy(self, record: ServiceRecord) -> bool:
         deadline = self._system.clock() + self._timing.health_s
@@ -197,7 +232,7 @@ class Service:
             )
 
     def _stop(self) -> None:
-        record = state.read_record(self.folder)
+        record = self._settled()
         identity = self._identify(record)
         if record and identity is Identity.MATCH:
             process.stop(record, self._system, self._timing.stop_s)
@@ -210,16 +245,14 @@ class Service:
             )
         else:
             self._refuse_unmanaged()
-        if record:
-            state.remove_record(self.folder, record)
+        self._forget_the_gone()
 
     def _start(self) -> bytes:
-        record = state.read_record(self.folder)
+        record = self._settled()
         if record and self._identify(record) is Identity.MATCH:
             raise ServiceError(f"the service is already running (pid {record.pid})")
         self._refuse_unmanaged()
-        if record:
-            state.remove_record(self.folder, record)
+        self._forget_the_gone()
         return self._launch()
 
     def _launch(self) -> bytes:
@@ -246,8 +279,13 @@ class Service:
         except OSError as exc:
             raise ServiceError(f"start failed: {exc.strerror}") from exc
         try:
+            # A worker that is already gone cannot be announced, nor read its
+            # credentials; the wait says so.
+            with contextlib.suppress(ProcessLookupError):
+                announce(
+                    self.folder, instance, host, self._port, child.pid, self._system
+                )
             with contextlib.suppress(OSError):
-                # A worker that is already gone cannot read it; the wait says so.
                 canal_token.write(cast("BinaryIO", child.stdin), token, approval)
             problem = self._wait_ready(child, host, instance)
         except BaseException:
@@ -291,7 +329,10 @@ class Service:
             if health is Health.FOREIGN:
                 return f"port {self._port} is served by another program"
             if health is Health.READY and self._recorded(instance):
-                return ""
+                # Asked again now that it says it serves: the instance is public,
+                # and what answers the port may be repeating it.
+                code = child.poll()
+                return "" if code is None else f"the server exited with code {code}"
             if self._system.clock() >= deadline:
                 return f"the server was not ready in {self._timing.ready_s:g} s"
             self._system.sleep(self._timing.poll_s)
@@ -317,9 +358,39 @@ class Service:
                 child.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 child.wait(timeout=process.KILL_WAIT_S)
-        record = self._recorded(instance)
-        if record:
-            state.remove_record(self.folder, record)
+        for name in (state.PENDING_NAME, state.RECORD_NAME):
+            with contextlib.suppress(state.StateError):
+                record = state.read_record(self.folder, name)
+                if record and record.instance == instance:
+                    state.remove_record(self.folder, record, name)
+
+
+def announce(
+    folder: Path,
+    instance: str,
+    host: str,
+    port: int,
+    pid: int,
+    system: System | None = None,
+) -> None:
+    """Record that this process is about to serve, before anything depends on it."""
+    found = (system or System()).inspect(pid)
+    if found is None:
+        raise ProcessLookupError(f"process {pid} is gone")
+    now = _now()
+    state.write_record(
+        folder,
+        ServiceRecord(
+            instance=instance,
+            pid=pid,
+            host=host,
+            port=port,
+            created_at=now,
+            started_at=now,
+            start_identity=found.start,
+        ),
+        state.PENDING_NAME,
+    )
 
 
 def _launch_options() -> tuple[str, Callable[..., dict[str, Any]]]:
@@ -349,17 +420,21 @@ def _launch_options() -> tuple[str, Callable[..., dict[str, Any]]]:
 
 
 @contextlib.contextmanager
-def publication(folder: Path, instance: str, host: str, port: int) -> Iterator[None]:
+def publication(
+    folder: Path, instance: str, host: str, port: int, server: Any
+) -> Iterator[None]:
     """While the block serves, record this process as soon as it answers as `instance`.
 
     The worker writes its own record because it is the one that knows which
-    process it is. Nothing is written after the block: whoever serves next holds
-    the lock by then.
+    process it is, and whether the port is its own: `server.started` is what
+    uvicorn sets once it has bound it. An answer with the right instance is not
+    enough, because anybody may repeat it. Nothing is written after the block:
+    whoever serves next holds the lock by then.
     """
     leaving = threading.Event()
     thread = threading.Thread(
         target=_publish,
-        args=(folder, instance, host, port, leaving),
+        args=(folder, instance, host, port, server, leaving),
         name="service-record",
         daemon=True,
     )
@@ -372,10 +447,15 @@ def publication(folder: Path, instance: str, host: str, port: int) -> Iterator[N
 
 
 def _publish(
-    folder: Path, instance: str, host: str, port: int, leaving: threading.Event
+    folder: Path,
+    instance: str,
+    host: str,
+    port: int,
+    server: Any,
+    leaving: threading.Event,
 ) -> None:
     created = _now()
-    while probe(host, port, instance) is not Health.READY:
+    while not (server.started and probe(host, port, instance) is Health.READY):
         if leaving.wait(_PUBLISH_POLL_S):
             return
     try:
@@ -387,18 +467,19 @@ def _publish(
             previous = state.read_record(folder)
             if previous and previous.instance == instance:
                 created = previous.created_at
-        state.write_record(
-            folder,
-            ServiceRecord(
-                instance=instance,
-                pid=os.getpid(),
-                host=host,
-                port=port,
-                created_at=created,
-                started_at=_now(),
-                start_identity=own.start,
-            ),
+        record = ServiceRecord(
+            instance=instance,
+            pid=os.getpid(),
+            host=host,
+            port=port,
+            created_at=created,
+            started_at=_now(),
+            start_identity=own.start,
         )
+        state.write_record(folder, record)
+        pending = state.read_record(folder, state.PENDING_NAME)
+        if pending and pending.same_process(record):
+            state.remove_record(folder, pending, state.PENDING_NAME)
     except (ServiceError, OSError) as exc:
         sys.stderr.write(f"error: the service record was not written: {exc}\n")
 

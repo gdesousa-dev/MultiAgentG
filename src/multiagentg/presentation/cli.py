@@ -2044,6 +2044,11 @@ def _servir(
         # by itself, and this request on Windows. A browser that keeps a stream
         # open must not make either of them long.
         servidor.config.timeout_graceful_shutdown = relevo.DRENAJE_AL_PARAR_S
+        relevo.anunciar_con(
+            lambda pid: lifecycle.announce(
+                legacy_cfg.data_dir, instancia, mount.host, mount.port, pid
+            )
+        )
         try:
             farewell.listen(
                 instancia,
@@ -2053,7 +2058,7 @@ def _servir(
         except OSError as e:
             stream.write(f"Warning: `mag service stop` will have to force: {e}\n")
         with lifecycle.publication(
-            legacy_cfg.data_dir, instancia, mount.host, mount.port
+            legacy_cfg.data_dir, instancia, mount.host, mount.port, servidor
         ):
             relevo.servir(servidor, dedicado=True)
         return 0

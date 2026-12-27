@@ -467,6 +467,33 @@ def test_el_relevo_del_servicio_conserva_su_instancia(
     assert "un-token" not in str(orden) + str(opciones)
 
 
+def test_el_relevo_se_anuncia_antes_de_tener_las_credenciales(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A028-security-02: a replacement nobody announced came back after `stop`.
+    One that cannot be announced does not take over."""
+    muertes: list[int] = []
+
+    class Hijo:
+        pid = 31
+
+        def __init__(self, *_orden, **_opciones) -> None:
+            self.stdin = io.BytesIO()
+
+        def kill(self) -> None:
+            muertes.append(self.pid)
+
+    def anunciar(pid: int) -> None:
+        raise OSError(f"no space left to announce {pid}")
+
+    monkeypatch.setattr(relevo.subprocess, "Popen", Hijo)
+    registro = relevo.escribir(tmp_path, 8123, "127.0.0.1", INSTANCIA)
+    monkeypatch.setattr(relevo, "_ANUNCIAR", [anunciar])
+    with pytest.raises(OSError, match="announce 31"):
+        relevo.lanzar_relevo(registro, "un-token", "una-aprobacion", entorno={})
+    assert muertes == [31]
+
+
 def test_el_relevo_de_un_servidor_en_primer_plano_no_cambia(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

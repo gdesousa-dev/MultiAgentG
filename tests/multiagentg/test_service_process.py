@@ -59,8 +59,12 @@ class FakeSystem(process.System):
         self.on_signal: Callable[[tuple], None] = lambda _signal: None
         self.on_sleep: Callable[[float], None] = lambda _time: None
         self.unreadable = False
+        #: The processes with another pid.
+        self.others: dict[int, process.ProcessInfo | None] = {}
 
     def inspect(self, pid: int) -> process.ProcessInfo | None:
+        if pid in self.others:
+            return self.others[pid]
         assert pid == PID
         if self.unreadable:
             raise process.IdentityError("access denied")

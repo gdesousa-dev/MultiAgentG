@@ -16,9 +16,11 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -331,6 +333,108 @@ def test_the_reason_of_a_failure_carries_no_credential(
     assert "redacted" in str(failure.value)
 
 
+def test_a_worker_that_dies_after_being_recorded_is_a_failed_start(
+    service: Service, worker: FakeWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A028-security-01: the answer and the record were there, and the process
+    was not. The frame would have gone to whoever took the port."""
+    answers = iter([None])
+    monkeypatch.setattr(worker, "poll", lambda: next(answers, 1))
+    with pytest.raises(state.ServiceError, match="exited with code 1"):
+        service.start()
+    assert state.read_record(worker.folder) is None
+
+
+# --- What is about to serve --------------------------------------------------
+
+#: A replacement, or a worker that is still starting: another process.
+NEXT = dataclasses.replace(RECORD, pid=77, start_identity="start:next")
+NEXT_PROCESS = dataclasses.replace(OURS, start="start:next")
+
+
+def _in_flight(tmp_path: Path, system: FakeSystem) -> None:
+    """The predecessor is gone and its replacement has not served yet."""
+    state.write_record(tmp_path, RECORD)
+    state.write_record(tmp_path, NEXT, state.PENDING_NAME)
+    system.now = None
+    system.others[NEXT.pid] = NEXT_PROCESS
+
+
+def _serves_at(second: float, tmp_path: Path) -> Callable[[float], None]:
+    def publish(time: float) -> None:
+        if time >= second and state.read_record(tmp_path) != NEXT:
+            state.write_record(tmp_path, NEXT)
+
+    return publish
+
+
+def test_stop_waits_for_the_replacement_and_stops_it(
+    service: Service, tmp_path: Path, system: FakeSystem
+) -> None:
+    """A028-security-02: `stop` said `stopped`, and the service came back."""
+    _in_flight(tmp_path, system)
+    system.on_sleep = _serves_at(20, tmp_path)
+    system.on_signal = lambda _sent: system.others.update({NEXT.pid: None})
+    service.stop()
+    assert system.time >= 20
+    [asked] = system.signals
+    assert NEXT.pid in asked
+    assert _words(service) == ["stopped"]
+    assert [p.name for p in tmp_path.glob("daemon*")] == []
+
+
+def test_status_and_start_wait_for_the_replacement(
+    service: Service, worker: FakeWorker, tmp_path: Path, system: FakeSystem
+) -> None:
+    _in_flight(tmp_path, system)
+    system.on_sleep = _serves_at(20, tmp_path)
+    assert _words(service) == ["running"]
+    assert system.time >= 20
+    with pytest.raises(state.ServiceError, match="already running"):
+        service.start()
+    assert worker.launches == []
+
+
+def test_a_replacement_that_died_is_not_waited_for(
+    service: Service, tmp_path: Path, system: FakeSystem
+) -> None:
+    _in_flight(tmp_path, system)
+    system.others[NEXT.pid] = None
+    assert _words(service) == ["failed"]
+    assert system.time == 0.0
+    assert _words(service) == ["stopped"]
+
+
+def test_a_replacement_that_never_serves_can_still_be_stopped(
+    service: Service, tmp_path: Path, system: FakeSystem
+) -> None:
+    _in_flight(tmp_path, system)
+    system.on_signal = lambda _sent: system.others.update({NEXT.pid: None})
+    service.stop()
+    assert len(system.signals) == 1
+    assert [p.name for p in tmp_path.glob("daemon*")] == []
+
+
+def test_start_says_which_process_it_launched_before_it_serves(
+    service: Service, worker: FakeWorker, tmp_path: Path, system: FakeSystem
+) -> None:
+    """Whoever interrupts `start` leaves a worker that `stop` can find."""
+    announced: list[state.ServiceRecord | None] = []
+
+    def probe(*_address: object) -> Health:
+        announced.append(state.read_record(tmp_path, state.PENDING_NAME))
+        return Health.READY
+
+    monkey = Service(tmp_path, system=system, probe=probe, popen=worker)
+    monkey.start()
+    assert announced[0] is not None
+    assert announced[0].pid == worker.pid
+    assert announced[0].instance == worker.launches[0][0][-1]
+    # The worker removes it when it publishes itself; so does who comes next.
+    assert _words(service) == ["running"]
+    assert state.read_record(tmp_path, state.PENDING_NAME) is None
+
+
 # --- status ------------------------------------------------------------------
 
 
@@ -562,7 +666,7 @@ def test_a_relay_ends_when_the_replacement_is_recorded(
     assert _words(service) == ["running"]
 
 
-@pytest.mark.parametrize("how", ["refused", "never-recorded"])
+@pytest.mark.parametrize("how", ["refused", "never-recorded", "dead"])
 def test_a_failed_relay_is_an_error_and_signals_nobody(
     service: Service,
     tmp_path: Path,
@@ -576,6 +680,9 @@ def test_a_failed_relay_is_an_error_and_signals_nobody(
     def ask(carpeta: Path | None) -> relevo.Reinicio:
         # The predecessor is gone and its pid is of the replacement, unrecorded.
         system.now = dataclasses.replace(OURS, start="start:2")
+        if how == "dead":
+            state.write_record(tmp_path, NEXT, state.PENDING_NAME)
+            system.others[NEXT.pid] = None
         if how == "refused":
             raise relevo.RelevoError("the server did not answer again")
         return relevo.Reinicio("reiniciado")
@@ -811,6 +918,34 @@ def test_a_port_nobody_serves_is_silent() -> None:
 
 def test_a_foreground_server_publishes_no_instance() -> None:
     assert _server_info_payload(True)["daemon_instance"] == ""
+
+
+def test_the_worker_is_recorded_only_when_the_port_is_its_own(
+    answering: Callable[[int, bytes], int], tmp_path: Path
+) -> None:
+    """A028-security-01: whoever took the port repeated the instance, which is
+    public, and the worker recorded itself over that answer."""
+    port = answering(200, _info(RECORD.instance))
+    server = SimpleNamespace(started=False)
+    looked = threading.Event()
+
+    class Server:
+        @property
+        def started(self) -> bool:
+            looked.set()
+            return server.started
+
+    with lifecycle.publication(tmp_path, RECORD.instance, "127.0.0.1", port, Server()):
+        assert looked.wait(PLAZO_HOLGADO_S)
+        looked.clear()
+        assert looked.wait(PLAZO_HOLGADO_S)
+        assert state.read_record(tmp_path) is None
+        server.started = True
+        limit = time.monotonic() + PLAZO_HOLGADO_S
+        while (found := state.read_record(tmp_path)) is None:
+            assert time.monotonic() < limit
+            time.sleep(0.01)
+    assert found.pid == os.getpid()
 
 
 # --- The log -----------------------------------------------------------------

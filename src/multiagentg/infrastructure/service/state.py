@@ -5,6 +5,11 @@ that is not exactly what this module writes is an error and never a guess: the
 pid in it ends in a signal, and 0, 1 or a negative one names a group of
 processes that has nothing to do with this product.
 
+`daemon.next.json` is the same record for a worker that is about to serve and
+does not yet: the one `start` has just launched, or the replacement of a relay.
+It is what tells the next command that somebody is on the way, also when the one
+that launched it was interrupted.
+
 `mag.lock` is held by whoever serves the folder, for as long as it serves it,
 the service and a foreground `mag server` alike; it is the lock `mag doctor` and
 `mag uninstall` already look at. `service.lock` is held by one lifecycle command
@@ -16,7 +21,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from ipaddress import ip_address
@@ -26,6 +31,7 @@ from typing import Any
 from multiagentg.infrastructure.runner import InterprocessFileLock
 
 RECORD_NAME = "daemon.json"
+PENDING_NAME = "daemon.next.json"
 LIFETIME_LOCK_NAME = "mag.lock"
 OPERATION_LOCK_NAME = "service.lock"
 
@@ -34,9 +40,9 @@ SCHEMA_VERSION = 1
 #: Far above a record, which is under 400 bytes.
 _RECORD_LIMIT = 65_536
 
-#: How long a write insists while a reader has the file open: Windows refuses to
-#: replace it then.
-_REPLACE_WAIT_S = 5.0
+#: How long an access insists while another process has the file open: Windows
+#: refuses to replace or remove it then, and to open it while it is replaced.
+_INSIST_S = 5.0
 
 #: How long a command waits for the one in progress. The longest is a restart by
 #: relay: 60 s for the predecessor, plus the boot of a whole server.
@@ -70,6 +76,9 @@ class ServiceRecord:
     created_at: str
     started_at: str
     start_identity: str
+
+    def same_process(self, other: ServiceRecord) -> bool:
+        return (self.pid, self.start_identity) == (other.pid, other.start_identity)
 
 
 _FIELDS = {"version", *ServiceRecord.__dataclass_fields__}
@@ -122,59 +131,62 @@ def _parse(data: Any) -> ServiceRecord | None:
     return ServiceRecord(**{key: data[key] for key in data if key != "version"})
 
 
-def read_record(state: Path) -> ServiceRecord | None:
+def read_record(state: Path, name: str = RECORD_NAME) -> ServiceRecord | None:
     """The record, or None when there is none; `StateError` for anything else."""
+
+    def read() -> bytes:
+        with open(state / name, "rb") as file:
+            return file.read(_RECORD_LIMIT + 1)
+
     try:
-        with open(state / RECORD_NAME, "rb") as file:
-            content = file.read(_RECORD_LIMIT + 1)
+        content = _insist(read)
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise StateError(f"{RECORD_NAME} cannot be read: {exc.strerror}") from exc
+        raise StateError(f"{name} cannot be read: {exc.strerror}") from exc
     record = None
     if len(content) <= _RECORD_LIMIT:
         with contextlib.suppress(ValueError, RecursionError):
             record = _parse(json.loads(content))
     if record is None:
-        raise StateError(f"{RECORD_NAME} is not a valid service record")
+        raise StateError(f"{name} is not a valid service record")
     return record
 
 
-def write_record(state: Path, record: ServiceRecord) -> None:
+def write_record(state: Path, record: ServiceRecord, name: str = RECORD_NAME) -> None:
     """Publish `record` in one step, readable by its owner only."""
-    target = state / RECORD_NAME
-    temporary = state / f"{RECORD_NAME}.{os.getpid()}.tmp"
+    target = state / name
+    temporary = state / f"{name}.{os.getpid()}.tmp"
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             json.dump({"version": SCHEMA_VERSION, **asdict(record)}, file, indent=2)
-        _replace(temporary, target)
+        _insist(lambda: os.replace(temporary, target))
     except OSError:
         with contextlib.suppress(OSError):
             temporary.unlink()
         raise
 
 
-def _replace(source: Path, target: Path) -> None:
-    deadline = time.monotonic() + _REPLACE_WAIT_S
+def _insist[T](access: Callable[[], T]) -> T:
+    deadline = time.monotonic() + _INSIST_S
     while True:
         try:
-            os.replace(source, target)
-            return
+            return access()
         except PermissionError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.05)
 
 
-def remove_record(state: Path, record: ServiceRecord) -> None:
+def remove_record(state: Path, record: ServiceRecord, name: str = RECORD_NAME) -> None:
     """Remove the record if it is still this one: a newer one is not ours to take."""
-    if read_record(state) != record:
+    if read_record(state, name) != record:
         return
     try:
-        (state / RECORD_NAME).unlink(missing_ok=True)
+        _insist(lambda: (state / name).unlink(missing_ok=True))
     except OSError as exc:
-        raise StateError(f"{RECORD_NAME} cannot be removed: {exc.strerror}") from exc
+        raise StateError(f"{name} cannot be removed: {exc.strerror}") from exc
 
 
 def lifetime_lock(state: Path) -> InterprocessFileLock:

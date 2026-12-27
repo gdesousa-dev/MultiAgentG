@@ -150,7 +150,28 @@ def test_a_missing_field_is_refused(tmp_path: Path) -> None:
         state.read_record(tmp_path)
 
 
-def test_a_record_that_cannot_be_opened_is_refused(tmp_path: Path) -> None:
+def test_the_other_accesses_wait_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two processes keep these files: a command and the worker."""
+    state.write_record(tmp_path, RECORD)
+    refusals = [PermissionError("in use")] * 2
+    real = Path.unlink
+
+    def busy_twice(path: Path, missing_ok: bool = False) -> None:
+        if refusals:
+            raise refusals.pop()
+        real(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", busy_twice)
+    state.remove_record(tmp_path, RECORD)
+    assert state.read_record(tmp_path) is None
+
+
+def test_a_record_that_cannot_be_opened_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(state, "_INSIST_S", 0.0)
     (tmp_path / "daemon.json").mkdir()
     with pytest.raises(state.StateError):
         state.read_record(tmp_path)

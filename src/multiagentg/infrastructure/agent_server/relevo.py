@@ -45,7 +45,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -318,6 +318,16 @@ def _destino_de_la_salida(salida_a: Path | None):
         yield archivo
 
 
+#: Who has to know the pid of a replacement before it is one. The per-user
+#: service installs its own (spec 028); a foreground server has nobody to tell.
+_ANUNCIAR: list[Callable[[int], None]] = []
+
+
+def anunciar_con(anunciar: Callable[[int], None]) -> None:
+    """Call `anunciar` with the pid of each replacement this process launches."""
+    _ANUNCIAR.append(anunciar)
+
+
 def lanzar_relevo(
     registro: Registro,
     token: str,
@@ -361,9 +371,14 @@ def lanzar_relevo(
         # writer asks for `BinaryIO`, which the stubs type as a union with None.
         # The cast states what the pipe already is, and a pipe that is not there
         # is an OSError of the write, which is handled below.
+        # Announced first: whoever stops the service must find the replacement
+        # even if the command that asked for it is not there any more, so one
+        # that cannot be announced gets no credentials and does not take over.
         try:
+            for anunciar in _ANUNCIAR:
+                anunciar(hijo.pid)
             canal_token.write(cast("BinaryIO", hijo.stdin), token, aprobacion)
-        except OSError:
+        except Exception:
             hijo.kill()
             raise
     return hijo.pid
