@@ -5,21 +5,14 @@
 //! servicio: sus credenciales se entregaron una vez a quien lo arrancó y no están
 //! en ningún sitio donde leerlas. Lo dice y ofrece pararlo.
 
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
-use crate::motor::{Motor, HOST};
+use crate::motor::{server_info, Motor};
 
 /// Lo que la página pide al shell cuando se pulsa su botón. Es una dirección de
 /// la propia página que nunca se llega a abrir (`main.rs`).
 pub const RUTA_PARAR: &str = "/parar-servicio";
-
-const PLAZO: Duration = Duration::from_secs(5);
-/// La respuesta de verdad son unos cientos de bytes.
-const TOPE: u64 = 16_384;
 
 /// ¿Hay un servicio en marcha sobre esta carpeta? Lo hay si lo dice su registro
 /// y quien contesta en su puerto es esa misma instancia.
@@ -45,31 +38,7 @@ pub fn en_marcha(dir_estado: &Path) -> bool {
 
 /// La instancia que publica quien contesta en ese puerto.
 fn instancia_en(puerto: u16) -> Option<String> {
-    let direccion = SocketAddr::from((Ipv4Addr::LOCALHOST, puerto));
-    let mut flujo = TcpStream::connect_timeout(&direccion, Duration::from_secs(2)).ok()?;
-    flujo.set_read_timeout(Some(PLAZO)).ok()?;
-    flujo.set_write_timeout(Some(PLAZO)).ok()?;
-    let peticion = format!(
-        "GET /api/server_info HTTP/1.0\r\nHost: {HOST}:{puerto}\r\nConnection: close\r\n\r\n"
-    );
-    flujo.write_all(peticion.as_bytes()).ok()?;
-    // El plazo es de toda la respuesta: el del flujo es de cada lectura.
-    let inicio = Instant::now();
-    let mut respuesta = Vec::new();
-    let mut trozo = [0u8; 4096];
-    while inicio.elapsed() < PLAZO && (respuesta.len() as u64) < TOPE {
-        match flujo.read(&mut trozo) {
-            Ok(0) => break,
-            Ok(n) => respuesta.extend_from_slice(&trozo[..n]),
-            Err(_) => return None,
-        }
-    }
-    let texto = String::from_utf8_lossy(&respuesta);
-    let (cabecera, cuerpo) = texto.split_once("\r\n\r\n")?;
-    if cabecera.split(' ').nth(1) != Some("200") {
-        return None;
-    }
-    let datos: serde_json::Value = serde_json::from_str(cuerpo).ok()?;
+    let datos = server_info(puerto)?;
     Some(datos.get("daemon_instance")?.as_str()?.to_string())
 }
 
@@ -103,7 +72,8 @@ pub fn parar(motor: &Motor) -> Result<(), String> {
 #[cfg(test)]
 mod pruebas {
     use super::*;
-    use std::net::TcpListener;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
     use std::path::PathBuf;
 
     const INSTANCIA: &str = "0e4e2f8e-5a0f-4a53-9b5e-3f1f6d1f0a11";

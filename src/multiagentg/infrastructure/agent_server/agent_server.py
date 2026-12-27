@@ -1432,10 +1432,15 @@ def _register_server_info(
     app, vendor_disponible: bool, arranque: str = "", instancia: str = ""
 ):
     """GET /api/server_info público en ambas ramas (stub y servidor completo)."""
+    # Whoever launches the server can ask it to publish a value of that launch,
+    # to tell it apart from anything else that answers on the port. It is taken
+    # out of the environment so no child inherits it.
+    proof = os.environ.pop("MAG_LAUNCH_PROOF", "")
 
     @app.get("/api/server_info")
     async def server_info():
-        return _server_info_payload(vendor_disponible, arranque, instancia)
+        payload = _server_info_payload(vendor_disponible, arranque, instancia)
+        return {**payload, "launch_proof": proof} if proof else payload
 
 
 def _register_vendor_server_info(

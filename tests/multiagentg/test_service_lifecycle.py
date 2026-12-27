@@ -25,10 +25,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure import canal_token
 from multiagentg.infrastructure.agent_server import entorno_servidor, relevo
-from multiagentg.infrastructure.agent_server.agent_server import _server_info_payload
+from multiagentg.infrastructure.agent_server.agent_server import (
+    _register_server_info,
+    _server_info_payload,
+)
 from multiagentg.infrastructure.service import lifecycle, log, process, state
 from multiagentg.infrastructure.service.lifecycle import Health, Service, Timing
 from multiagentg.presentation import cli
@@ -984,6 +989,22 @@ def test_a_port_nobody_serves_is_silent() -> None:
 
 def test_a_foreground_server_publishes_no_instance() -> None:
     assert _server_info_payload(True)["daemon_instance"] == ""
+
+
+def test_server_info_publishes_the_proof_of_its_launcher(monkeypatch):
+    monkeypatch.setenv("MAG_LAUNCH_PROOF", "of-this-launch")
+    app = FastAPI()
+    _register_server_info(app, True)
+    assert "MAG_LAUNCH_PROOF" not in os.environ
+    served = TestClient(app).get("/api/server_info").json()
+    assert served["launch_proof"] == "of-this-launch"
+
+
+def test_server_info_has_no_proof_without_a_launcher(monkeypatch):
+    monkeypatch.delenv("MAG_LAUNCH_PROOF", raising=False)
+    app = FastAPI()
+    _register_server_info(app, True)
+    assert "launch_proof" not in TestClient(app).get("/api/server_info").json()
 
 
 def test_the_worker_is_recorded_only_when_the_port_is_its_own(

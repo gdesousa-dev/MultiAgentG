@@ -25,6 +25,8 @@ use tauri::webview::PageLoadEvent;
 use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const ETIQUETA: &str = "principal";
+/// La ventana que se ve mientras el servicio de segundo plano está en marcha.
+const ESPERA: &str = "espera";
 
 /// Cuánto se espera a que la ventana tenga su primera página. Hasta entonces su
 /// dirección es `about:blank`, y las páginas de error que salían de ella eran
@@ -133,102 +135,194 @@ fn mostrar_pagina(ventana: &WebviewWindow, carga: &Url, estado: Option<&str>) {
     let _ = ventana.navigate(url);
 }
 
-/// Con el servicio en marcha, lo dice y espera a que se pida pararlo. La
-/// respuesta es si la ventana puede seguir y lanzar su motor.
-fn sin_servicio(a: &Arranque) -> bool {
-    if !servicio::en_marcha(&a.dir_estado) {
-        return true;
-    }
-    bitacora(&a.dir_logs, "el servicio está en marcha: la ventana espera");
-    mostrar_pagina(&a.ventana, &a.carga, Some("servicio=1"));
-    if a.parar_servicio.recv().is_err() {
-        return false; // se está cerrando
-    }
-    mostrar_pagina(&a.ventana, &a.carga, Some("parando=1"));
-    if let Err(motivo) = servicio::parar(&a.motor) {
-        bitacora(&a.dir_logs, &format!("el servicio no se paró: {motivo}"));
-        mostrar_error(
-            &a.ventana,
-            &a.carga,
-            "El servicio no se pudo parar",
-            &motivo,
-            &a.dir_logs,
-        );
-        return false;
-    }
-    bitacora(&a.dir_logs, "servicio parado desde la ventana");
-    mostrar_pagina(&a.ventana, &a.carga, None);
-    true
-}
-
-struct Arranque {
-    ventana: WebviewWindow,
-    carga: Url,
-    motor: motor::Motor,
-    puerto: u16,
-    token: String,
-    aprobacion: String,
-    origen: String,
+/// Lo que el shell sabe antes de abrir ninguna ventana.
+#[derive(Clone)]
+struct Shell {
+    motor: Arc<motor::Motor>,
     dir_estado: PathBuf,
     dir_logs: PathBuf,
     vivo: Compartido,
-    parar_servicio: Receiver<()>,
+}
+
+/// Una ventana recién abierta con su página de carga.
+struct Ventana {
+    ventana: WebviewWindow,
+    carga: Url,
     pagina_lista: Receiver<Url>,
+}
+
+/// Abre una ventana con la página de carga. Su navegación queda limitada a esa
+/// página y a `origen`, y `guion` corre en ella antes que cualquier página.
+fn abrir_ventana<M: Manager<tauri::Wry>>(
+    app: &M,
+    etiqueta: &str,
+    origen: String,
+    guion: String,
+    parar_servicio: Sender<()>,
+) -> tauri::Result<Ventana> {
+    let (avisar_pagina, pagina_lista) = channel();
+    let ventana = WebviewWindowBuilder::new(app, etiqueta, WebviewUrl::App("index.html".into()))
+        .title("MultiAgentG")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(900.0, 600.0)
+        .initialization_script(guion)
+        .on_page_load(move |_, carga| {
+            if carga.event() == PageLoadEvent::Finished {
+                let _ = avisar_pagina.send(carga.url().clone());
+            }
+        })
+        .on_navigation(move |url| navegacion_permitida(url, &origen, &parar_servicio))
+        .build()?;
+    let carga = ventana.url()?;
+    Ok(Ventana {
+        ventana,
+        carga,
+        pagina_lista,
+    })
+}
+
+impl Ventana {
+    /// Espera la primera página para saber la dirección de la de carga.
+    fn primera_pagina(&mut self) {
+        if let Ok(primera) = self.pagina_lista.recv_timeout(PRIMERA_PAGINA) {
+            self.carga = primera;
+        }
+    }
+}
+
+/// Abre la ventana del motor y lo arranca. El puerto y las credenciales se
+/// eligen aquí: se llama cuando ya no queda nada que esperar del usuario.
+fn abrir_principal<M: Manager<tauri::Wry>>(
+    app: &M,
+    shell: Shell,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let puerto = motor::puerto_libre()?;
+    let token = motor::token_aleatorio()?;
+    // P-075: la credencial de aprobación es otra, de alcance mínimo
+    // (bandeja de confirmaciones y modos) y también por arranque.
+    let aprobacion = motor::token_aleatorio()?;
+    let prueba = motor::token_aleatorio()?;
+    let origen = format!("http://{}:{}", motor::HOST, puerto);
+    let guion = motor::script_de_inicio(&token, &aprobacion, &origen);
+    // La ventana del motor no tiene botón de parar nada: el aviso no se atiende.
+    let ventana = abrir_ventana(app, ETIQUETA, origen.clone(), guion, channel().0)?;
+    let arranque = Arranque {
+        ventana,
+        shell,
+        puerto,
+        token,
+        aprobacion,
+        prueba,
+        origen,
+    };
+    std::thread::spawn(move || arrancar(arranque));
+    Ok(())
+}
+
+/// Con el servicio en marcha, lo dice y espera a que se pida pararlo. Parado,
+/// abre la ventana del motor y cierra esta.
+fn esperar_al_servicio(
+    app: tauri::AppHandle,
+    mut espera: Ventana,
+    parar_servicio: Receiver<()>,
+    shell: Shell,
+) {
+    espera.primera_pagina();
+    bitacora(
+        &shell.dir_logs,
+        "el servicio está en marcha: la ventana espera",
+    );
+    mostrar_pagina(&espera.ventana, &espera.carga, Some("servicio=1"));
+    if parar_servicio.recv().is_err() {
+        return; // se está cerrando
+    }
+    mostrar_pagina(&espera.ventana, &espera.carga, Some("parando=1"));
+    let dir_logs = shell.dir_logs.clone();
+    let fallo = match servicio::parar(&shell.motor) {
+        Ok(()) => {
+            bitacora(&dir_logs, "servicio parado desde la ventana");
+            abrir_principal(&app, shell)
+                .err()
+                .map(|e| ("MultiAgentG no pudo arrancar", e.to_string()))
+        }
+        Err(motivo) => Some(("El servicio no se pudo parar", motivo)),
+    };
+    match fallo {
+        None => {
+            let _ = espera.ventana.destroy();
+        }
+        Some((titulo, motivo)) => {
+            bitacora(&dir_logs, &format!("{titulo}: {motivo}"));
+            mostrar_error(&espera.ventana, &espera.carga, titulo, &motivo, &dir_logs);
+        }
+    }
+}
+
+struct Arranque {
+    ventana: Ventana,
+    shell: Shell,
+    puerto: u16,
+    token: String,
+    aprobacion: String,
+    prueba: String,
+    origen: String,
 }
 
 /// Lanza el motor, espera a que responda y lleva la ventana a su interfaz. Se
 /// queda vigilando: si el motor muere, la ventana lo dice.
 fn arrancar(mut a: Arranque) {
-    if let Ok(primera) = a.pagina_lista.recv_timeout(PRIMERA_PAGINA) {
-        a.carga = primera;
-    }
-    if !sin_servicio(&a) {
-        return;
-    }
-    let registro = a.dir_logs.join("motor.log");
+    a.ventana.primera_pagina();
+    let registro = a.shell.dir_logs.join("motor.log");
     let desde = std::fs::metadata(&registro).map(|m| m.len()).unwrap_or(0);
     bitacora(
-        &a.dir_logs,
-        &format!("motor: {:?}, puerto {}", a.motor, a.puerto),
+        &a.shell.dir_logs,
+        &format!("motor: {:?}, puerto {}", a.shell.motor, a.puerto),
     );
 
-    let mut hijo = match motor::lanzar(&a.motor, a.puerto, &a.token, &a.aprobacion, &registro) {
+    let mut hijo = match motor::lanzar(
+        &a.shell.motor,
+        a.puerto,
+        &a.token,
+        &a.aprobacion,
+        &a.prueba,
+        &registro,
+    ) {
         Ok(hijo) => hijo,
         Err(e) => {
-            let detalle = format!("No se pudo lanzar «{}»: {e}.", a.motor.python);
-            bitacora(&a.dir_logs, &detalle);
+            let detalle = format!("No se pudo lanzar «{}»: {e}.", a.shell.motor.python);
+            bitacora(&a.shell.dir_logs, &detalle);
             mostrar_error(
-                &a.ventana,
-                &a.carga,
+                &a.ventana.ventana,
+                &a.ventana.carga,
                 "No se encontró el motor",
                 &detalle,
-                &a.dir_logs,
+                &a.shell.dir_logs,
             );
             return;
         }
     };
 
-    if let Ok(mut vivo) = a.vivo.lock() {
+    if let Ok(mut vivo) = a.shell.vivo.lock() {
         match trabajo::Trabajo::nuevo().and_then(|t| t.asignar(&hijo).map(|_| t)) {
             Ok(t) => vivo.trabajo = Some(t),
-            Err(e) => bitacora(&a.dir_logs, &format!("sin objeto de trabajo: {e}")),
+            Err(e) => bitacora(&a.shell.dir_logs, &format!("sin objeto de trabajo: {e}")),
         }
     }
 
     let plazo = Duration::from_secs(motor::LISTO_TIMEOUT_SEGS);
-    let espera = motor::esperar_listo(&mut hijo, a.puerto, plazo);
-    if let Ok(mut vivo) = a.vivo.lock() {
+    let espera = motor::esperar_listo(&mut hijo, a.puerto, &a.prueba, plazo);
+    if let Ok(mut vivo) = a.shell.vivo.lock() {
         vivo.hijo = Some(hijo);
     }
 
     match espera {
         motor::Espera::Listo => {
-            bitacora(&a.dir_logs, "motor listo");
+            bitacora(&a.shell.dir_logs, "motor listo");
             match Url::parse(&format!("{}/static/", a.origen)) {
                 Ok(url) => {
-                    let _ = a.ventana.navigate(url);
+                    let _ = a.ventana.ventana.navigate(url);
                 }
-                Err(e) => bitacora(&a.dir_logs, &format!("dirección inválida: {e}")),
+                Err(e) => bitacora(&a.shell.dir_logs, &format!("dirección inválida: {e}")),
             }
         }
         motor::Espera::Murio(codigo) => {
@@ -239,25 +333,25 @@ fn arrancar(mut a: Arranque) {
                     motor::describir_salida(codigo)
                 ),
             };
-            bitacora(&a.dir_logs, &detalle);
+            bitacora(&a.shell.dir_logs, &detalle);
             mostrar_error(
-                &a.ventana,
-                &a.carga,
+                &a.ventana.ventana,
+                &a.ventana.carga,
                 "El motor no arrancó",
                 &detalle,
-                &a.dir_logs,
+                &a.shell.dir_logs,
             );
             return;
         }
         motor::Espera::SinRespuesta => {
             let detalle = format!("El motor no respondió en {} s.", motor::LISTO_TIMEOUT_SEGS);
-            bitacora(&a.dir_logs, &detalle);
+            bitacora(&a.shell.dir_logs, &detalle);
             mostrar_error(
-                &a.ventana,
-                &a.carga,
+                &a.ventana.ventana,
+                &a.ventana.carga,
                 "El motor no responde",
                 &detalle,
-                &a.dir_logs,
+                &a.shell.dir_logs,
             );
             return;
         }
@@ -266,7 +360,7 @@ fn arrancar(mut a: Arranque) {
     // Vigilancia: si el motor muere con la ventana abierta, se dice.
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        let murio = match a.vivo.lock() {
+        let murio = match a.shell.vivo.lock() {
             Ok(mut vivo) => match vivo.hijo.as_mut() {
                 Some(hijo) => hijo.try_wait().ok().flatten(),
                 None => return, // se está cerrando
@@ -278,13 +372,13 @@ fn arrancar(mut a: Arranque) {
                 "El motor se detuvo ({}).",
                 motor::describir_salida(estado.code())
             );
-            bitacora(&a.dir_logs, &detalle);
+            bitacora(&a.shell.dir_logs, &detalle);
             mostrar_error(
-                &a.ventana,
-                &a.carga,
+                &a.ventana.ventana,
+                &a.ventana.carga,
                 "El motor se detuvo",
                 &detalle,
-                &a.dir_logs,
+                &a.shell.dir_logs,
             );
             return;
         }
@@ -311,49 +405,21 @@ fn main() {
         let dir_logs = dir_logs.clone();
         let dir_estado = dir_estado.clone();
         move |app: &mut tauri::App| -> Result<(), Box<dyn std::error::Error>> {
-            let puerto = motor::puerto_libre()?;
-            let token = motor::token_aleatorio()?;
-            // P-075: la credencial de aprobación es otra, de alcance mínimo
-            // (bandeja de confirmaciones y modos) y también por arranque.
-            let aprobacion = motor::token_aleatorio()?;
-            let origen = format!("http://{}:{}", motor::HOST, puerto);
-
-            let origen_navegacion = origen.clone();
-            let (pedir_parada, parar_servicio) = channel();
-            let (avisar_pagina, pagina_lista) = channel();
-            let ventana =
-                WebviewWindowBuilder::new(app, ETIQUETA, WebviewUrl::App("index.html".into()))
-                    .title("MultiAgentG")
-                    .inner_size(1280.0, 800.0)
-                    .min_inner_size(900.0, 600.0)
-                    .initialization_script(motor::script_de_inicio(&token, &aprobacion, &origen))
-                    .on_page_load(move |_, carga| {
-                        if carga.event() == PageLoadEvent::Finished {
-                            let _ = avisar_pagina.send(carga.url().clone());
-                        }
-                    })
-                    .on_navigation(move |url| {
-                        navegacion_permitida(url, &origen_navegacion, &pedir_parada)
-                    })
-                    .build()?;
-            let carga = ventana.url()?;
-
-            let motor = motor::resolver_motor(&dir_estado, &|k| std::env::var(k).ok());
-            let arranque = Arranque {
-                ventana,
-                carga,
-                motor,
-                puerto,
-                token,
-                aprobacion,
-                origen,
+            let shell = Shell {
+                motor: Arc::new(motor::resolver_motor(&dir_estado, &|k| {
+                    std::env::var(k).ok()
+                })),
                 dir_estado: dir_estado.clone(),
                 dir_logs: dir_logs.clone(),
                 vivo: vivo.clone(),
-                parar_servicio,
-                pagina_lista,
             };
-            std::thread::spawn(move || arrancar(arranque));
+            if !servicio::en_marcha(&shell.dir_estado) {
+                return abrir_principal(app, shell);
+            }
+            let (pedir_parada, parar_servicio) = channel();
+            let espera = abrir_ventana(app, ESPERA, String::new(), String::new(), pedir_parada)?;
+            let app = app.handle().clone();
+            std::thread::spawn(move || esperar_al_servicio(app, espera, parar_servicio, shell));
             Ok(())
         }
     };
