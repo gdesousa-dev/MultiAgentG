@@ -37,7 +37,7 @@ Any violation raises `Claude Agent: unsafe ANTHROPIC_BASE_URL` without calling d
 
 ## Executable resolution and compatibility
 
-Executable resolution uses `OPENCODE_CLAUDE_PATH` when nonempty, otherwise `shutil.which("claude")`. Resolution failure produces only `Claude Agent: executable not found; install Claude Code`. Invocation uses argv lists and `shell=False`, including on Windows paths containing spaces.
+Executable resolution uses `OPENCODE_CLAUDE_PATH` when nonempty, otherwise `shutil.which("claude")`. Resolution failure produces only `Claude Agent: executable not found; install Claude Code`. Invocation uses argv lists and `shell=False`, including on Windows paths containing spaces. A batch file (`claude.cmd`) is read again by `cmd.exe`, which Windows runs for it, so the path of one is always quoted: a folder named `R&D`, `a^b` or `a(b)` works too (A021-07).
 
 After resolution, the adapter runs `<claude> --version` once per executable before its first search. It parses the first `X.Y.Z` tuple and requires `2.1.248` or later. A zero-exit response without a parseable version, or an older version, raises `Claude Agent: incompatible Claude Code; run claude update`; a failed version process otherwise follows the closed process-error mapping. The successful result is reused for later searches of that executable rather than probing every query.
 

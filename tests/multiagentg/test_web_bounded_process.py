@@ -278,6 +278,36 @@ def test_an_output_somebody_else_holds_does_not_lose_the_answer(monkeypatch):
     assert second == 0
 
 
+@pytest.mark.parametrize(
+    "folder", ["R&D", "a^b", "a(b)", "a b", "R & D", "50%", "a;b,c"]
+)
+def test_a_program_in_a_folder_with_signs_is_launched(folder, tmp_path):
+    """`cmd.exe` reads the path of a batch file again (A021-07)."""
+    place = tmp_path / folder
+    place.mkdir()
+    if sys.platform == "win32":
+        program = place / "program.cmd"
+        program.write_text(f'@"{sys.executable}" -I "%~dp0program.py" %*\n')
+    else:
+        program = place / "program"
+        program.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" -I "${{0%/*}}/program.py" "$@"\n'
+        )
+        program.chmod(0o755)
+    (place / "program.py").write_text("import sys; print(sys.argv[1:])")
+    arguments = ["", '{"a":true}', "two words", "mcp__*"]
+    finished = bounded_process.run(
+        [str(program), *arguments],
+        stdin=b"",
+        env=dict(os.environ),
+        cwd=str(tmp_path),
+        seconds=PLAZO_PROCESO_S,
+        max_stdout=1024,
+        max_stderr=1024,
+    )
+    assert finished.stdout.decode().strip() == str(arguments), finished.stderr
+
+
 def test_past_the_wall_the_whole_tree_ends(nested, bond, monkeypatch):
     """The clock jumps past the deadline once the whole tree is up."""
     started = time.monotonic()

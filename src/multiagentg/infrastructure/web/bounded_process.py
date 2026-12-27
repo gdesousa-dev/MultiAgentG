@@ -6,7 +6,8 @@ brings the argument list, the exact environment, the folder and the input.
 
 What it guarantees, whatever the child does:
 
-- **no shell**: the arguments are a list and nobody here parses them;
+- **no shell of ours**: the arguments are a list and nobody here parses them. A
+  batch file is read by the system's own interpreter, which gets its path quoted;
 - **no deadlock and no unbounded memory**: each output has a reader that never
   stops draining and keeps only up to its cap, and the input is written by its
   own thread, so a child that neither reads nor stops writing blocks nobody;
@@ -197,12 +198,24 @@ def _feed(pipe, data: bytes) -> None:
         pipe.close()
 
 
+def _command(argv: Sequence[str]) -> str | list[str]:
+    """The arguments as this system launches them.
+
+    A batch file is run by `cmd.exe`, which reads the line again: an `&` or a
+    parenthesis in the folder of the program would cut it there. Python quotes a
+    path only when it has a space, so the program's is always quoted here.
+    """
+    if sys.platform == "win32" and argv[0].lower().endswith((".cmd", ".bat")):
+        return f'"{argv[0]}" {subprocess.list2cmdline(argv[1:])}'
+    return list(argv)
+
+
 def _launch(
     argv: Sequence[str], env: Mapping[str, str], cwd: str
 ) -> tuple[subprocess.Popen[bytes], int | None, int | None]:
     """Start the child: the process, its job if this system has them, and where a
     supervisor says why it could not launch the program."""
-    command = list(argv)
+    command = _command(argv)
     flags = 0
     report: int | None = None
     passed: tuple[int, ...] = ()
