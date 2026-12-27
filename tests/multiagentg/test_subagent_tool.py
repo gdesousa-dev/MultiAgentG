@@ -467,7 +467,9 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
     out["limits"] = limits
     out["parent_limit"] = parent.max_iteration_per_run
     out["usage"] = sorted(
-        k for k in parent.conversation_stats.usage_to_metrics if k.startswith("task:")
+        k
+        for k in parent.conversation_stats.usage_to_metrics
+        if k.startswith(("task:", "subagent:"))
     )
 
     # Closing the parent waits for the child at work.
@@ -506,7 +508,9 @@ def allowance(limit, spent, handle="b", at_work=None, own_limit=None):
     for name, cost in (at_work or {}).items():
         stats = SimpleNamespace(get_combined_metrics=lambda cost=cost: metrics(cost))
         manager._tasks[name] = SimpleNamespace(
-            id=name, conversation=SimpleNamespace(conversation_stats=stats)
+            id=name,
+            conversation_id=name,
+            conversation=SimpleNamespace(conversation_stats=stats),
         )
     try:
         return manager._allowance(handle, own_limit)
@@ -516,11 +520,15 @@ def allowance(limit, spent, handle="b", at_work=None, own_limit=None):
 
 out["allowance"] = {
     "no limit": allowance(None, {"agent": 9.0}),
-    "what is left": allowance(5.0, {"agent": 1.0, "task:a": 1.5}),
-    "a child at work": allowance(5.0, {"agent": 1.0, "task:a": 0.5}, at_work={"a": 2.0}),
-    "its own spending": allowance(5.0, {"agent": 1.0, "task:b": 1.0}),
+    "what is left": allowance(5.0, {"agent": 1.0, "subagent:a": 1.5}),
+    "a child at work": allowance(
+        5.0, {"agent": 1.0, "subagent:a": 0.5}, at_work={"a": 2.0}
+    ),
+    "its own spending": allowance(
+        5.0, {"agent": 1.0, "subagent:b": 1.0}, at_work={"b": 1.0}
+    ),
     "its own limit": allowance(5.0, {"agent": 1.0}, own_limit=2.0),
-    "spent": allowance(5.0, {"agent": 4.0, "task:b": 1.0}),
+    "spent": allowance(5.0, {"agent": 4.0, "subagent:b": 1.0}, at_work={"b": 1.0}),
 }
 print("RESULT " + json.dumps(out, default=str))
 """
@@ -683,6 +691,13 @@ def test_a_continued_child_keeps_the_limits_of_the_run(result):
 
 def test_the_cost_of_every_child_reaches_the_parent(result):
     assert len(result["usage"]) >= 5
+
+
+def test_the_children_of_each_tool_have_cost_entries_of_their_own(result):
+    """A025-027-12: the managers of both tools number their tasks from one."""
+    ours = [k for k in result["usage"] if k.startswith("subagent:")]
+    assert len(ours) >= 4
+    assert "task:task_00000001" in result["usage"]
 
 
 def test_a_child_spends_within_what_is_left_to_its_parent(result):

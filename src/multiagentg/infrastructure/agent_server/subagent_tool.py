@@ -100,6 +100,12 @@ def _observed(answer: Answer) -> SubagentObservation:
     )
 
 
+def _usage_of(task: Task) -> str:
+    """The parent's cost entry of a child: by its conversation, which nothing else
+    has. The `task` tool numbers its own entries from one, as this manager does."""
+    return f"subagent:{task.conversation_id}"
+
+
 class SubagentTaskManager(TaskManager):
     """The children of one conversation, as `subagent_body.Children`.
 
@@ -207,8 +213,9 @@ class SubagentTaskManager(TaskManager):
         for task in list(self._tasks.values()):
             metrics = self._metrics_of(task)
             if metrics is not None:
-                spent[f"task:{task.id}"] = metrics.accumulated_cost
-        own = spent.pop(f"task:{handle}", 0.0)
+                spent[_usage_of(task)] = metrics.accumulated_cost
+        child = self._tasks.get(handle)
+        own = 0.0 if child is None else spent.pop(_usage_of(child), 0.0)
         left = parent.max_budget_per_run - sum(spent.values())
         if left <= own:
             raise subagentes.SubagentRefused(
@@ -273,7 +280,7 @@ class SubagentTaskManager(TaskManager):
         metrics = self._unpaid.pop(handle, None)
         if metrics is not None:
             stats = self.parent_conversation.conversation_stats
-            stats.usage_to_metrics[f"task:{handle}"] = metrics
+            stats.usage_to_metrics[_usage_of(self._tasks[handle])] = metrics
 
     def report(self, handle: str, text: str) -> None:
         parent = self.parent_conversation
