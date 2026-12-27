@@ -326,6 +326,29 @@ def test_the_two_ways_of_reading_a_start_agree(
     assert starts[child.pid] == found.start
 
 
+def test_a_command_line_the_system_refuses_is_not_the_whole_answer(
+    child: subprocess.Popen[bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With rights to open it, a process may still not give its command line. Its
+    start alone says it is another one; only the recorded start needs the line."""
+    if sys.platform != "win32":
+        # There an unreadable command line is the ps and /proc tests' matter.
+        assert process.System().inspect(child.pid) is not None
+        return
+    readable = process.System().inspect(child.pid)
+    assert readable is not None
+    # A query the system does not know is refused like that one.
+    monkeypatch.setattr(process, "_COMMAND_LINE_INFORMATION", 0x7FFF)
+    found = process.System().inspect(child.pid)
+    assert found == process.ProcessInfo(start=readable.start, command=None)
+    other = dataclasses.replace(RECORD, pid=child.pid)
+    assert process.identify(other, found) is process.Identity.FOREIGN
+    with pytest.raises(process.IdentityError):
+        process.identify(
+            dataclasses.replace(other, start_identity=readable.start), found
+        )
+
+
 def test_two_real_processes_have_different_identities(
     child: subprocess.Popen[bytes],
 ) -> None:
@@ -454,7 +477,8 @@ def test_only_the_user_of_the_worker_may_ask_it() -> None:
     name = farewell._name(INSTANCE, os.getpid())
     handle = farewell._create_event(name)
     try:
-        assert _access_list_of(handle) == f"D:P(A;;0x1f0003;;;{farewell._user_sid()})"
+        only_this_user = f"D:P(A;;0x1f0003;;;{farewell._user_sid()})"
+        assert _access_list_of(handle) == _as_the_system_writes(only_this_user)
         with pytest.raises(OSError, match=r"."):
             farewell._create_event(name)
     finally:
@@ -484,6 +508,27 @@ def _access_list_of(handle: int) -> str:
         handle, kernel_object, dacl, None, None, None, None, ctypes.byref(descriptor)
     )
     assert not failed
+    assert advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, 1, dacl, ctypes.byref(text), None
+    )
+    assert text.value is not None
+    return text.value
+
+
+def _as_the_system_writes(access_list: str) -> str:
+    """The same list as the system spells it: some accounts have a short name,
+    such as `LA` for the built-in administrator."""
+    if sys.platform != "win32":
+        raise OSError("access lists only exist on Windows")
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor, text = ctypes.c_void_p(), ctypes.c_wchar_p()
+    assert advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        ctypes.c_wchar_p(access_list), 1, ctypes.byref(descriptor), None
+    )
+    dacl = wintypes.DWORD(4)
     assert advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
         descriptor, 1, dacl, ctypes.byref(text), None
     )

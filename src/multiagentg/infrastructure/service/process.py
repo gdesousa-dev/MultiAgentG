@@ -423,11 +423,13 @@ def _inspect_windows(pid: int) -> ProcessInfo | None:
             # A process that is ending refuses this query before it is over.
             if kernel32.WaitForSingleObject(handle, _ENDING_MS) == _WAIT_OBJECT_0:
                 return None
-            raise IdentityError(f"process {pid} has no readable command line")
-        text = UnicodeString.from_buffer(buffer)
-        command = (
-            ctypes.wstring_at(text.Buffer, text.Length // 2) if text.Length else ""
-        )
+            # Some processes of the system refuse it even to who may open them.
+            command = None
+        else:
+            text = UnicodeString.from_buffer(buffer)
+            command = (
+                ctypes.wstring_at(text.Buffer, text.Length // 2) if text.Length else ""
+            )
     finally:
         kernel32.CloseHandle(handle)
     ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
