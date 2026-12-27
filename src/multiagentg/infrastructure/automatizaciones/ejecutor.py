@@ -69,6 +69,15 @@ HEREDADAS = (
     "OH_PERSISTENCE_DIR",
 )
 
+#: LiteLLM downloads its lists from GitHub unless it is told to use the ones it
+#: brings. The server says so in its own process (`agent_server`), which this
+#: minimal environment does not inherit, so it is said here again: a run calls
+#: nobody but the server (P-103).
+LISTAS_LOCALES = (
+    "LITELLM_LOCAL_MODEL_COST_MAP",
+    "LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS",
+)
+
 
 class HuecoAgotado(Exception):
     """No quedó hueco para la corrida dentro del tiempo de espera."""
@@ -118,6 +127,7 @@ def _entorno_de_la_corrida(
     if (raiz / "multiagentg").is_dir():
         entorno["PYTHONPATH"] = os.pathsep.join([entorno["PYTHONPATH"], str(raiz)])
     entorno.update(entorno_de_la_corrida)
+    entorno.update(dict.fromkeys(LISTAS_LOCALES, "True"))
     return entorno
 
 

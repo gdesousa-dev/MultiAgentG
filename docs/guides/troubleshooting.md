@@ -333,6 +333,88 @@ Paste this, with your symptom in place of `<what you saw>`:
 > repository, run the steps in order, and paste here the commands and their real output with the
 > redaction checklist of section 5 applied first. Do not edit anything inside the state folder.
 
+## 7. Aggregate diagnostics (off unless you opt in)
+
+The running server can give numbers about itself: never memory contents, prompts, variables or
+paths of your code. Opt in with `[diagnostics]` in the state folder's `prefs.toml`:
+
+```toml
+[diagnostics]
+enabled = true
+```
+
+A capture is of the whole server, so only the state folder and the system file decide: a
+project's `.mag/prefs.toml` cannot switch it on, and it is not asked to switch it off.
+`enabled = false` in the system file wins over everything.
+
+```text
+mag debug heap [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
+mag debug cpu  [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
+```
+
+The session token is read from `MAG_AUTH_TOKEN`, removed from the command's environment and sent
+only as a header. The command starts no server and prints one line with `path` and `format`;
+`path` is a file of the server's machine, nothing is downloaded. The route behind it is
+`POST /api/debug/heap-dump` or `POST /api/debug/cpu-profile`, with an optional `directory` query
+parameter and no body. The CPU profile takes ten seconds; the server keeps answering meanwhile.
+
+On Linux and macOS the running server also takes `SIGPROF` (CPU) and `SIGUSR1` (heap): the same
+opt-in and check, written to the default folder, and the file name or the refusal in the server's
+log. Windows has no such signals: use the command or the route.
+
+| File | Format | Content |
+|---|---|---|
+| `heap-<pid>-<utc seconds>.heap.json` | `heap-json-v1` | collector counters, total size and count, and the 25 largest groups by `file.py:line` or `<redacted>` |
+| `cpu-<pid>-<utc seconds>.cpuprofile` | `chrome-cpuprofile-v1` | 200 samples of every thread, one each 50 ms: function, `file.py` and line, or `<redacted>`; a profile viewer opens it |
+
+The default folder is `diagnostics` in the state folder. A `directory` of your own has to be an
+absolute path under your home or the state folder, through no link, and only you may have access
+to it (mode `0700`; on Windows an access list with your account alone). A file is never
+overwritten.
+
+| Status | Meaning |
+|---|---|
+| 400 | the directory is refused, or the request has a body |
+| 401, 403 | no session token, or one that does not cover the route |
+| 403 `diagnostics are not enabled` | you have not opted in, or a layer switched it off |
+| 403 `residency refused: …` | a secret is resident, or that it is not cannot be shown; the reason names the store and the variable, never a value |
+| 409 | a capture of this kind is running, or the file name of this second is taken |
+| 500 | the capture or the publication failed; nothing was written |
+
+A capture is refused while a provider key, a conversation secret, a credential header or an
+unlocked vault is in the server's memory. The server's own key and its session and approval
+credentials are the only exceptions, and none of them is read.
+
+The log export (`GET /api/diagnostico`, the download button of the interface) needs the same
+opt-in and the same check, except that resident provider keys do not refuse it. It keeps masking
+every log line. `mag logs export <file>` needs no opt-in and refuses a file that already exists.
+
+### The desktop bundle
+
+In the desktop app, `Diagnostics > Aggregate diagnostics` opens a page with one button. It writes
+`desktop-<pid>-<utc seconds>.diagnostics.zip` in the `diagnostics` folder of the state folder and
+shows the path and what each process gave. The archive never replaces a file.
+
+| Entry | Content |
+|---|---|
+| `manifest.json` | `schema_version` 1, `created_utc`, `bundle_format` `aggregate-desktop-v1`, `outcome` and, per process, `status`, `reason` and the entry it wrote |
+| `server/heap.json` | the server's heap document, under the opt-in and the check above |
+| `rust/process.json` | the desktop process: `pid`, `rss_bytes`, `virtual_bytes`, and `user_cpu_ms` and `system_cpu_ms` used during `sample_interval_ms` (100); Windows and Linux |
+| `webview/memory.json` | `used_js_heap_bytes`, `total_js_heap_bytes`, `js_heap_limit_bytes` of the diagnostics page |
+
+An entry is there only when its process succeeded. `outcome` is `complete` or `partial`; when no
+process gives anything there is no archive and the page says error.
+
+| `reason` | Meaning |
+|---|---|
+| `ok` | the entry is there |
+| `refused` | the server's opt-in is off or a secret is resident |
+| `collision` | a capture of this second exists or one is running |
+| `server_error`, `invalid_response` | the server failed, or its answer was not the file it should have written |
+| `unreachable` | no engine of this window: not started, or the background service is in charge |
+| `missing_fields` | this WebView has no `performance.memory` |
+| `unsupported`, `unreadable` | the process numbers cannot be had on this system |
+
 ## What this page does not ask you to do
 
 It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault in an editor, to

@@ -184,6 +184,7 @@ not mistaken for the whole file:
 | `[image_gen]` | `domain/imagegen.py` | `infrastructure/agent_server/imagegen_body.py` | `image-generation.md` |
 | `[server]` | `domain/server_env.py` | `infrastructure/agent_server/entorno_servidor.py` | |
 | `[web]` | `domain/private_destinations.py` | `infrastructure/agent_server/web_destinations.py` | `network-and-tls.md` |
+| `[diagnostics]` | `domain/diagnostics.py` | `infrastructure/diagnostics/policy.py` | `troubleshooting.md` |
 
 `[web]` is the one section whose layers do not merge. It says which private
 destinations the reads made for the model may reach, and only the state folder's

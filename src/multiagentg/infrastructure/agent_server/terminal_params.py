@@ -53,12 +53,12 @@ from platform import system as _sistema
 from uuid import uuid4
 
 from multiagentg.application.command_gate import (
-    TOPE_DE_TIMEOUT_MS,
     Accion,
     ParametrosDeShell,
     decidir_shell,
     directorio_de_trabajo,
 )
+from multiagentg.infrastructure.terminal_action import extended_terminal_action
 
 _MARCA = "_mag_parametros_de_shell"
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
@@ -118,7 +118,7 @@ def instalar_parametros_de_shell() -> None:
 
     if getattr(base.resolve_tool, _MARCA, False):
         return
-    _accion_extendida()
+    extended_terminal_action()
     base.resolve_tool = _con_parametros(base.resolve_tool)
 
 
@@ -147,89 +147,10 @@ def _extender(herramienta, conv_state):
         return herramienta
     return herramienta.model_copy(
         update={
-            "action_type": _accion_extendida(),
+            "action_type": extended_terminal_action(),
             "executor": EjecutorDeParametros(ejecutor, conv_state),
         }
     )
-
-
-_ACCION: type | None = None
-
-
-def _accion_extendida() -> type:
-    """The terminal action with the four parameters declared (built once).
-
-    The vendored action is the base, so every field it already validates keeps
-    validating, and the four new ones reach the schema the model reads and the
-    validation `Tool.__call__` does before executing.
-    """
-
-    global _ACCION
-    if _ACCION is not None:
-        return _ACCION
-    from pydantic import Field
-
-    TerminalAction = _definicion().TerminalAction
-
-    # It is built with `type()` and not with a `class` statement because the
-    # vendor is not a dependency of the lock: the class has to be made when the
-    # vendor is entered, and a class written inside a function carries
-    # `<locals>` in its `__qualname__`, which pydantic refuses to serialise (the
-    # tool definition is serialised every time a conversation is answered).
-    _ACCION = type(
-        "AccionDeTerminal",
-        (TerminalAction,),
-        {
-            "__module__": __name__,
-            "__qualname__": "AccionDeTerminal",
-            "__doc__": "The terminal action with the four parameters of B-27.",
-            "__annotations__": {
-                "work_dir": str | None,
-                "timeout_ms": int | None,
-                "background": bool,
-                "output_file": str | None,
-            },
-            "work_dir": Field(
-                default=None,
-                description=(
-                    "Optional. The directory the command runs in, absolute or "
-                    "relative to the conversation's working directory. Whatever is "
-                    "outside the working directory follows the permission rules that "
-                    "already govern any other path. A directory that only settles "
-                    "when the shell expands it is refused."
-                ),
-            ),
-            "timeout_ms": Field(
-                default=None,
-                ge=1,
-                le=TOPE_DE_TIMEOUT_MS,
-                description=(
-                    "Optional. The maximum time of the command, in MILLISECONDS "
-                    f"(1 to {TOPE_DE_TIMEOUT_MS}). The plain `timeout` field is in "
-                    "seconds; this one exists so a short cut is not rounded away."
-                ),
-            ),
-            "background": Field(
-                default=False,
-                description=(
-                    "Optional. If true the command does not hold the turn: it starts "
-                    "now and, when it finishes, a message in the conversation says "
-                    "so with its exit code and the file its output went to. The "
-                    "permission rules decide it exactly as a command that holds the "
-                    "turn."
-                ),
-            ),
-            "output_file": Field(
-                default=None,
-                description=(
-                    "Optional. Name of the file the complete output goes to, inside "
-                    "the directory the terminal already writes its full output to. "
-                    "It is a single name: no separators and no traversal."
-                ),
-            ),
-        },
-    )
-    return _ACCION
 
 
 def _parametros(action) -> ParametrosDeShell:
