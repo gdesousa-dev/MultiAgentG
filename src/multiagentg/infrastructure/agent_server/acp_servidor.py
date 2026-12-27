@@ -104,7 +104,7 @@ from acp.schema import (
 
 from multiagentg import __version__
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import headless
+from multiagentg.infrastructure.agent_server import headless, tool_set_mount
 
 #: Seconds between two reads of the conversation while a turn runs: the same
 #: cadence the headless run uses (`headless.POLL_S`), so nothing new is tuned.
@@ -379,6 +379,8 @@ class ServidorACP(Agent):
         """
         cliente = await self._abrir()
         carpeta = self._carpeta(cwd)
+        # An editor shows confirmations, not the agent's questions.
+        tool_set_mount.register_unanswerable(carpeta)
         declarados = self._autorizar_servidores(mcp_servers, cwd)
         cuerpo = {
             "agent": {
@@ -461,7 +463,11 @@ class ServidorACP(Agent):
                     "motivo": "la conversación no se pudo leer",
                 }
             )
-        self._carpeta(cwd)
+        tool_set_mount.register_unanswerable(self._carpeta(cwd))
+        # The conversation keeps the folder it was created in.
+        guardada = conocida.json().get("workspace") or {}
+        if guardada.get("working_dir"):
+            tool_set_mount.register_unanswerable(guardada["working_dir"])
         sesion = Sesion(conversacion=session_id, cwd=cwd, leidos=_eventos_de(conocida))
         self._sesiones[session_id] = sesion
         # The history is replayed as the editor's own stream, so what the
