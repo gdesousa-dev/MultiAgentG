@@ -56,6 +56,9 @@ CIERRE = "#"
 #: the ones a manifest declares now; the oldest leaves first.
 TOPE_DE_CARPETAS = 256
 
+#: Resolves again where the files of a loaded plugin are, from its folder.
+Partes = Callable[[Path, PluginCargado], PluginCargado]
+
 
 @dataclass(frozen=True, slots=True)
 class Sello:
@@ -245,15 +248,21 @@ class Registro:
         self._entradas: dict[str, Entrada] = {}
         self._tope = tope
 
-    def cargar(self, ruta: Path, cargar: Callable[[Path], PluginCargado]) -> Vigente:
+    def cargar(
+        self,
+        ruta: Path,
+        cargar: Callable[[Path], PluginCargado],
+        partes: Partes | None = None,
+    ) -> Vigente:
         """The plugin in force for `ruta`, read through the loader given.
 
         `cargar` is `cargador.cargar` —the one and only loader— and it is a
         parameter so that the registry never holds a reference to it: the caller
         names the door, as the gate does with the execution gate.
 
-        The same fingerprint returns what is loaded without reading the disk
-        again. A different one reads again, and the answer depends on what the
+        The same fingerprint returns what is loaded without loading it again;
+        only `partes`, which says where its files are, is asked on every read,
+        because the fingerprint does not reach all of them. A different one reads again, and the answer depends on what the
         folder holds now: a declaration that loads replaces the one in force, a
         folder that is gone drops the plugin, and a folder that is there but
         cannot be read keeps the last good one with the reason.
@@ -261,10 +270,11 @@ class Registro:
         clave = str(ruta.resolve())
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
-        if entrada is not None and huella and entrada.huella == huella:
+        igual = entrada is not None and huella and entrada.huella == huella
+        if igual and partes is None:
             return Vigente(cargado=entrada.cargado)
         try:
-            plugin = cargar(ruta)
+            plugin = partes(ruta, entrada.cargado) if igual else cargar(ruta)
         except PluginNoCargable as exc:
             if huella and (entrada is None or _misma_clase(entrada.huella, huella)):
                 # The folder is there but its declaration cannot be read: what
@@ -280,6 +290,8 @@ class Registro:
             # is dropped, with the reason the loader gives.
             self._entradas.pop(clave, None)
             return Vigente(motivo=str(exc), recargado=True)
+        if igual and plugin == entrada.cargado:
+            return Vigente(cargado=entrada.cargado)
         if huella:
             self._guardar(clave, Entrada(huella=huella, cargado=plugin))
         else:  # pragma: no cover — a loader that reads a folder that is not there
@@ -291,7 +303,10 @@ class Registro:
         return self._entradas.get(str(ruta.resolve()))
 
     def inspeccionar(
-        self, ruta: Path, cargar: Callable[[Path], PluginCargado]
+        self,
+        ruta: Path,
+        cargar: Callable[[Path], PluginCargado],
+        partes: Partes | None = None,
     ) -> Inspeccion:
         """What `ruta` is right now, without saving or removing any entry.
 
@@ -307,12 +322,15 @@ class Registro:
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
         base = "known" if entrada is not None else "unknown"
-        if entrada is not None and huella and entrada.huella == huella:
+        igual = entrada is not None and huella and entrada.huella == huella
+        if igual and partes is None:
             return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
         try:
-            plugin = cargar(ruta)
+            plugin = partes(ruta, entrada.cargado) if igual else cargar(ruta)
         except PluginNoCargable as exc:
             return Inspeccion(motivo=str(exc), estado="fallo", base=base)
+        if igual and plugin == entrada.cargado:
+            return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
         return Inspeccion(cargado=plugin, estado="cargado", base=base)
 
     def _guardar(self, clave: str, entrada: Entrada) -> None:

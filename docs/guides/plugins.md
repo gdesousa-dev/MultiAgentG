@@ -105,8 +105,9 @@ next key or to the root files, and the reason names the key and not its text:
   `node_modules`, or one of the characters `\ % ? # :`;
 - a link that leaves the plugin's folder.
 
-A plugin whose parts stop resolving while the server runs keeps the last good ones,
-with a notice, like any other broken declaration.
+Where the parts are is resolved again on every read. A plugin that stops resolving
+while the server runs keeps its last good hooks and version, with a notice, like any
+other broken declaration, but not a part that is no longer a file inside the folder.
 
 ## Local sources only
 

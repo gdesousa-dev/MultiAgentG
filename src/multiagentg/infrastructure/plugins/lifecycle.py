@@ -564,7 +564,9 @@ def comprobar(
             codigo = 1
             continue
         inspeccion = registro.inspeccionar(
-            candidato.ruta, registro_declarado.cargador_de(candidato)
+            candidato.ruta,
+            registro_declarado.cargador_de(candidato),
+            registro_declarado.partes_de(candidato),
         )
         if inspeccion.estado == "sin-cambio":
             cargado = inspeccion.cargado

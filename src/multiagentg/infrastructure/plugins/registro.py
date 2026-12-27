@@ -73,7 +73,7 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     validar_nombre,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
-from multiagentg.infrastructure.plugins.recarga import Registro
+from multiagentg.infrastructure.plugins.recarga import Partes, Registro
 from multiagentg.infrastructure.plugins.terminal import reclamados
 
 #: Where a plugin came from: its declaration, or the folder it was found in.
@@ -412,23 +412,22 @@ def sin_declarar(nombre: str) -> str:
     return f"el plugin {nombre!r} no está declarado en plugins.toml"
 
 
-def cargador_de(candidato: Candidato) -> Callable[[Path], PluginCargado]:
-    """The loader of `candidato`: what is read of it, plus where its parts are.
+def partes_de(candidato: Candidato) -> Partes | None:
+    """What puts on a loaded plugin of `candidato` where its parts are now.
 
-    It is the one the registry is given, so parts that stop resolving keep the
-    last good plugin like any other broken declaration. A direct file is taken
-    as it is. A discovered folder has to be the one that was checked also after
-    the load: the parts are paths, and they would be somebody else's.
+    None for a direct file, which is its own part. A discovered folder has to be
+    the one that was checked also after the load: the parts are paths, and they
+    would be somebody else's.
     """
-    nombre, origin, raiz = candidato.declaracion.name, candidato.origin, candidato.raiz
+    if candidato.fichero:
+        return None
+    origin, raiz = candidato.origin, candidato.raiz
 
-    def _fichero(ruta: Path) -> PluginCargado:
-        return tomar_fichero(ruta, nombre, origin)
-
-    def _carpeta(ruta: Path) -> PluginCargado:
-        plugin = cargar(ruta)
+    def _partes(ruta: Path, plugin: PluginCargado) -> PluginCargado:
+        # The one of a cached plugin stays: `_al_dia` says the one it has now.
+        de = origin if plugin.entries is None else plugin.entries.origin
         try:
-            partes = resolve_entries(ruta.resolve() if raiz is None else ruta, origin)
+            partes = resolve_entries(ruta.resolve() if raiz is None else ruta, de)
         except EntriesRefused as exc:
             raise PluginNoCargable(
                 f"las partes del plugin {ruta.name!r} no se pudieron resolver: {exc}"
@@ -437,7 +436,29 @@ def cargador_de(candidato: Candidato) -> Callable[[Path], PluginCargado]:
             raise PluginNoCargable(CAMBIADA)
         return replace(plugin, entries=partes)
 
-    return _fichero if candidato.fichero else _carpeta
+    return _partes
+
+
+def cargador_de(candidato: Candidato) -> Callable[[Path], PluginCargado]:
+    """The loader of `candidato`: what is read of it, plus where its parts are.
+
+    It is the one the registry is given, so parts that stop resolving keep the
+    last good plugin like any other broken declaration. A direct file is taken
+    as it is.
+    """
+    nombre, origin = candidato.declaracion.name, candidato.origin
+    partes = partes_de(candidato)
+
+    def _fichero(ruta: Path) -> PluginCargado:
+        return tomar_fichero(ruta, nombre, origin)
+
+    if partes is None:
+        return _fichero
+
+    def _carpeta(ruta: Path) -> PluginCargado:
+        return partes(ruta, cargar(ruta))
+
+    return _carpeta
 
 
 def _al_dia(plugin: PluginCargado, candidato: Candidato) -> PluginCargado:
@@ -524,7 +545,9 @@ def cargar_declarados(
                 rechazados.append((declaracion.name, str(exc)))
                 continue
         else:
-            vigente = registro.cargar(origen, cargador_de(candidato))
+            vigente = registro.cargar(
+                origen, cargador_de(candidato), partes_de(candidato)
+            )
             if vigente.cargado is None:
                 rechazados.append((declaracion.name, vigente.motivo))
                 continue

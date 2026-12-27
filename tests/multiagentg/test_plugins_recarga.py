@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 
 from multiagentg.infrastructure.agent_server.agent_server import create_app
 from multiagentg.infrastructure.agent_server.sesion_viva import abrir
+from multiagentg.infrastructure.plugins import lifecycle
 from multiagentg.infrastructure.plugins.cargador import (
     EVENTOS,
     HookCargado,
@@ -37,7 +38,11 @@ from multiagentg.infrastructure.plugins.cargador import (
 )
 from multiagentg.infrastructure.plugins.entries import PluginEntries
 from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
-from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
+from multiagentg.infrastructure.plugins.recarga import (
+    TOPE_DE_FICHEROS,
+    Registro,
+    huella_de,
+)
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
 from multiagentg.infrastructure.plugins.superficie import (
     estado_de_plugins,
@@ -847,6 +852,41 @@ def test_a_last_good_part_that_no_longer_resolves_is_not_served(
     assert ultimo.cargado.entries is not None
     assert ultimo.cargado.entries.server is None
     assert ultimo.cargado.entries.tui == ruta / "tui.js"
+
+
+def test_parts_follow_the_disk_past_the_cap_of_the_fingerprint(
+    tmp_path: Path, monkeypatch
+):
+    """An ordinary `node_modules` fills the stamps before `dist` is reached."""
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado)
+    ruta = _plugin_en_disco(estado).resolve()
+    _con_cargador_falso(monkeypatch)
+    (ruta / "dist").mkdir()
+    (ruta / "dist" / "server.js").write_text("1", encoding="utf-8")
+    (ruta / "fallback.js").write_text("1", encoding="utf-8")
+    (ruta / "package.json").write_text(
+        '{"name": "falso", "exports": {"./server": "./dist/server.js", '
+        '".": "./fallback.js"}}',
+        encoding="utf-8",
+    )
+    (ruta / "node_modules" / "dep").mkdir(parents=True)
+    for numero in range(TOPE_DE_FICHEROS + 8):
+        (ruta / "node_modules" / "dep" / f"{numero}.js").write_bytes(b"")
+    registro = Registro()
+    lecturas = _contar_lecturas(monkeypatch)
+    (bueno,) = cargar_declarados(registro=registro).cargados
+    assert bueno.cargado.entries is not None
+    assert bueno.cargado.entries.server == ruta / "dist" / "server.js"
+    antes = huella_de(ruta)
+    (ruta / "dist" / "server.js").rename(ruta / "dist" / "renamed.js")
+    assert huella_de(ruta) == antes
+    (linea,) = lifecycle.comprobar("falso", registro=registro).lineas
+    assert "sin cambios" not in linea
+    (ultimo,) = cargar_declarados(registro=registro).cargados
+    assert ultimo.cargado.entries is not None
+    assert ultimo.cargado.entries.server == ruta / "fallback.js"
+    assert lecturas() == 1  # where the parts are is not a load
 
 
 def test_a_cached_plugin_says_the_origin_it_has_now(tmp_path: Path, monkeypatch):
