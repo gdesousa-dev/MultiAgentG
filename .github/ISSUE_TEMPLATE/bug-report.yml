@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version
       description: Output of `mag version`.
-      placeholder: "6.2.450"
+      placeholder: "6.2.451"
     validations:
       required: true
   - type: dropdown

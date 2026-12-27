@@ -239,6 +239,16 @@ figure.
     four) ended in `subprocess.TimeoutExpired` at setup. Run the suite on an
     idle machine: the timing tests are the first thing that breaks, and their
     red is not a code failure.
+24. **A tool never waits for the state of its conversation.** The server runs a
+    turn with `arun()`: its loop holds the state lock for the whole step and the
+    tools run in other threads, so a tool, or a hook around it, that takes
+    `with conversation.state` waits for itself, and so does one that waits for a
+    lock whose holder waits for the state. The synchronous `run()` hides it: the
+    tool runs there in the thread that holds the lock. What touches the state
+    from a tool is tested through the real server (`servidor_real.py`: `mag
+    server` in a process of its own with only the brain scripted, and the stacks
+    of the server in the failure). The rule the undo history follows is written
+    under "Locks" in `historial_agente.py`.
 
 ## The model ladder is a hypothesis, not a measurement
 
