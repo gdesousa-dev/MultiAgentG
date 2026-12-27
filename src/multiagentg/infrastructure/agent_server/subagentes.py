@@ -38,7 +38,6 @@ from multiagentg.domain.agent_def import (
     child_identity,
 )
 from multiagentg.domain.agent_profiles import PLAN, PURPOSE, is_builtin
-from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.infrastructure.agent_server import (
     background_events,
     callers,
@@ -77,13 +76,11 @@ DELEGATION_TOOLS: Final = frozenset({"subagent", "task", "delegate"})
 #: The same as an agent asks for them: `task` comes from a set with its own name.
 DELEGATION_SPECS: Final = DELEGATION_TOOLS | {"task_tool_set"}
 
-#: The vendor's confirmation policy for each permission mode of a declaration.
-#: What may not run is decided by the gate, not by this policy.
-_CONFIRMATION = {
-    PermissionMode.PREGUNTAR: "always_confirm",
-    PermissionMode.AUTOMATICO: "never_confirm",
-    PermissionMode.BYPASS: "never_confirm",
-}
+#: The vendor's confirmation policy of every child, whatever its permission mode:
+#: nobody can answer it, and the gate refuses what would be asked. A policy that
+#: asks ends the run at each step, and running it again undoes a stop, restarts the
+#: count of iterations and lets a follow-up in between a call and its result.
+_CONFIRMATION: Final = "never_confirm"
 
 
 class SubagentRefused(ValueError):
@@ -156,7 +153,7 @@ def vendor_definition(defn: AgentDefinition):
             defn.name, f"Subagent {defn.name!r} declared in agents.toml"
         ),
         tools=list(tools_of(defn)),
-        permission_mode=_CONFIRMATION[defn.permission],
+        permission_mode=_CONFIRMATION,
     )
 
 

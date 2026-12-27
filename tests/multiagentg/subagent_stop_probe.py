@@ -338,9 +338,29 @@ def notice_while_confirming(accept):
     out.update(early=early, notices=notices(cid), files=files())
 
 
-def delete(background):
+def limit_of_an_asking_child():
+    cid = conversation(max_iterations=5)
+    call(cid, agent="asker", prompt="READ 12", background=False)
+    until(lambda: observed(cid), "the child's end")
+    out.update(observed=observed(cid))
+
+
+def follow_up_of_an_asking_child():
     cid = conversation()
-    call(cid, prompt="STEPS one", background=background)
+    call(cid, agent="asker", prompt="HOLD one")
+    assert held["one"].wait(LIMIT)
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    sid = observed(cid)[0]["sessionID"]
+    later(2.0, gates["one"].set)
+    call(cid, agent="asker", prompt="and this", sessionID=sid)
+    until(lambda: notices(cid), "the notice")
+    settle()
+    out.update(notices=notices(cid))
+
+
+def delete(background, agent="aide"):
+    cid = conversation()
+    call(cid, agent=agent, prompt="STEPS one", background=background)
     assert held["one"].wait(LIMIT)
     # The child's model has not answered: the delete must not wait for it.
     later(LIMIT / 2, gates["one"].set)
@@ -360,6 +380,9 @@ SCENARIOS = {
     "notice-accepted": lambda: notice_while_confirming(True),
     "notice-rejected": lambda: notice_while_confirming(False),
     "delete-background": lambda: delete(True),
+    "delete-asking": lambda: delete(True, "asker"),
+    "limit-asking": limit_of_an_asking_child,
+    "follow-up-asking": follow_up_of_an_asking_child,
 }
 
 with TestClient(server, base_url="http://127.0.0.1") as client:

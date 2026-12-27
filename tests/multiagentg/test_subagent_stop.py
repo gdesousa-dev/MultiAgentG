@@ -88,3 +88,21 @@ def test_a_notice_waits_for_the_result_of_the_call_being_confirmed(tmp_path, ans
     assert result["early"] == []
     [notice] = result["notices"]
     assert notice["state"] == "completed"
+
+
+def test_an_asking_child_does_nothing_after_its_conversation_is_deleted(tmp_path):
+    assert _run(tmp_path, "delete-asking")["files"] == ["f1"]
+
+
+def test_an_asking_child_has_the_iteration_limit_of_its_parent(tmp_path):
+    result = _run(tmp_path, "limit-asking")
+    assert result["calls_of_children"] == 5
+    [observation] = result["observed"]
+    assert "maximum iterations" in observation["error"]
+
+
+def test_a_follow_up_of_an_asking_child_keeps_its_history_in_order(tmp_path):
+    result = _run(tmp_path, "follow-up-asking")
+    assert result["broken"] == []
+    [notice] = result["notices"]
+    assert notice["state"] == "completed"

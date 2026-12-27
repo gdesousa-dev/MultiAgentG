@@ -715,7 +715,7 @@ def test_a_change_after_registration_is_the_one_that_applies(result):
     assert result["removed_closure"]
     assert result["mode_change"]
     assert result["policy_before"] == {
-        "permission_mode": "always_confirm",
+        "permission_mode": "never_confirm",
         "hooks": None,
         "max_iteration_per_run": None,
         "tools": ["file_editor"],
