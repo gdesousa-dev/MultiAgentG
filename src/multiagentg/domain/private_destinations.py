@@ -1,8 +1,10 @@
 """The private destinations a user lets the reads made for the model reach.
 
-What the agent reads from the web, and the MCP servers it is handed by somebody
-else, go to public addresses only. The exception is the user's to write, in the
-`prefs.toml` of the state folder:
+What the agent reads from the web goes to public addresses only. The URL of an MCP
+server is judged by a looser rule, whoever hands it
+(`brain_health.destinos.motivo_de_bloqueo`): this machine and the local network are
+reached. The exception to the web rule is the user's to write, in the `prefs.toml`
+of the state folder:
 
     [web]
     private_destinations = ["192.168.1.20", "10.8.0.0/24", "nas.home.arpa"]
