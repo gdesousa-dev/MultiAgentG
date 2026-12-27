@@ -48,7 +48,9 @@ tarde: la sesión muere contra la pared del modelo. Por eso el perfil declara
 
 import logging
 from pathlib import Path
+from typing import Any
 
+from multiagentg.domain.agent_def import OVERLAY_FIELD, OverlayReference
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     NO_KEY_SENTINEL,
@@ -104,39 +106,35 @@ def _modelo_resuelto(perfil: BrainProfile, modelo: str) -> str:
     return resolver_variante(modelo, variants_of(perfil, base))
 
 
-def _aplicar_superposicion(
-    llm: dict[str, str | int | None], superposicion
-) -> dict[str, str | int | None]:
-    """The agent's `request` overlay, as fields of the LLM the vendor calls.
+def _con_referencia(
+    llm: dict[str, Any], referencia: OverlayReference | None
+) -> dict[str, Any]:
+    """The LLM with the reference to the `request` overlay its calls carry.
 
-    The vendored LLM already knows the two shapes: `extra_headers` and
-    `litellm_extra_body` (`openhands.sdk.llm.llm.LLM`, applied to every call by
-    its own options builder), so the overlay does not need a second transport
-    and does not touch the vendor. Without an overlay nothing is written, and
-    that is the whole point: what one agent's calls carry, another's do not.
-
-    A credential in an overlay must not reach a log, so its text values are
-    registered for redaction where the log redaction lives (`guardia`): a
-    pydantic error, a traceback or any line that repeats the seeded LLM would
-    otherwise carry it out.
+    An LLM is stored with its conversation, so it has whose overlay it is and none
+    of its values, which may be credentials: they join each call as it leaves
+    (`request_overlay`). Without an overlay nothing is written.
     """
-    if superposicion is None or superposicion.vacio():
-        return llm
-    llm["extra_headers"] = superposicion.cabeceras()
-    llm["litellm_extra_body"] = superposicion.cuerpo()
-    from multiagentg.infrastructure.agent_server.guardia import registrar_tapados
+    if referencia is not None:
+        from multiagentg.infrastructure.agent_server.request_overlay import sealed
 
-    valores = list(superposicion.cabeceras().values())
-    valores += [
-        valor for valor in superposicion.cuerpo().values() if isinstance(valor, str)
-    ]
-    registrar_tapados(valores)
+        llm["litellm_extra_body"] = {OVERLAY_FIELD: sealed(referencia)}
     return llm
 
 
+def destination_of(
+    perfil: BrainProfile, modelo: str | None = None
+) -> tuple[str, str | None]:
+    """The model and address a direct LLM of this brain calls."""
+    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
+    return nombre if "/" in nombre else f"openai/{nombre}", perfil.base_url or None
+
+
 def llm_del_perfil(
-    perfil: BrainProfile, modelo: str | None = None, superposicion=None
-) -> dict[str, str | int | None]:
+    perfil: BrainProfile,
+    modelo: str | None = None,
+    referencia: OverlayReference | None = None,
+) -> dict[str, Any]:
     """Los campos de `agent_settings.llm` que corresponden a un cerebro.
 
     Además del modelo, la dirección y la clave lleva los topes del perfil: lo
@@ -145,26 +143,26 @@ def llm_del_perfil(
     condensador del vendor usa para resumir antes de que la conversación pase
     de la ventana (P-119).
 
-    `superposicion` es el `request` del agente declarado: sus cabeceras y sus
-    campos de cuerpo viajan con las llamadas de ESE agente (`extra_headers` y
-    `litellm_extra_body`, que el vendor aplica a cada una).
+    `referencia` dice de qué agente declarado es el `request` que viaja con sus
+    llamadas. Sus valores no están aquí: pueden ser una credencial, y este LLM se
+    guarda con la conversación (`request_overlay`).
 
     Es el perfil *directo*: el agente habla con el cerebro, sin `/v1` por medio.
     Es lo que se siembra cuando el servidor no tiene puerto propio conocido (una
     app creada a mano, sin `mag server`), y lo que había antes de la decisión
     del owner de enrutar al agente (P-053).
     """
-    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
-    llm: dict[str, str | int | None] = {
-        "model": nombre if "/" in nombre else f"openai/{nombre}",
+    destino, base_url = destination_of(perfil, modelo)
+    llm: dict[str, Any] = {
+        "model": destino,
         "api_key": resolve_api_key(perfil) or NO_KEY_SENTINEL,
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
         **_ventana(perfil),
     }
-    if perfil.base_url:
-        llm["base_url"] = perfil.base_url
-    return _aplicar_superposicion(llm, superposicion)
+    if base_url:
+        llm["base_url"] = base_url
+    return _con_referencia(llm, referencia)
 
 
 def llm_enrutado(
@@ -172,8 +170,8 @@ def llm_enrutado(
     puerto: int,
     token: str,
     modelo: str | None = None,
-    superposicion=None,
-) -> dict[str, str | int | None]:
+    referencia: OverlayReference | None = None,
+) -> dict[str, Any]:
     """Los campos de `agent_settings.llm` que apuntan al cerebro por `/v1`.
 
     Decisión del owner (P-053): «Todas las llamadas del agente deben pasar por
@@ -195,21 +193,26 @@ def llm_enrutado(
     - `num_retries` a cero: los reintentos son del router. Los cinco que trae el
       cliente del vendor multiplicaban cada fallo por capas sin que el router ni
       el ledger de salud lo supieran, que es lo que P-053 anotó.
-    - la superposición `request` del agente declarado, si la trae: viaja con
-      sus llamadas y con las de ningún otro.
+    - la referencia a la superposición `request` del agente declarado, si la
+      trae: viaja con sus llamadas y con las de ningún otro.
     """
     resuelto = _modelo_resuelto(perfil, modelo) if modelo else None
     nombre = resuelto if resuelto and resuelto != perfil.model else None
-    llm: dict[str, str | int | None] = {
+    base_url = f"http://{LOOPBACK}:{puerto}/v1"
+    if referencia is not None:
+        from multiagentg.infrastructure.agent_server.request_overlay import own_v1
+
+        own_v1(base_url)
+    llm: dict[str, Any] = {
         "model": f"openai/{perfil.name}" + (f"/{nombre}" if nombre else ""),
         "api_key": token,
-        "base_url": f"http://{LOOPBACK}:{puerto}/v1",
+        "base_url": base_url,
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
         "num_retries": 0,
         **_ventana(perfil),
     }
-    return _aplicar_superposicion(llm, superposicion)
+    return _con_referencia(llm, referencia)
 
 
 def _llm(perfil: BrainProfile, destino, modelo: str | None = None):
@@ -279,9 +282,7 @@ def _ya_configurado(ajustes) -> bool:
     return not _es_el_ejemplo_del_vendor(getattr(llm, "model", "") or "")
 
 
-def _aplicar(
-    config, nombre: str, llm: dict[str, str | int | None], *, solo_sin_llm: bool
-) -> bool:
+def _aplicar(config, nombre: str, llm: dict[str, Any], *, solo_sin_llm: bool) -> bool:
     """Guarda el LLM como perfil del vendor y lo activa. `False` si no hizo falta.
 
     El canvas, en modo local, da por configurado el LLM solo si hay un perfil

@@ -31,7 +31,9 @@ What is checked, one per surface the product already had:
 
 import json
 import pathlib
+import sys
 import time
+import types
 from typing import cast
 
 import pytest
@@ -44,7 +46,10 @@ from multiagentg.domain.imagegen import (
     ImageProvider,
 )
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
-from multiagentg.infrastructure.agent_server import imagegen_body
+from multiagentg.infrastructure.agent_server import (
+    background_events,
+    imagegen_body,
+)
 from multiagentg.infrastructure.agent_server.gate_ejecucion import decidir_accion
 from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1
 from multiagentg.infrastructure.web.imagegen import (
@@ -826,3 +831,66 @@ def test_a_project_layer_does_not_turn_the_generation_on(tmp_path, monkeypatch):
     )
     assert respuesta.error is True
     assert not (proyecto / "gato.png").exists()
+
+
+# --- The notice of a background job, through the shared notifier ---------------------
+
+
+class _Built:
+    """What the vendored event classes were built with."""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+@pytest.fixture
+def vendor_events(monkeypatch):
+    """The two vendored modules the notifier imports, which this suite runs without."""
+    for name, classes in (
+        ("openhands.sdk.event.llm_convertible.message", ("MessageEvent",)),
+        ("openhands.sdk.llm", ("Message", "TextContent")),
+    ):
+        module = types.ModuleType(name)
+        for cls in classes:
+            setattr(module, cls, type(cls, (_Built,), {}))
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+class _Conversation:
+    def __init__(self, *, locked: bool):
+        self.through_the_lock: list = []
+        self.appended: list = []
+        self.state = types.SimpleNamespace(append_event=self.appended.append)
+        if locked:
+            self._on_event_with_state_lock = self.through_the_lock.append
+
+
+def test_without_a_conversation_there_is_nobody_to_tell():
+    assert imagegen_body._avisar(None) is None
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_the_notice_is_one_environment_message_with_the_text_as_it_is(
+    vendor_events, locked
+):
+    conversation = _Conversation(locked=locked)
+    text = '{"state": "done", "file": "ñandú.png"}'
+    imagegen_body._avisar(conversation)(text)
+    told, untouched = conversation.through_the_lock, conversation.appended
+    if not locked:
+        told, untouched = untouched, told
+    assert untouched == []
+    [event] = told
+    assert type(event).__name__ == "MessageEvent"
+    assert event.source == "environment"
+    assert event.llm_message.role == "user"
+    [content] = event.llm_message.content
+    assert (type(content).__name__, content.text) == ("TextContent", text)
+
+
+def test_the_notice_goes_through_the_shared_notifier(monkeypatch):
+    told = []
+    monkeypatch.setattr(background_events, "emit", lambda *args: told.append(args))
+    conversation = object()
+    imagegen_body._avisar(conversation)("done")
+    assert told == [(conversation, "done")]

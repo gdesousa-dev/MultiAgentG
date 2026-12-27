@@ -70,6 +70,7 @@ class Brain(BaseHTTPRequestHandler):
         tools = body.get("tools", [])
         asked.append(
             {
+                "system": text_of(messages[0]),
                 "model": model,
                 "agent": self.headers.get("X-Agent"),
                 "project": self.headers.get("X-Project"),
@@ -215,6 +216,7 @@ from multiagentg.infrastructure.agent_server import (
     agent_server,
     guardia,
     mag_api,
+    request_overlay,
     subagentes,
 )
 from openhands.sdk import LLM, Message, TextContent
@@ -249,18 +251,33 @@ def build(name, folder, destination=subagentes.DIRECT):
         return factory, factory.factory_func(parent_llm)
 
 
+def sent(llm):
+    return {
+        "extra_headers": None,
+        "extra_body": {},
+        **{
+            name: value
+            for name, value in request_overlay.carried(
+                llm, {"api_base": llm.base_url, "extra_body": llm.litellm_extra_body}
+            ).items()
+            if name != "api_base"
+        },
+    }
+
+
 def described(child):
     llm, summary = child.llm, child.condenser.llm
     return {
         "model": llm.model,
         "base_url": llm.base_url,
         "api_key": llm.api_key.get_secret_value(),
-        "headers": llm.extra_headers,
-        "body": llm.litellm_extra_body,
+        "stored": SECRET in child.model_dump_json(),
+        "headers": sent(llm)["extra_headers"],
+        "body": sent(llm)["extra_body"],
         "usage_id": llm.usage_id,
         "tools": [tool.name for tool in child.tools],
         "condenser": [summary.model, summary.base_url, summary.usage_id],
-        "condenser_headers": summary.extra_headers,
+        "condenser_headers": sent(summary)["extra_headers"],
         "shared_metrics": llm.metrics is summary.metrics
         or llm.metrics is parent_llm.metrics,
     }
@@ -280,6 +297,9 @@ out["routed"] = described(build("aide", here, (4321, "token-1"))[1])
 out["logged"] = guardia._tapar(f"a traceback repeating {SECRET}")
 out["ghost"] = described(build("ghost", here)[1])
 out["own_general"] = described(build("general-purpose", here)[1])
+out["shipped"] = {
+    name: described(build(name, here)[1]) for name in ("general", "explore")
+}
 out["literal"] = {
     repr(name): refused(lambda: build(name, here))
     for name in (
@@ -288,7 +308,6 @@ out["literal"] = {
         "  ",
         "default",
         "default cli mode",
-        "explore",
         "bash",
         "nobody",
         "gone",
@@ -340,6 +359,12 @@ barrier = threading.Barrier(2)
 seen = {"here": set(), "there": set()}
 
 
+def declared(llm):
+    # A routed call carries no values: `/v1` adds those of the agent referred to.
+    ref = llm.litellm_extra_body["mag_request_overlay"]
+    return mag_api.eligible_agent(ref["agent"], ref["invocation"], cwd=ref["cwd"])
+
+
 def parent(name, folder, destination):
     for _ in range(5):
         barrier.wait(timeout=60)
@@ -348,7 +373,7 @@ def parent(name, folder, destination):
             (
                 llm.base_url,
                 llm.api_key.get_secret_value(),
-                llm.extra_headers["X-Project"],
+                declared(llm).request.cabeceras()["X-Project"],
             )
         )
 
@@ -508,6 +533,14 @@ def delegate(agent_id, target, resume=None):
     return "DELEGATE " + json.dumps(arguments)
 
 
+declare(home, *STATE, {"name": "plan", "mode": "all"})
+context = build("plan", here)[1].agent_context
+out["plan_child"] = context.system_message_suffix
+out["plan_others"] = [
+    build(name, here)[1].agent_context for name in ("explore", "aide")
+]
+out["plan_directory"] = mag_api.plan_directory()
+declare(home, *STATE)
 work = here
 asked.clear()
 with TestClient(server, base_url="http://127.0.0.1") as client:
@@ -548,73 +581,33 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
         json.loads(path.read_text(encoding="utf-8"))["tags"]
         for path in sorted(children.glob("*/base_state.json"))
     ]
-out["asked"] = asked
+    out["asked"] = list(asked)
+    (home / "prefs.toml").write_text('[agent]\nmode = "plan"\n', encoding="utf-8")
+    asked.clear()
+    planning = client.post(
+        "/api/conversations",
+        headers=SESSION,
+        json={
+            "agent": {
+                "llm": {
+                    "model": "openai/planner",
+                    "base_url": URL,
+                    "api_key": "k",
+                    "usage_id": "agent",
+                },
+                "tools": [{"name": "file_editor"}],
+                "agent_context": {"system_message_suffix": "KEEP THIS"},
+            },
+            "workspace": {"working_dir": str(work)},
+            "autotitle": False,
+            "agent_launch_additions": {"system_message_suffix_append": "AND THIS"},
+        },
+    )
+    assert planning.status_code == 201, planning.text
+    run(client, planning.json()["id"], "hello")
+    out["plan_server"] = [a["system"] for a in asked]
 out["files"] = sorted(p.name for p in work.glob("by-*.txt"))
 
-# --- The monthly budget of a routed child -------------------------------------
-
-# One call of the fake brain costs 1 USD, which is all one agent may spend.
-(home / "prefs.toml").write_text(
-    '[agent]\nmode = "build"\npermission = "bypass"\ndefinition = "boss"\n'
-    "[presupuesto]\nmonthly_agent = 1.0\n",
-    encoding="utf-8",
-)
-with socket.socket() as probe:
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-routed_app = agent_server.create_app(
-    auth_token=TOKEN,
-    conversations_path=data / "routed",
-    workspace_path=data / "workspace",
-    puerto_propio=port,
-)
-served = uvicorn.Server(
-    uvicorn.Config(routed_app, host="127.0.0.1", port=port, log_level="warning")
-)
-serving = threading.Thread(target=served.run, daemon=True)
-serving.start()
-for _ in range(600):
-    if served.started:
-        break
-    time.sleep(0.1)
-
-
-def ask(llm):
-    try:
-        llm.completion(messages=[Message(role="user", content=[TextContent(text="x")])])
-    except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"[:400]
-    return "answered"
-
-
-def primary(**extra):
-    return LLM(
-        model="openai/fake",
-        base_url=f"http://127.0.0.1:{port}/v1",
-        api_key=TOKEN,
-        usage_id="primary",
-        num_retries=0,
-        **extra,
-    )
-
-
-child = build("aide", here, (port, TOKEN))[1]
-out["budget"] = {
-    "child_first": ask(child.llm),
-    "child_second": ask(child.llm),
-    "child_summary": ask(child.condenser.llm),
-    "forged": ask(primary(extra_headers={"X-Mag-Agent": "aide.0000"})),
-    "primary": ask(primary()),
-}
-declare(
-    here / ".mag",
-    agent("local", header={"x-mag-agent": "boss"}),
-)
-spoofed = build("local", here, (port, TOKEN))[1].llm.extra_headers
-out["spoofed_header"] = [k for k in spoofed if k.lower() == "x-mag-agent"]
-out["spoofed_value"] = spoofed.get("X-Mag-Agent", "")
-served.should_exit = True
-serving.join(timeout=30)
 out["url"] = URL
 print("RESULT " + json.dumps(out))
 """
@@ -662,6 +655,7 @@ def test_a_child_has_its_own_brain_overlay_and_nothing_of_its_parent(result):
     assert here["headers"] == {"X-Agent": "aide", "X-Project": "here"}
     assert there["headers"] == {"X-Agent": "aide", "X-Project": "there"}
     assert here["body"] == {"marker": "overlay-credential-of-the-aide-1234"}
+    assert not here["stored"]
     assert "overlay-credential" not in result["logged"]
     assert here["tools"] == ["file_editor"]
     assert here["condenser"] == ["openai/fake-model", result["url"], "condenser"]
@@ -681,6 +675,16 @@ def test_a_name_is_literal_and_only_a_declaration_runs(result):
     assert all(result["literal"].values()), result["literal"]
     assert result["own_general"]["model"] == "openai/fake-model"
     assert result["ghost"]["model"] == "openai/fake-model"
+
+
+def test_the_shipped_subagents_run_on_the_default_brain(result):
+    shipped = result["shipped"]
+
+    assert {name: child["model"] for name, child in shipped.items()} == {
+        "general": "openai/fake-model",
+        "explore": "openai/fake-model",
+    }
+    assert shipped["explore"]["usage_id"] == "subagent:explore"
 
 
 def test_a_projects_agents_run_only_from_that_project(result):
@@ -711,7 +715,7 @@ def test_a_change_after_registration_is_the_one_that_applies(result):
     assert result["removed_closure"]
     assert result["mode_change"]
     assert result["policy_before"] == {
-        "permission_mode": "always_confirm",
+        "permission_mode": "never_confirm",
         "hooks": None,
         "max_iteration_per_run": None,
         "tools": ["file_editor"],
@@ -725,11 +729,13 @@ def test_a_change_after_registration_is_the_one_that_applies(result):
 
 
 def test_the_catalog_offers_the_visible_eligible_agents_of_the_directory(result):
-    visible = ["aide", "asker", "general-purpose", "writer"]
+    visible = ["aide", "asker", "explore", "general", "general-purpose", "writer"]
 
     assert result["catalog_state"]["names"] == visible
     assert result["catalog_here"]["names"] == sorted([*visible, "local"])
-    assert result["catalog_after"]["names"] == ["aide", "asker", "general-purpose"]
+    assert result["catalog_after"]["names"] == [
+        name for name in visible if name != "writer"
+    ]
     for absent in ("ghost", "gone", "boss", "sibling", "bash-runner", "code-explorer"):
         assert absent not in result["catalog_here"]["info"]
 
@@ -747,6 +753,17 @@ def test_a_delegated_child_runs_under_its_own_definition(result):
     assert "confirm" in result["run_asker"]
     assert "boss" in result["run_boss"] and "subagent" in result["run_boss"]
     assert result["files"] == ["by-writer.txt"]
+
+
+def test_plan_is_told_where_its_files_go_and_keeps_its_prompt(result):
+    told = f"a plan file under the {result['plan_directory']} directory"
+
+    assert told in result["plan_child"]
+    assert result["plan_others"] == [None, None]
+    system = result["plan_server"][0]
+    assert system.count(told) == 1
+    assert "KEEP THIS" in system and "AND THIS" in system
+    assert not any("Create or update a plan" in a["system"] for a in result["asked"])
 
 
 def test_a_delegated_child_calls_its_own_brain(result):
@@ -767,23 +784,6 @@ def test_a_child_is_tagged_with_who_it_is_and_whose_it_is(result):
     assert [t["magagentid"] for t in tags] == ["aide", "asker", "writer"]
     assert {t["maginvocation"] for t in tags} == {"subagent"}
     assert {t["magparentid"] for t in tags} == {result["parent_id"]}
-
-
-def test_a_childs_calls_count_against_its_own_agent_budget(result):
-    budget = result["budget"]
-
-    assert budget["child_first"] == "answered"
-    for refused_call in ("child_second", "child_summary"):
-        assert "agent 'aide'" in budget[refused_call], budget
-    # A mark nobody signed changes nothing: that call and the next one are the
-    # primary's, whose own budget they spend.
-    assert budget["forged"] == "answered", budget
-    assert "agent 'boss'" in budget["primary"], budget
-
-
-def test_an_overlay_cannot_name_the_budget_of_a_child(result):
-    assert result["spoofed_header"] == ["X-Mag-Agent"]
-    assert result["spoofed_value"].startswith("local.")
 
 
 def test_a_follow_up_is_refused_before_any_work(result):

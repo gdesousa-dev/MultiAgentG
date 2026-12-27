@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
-from multiagentg.domain import config, private_destinations
+from multiagentg.domain import agent_profiles, config, private_destinations
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     CAMPOS,
@@ -32,6 +32,7 @@ from multiagentg.domain.agent_def import (
     legacy_mode_alias,
 )
 from multiagentg.domain.brain import PROFILE_NAME
+from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import managed_config
 from multiagentg.infrastructure.agent_server import presupuesto
@@ -1438,6 +1439,22 @@ def leer_permisos() -> list[dict[str, str]]:
     return _reglas_de(crudas)
 
 
+def declared_rule_lists(cwd: str | None = None) -> list[list[dict[str, str]]]:
+    """The lists of rules that files declare, each one apart.
+
+    The state's and the project's, where `leer_permisos` gives only the one that
+    governs, and never the default rules, which nobody declared. A list of the
+    system replaces both here too.
+    """
+    sistema = reglas_de_sistema()
+    if sistema is not None:
+        return [sistema]
+    crudas = _leer_toml(_base() / "permisos.toml", {}).get("reglas", None)
+    listas = [] if crudas is None else [_reglas_de(crudas)]
+    capa = reglas_del_proyecto(cwd)
+    return listas if capa is None else [*listas, capa]
+
+
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
     """Store the whole rule list of the state, and answer the one in force.
 
@@ -1620,6 +1637,31 @@ def _almacen_de_cerebros(base):
         raise MagApiError(f"brains.toml no da un cerebro utilizable: {exc}") from exc
 
 
+def plan_directory(base=None) -> str:
+    """Where the `plan` profile keeps its files: `<state>/plan`, with the state
+    folder resolved, so the prompt, the rules and the gate name one directory."""
+    return f"{Path(os.path.realpath(base or _base())).as_posix().rstrip('/')}/plan"
+
+
+def _builtin_tables(base, permission: PermissionMode | None = None) -> list[dict]:
+    """The profiles the product ships, on the default brain in force.
+
+    The brain is read on every call, never stored: a change of `default_profile`
+    reaches every profile at once. Without a brain registry that loads there is
+    nothing for them to run with, so none is seeded. `permission` replaces the
+    base value of the profiles, which is what an implicit selection does.
+    """
+    try:
+        almacen = _almacen_de_cerebros(base)
+    except MagApiError:
+        return []
+    tables = agent_profiles.definiciones(almacen.default_profile, plan_directory(base))
+    if permission is not None:
+        for table in tables:
+            table["permission"] = permission.value
+    return tables
+
+
 def _definicion_valida(entrada, base) -> AgentDefinition:
     """A raw agent table, validated and checked against the brain registry.
 
@@ -1758,8 +1800,9 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
 
     A malformed file, an unknown field or an agent whose brain or model does not
     resolve is refused with its reason (`MagApiError`), not accepted "to see what
-    happens". With no `[[agents]]` the manifest is simply empty: nobody has
-    authored an agent yet.
+    happens". With no `[[agents]]` the answer is the profiles the product ships
+    (`domain.agent_profiles`), which are seeded before every layer; an entry with
+    the id of one of them is an override of it like any other.
 
     The system's manifest is merged last, over both. A table of it that cannot
     be honoured raises `ManagedConfigError`; a `brain` it contradicts is refused
@@ -1768,15 +1811,35 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     return _agentes_en_capas(base, cwd)[0]
 
 
+def implicit_agent(
+    execution: AgentMode, permission: PermissionMode, base=None, cwd=None
+) -> AgentDefinition | None:
+    """The profile that governs when no `agent.definition` is selected.
+
+    `build` or `plan`, by the global execution, with the global permission mode
+    in the place of the profile's own; a user declaration with the same id is
+    merged over both, as over any profile. Only the tables of that id are
+    judged: a mistake in an agent nobody selected stops nothing here. Without a
+    brain registry there is no profile, and the answer is None.
+    """
+    name = agent_profiles.FALLBACK[execution]
+    seeds = [t for t in _builtin_tables(base, permission) if t["name"] == name]
+    if not seeds:
+        return None
+    return _agentes_en_capas(base, cwd, seeds, only=name)[0][name]
+
+
 def _agentes_en_capas(
-    base, cwd: str | None
+    base, cwd: str | None, seeds: list[dict] | None = None, only: str | None = None
 ) -> tuple[dict[str, AgentDefinition], tuple[str, ...]]:
-    """`(agents, fields held back)`: the manifest of a directory."""
+    """`(agents, fields held back)`: the manifest of a directory; `only` keeps one id."""
+    if seeds is None:
+        seeds = _builtin_tables(base)
     capa = _capa_de_agentes(cwd, base)
-    fundidos = _agentes_fundidos(base, capa)
+    fundidos = _agentes_fundidos(base, capa, seeds, only)
     if not capa:
         return fundidos, ()
-    propios = _agentes_fundidos(base, [])
+    propios = _agentes_fundidos(base, [], seeds, only)
     sueltos: list[str] = []
     for nombre, propio in propios.items():
         fundidos[nombre], campos = acotada(propio, fundidos[nombre])
@@ -1784,16 +1847,20 @@ def _agentes_en_capas(
     return fundidos, tuple(sueltos)
 
 
-def _agentes_fundidos(base, capa: list) -> dict[str, AgentDefinition]:
-    """The tables of the state, a project's (`capa`) and the system's, merged in
-    that order and validated."""
+def _agentes_fundidos(
+    base, capa: list, seeds: list[dict], only: str | None
+) -> dict[str, AgentDefinition]:
+    """The seeds and the tables of the state, a project's (`capa`) and the system's,
+    merged in that order and validated."""
     fuente, del_sistema = _agentes_de_sistema()
     gobernados = {_nombre_de(tabla) for tabla in del_sistema}
     manifiesto = (base or _base()) / "agents.toml"
     crudas = _tablas_de(_leer_toml(manifiesto, {}), "agents.toml")
     _warn_legacy_modes(crudas, manifiesto)
     _warn_legacy_modes(del_sistema, fuente.path)
-    crudas = [*crudas, *capa, *del_sistema]
+    crudas = [*seeds, *crudas, *capa, *del_sistema]
+    if only is not None:
+        crudas = [tabla for tabla in crudas if _nombre_de(tabla) == only]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
     for entrada in crudas:
@@ -1880,14 +1947,19 @@ def eligible_agent(
     defn = leer_agentes(base, cwd).get(agent_id)
     if defn is None:
         raise MagApiError(f"agente {agent_id!r} no está declarado en agents.toml")
+    check_invocation(defn, invocation)
+    return defn
+
+
+def check_invocation(defn: AgentDefinition, invocation: str) -> None:
+    """Refuse a disabled declaration, or one whose mode is not for this call."""
     if defn.disabled:
         raise MagApiError(
-            f"agente {agent_id!r} está deshabilitado en su definición: "
+            f"agente {defn.name!r} está deshabilitado en su definición: "
             "no tiene modelo con el que correr"
         )
     if not can_be_invoked(defn.mode, invocation):
-        raise MagApiError(wrong_invocation(agent_id, defn.mode, invocation))
-    return defn
+        raise MagApiError(wrong_invocation(defn.name, defn.mode, invocation))
 
 
 def wrong_invocation(agent_id: str, mode: AgentInvocation, invocation: str) -> str:
@@ -1957,7 +2029,11 @@ def _agente_como_diccionario(defn: AgentDefinition) -> dict:
 
 def guardar_agentes(definiciones: list, base=None) -> list[dict]:
     """Write the manifest. Every agent is validated (and its brain resolved)
-    before anything is written; the file is only re-read to echo what landed."""
+    before anything is written; the file is only re-read to echo what landed.
+
+    An agent with the id of a shipped profile lands as an override of it, so it
+    must be one the merge accepts. Only what was given is written and echoed.
+    """
     import tomlkit
 
     if not isinstance(definiciones, list):
@@ -1966,6 +2042,13 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
     nombres = [defn.name for defn in validadas]
     if len(nombres) != len(set(nombres)):
         raise MagApiError("agents.toml repetiría un nombre de agente")
+    perfiles = {tabla["name"]: tabla for tabla in _builtin_tables(base)}
+    for entrada, nombre in zip(definiciones, nombres, strict=True):
+        if nombre in perfiles:
+            try:
+                fusionar(perfiles[nombre], entrada)
+            except AgentDefinitionError as exc:
+                raise MagApiError(str(exc)) from exc
     doc = _leer_toml((base or _base()) / "agents.toml", {})
     lista = tomlkit.aot()
     for defn in validadas:
@@ -2009,7 +2092,8 @@ def guardar_agentes(definiciones: list, base=None) -> list[dict]:
         lista.append(fila)
     doc["agents"] = lista
     _guardar_toml((base or _base()) / "agents.toml", doc)
-    return [_agente_como_diccionario(defn) for defn in leer_agentes(base).values()]
+    escritos = leer_agentes(base)
+    return [_agente_como_diccionario(escritos[nombre]) for nombre in nombres]
 
 
 def modelo_de_agente(
@@ -2020,24 +2104,37 @@ def modelo_de_agente(
     The model is not stored in the agent: it is the profile `defn.brain` of
     `brains.toml` translated by the SAME `llm_agente` the server uses to seed the
     agent's LLM —with the variant its definition asks for resolved against what
-    the model declares, and with its `request` overlay, which is what its calls
-    carry and another agent's do not. `destino` is `(puerto, token)` of our own
-    server to route the call through `/v1`, or None for the direct profile (as in
-    a headless run). `invocation` is the kind of call, `primary` or `subagent`.
-    An undeclared agent, a disabled one and one whose mode does not accept that
-    call are refused with their reason before any model is resolved.
+    the model declares, and with a reference to its `request` overlay, which is
+    what its calls carry and another agent's do not. `destino` is `(puerto, token)`
+    of our own server to route the call through `/v1`, or None for the direct
+    profile (as in a headless run). `invocation` is the kind of call, `primary` or
+    `subagent`. An undeclared agent, a disabled one and one whose mode does not
+    accept that call are refused with their reason before any model is resolved.
     """
     defn = eligible_agent(nombre, invocation, base, cwd)
+    return modelo_de_definicion(defn, destino, base, cwd, invocation)
+
+
+def modelo_de_definicion(
+    defn: AgentDefinition,
+    destino=None,
+    base=None,
+    cwd=None,
+    invocation: str = AgentInvocation.PRIMARY,
+) -> dict:
+    """The LLM fields of a declaration already resolved and found eligible."""
     perfil = _almacen_de_cerebros(base).profiles[defn.brain]
     from multiagentg.infrastructure.agent_server.llm_agente import (
         llm_del_perfil,
         llm_enrutado,
     )
+    from multiagentg.infrastructure.agent_server.request_overlay import reference_to
 
+    referencia = reference_to(defn, invocation, cwd)
     if destino is None:
-        return llm_del_perfil(perfil, defn.model, defn.request)
+        return llm_del_perfil(perfil, defn.model, referencia)
     puerto, token = destino
-    return llm_enrutado(perfil, puerto, token, defn.model, defn.request)
+    return llm_enrutado(perfil, puerto, token, defn.model, referencia)
 
 
 def leer_projects() -> list[dict[str, str]]:

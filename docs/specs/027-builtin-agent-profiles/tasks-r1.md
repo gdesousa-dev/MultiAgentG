@@ -15,9 +15,9 @@
 
 | ID | Task | Files it touches | Zone | Requirements | Skills | Status | Commit |
 |---|---|---|---|---|---|---|---|
-| T1 | Catalog of the four visible built-ins (`preguntar`), seeding before user layers, implicit build/plan selection, listings, version bump | `src/multiagentg/domain/agent_profiles.py` (new); `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `headless.py`; `tests/multiagentg/test_builtin_agents.py` (new), `test_agentes.py`, `test_agentes_extension.py`, `test_gate_ejecucion.py`, `test_headless_run.py`, `test_capa_proyecto.py`, `test_doctor_config.py`; `docs/guides/agents.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1, R2, R6 | test-driven-development, work-unit-commits | pending | — |
-| T2 | Build, general and explore policies: action identities, env rules that ask, deny-all, parent-side `subagent` check, explore-only websearch, version bump | `src/multiagentg/domain/agent_profiles.py`, `domain/risk/reglas.py`; `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/gate_ejecucion.py`, `mag_api.py`, `websearch_body.py`, `subagentes.py`; `tests/multiagentg/test_builtin_agents.py`, `test_command_gate.py`, `test_risk_reglas.py`, `test_gate_ejecucion.py`, `test_gate_webfetch.py`, `test_websearch_tool.py`, `test_subagent_registry.py`; `docs/guides/agents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R3, R5 | test-driven-development, work-unit-commits | pending | — |
-| T3 | Plan profile: state-plan edit exception and the plan instruction on the three construction paths, version bump | `src/multiagentg/domain/agent_profiles.py`; `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/gate_ejecucion.py`, `headless.py`, `subagentes.py`; `tests/multiagentg/test_builtin_agents.py`, `test_command_gate.py`, `test_gate_ejecucion.py`, `test_headless_run.py`, `test_subagent_registry.py`; `docs/guides/agents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R4 | test-driven-development, work-unit-commits | pending | — |
+| T1 | Catalog of the four visible built-ins (`preguntar`), seeding before user layers, implicit build/plan selection, listings, version bump | `src/multiagentg/domain/agent_profiles.py` (new); `src/multiagentg/infrastructure/agent_server/mag_api.py`, `gate_ejecucion.py`, `headless.py`; `tests/multiagentg/test_builtin_agents.py` (new), `test_agentes.py`, `test_agentes_extension.py`, `test_gate_ejecucion.py`, `test_headless_run.py`, `test_capa_proyecto.py`, `test_doctor_config.py`; `docs/guides/agents.md`; `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | Auth or security, API contract, Dependencies, Cross-cutting configuration | R1, R2, R6 | test-driven-development, work-unit-commits | done | `76be0deb` |
+| T2 | Build, general and explore policies: action identities, env rules that ask, deny-all, parent-side `subagent` check, explore-only websearch, version bump | `src/multiagentg/domain/agent_profiles.py`, `domain/risk/reglas.py`; `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/gate_ejecucion.py`, `mag_api.py`, `websearch_body.py`, `subagentes.py`; `tests/multiagentg/test_builtin_agents.py`, `test_command_gate.py`, `test_risk_reglas.py`, `test_gate_ejecucion.py`, `test_gate_webfetch.py`, `test_websearch_tool.py`, `test_subagent_registry.py`; `docs/guides/agents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R3, R5 | test-driven-development, work-unit-commits | done | `02472b89` |
+| T3 | Plan profile: state-plan edit exception and the plan instruction on the three construction paths, version bump | `src/multiagentg/domain/agent_profiles.py`; `src/multiagentg/application/command_gate.py`; `src/multiagentg/infrastructure/agent_server/gate_ejecucion.py`, `headless.py`, `subagentes.py`; `tests/multiagentg/test_builtin_agents.py`, `test_command_gate.py`, `test_gate_ejecucion.py`, `test_headless_run.py`, `test_subagent_registry.py`; `docs/guides/agents.md`; the eight release surfaces of T1 | Auth or security, Dependencies, Cross-cutting configuration | R4 | test-driven-development, work-unit-commits | done | this file's commit |
 | T4 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | R1–R6, R10 | — | pending | — |
 
 Skills for the brief: `superpowers:test-driven-development`, `work-unit-commits`.
@@ -98,7 +98,17 @@ None related: P-124 is the aggregate parity tracker and this revision does not d
 
 ## Spec problems
 
-None yet. Limit of the existing gate, unchanged here: a `read` deny matches named paths and the operands of known reading commands, so a `grep` over a directory or a script that opens the file is not caught by it.
+- `explore` "allows" `glob` and `grep`, but the gate gave a search that names no folder no resource, so
+  under `preguntar` there was nothing for the rule to waive and a child was refused. Such a search now
+  carries its own name (`glob`, `grep`) and its pattern.
+- The catalog declares the `tools` of `explore` (terminal, file editor, glob, grep, webfetch and
+  websearch). The spec does not mention them, and with the ordinary set it could not search.
+- `<state>/plan` is created when the instruction is composed: the file tool does not create the folder
+  of a file, and the profile may write nowhere else.
+- A `*` deny reaches a tool with no resource by its name, so a rule can now name such a tool
+  (`task_tracker * deny`), which before matched nothing.
+
+Limit of the existing gate, unchanged here: a `read` deny matches named paths and the operands of known reading commands, so a `grep` over a directory or a script that opens the file is not caught by it.
 
 ## Deviations accepted in the audit
 
@@ -107,3 +117,5 @@ None yet.
 ## Log
 
 - 2026-12-26 · Owner decided B-1 (option A, `preguntar`); spec approved under ADR-0078; tasks r1 written, waiting for spec 026.
+- 2026-12-26 · T1–T3 developed on `feat/025-027-agents` (6.2.340–6.2.342), cut from `migration/public`, together with
+  spec 025. r2 has no tasks file and was not started.

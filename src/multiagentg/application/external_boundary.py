@@ -44,7 +44,12 @@ from multiagentg.application.gate_rutas import (
     forma_canonica,
     formas_canonicas,
 )
-from multiagentg.domain.risk.reglas import VEREDICTOS, Regla, regla_ganadora
+from multiagentg.domain.risk.reglas import (
+    VEREDICTOS,
+    Regla,
+    names_tool,
+    regla_ganadora,
+)
 
 __all__ = [
     "HERRAMIENTA_EXTERNA",
@@ -153,7 +158,7 @@ def _reglas_externas(
     """
     expandidas = []
     for regla in reglas:
-        if regla.herramienta.lower() != HERRAMIENTA_EXTERNA:
+        if not names_tool(regla, HERRAMIENTA_EXTERNA):
             continue
         if regla.veredicto not in VEREDICTOS:
             continue

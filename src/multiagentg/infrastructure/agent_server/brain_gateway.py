@@ -33,12 +33,14 @@ from multiagentg.application.brain_routing.router import (
     UnknownProfileError,
 )
 from multiagentg.application.brain_routing.transport import (
+    ProfileOverlay,
     RequestOptions,
     TransportFailure,
 )
 from multiagentg.domain.brain import BrainProfile, price_of
 from multiagentg.domain.clave_api import ClaveApi
 from multiagentg.domain.failures import FailureKind
+from multiagentg.infrastructure.agent_server import callers
 from multiagentg.infrastructure.agent_server.harness_protocols import (
     InvalidSessionId,
     session_from_headers,
@@ -255,12 +257,13 @@ class BrainGateway:
         # with the usual 429 and its Retry-After until the 1st of the month.
         ahora = datetime.now(UTC)
         # A subagent's call spends its own agent's budget, not that of the
-        # agent in force: it says which one in a header the product signed.
+        # agent in force, and any agent's carries its own `request` overlay:
+        # the ticket the call holds says whose it is.
+        caller = callers.holder(request.headers.get(callers.TICKET_HEADER))
+        opciones = _con_superposicion(opciones, caller, profile.name)
         ambitos = presupuesto_v1.scopes(
             workspace=self.workspace_path,
-            agent=presupuesto_v1.marked_agent(
-                request.headers.get(presupuesto_v1.AGENT_HEADER)
-            ),
+            agent=caller.agent if caller is not None and caller.child else "",
         )
         presupuesto_en_vigor = presupuesto_v1.budget_in_force()
         # B-35: a permissioned key's money is its own and its cap is the one
@@ -342,6 +345,20 @@ def _con_sesion(
     if sesion is None:
         return options
     return replace(options or RequestOptions(), session_id=sesion)
+
+
+def _con_superposicion(
+    options: RequestOptions | None, caller: callers.Caller | None, profile: str
+) -> RequestOptions | None:
+    """The options with the overlay of the agent that calls, for this profile only.
+
+    An overlay may carry a credential of the provider the agent names. A failover
+    answers from another one, which must not receive it.
+    """
+    if caller is None or caller.overlay.vacio():
+        return options
+    overlay = ProfileOverlay(profile, caller.overlay.headers, caller.overlay.body)
+    return replace(options or RequestOptions(), overlay=overlay)
 
 
 def _fallo_de_transporte(

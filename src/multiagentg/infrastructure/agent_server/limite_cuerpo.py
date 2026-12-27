@@ -40,7 +40,7 @@ def _cabecera(scope, nombre: bytes) -> bytes | None:
     return None
 
 
-async def _responder_413(send) -> None:
+async def responder_413(send) -> None:
     cuerpo = json.dumps({"detail": DETALLE_413}).encode()
     await send(
         {
@@ -77,7 +77,7 @@ class LimiteCuerpo:
             and declarado.isdigit()
             and int(declarado) > self.maximo
         ):
-            await _responder_413(send)
+            await responder_413(send)
             return
 
         leidos = 0
@@ -102,4 +102,4 @@ class LimiteCuerpo:
             await self.app(scope, receive_acotado, send_visto)
         except _CuerpoDemasiadoGrande:
             if not respondido:
-                await _responder_413(send)
+                await responder_413(send)

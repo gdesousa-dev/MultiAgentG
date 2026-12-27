@@ -1336,7 +1336,11 @@ def _resumen_de_fuente(nombre: str, doc, estado: Path) -> str:
         from multiagentg.infrastructure.managed_config import ManagedConfigError
 
         try:
-            agentes = mag_api.listar_agentes(estado)
+            agentes = {
+                nombre: defn
+                for nombre, defn in mag_api.listar_agentes(estado).items()
+                if any(tabla.get("name") == nombre for tabla in doc.get("agents", []))
+            }
         except (mag_api.MagApiError, ManagedConfigError) as exc:
             return f"not usable: {exc}"
         visibles = [
@@ -1415,18 +1419,23 @@ def _origen_de_las_reglas(
     estado: Path,
     definicion: str,
     no_declarado: str | None = None,
+    perfil: str | None = None,
 ) -> str:
     """Which layer the rule set in force comes from, said with its own file.
 
     It is the same reading the resolver does, not a second resolution: an agent
     definition carries its own rules (P-125) and, without one, the system's file,
     the state's or the default set is what governs. The rules of a project are
-    listed apart: they are limits added to these (ADR-0086).
+    listed apart: they are limits added to these (ADR-0086). An agent profile the
+    product ships adds its rules after those.
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
     if no_declarado:
         return "the defaults (the agent named is not declared)"
+    if perfil:
+        de_base = _origen_de_las_reglas(estado, "", None)
+        return f"{de_base}, then those of the agent profile {perfil!r}"
     if definicion:
         return f"the agent definition {definicion!r} of agents.toml"
     if mag_api.reglas_de_sistema() is not None:
@@ -1495,7 +1504,10 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         ocultas = mag_api.claves_sustituidas(proyecto or None)
         definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
         origen_reglas = _origen_de_las_reglas(
-            estado, definicion, contexto.agente_no_declarado
+            estado,
+            definicion,
+            contexto.agente_no_declarado,
+            contexto.builtin_profile,
         )
         retenido = gate_ejecucion.retenido_en(proyecto or None, contexto)
         suyas = (

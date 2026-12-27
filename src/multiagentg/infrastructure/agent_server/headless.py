@@ -54,7 +54,10 @@ Three decisions of the run, all taken from what the product already does:
   reason before touching the vendor. While the run lasts, its definition is
   the one the gate reads (`agent.definition` in `prefs.toml`, restored like the
   mode), so its mode, its permission mode and ITS rules decide every action,
-  and its tool set is narrowed to what it declares.
+  and its tool set is narrowed to what it declares. Without `--agent` the run
+  is the profile the product ships for the stored execution (`build` or
+  `plan`), the same one the gate and the server select, with the run's
+  permission mode and whatever the user declared over it.
 
 The exit code says how the run ended: 0 finished, 3 the gate is waiting for a
 confirmation, 4 error or stuck, 5 the timeout was reached (the conversation is
@@ -80,7 +83,7 @@ from multiagentg.domain.agent_def import (
     can_be_invoked,
 )
 from multiagentg.domain.brain import BrainProfile
-from multiagentg.domain.risk.modes import PermissionMode
+from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure import doctor
 
 #: The agent's tool set: the one the canvas asks for a code agent
@@ -268,6 +271,29 @@ def _agente_declarado(
         raise HeadlessNotReady(
             mag_api.wrong_invocation(nombre, defn.mode, AgentInvocation.PRIMARY)
         )
+    return defn
+
+
+def _implicit_agent(
+    permission: str, estado: Path, trabajo: Path
+) -> AgentDefinition | None:
+    """The shipped profile of a run that names no agent, or None without one.
+
+    It is the gate's own selection, judged before anything is mounted: a profile
+    the user disabled, or a declaration of it that does not hold, is refused with
+    its reason instead of starting a run whose every action is denied.
+    """
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    try:
+        execution = AgentMode(mag_api.leer_prefs(str(trabajo))["agent"]["mode"])
+        defn = mag_api.implicit_agent(
+            execution, PermissionMode(permission), estado, str(trabajo)
+        )
+        if defn is not None:
+            mag_api.check_invocation(defn, AgentInvocation.PRIMARY)
+    except (mag_api.MagApiError, KeyError, ValueError) as exc:
+        raise HeadlessNotReady(f"the run has no agent to run as: {exc}") from None
     return defn
 
 
@@ -519,7 +545,7 @@ def run(
     caller answers with exit code 1.
     """
     _vendor_on_path()
-    from multiagentg.infrastructure.agent_server import agent_server
+    from multiagentg.infrastructure.agent_server import agent_server, mag_api
 
     texto = prompt.strip()
     if not texto:
@@ -588,8 +614,19 @@ def run(
         except Exception:
             prompt_completo = texto
 
-        llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
-        herramientas = _herramientas_de_la_corrida(declarado)
+        if declarado is not None:
+            llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
+            herramientas = _herramientas_de_la_corrida(declarado)
+        else:
+            integrado = _implicit_agent(permiso, estado, trabajo)
+            if integrado is None:
+                llm = _llm_de_la_corrida(None, perfil, estado, trabajo)
+            else:
+                permiso = integrado.permission.value
+                llm = mag_api.modelo_de_definicion(
+                    integrado, base=estado, cwd=str(trabajo)
+                )
+            herramientas = _herramientas_de_la_corrida(integrado)
 
         with _permission_for_run(permiso, definicion):
             permiso, fijado_por = _permission_in_force(trabajo, permiso)

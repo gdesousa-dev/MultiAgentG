@@ -12,6 +12,7 @@ import pytest
 from multiagentg.application.command_gate import Accion, decidir_comando
 from multiagentg.domain.risk.modes import AgentMode
 from multiagentg.infrastructure.agent_server import (
+    callers,
     gate_ejecucion,
     llm_agente,
     mag_api,
@@ -104,8 +105,18 @@ class _Conversation:
         self.blocked[action_id] = reason
 
 
+def _opened(conversation, tags):
+    """The conversation as this server leaves one it opened as a subagent."""
+    callers.record_child(
+        conversation, tags["magparentid"], callers.Caller(agent=tags["magagentid"])
+    )
+    return conversation
+
+
 def _gate(state_dir, command, tags=None, id="conversation-1"):
     conversation = _Conversation(state_dir, tags, id)
+    if tags:
+        _opened(conversation, tags)
     asked = gate_ejecucion.pasar_por_la_puerta(
         TOOLS, conversation, [_Action(command)], "waiting"
     )
@@ -172,6 +183,61 @@ def test_a_child_of_an_ineligible_agent_does_not_fall_back(state, agent):
     assert _refused(context)
 
 
+# --- Who says a conversation is a child ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tags", [CHILD, {"magagentid": "aide"}, {**CHILD, "magagentid": "helper"}]
+)
+def test_tags_alone_make_no_subagent(state, tags):
+    conversation = _Conversation(state, dict(tags))
+    asked = gate_ejecucion.pasar_por_la_puerta(
+        TOOLS, conversation, [_Action("ls")], "waiting"
+    )
+
+    assert not asked
+    assert "did not open" in conversation.blocked["a1"]
+
+
+def test_the_record_counts_and_not_what_the_tags_say_later(state):
+    conversation = _opened(_Conversation(state, dict(CHILD)), CHILD)
+    for tags in ({}, {**CHILD, "magagentid": "helper"}):
+        conversation.tags = tags
+        assert callers.believed_tags(conversation) == CHILD
+
+
+def test_a_record_is_of_one_conversation_while_it_is_open(state):
+    opened = _opened(_Conversation(state, dict(CHILD), "same-id"), CHILD)
+    another = _Conversation(state, dict(CHILD), "same-id")
+    assert callers.believed_tags(another) == callers.UNRECORDED
+    callers.forget_child(opened)
+    assert callers.believed_tags(opened) == callers.UNRECORDED
+
+
+# --- The ticket of a call ------------------------------------------------------
+
+
+def test_a_ticket_is_only_for_our_own_server_and_one_call():
+    own = "http://127.0.0.1:4321/v1"
+    caller = callers.Caller(agent="aide", base_url=own, child=True)
+    with callers.ticket(own) as value:
+        assert value is None
+    with callers.acting(caller):
+        for elsewhere in ("https://api.example.com/v1", "", None):
+            with callers.ticket(elsewhere) as value:
+                assert value is None
+        with pytest.raises(RuntimeError), callers.ticket(own + "/") as value:
+            assert callers.holder(value) is caller
+            raise RuntimeError("the brain failed")
+        assert callers.holder(value) is None
+    assert callers.holder("aide.0000") is None
+
+
+def test_an_overlay_cannot_bring_a_ticket_of_its_own():
+    headers = callers.with_ticket({"x-mag-agent": "boss", "X-Other": "1"}, "real")
+    assert headers == {"X-Other": "1", "X-Mag-Agent": "real"}
+
+
 # --- Nobody confirms for a child ----------------------------------------------
 
 
@@ -183,6 +249,23 @@ def test_what_would_ask_is_refused_for_a_child(state):
     assert not asked
     assert conversation.execution_status == "idle"
     assert "confirm" in conversation.blocked["a1"]
+
+
+def test_a_child_with_only_search_tools_is_refused_what_would_ask(
+    state, tmp_path_factory
+):
+    """Such an agent never stops to ask, but it has nobody to accept either."""
+    tags = {**CHILD, "magagentid": "helper"}
+    conversation = _opened(_Conversation(state, tags, "child-3"), tags)
+    search = _Action("", "s1")
+    search.tool_name = "grep"
+    outside = tmp_path_factory.mktemp("outside")
+    search.action = SimpleNamespace(pattern="x", path=str(outside))
+
+    tools = {"glob": _Tool(), "grep": _Tool()}
+    gate_ejecucion.pasar_por_la_puerta(tools, conversation, [search], "waiting")
+
+    assert "confirm" in conversation.blocked["s1"]
 
 
 def test_the_same_action_of_a_primary_still_asks(state):
@@ -226,7 +309,7 @@ def test_the_agent_runs_each_tool_on_behalf_of_its_conversation(state):
 
     state_dir = state
     gate_ejecucion._envolver_ejecucion(_Agent)
-    child = SimpleNamespace(state=SimpleNamespace(tags=dict(CHILD)))
+    child = SimpleNamespace(state=_opened(SimpleNamespace(tags={}), CHILD))
     primary = SimpleNamespace(state=SimpleNamespace(tags={}))
 
     _Agent()._execute_action_event(child, None)
