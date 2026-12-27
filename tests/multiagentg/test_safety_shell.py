@@ -133,8 +133,16 @@ def test_well_formed_text_parses_as_a_bash_program_without_error(source):
         "tee notes <<STOP\nfirst line",
         "kill `pidof server",
         "head \x00 -1",
+        "head\x00 -1",
     ],
-    ids=["double-quote", "single-quote", "here-document", "backtick", "nul"],
+    ids=[
+        "double-quote",
+        "single-quote",
+        "here-document",
+        "backtick",
+        "nul",
+        "nul-in-a-word",
+    ],
 )
 def test_broken_text_is_flagged_and_never_raises(source):
     assert parse(source).has_error is True

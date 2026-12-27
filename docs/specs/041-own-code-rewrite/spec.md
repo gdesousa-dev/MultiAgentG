@@ -269,7 +269,7 @@ Callers: `classify.py`, `analisis.py`, `escrituras.py`, `git_riesgo.py`, `applic
 | `ParseResult` | frozen dataclass: `tree` (tree-sitter `Tree`), `has_error: bool` |
 | `parse` | `(command: str) -> ParseResult` |
 
-**F1.** Parses the UTF-8 bytes with the bash grammar of `tree-sitter-language-pack`, offline, with no parser state shared between calls. Wrong syntax never raises: `has_error` is the root node's flag. A lone surrogate raises `UnicodeEncodeError`.
+**F1.** Parses the UTF-8 bytes with the bash grammar of `tree-sitter-language-pack`, offline, with no parser state shared between calls. Wrong syntax never raises: `has_error` is the root node's flag, and is also true when the text holds a NUL, which the grammar can read as part of a word. A lone surrogate raises `UnicodeEncodeError`.
 
 `views.py`, all frozen dataclasses; `node` and `parse_result` take part neither in equality nor in `repr`:
 
@@ -322,6 +322,7 @@ Callers: the execution gate, `classify.py`, `modes.py`, and the bodies of codemo
 
 `FailureKind` is used by the router, the ladder and the transports, and its values are stored and sent. The records serve the code store. The ports have one implementor, `SqliteStore` for `CodeStore`; the rest have none and are kept by the P-034 verdict of spec 013.
 
+**H1 · `FailureKind`**, a string enum whose members are the upper case of their values, in this order: `invalid_request`, `context_window_exceeded`, `authentication`, `permission`, `rate_limit`, `quota_exhausted`, `overloaded`, `timeout`, `upstream`, `unavailable`. `rate_limit` is worth a retry shortly after; `quota_exhausted` is not, until the provider renews it.
 
 **H2 · Records.** `test_contract_domain_records.py` holds the complete table of fields and defaults; it is the specification of `CodeSession`, `CodeRun`, `CodeItem`, `CodePrompt` and `CodeModel` (pydantic, sharing the base `Record`, frozen, unknown fields refused) and of `CodeDetail`, `CodeItemPage`, `CodeCatalog`, `CodePage`, `ItemUpdate`, `PromptRequest`, `HarnessEvent`, `NativeTurn` and `NativeThread` (frozen dataclasses with slots, field order kept). Types that the table does not show:
 
