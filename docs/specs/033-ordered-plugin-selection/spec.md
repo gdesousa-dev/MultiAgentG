@@ -163,3 +163,24 @@ None directly: P-124 remains the aggregate parity tracker. `PROBLEMS.md`, K-5 an
 ## Final validation
 
 Pending.
+
+## Amendments (2026-12-27)
+
+These override the requirements above.
+
+- **R3, R4 ([ADR-0087](../../adr/0087-a-project-only-disables-plugins.md)):** the project layer may
+  only disable. It never enables or re-enables what the state layer disabled.
+- **Layers:** r1 ships state, project and system. The managed layer is a later revision.
+- **R1:** no name that works today is refused. General declarations accept the new ids and the
+  previous names (blanks around those still stripped); terminal entries keep stripping. Discovery
+  keeps its grammar.
+- **Project document:** an invalid one drops only its layer, with a bounded warning.
+- **`.jsonc`:** project and system read the `.jsonc` twin as spec 023's readers do.
+- **R6:** controls match loadable candidates; refused candidates stay listed as before; `check` and
+  `update` take warnings from the whole inventory.
+- **R7:** `rechazados` keeps its `{name, motivo}` shape. Text outputs omit null fields, write
+  booleans in lowercase and tables as compact JSON, and name the state `disabled`. `check` and
+  `update` of a disabled plugin say so and it is not a failure.
+- **R4:** one read reconciles at a time; cleanup at server shutdown. Supervisor failures go to
+  `avisos`, redacted, at most 200 characters, once per process. Direct files stay refused as
+  declared sources (spec 031).
