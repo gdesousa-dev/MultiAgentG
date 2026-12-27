@@ -13,13 +13,18 @@ exist (`application.hooks.HOOKS`) with the three modes that already exist
 is what `sentido_de_hook` decides.
 """
 
+import math
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
 
 from multiagentg.application.hooks import HOOKS, MODOS
+from multiagentg.domain.json_types import JsonValue
+from multiagentg.domain.plugin_selection import is_plugin_id
 
 #: Keys a `[[plugins]]` entry accepts. Anything else is unknown and is refused.
-CAMPOS = frozenset({"name", "source", "hooks"})
+CAMPOS = frozenset({"name", "source", "hooks", "options", "runtime"})
 
 #: The closed, case-sensitive prefixes that name a remote source. Matching is
 #: exact on the prefix: `GitHub:` is not one of them and is read as a path.
@@ -39,8 +44,11 @@ PREFIJOS_REMOTOS = (
     "npm:",
 )
 
-#: The name of a plugin: the same shape as a profile or an agent name, so the
-#: manifest, the tray and the logs all read it the same way.
+#: The range of a TOML integer.
+_ENTERO = range(-(2**63), 2**63)
+
+#: The name a discovered folder or file can have: the same shape as a profile or
+#: an agent name. A declaration may also use a plugin id, dots included.
 _NOMBRE = re.compile(r"[a-z0-9_-]{1,32}")
 
 
@@ -65,6 +73,8 @@ class PluginDeclarado:
     name: str
     source: str
     hooks: tuple[tuple[str, str], ...] = ()
+    options: Mapping[str, JsonValue] = field(default_factory=dict)
+    runtime: Literal["javascript"] | None = None
 
     def modo(self, punto: str) -> str | None:
         """The declared mode of `punto`, or None if the point is not declared."""
@@ -115,7 +125,25 @@ def _hooks(crudas: object) -> tuple[tuple[str, str], ...]:
 
 
 def validar_nombre(valor: str) -> str:
-    """The name of a plugin, validated by the manifest's rule, stripped.
+    """The name of a declaration: a plugin id as written, or a discovery name.
+
+    A discovery name (`_x`, or one with blanks around) is still accepted, so no
+    declaration that was read before stops being read.
+    """
+    if is_plugin_id(valor):
+        return valor
+    try:
+        return validar_nombre_descubierto(valor)
+    except PluginNoDeclarado as exc:
+        if not valor.strip():
+            raise
+        raise PluginNoDeclarado(
+            f"name {valor.strip()!r} no válido (a-z, 0-9, _, - o ., máx 64)"
+        ) from exc
+
+
+def validar_nombre_descubierto(valor: str) -> str:
+    """The name of a discovered plugin, validated and stripped.
 
     It is the same rule `declarado` applies to a `[[plugins]]` entry, exposed
     on its own because the lifecycle writer validates a NAME before there is
@@ -129,6 +157,38 @@ def validar_nombre(valor: str) -> str:
     return nombre
 
 
+def _valor(valor: object, clave: str) -> JsonValue:
+    """`valor` as plain data, or a refusal that names the key and never the value."""
+    if isinstance(valor, str | bool):
+        return valor
+    if isinstance(valor, int) and valor in _ENTERO:
+        return valor
+    if isinstance(valor, float) and math.isfinite(valor):
+        return valor
+    if isinstance(valor, list):
+        return [_valor(v, f"{clave}.{i}") for i, v in enumerate(valor)]
+    if isinstance(valor, dict) and all(isinstance(k, str) for k in valor):
+        return {k: _valor(v, f"{clave}.{k}") for k, v in valor.items()}
+    tipo = type(valor).__name__
+    if isinstance(valor, float):
+        tipo = "número no finito"
+    elif isinstance(valor, int):
+        tipo = "entero fuera de 64 bits"
+    raise PluginNoDeclarado(f"valor no admitido en {clave}: {tipo}")
+
+
+def _opciones(crudas: object) -> dict[str, JsonValue]:
+    # A parsed TOML item unwraps into the plain data it stands for.
+    desenvolver = getattr(crudas, "unwrap", None)
+    if desenvolver is not None:
+        crudas = desenvolver()
+    if not isinstance(crudas, dict) or not all(isinstance(k, str) for k in crudas):
+        raise PluginNoDeclarado(
+            f"options debe ser una tabla, no {type(crudas).__name__}"
+        )
+    return {k: _valor(v, f"options.{k}") for k, v in crudas.items()}
+
+
 def declarado(datos: object) -> PluginDeclarado:
     """Validate a raw `[[plugins]]` table and return its `PluginDeclarado`."""
     if not isinstance(datos, dict):
@@ -139,9 +199,21 @@ def declarado(datos: object) -> PluginDeclarado:
             "campo desconocido en el plugin: "
             + ", ".join(repr(c) for c in desconocidas)
         )
-    name = validar_nombre(_texto_no_vacio(datos, "name"))
+    _texto_no_vacio(datos, "name")
+    name = validar_nombre(datos["name"])
     source = _texto_no_vacio(datos, "source")
-    return PluginDeclarado(name=name, source=source, hooks=_hooks(datos.get("hooks")))
+    runtime = None
+    if "runtime" in datos:
+        if datos["runtime"] != "javascript":
+            raise PluginNoDeclarado('runtime solo admite "javascript"')
+        runtime = "javascript"
+    return PluginDeclarado(
+        name=name,
+        source=source,
+        hooks=_hooks(datos.get("hooks")),
+        options=_opciones(datos.get("options", {})),
+        runtime=runtime,
+    )
 
 
 def es_fuente_local(source: str) -> bool:

@@ -28,10 +28,11 @@ was read from disk again.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from multiagentg.domain.plugin_selection import SelectionDecision, parse_control
 from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
     PluginNoCargable,
@@ -70,10 +71,15 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     PluginNoDeclarado,
     declarado,
     es_fuente_local,
-    validar_nombre,
+    validar_nombre_descubierto,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
 from multiagentg.infrastructure.plugins.recarga import Partes, Registro
+from multiagentg.infrastructure.plugins.selection import (
+    decidir,
+    leer_capas,
+    sin_coincidencia,
+)
 from multiagentg.infrastructure.plugins.terminal import reclamados
 
 #: Where a plugin came from: its declaration, or the folder it was found in.
@@ -125,6 +131,27 @@ class Resultado:
     avisos: tuple[tuple[str, str], ...] = ()
     encendido: bool = True
     candidatos: tuple[Candidato, ...] = ()
+    #: What the controls say of each candidate that could be loaded, by name.
+    seleccion: Mapping[str, SelectionDecision] = field(default_factory=dict)
+    #: The notices about a reload alone: `avisos` carries them and then the ones
+    #: about the controls.
+    recargas: tuple[tuple[str, str], ...] = ()
+
+
+def controles_de(documento: Any, fichero: str) -> tuple[str, ...]:
+    """The `control` array of a document, each entry checked by the grammar."""
+    crudos = documento.get("control", [])
+    if not isinstance(crudos, list):
+        raise PluginNoDeclarado(f"control en {fichero} debe ser una lista de textos")
+    textos: list[str] = []
+    for posicion, crudo in enumerate(crudos, 1):
+        try:
+            textos.append(str(parse_control(crudo, origin="").text))
+        except ValueError as exc:
+            raise PluginNoDeclarado(
+                f"control en {fichero}, entrada {posicion}: {exc}"
+            ) from exc
+    return tuple(textos)
 
 
 def validar_documento(
@@ -140,8 +167,9 @@ def validar_documento(
     existed) and validates it with this same rule, not with a second copy.
     """
     for clave in documento:
-        if clave != "plugins":
+        if clave not in ("plugins", "control"):
             raise PluginNoDeclarado(f"clave desconocida en {fichero}: {clave!r}")
+    controles_de(documento, fichero)
     crudas = documento.get("plugins", None)
     if crudas is None:
         return ()
@@ -163,6 +191,13 @@ def validar_documento(
 
 
 def leer_manifiesto(ruta: Path | None = None) -> tuple[PluginDeclarado, ...]:
+    """The declarations of `leer_estado`."""
+    return leer_estado(ruta)[0]
+
+
+def leer_estado(
+    ruta: Path | None = None,
+) -> tuple[tuple[PluginDeclarado, ...], tuple[str, ...]]:
     """The declared plugins of `plugins.toml`, validated.
 
     An unknown key, a `hooks` table with a point that is not one of the four of
@@ -175,12 +210,12 @@ def leer_manifiesto(ruta: Path | None = None) -> tuple[PluginDeclarado, ...]:
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
     except OSError:
-        return ()
+        return (), ()
     try:
         doc = tomlkit.parse(texto)
     except ValueError as exc:
         raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
-    return validar_documento(doc, ruta.name)
+    return validar_documento(doc, ruta.name), controles_de(doc, ruta.name)
 
 
 def dentro(ruta: Path, carpeta: Path) -> bool:
@@ -290,7 +325,7 @@ def _descubierto(hallazgo: Hallazgo, origen: Origin, raiz: Path) -> Candidato:
     )
     motivo = ""
     try:
-        if validar_nombre(hallazgo.nombre) != hallazgo.nombre:
+        if validar_nombre_descubierto(hallazgo.nombre) != hallazgo.nombre:
             motivo = f"name {declaracion.name!r} no válido: lleva espacios alrededor"
     except PluginNoDeclarado as exc:
         motivo = str(exc)
@@ -394,7 +429,7 @@ def _elegido(
 ) -> tuple[Candidato, ...]:
     """The discovered plugin called `nombre`, from the first folder that has it."""
     try:
-        if validar_nombre(nombre) != nombre:
+        if validar_nombre_descubierto(nombre) != nombre:
             return ()
     except PluginNoDeclarado:
         return ()
@@ -513,10 +548,13 @@ def cargar_declarados(
     cargados: list[Cargado] = []
     rechazados: list[tuple[str, str]] = []
     avisos: list[tuple[str, str]] = []
+    ruta = ruta if ruta is not None else ruta_del_manifiesto(entorno)
     try:
-        declaraciones = leer_manifiesto(ruta)
+        declaraciones, controles = leer_estado(ruta)
     except PluginNoDeclarado as exc:
         return Resultado(rechazados=(("plugins.toml", str(exc)),))
+    capas = leer_capas(controles, cwd, ruta)
+    seleccion: dict[str, SelectionDecision] = {}
     lista = candidatos(declaraciones, entorno, cwd, nombre)
     if nombre is not None and not lista:
         return Resultado(rechazados=((nombre, sin_declarar(nombre)),))
@@ -524,6 +562,10 @@ def cargar_declarados(
         declaracion, origen = candidato.declaracion, candidato.ruta
         if origen is None:
             rechazados.append((declaracion.name, candidato.motivo))
+            continue
+        decision = decidir(declaracion.name, capas)
+        seleccion[declaracion.name] = decision
+        if not decision.enabled:
             continue
         if len(cargados) >= topes.plugins_activos:
             rechazados.append(
@@ -568,10 +610,15 @@ def cargar_declarados(
                 origin=candidato.origin,
             )
         )
+    # The warnings are about the whole inventory, also when one name is read.
+    todos = lista if nombre is None else candidatos(declaraciones, entorno, cwd)
+    ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
     return Resultado(
         cargados=tuple(cargados),
         rechazados=tuple(rechazados),
-        avisos=tuple(avisos),
+        avisos=(*avisos, *capas.avisos, *sin_coincidencia(capas, ids)),
+        recargas=tuple(avisos),
+        seleccion=seleccion,
         encendido=True,
         candidatos=lista,
     )

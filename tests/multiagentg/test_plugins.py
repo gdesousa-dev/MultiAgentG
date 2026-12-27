@@ -156,7 +156,7 @@ def test_a_declaration_without_a_name_is_refused(nombre: str):
         declarado({"name": nombre, "source": "falso"})
 
 
-@pytest.mark.parametrize("nombre", ["Falso", "con espacio", "x" * 33, "ñ/../etc"])
+@pytest.mark.parametrize("nombre", ["Falso", "con espacio", "x" * 65, "ñ/../etc"])
 def test_a_name_that_is_not_a_name_is_refused(nombre: str):
     with pytest.raises(PluginNoDeclarado, match=r"name .* no válido"):
         declarado({"name": nombre, "source": "falso"})
