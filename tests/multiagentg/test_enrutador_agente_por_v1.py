@@ -24,6 +24,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import replace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from multiagentg.domain.brain import BrainModel, BrainProfile
@@ -372,3 +373,220 @@ def test_las_herramientas_del_agente_pasan_por_v1_y_vuelven_como_llamadas(
     assert json.loads(mensaje.tool_calls[0].function.arguments) == {
         "timezone": "Europe/Paris"
     }
+
+
+def test_llm_enrutado_no_expone_reasoning_en_el_perfil_publico():
+    llm = llm_enrutado(_perfil(), puerto=8082, token=TOKEN)
+    assert "reasoning_effort" not in llm
+
+
+def test_esquema_publico_de_v1_no_tiene_reasoning_effort():
+    esquema = create_app(auth_token=TOKEN).openapi()
+    propiedades = esquema["components"]["schemas"]["ChatCompletionRequest"][
+        "properties"
+    ]
+    assert set(propiedades) == {"model", "messages", "stream", "tools"}
+
+
+@pytest.mark.parametrize(
+    ("declaracion", "esperado"),
+    [("", "none"), ('reasoning_effort = "profile-choice"\n', "profile-choice")],
+)
+def test_v1_el_reasoning_sale_del_perfil_no_de_un_campo_publico(
+    tmp_path, monkeypatch, declaracion, esperado
+):
+    estado = _estado(tmp_path, monkeypatch)
+    with ServidorFalso(responder=lambda prompt: Respuesta(texto="hola")) as vivo:
+        toml = _toml(vivo.url, vivo.url).replace(
+            'model = "m-uno"\n', 'model = "m-uno"\n' + declaracion, 1
+        )
+        (estado / "brains.toml").write_text(toml, encoding="utf-8")
+        cliente = _cliente(create_app(auth_token=TOKEN))
+        respuesta = _chat(
+            cliente,
+            {
+                "model": "openai/uno",
+                **_TURNO,
+                "reasoning_effort": "untrusted-public-value",
+            },
+        )
+        (chat,) = vivo.chats()
+    assert respuesta.status_code == 200, respuesta.text
+    assert chat.cuerpo["reasoning_effort"] == esperado
+    assert "allowed_openai_params" not in chat.cuerpo
+
+
+@pytest.mark.parametrize(
+    ("declaracion", "pedido", "esperado"),
+    [
+        ("", {}, "none"),
+        ("", {"temperature": 0.5}, "none"),
+        ('reasoning_effort = "medium"\n', {}, "medium"),
+        ("", {"reasoning_effort": "low"}, "low"),
+        ('reasoning_effort = "medium"\n', {"reasoning_effort": "low"}, "low"),
+    ],
+)
+def test_brain_v1_el_reasoning_pedido_gana_al_del_perfil(
+    tmp_path, monkeypatch, declaracion, pedido, esperado
+):
+    """The harness door has the field (spec 039): the brain's value fills its gap."""
+    estado = _estado(tmp_path, monkeypatch)
+    with ServidorFalso(responder=lambda prompt: Respuesta(texto="hola")) as vivo:
+        toml = _toml(vivo.url, vivo.url).replace(
+            'model = "m-uno"\n', 'model = "m-uno"\n' + declaracion, 1
+        )
+        (estado / "brains.toml").write_text(toml, encoding="utf-8")
+        cliente = _cliente(create_app(auth_token=TOKEN))
+        respuesta = cliente.post(
+            "/brain/v1/chat/completions",
+            headers=HEADERS,
+            json={"model": "uno", **_TURNO, **pedido},
+        )
+        (chat,) = vivo.chats()
+    assert respuesta.status_code == 200, respuesta.text
+    assert chat.cuerpo["reasoning_effort"] == esperado
+    assert "allowed_openai_params" not in chat.cuerpo
+
+
+def _toml_variante_con_reasoning(base_url, kind, transport="http"):
+    return (
+        'default_profile = "uno"\n'
+        '[[profiles]]\nname = "uno"\n'
+        f'kind = "{kind}"\nbase_url = "{base_url}"\nmodel = "m"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\n'
+        'variants = { fast = "-fast" }\n'
+        f'transport = "{transport}"\n'
+        'reasoning_effort = "model-choice"\n'
+    )
+
+
+@pytest.mark.parametrize("kind", ["local", "openai_compatible"])
+def test_v1_variante_resuelta_conserva_el_reasoning_de_su_modelo(
+    tmp_path, monkeypatch, kind
+):
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+
+    estado = _estado(tmp_path, monkeypatch)
+    with ServidorFalso(responder=lambda prompt: Respuesta(texto="hola")) as vivo:
+        (estado / "brains.toml").write_text(
+            _toml_variante_con_reasoning(vivo.url, kind), encoding="utf-8"
+        )
+        perfil = load_brain_profiles(estado).profiles["uno"]
+        enrutado = llm_enrutado(perfil, 8082, TOKEN, "m#fast")
+        assert enrutado["model"] == "openai/uno/m-fast"
+        assert "reasoning_effort" not in enrutado
+        cliente = _cliente(create_app(auth_token=TOKEN))
+        respuesta = _chat(cliente, {"model": enrutado["model"], **_TURNO})
+        (chat,) = vivo.chats()
+    assert respuesta.status_code == 200, respuesta.text
+    assert chat.cuerpo["model"] == "m-fast"
+    assert chat.cuerpo["reasoning_effort"] == "model-choice"
+
+
+def test_v1_variante_resuelta_conserva_reasoning_y_transporte_websocket(
+    tmp_path, monkeypatch
+):
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+    from multiagentg.infrastructure.brain_profiles.transporte_websocket import (
+        TransporteWebsocket,
+    )
+    from tests.multiagentg.test_transporte_websocket import _RESPUESTA, ConexionFalsa
+
+    estado = _estado(tmp_path, monkeypatch)
+    (estado / "brains.toml").write_text(
+        _toml_variante_con_reasoning(
+            "https://x.example/v1", "openai_compatible", "websocket"
+        ),
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(estado).profiles["uno"]
+    enrutado = llm_enrutado(perfil, 8082, TOKEN, "m#fast")
+    conexion = ConexionFalsa(json.dumps(_RESPUESTA))
+    transporte = LiteLLMTransport(
+        complete_fn=lambda **kwargs: _RESPUESTA,
+        transporte_websocket=TransporteWebsocket(
+            conectar=lambda uri, *, cabeceras, timeout_s: conexion
+        ),
+    )
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.brain_profiles.litellm_transport.LiteLLMTransport",
+        lambda: transporte,
+    )
+    cliente = _cliente(create_app(auth_token=TOKEN))
+    respuesta = _chat(cliente, {"model": enrutado["model"], **_TURNO})
+    assert respuesta.status_code == 200, respuesta.text
+    peticion = json.loads(conexion.enviado[0])
+    assert peticion["model"] == "m-fast"
+    assert peticion["reasoning_effort"] == "model-choice"
+    assert peticion["messages"] == _TURNO["messages"]
+
+
+def _toml_colision_exacto_variante(base_url, variante_transporte, exacto_transporte):
+    return (
+        'default_profile = "uno"\n'
+        '[[profiles]]\nname = "uno"\nkind = "openai_compatible"\n'
+        f'base_url = "{base_url}"\nmodel = "m"\n'
+        'band = "A"\napi_key_env = ""\n'
+        '[[profiles.models]]\nid = "m"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\n'
+        'variants = { fast = "-fast" }\n'
+        f'transport = "{variante_transporte}"\n'
+        'reasoning_effort = "variant-choice"\n'
+        '[[profiles.models]]\nid = "m-fast"\nenabled = true\n'
+        'status = "active"\norigen = "manual"\n'
+        f'transport = "{exacto_transporte}"\n'
+        'reasoning_effort = "exact-choice"\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("variante_transporte", "exacto_transporte"),
+    [("websocket", "http"), ("http", "websocket")],
+)
+def test_v1_colision_exacto_y_variante_no_adivina_declaracion(
+    tmp_path, monkeypatch, variante_transporte, exacto_transporte
+):
+    from multiagentg.infrastructure.brain_profiles.litellm_transport import (
+        LiteLLMTransport,
+    )
+    from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+    from multiagentg.infrastructure.brain_profiles.transporte_websocket import (
+        TransporteWebsocket,
+    )
+    from tests.multiagentg.test_transporte_websocket import _RESPUESTA, ConexionFalsa
+
+    estado = _estado(tmp_path, monkeypatch)
+    with ServidorFalso(responder=lambda prompt: Respuesta(texto="hola")) as vivo:
+        (estado / "brains.toml").write_text(
+            _toml_colision_exacto_variante(
+                vivo.url, variante_transporte, exacto_transporte
+            ),
+            encoding="utf-8",
+        )
+        perfil = load_brain_profiles(estado).profiles["uno"]
+        enrutado = llm_enrutado(perfil, 8082, TOKEN, "m#fast")
+        assert enrutado["model"] == "openai/uno/m-fast"
+        assert "reasoning_effort" not in enrutado
+        conexion = ConexionFalsa(json.dumps(_RESPUESTA))
+        transporte = LiteLLMTransport(
+            transporte_websocket=TransporteWebsocket(
+                conectar=lambda uri, *, cabeceras, timeout_s: conexion
+            )
+        )
+        monkeypatch.setattr(
+            "multiagentg.infrastructure.brain_profiles.litellm_transport.LiteLLMTransport",
+            lambda: transporte,
+        )
+        cliente = _cliente(create_app(auth_token=TOKEN))
+        respuesta = _chat(cliente, {"model": enrutado["model"], **_TURNO})
+        chats = vivo.chats()
+    assert respuesta.status_code == 200, respuesta.text
+    assert len(chats) == 1
+    assert chats[0].cuerpo["model"] == "m-fast"
+    assert "reasoning_effort" not in chats[0].cuerpo
+    assert conexion.enviado == []

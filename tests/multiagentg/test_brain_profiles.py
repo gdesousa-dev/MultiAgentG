@@ -397,3 +397,89 @@ def test_la_anticipacion_adelanta_la_ventana_y_no_la_retrasa():
     assert cache_a_punto_de_caducar(
         ttl, ultimo_contacto_s=0.0, ahora_s=901.0, anticipacion_s=30.0
     )
+
+
+def test_reasoning_effort_de_un_modelo_se_lee_sin_normalizar(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        _PERFIL_BASE + 'reasoning_effort = "  future-effort  "\n',
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.reasoning_effort == "  future-effort  "
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        'reasoning_effort = ""\n',
+        'reasoning_effort = "   "\n',
+        "reasoning_effort = 5\n",
+        "reasoning_effort = true\n",
+    ],
+)
+def test_reasoning_effort_invalido_del_perfil_es_error(tmp_path, linea):
+    (tmp_path / "brains.toml").write_text(_PERFIL_BASE + linea, encoding="utf-8")
+    with pytest.raises(BrainProfilesError, match="reasoning_effort"):
+        load_brain_profiles(tmp_path)
+
+
+def test_reasoning_effort_de_un_modelo_del_bloque_se_lee(tmp_path):
+    (tmp_path / "brains.toml").write_text(
+        _PERFIL_BASE
+        + '[[profiles.models]]\nid = "qwen3:8b"\nenabled = true\n'
+        + 'status = "active"\norigen = "manual"\n'
+        + 'reasoning_effort = "model-choice"\n',
+        encoding="utf-8",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["l"]
+    assert perfil.models[0].reasoning_effort == "model-choice"
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        'reasoning_effort = ""\n',
+        'reasoning_effort = "   "\n',
+        "reasoning_effort = 5\n",
+        "reasoning_effort = true\n",
+    ],
+)
+def test_reasoning_effort_invalido_del_modelo_es_error(tmp_path, linea):
+    (tmp_path / "brains.toml").write_text(
+        _PERFIL_BASE
+        + '[[profiles.models]]\nid = "qwen3:8b"\nenabled = true\n'
+        + 'status = "active"\norigen = "manual"\n'
+        + linea,
+        encoding="utf-8",
+    )
+    with pytest.raises(BrainProfilesError, match="reasoning_effort"):
+        load_brain_profiles(tmp_path)
+
+
+def test_conectar_perfil_hace_round_trip_del_reasoning_de_cada_modelo(tmp_path):
+    from multiagentg.domain.brain import BrainModel
+
+    conectar_perfil(
+        tmp_path,
+        name="g",
+        kind="openai_compatible",
+        base_url="https://x.example/v1",
+        band="B",
+        api_key_env="",
+        modelos=[
+            BrainModel(
+                "m-1",
+                True,
+                "active",
+                "manual",
+                reasoning_effort="model-one",
+            ),
+            BrainModel("m-2", True, "active", "manual"),
+        ],
+        modelo_por_defecto="m-1",
+    )
+    perfil = load_brain_profiles(tmp_path).profiles["g"]
+    assert [modelo.reasoning_effort for modelo in perfil.models] == [
+        "model-one",
+        None,
+    ]
