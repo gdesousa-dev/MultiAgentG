@@ -24,10 +24,17 @@ strictest one wins: deny, then ask, then allow.
 
 ## Consequences
 
-- What a parent would have to confirm is refused to its child, which has nobody to confirm with.
-  With the permission mode `preguntar`, the default, a child does only what its parent would do
-  without asking: an `allow` of the child's own definition, those of `explore` included, lifts
-  nothing. To give a child more, the user allows it to the parent too.
+- What a child has to confirm, by its own rules or its parent's, is asked to the user (owner,
+  2026-12-27), never to the parent. With the permission mode `preguntar`, the default, an `allow`
+  of the child's own definition lifts nothing its parent asks. A `deny` stays a denial.
+- The question is an entry of the one tray of confirmations: it names the subagent and the whole
+  of what it wants to run, the canvas shows it over any screen and the terminal in its tray. An
+  answer covers that action alone and is never remembered.
+- The child waits inside its run: nothing of the parent is locked for the answer, and its step
+  cap holds. The question is withdrawn when the parent is stopped or closed, and after five
+  minutes without an answer the action is refused. A prompt sent to a child that waits is refused.
+- Where nobody can answer it stays refused: a server without a port of its own (`mag run`, the
+  editor protocol) and the runs of automations.
 - A restriction that reaches a parent after it launched a child reaches the child too.
 - Both the tools an agent declares and the list the parent's conversation was opened with narrow
   the child's. A tool that only reads (`grep`, `glob`, `webfetch`, `websearch`) is kept when that
@@ -37,6 +44,11 @@ strictest one wins: deny, then ask, then allow.
 - Monthly budgets do not change: a child spends its own agent's (spec 026, R9).
 
 ## Alternatives discarded
+
+- Refusing the child what would be asked: the user could not say yes to it.
+- Ending the child's run at each question and running it again with the answer: the new run
+  restarts the count of iterations, can undo a stop and lets a follow-up in between a call and
+  its result.
 
 - The child's own definition only, as before: delegating was a way around the parent's limits.
 - Freezing the parent's restrictions when the child is launched: a limit set afterwards would not

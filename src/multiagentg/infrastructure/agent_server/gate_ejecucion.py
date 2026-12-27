@@ -193,6 +193,11 @@ ORIGEN_CEREBRO = "cerebro"
 #: through this same tray, so its answer has the same id, the same single use
 #: and the same expiry as every other confirmation.
 ORIGEN_PREGUNTA = "pregunta"
+#: What a subagent would have to confirm (ADR-0087). It is waited for by a run in
+#: this process, so it is not stored: after a restart nobody would read the answer.
+ORIGEN_SUBAGENTE = "subagent"
+#: How often a subagent that waits for the user looks for the answer.
+_ASK_AGAIN_S = 0.2
 
 #: Every origin the tray has. Restoring an unknown one from disk would put
 #: something in the interface that this server cannot resolve (P-118).
@@ -935,6 +940,19 @@ class Confirmaciones:
         self._avisar()
         return True
 
+    def veredicto(self, clave: str) -> bool | None:
+        """For whoever waits on an entry: None while it waits, True once approved
+        (the approval is spent) and False when it was denied or expired."""
+        self._podar_caducadas()
+        pendiente = self._pendientes.get(clave)
+        if pendiente is None:
+            return False
+        if not pendiente.aprobada:
+            return None
+        del self._pendientes[clave]
+        self._avisar()
+        return True
+
     def consumir_respuesta(self, operacion: str) -> str:
         """The answer of this question, spent; empty if there is none.
 
@@ -1094,7 +1112,7 @@ class Confirmaciones:
                 "detalle": dict(pendiente.detalle),
             }
             for clave, pendiente in self._pendientes.items()
-            if not pendiente.aprobada
+            if not pendiente.aprobada and pendiente.origen != ORIGEN_SUBAGENTE
         ]
 
     def restaurar(self, entradas) -> int:
@@ -2057,9 +2075,59 @@ def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
 
 
 MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
-    "a subagent has nobody to confirm with, so what would ask for a confirmation "
-    "is refused"
+    "a subagent has nobody to confirm with here, so what would ask for a "
+    "confirmation is refused"
 )
+MOTIVO_SUBAGENTE_NO_APROBADO = (
+    "the user did not approve this action of the subagent: it was denied, not "
+    "answered in time, or the run was stopped"
+)
+
+
+def _asked_text(agent_id: str, conversation: str, accion) -> str:
+    """Which subagent asks, and the whole of what it wants to run."""
+    datos = getattr(accion, "action", None)
+    comando = _comando_de_terminal(accion)
+    if comando is None:
+        dump = getattr(datos, "model_dump", None)
+        datos = dump(mode="json", exclude_none=True) if callable(dump) else datos
+        comando = json.dumps(datos, ensure_ascii=False, default=str)
+    return (
+        f"subagent {agent_id!r} ({conversation[:8]}) wants to run "
+        f"{accion.tool_name}: {comando}"
+    )
+
+
+def _user_approves(
+    state, accion, decision: Decision, cwd: str | None, stopped: Callable[[], bool]
+) -> bool:
+    """Ask the user for one action of a subagent, and wait in the child's run.
+
+    The question is an entry of the one tray, answered by its routes: nothing of the
+    parent is locked for it, and the run of the child is the same one afterwards, so
+    its step cap and its stop hold. It ends with the answer, the expiry or a stop.
+    """
+    child = callers.child_caller(state)
+    clave = CONFIRMACIONES.pedir(
+        _asked_text(
+            "" if child is None else child.agent, _clave_de_conversacion(state), accion
+        ),
+        # Its own identity: no other action shares this entry or its approval.
+        secrets.token_hex(16),
+        origen=ORIGEN_SUBAGENTE,
+        contexto=cwd or "",
+        detalle={"riesgo": decision.riesgo.value, "motivo": decision.motivo},
+    )
+    try:
+        with callers.asking(state):
+            while not stopped():
+                approved = CONFIRMACIONES.veredicto(clave)
+                if approved is not None:
+                    return approved and not stopped()
+                time.sleep(_ASK_AGAIN_S)
+        return False
+    finally:
+        CONFIRMACIONES.rechazar(clave)
 
 
 def contexto_de_un_hijo(tags: object) -> bool:
@@ -2117,8 +2185,8 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
     tags = callers.believed_tags(state)
     contexto = leer_contexto_de(tags, cwd)
-    # A subagent's conversation has nobody who can accept: what would be asked
-    # is refused, because its runner accepts a pending action on its own.
+    # A subagent's run accepts a pending action on its own, so its conversation
+    # never parks: the user is asked from here, and without one it is refused.
     de_un_hijo = contexto_de_un_hijo(tags)
     paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
     if paso:
@@ -2133,7 +2201,11 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
-            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
+            stopped = callers.stop_signal(state)
+            if stopped is None or sin_nadie:
+                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
+            elif not _user_approves(state, accion, decision, cwd, stopped):
+                state.block_action(accion.id, MOTIVO_SUBAGENTE_NO_APROBADO)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que

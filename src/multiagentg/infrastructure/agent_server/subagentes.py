@@ -413,11 +413,19 @@ def _record_opened(child, agent_id: str, parent) -> None:
         overlay=subagent_definition(agent_id, cwd).request,
         child=True,
     )
+
+    def stopped() -> bool:
+        token = child.cancel_token
+        return token is not None and token.is_cancelled
+
     callers.record_child(
         child.state,
         str(parent.state.id),
         caller,
         callers.launchers_above(parent.state),
+        # A server without a port of its own (`mag run`, the editor protocol) has
+        # no user who could reach the tray: nothing is asked there.
+        None if destination == DIRECT else stopped,
     )
 
 

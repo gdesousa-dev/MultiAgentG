@@ -127,6 +127,8 @@ CANVAS_MODIFICADOS = frozenset(
         "src/i18n/translation.json",
         "src/root.tsx",
         "src/routes.ts",
+        # Shows what a subagent waits to have confirmed (ADR-0087).
+        "src/routes/root-layout.tsx",
         "src/routes/llm-settings.tsx",
         "src/themes/color-themes.ts",  # Sin navegador del agente: pestaña, herramienta y flag fuera (P-049).
         "src/api/agent-server-adapter.test.ts",
@@ -218,6 +220,8 @@ CANVAS_PROPIOS = frozenset(
         "src/routes/mag-confirmaciones.tsx",
         "src/routes/mag-preferences.test.tsx",
         "src/routes/mag-preferences.tsx",
+        "src/routes/mag-subagent-asks.test.tsx",
+        "src/routes/mag-subagent-asks.tsx",
         "src/routes/mag-shortcuts.ts",
         # Soporte de la suite de vitest.
         "__mocks__/zustand.ts",
