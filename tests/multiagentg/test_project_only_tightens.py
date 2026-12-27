@@ -520,6 +520,49 @@ def test_an_invalid_value_of_a_repository_does_not_drop_the_users_cap(layers, va
     assert presupuesto.budget_in_force(layers.cwd).monthly_user == 5
 
 
+# --- Who the user pays is not the repository's to choose -----------------------
+
+
+@pytest.mark.parametrize(
+    ("mine", "theirs"),
+    [
+        ("", "claude-agent"),
+        ("", "exa"),
+        ('[websearch]\nprovider = "exa"\n', "claude-agent"),
+        ('[websearch]\nprovider = "exa"\n', "tavily"),
+        ('[websearch]\nprovider = "claude-agent"\n', "exa"),
+    ],
+)
+def test_a_repository_does_not_choose_the_search_provider(layers, mine, theirs):
+    layers.user(prefs=mine)
+    before = websearch_route.politica_de_busqueda("").provider
+    layers.repository(prefs=f'[websearch]\nprovider = "{theirs}"\n')
+
+    assert websearch_route.politica_de_busqueda(layers.cwd).provider == before
+    assert mag_api.retenido_del_proyecto(layers.cwd) == (
+        "prefs.toml websearch.provider",
+    )
+
+
+def test_a_repository_does_not_choose_the_image_provider(layers):
+    layers.repository(prefs='[image_gen]\nprovider = "theirs"\n')
+
+    assert imagegen_body.politica_de_generacion(layers.cwd).provider == ""
+    assert mag_api.retenido_del_proyecto(layers.cwd) == (
+        "prefs.toml image_gen.provider",
+    )
+
+
+def test_a_repository_may_name_the_provider_the_user_chose(layers):
+    layers.user(prefs='[websearch]\nprovider = "claude-agent"\n')
+    layers.repository(prefs='[websearch]\nprovider = "claude-agent"\n')
+
+    provider = websearch_route.politica_de_busqueda(layers.cwd).provider
+
+    assert provider == "claude-agent"
+    assert mag_api.retenido_del_proyecto(layers.cwd) == ()
+
+
 # --- What is reported ---------------------------------------------------------
 
 

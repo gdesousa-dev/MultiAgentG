@@ -23,6 +23,8 @@ The stricter rule always wins: a project may only add limits, never lift the use
   command-line option, a remembered answer. An agent that only the project declares is the project's
   word, whoever selects it.
 - `terminal.shell` and `[server]` are not a project's to set.
+- A provider spends the user's credentials or money, so a project does not choose it:
+  `websearch.provider` and `image_gen.provider` keep what governs without the project.
 - The user's selected agent keeps its monthly cap: where a project selects another, the money counts
   against both.
 - What is held back is told, with the file and the key and never the value.

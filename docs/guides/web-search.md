@@ -117,7 +117,9 @@ cost_per_query = 0.004
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120): it
 # switches the search off, lowers its rate or raises its price, and not the other
-# way round; everything else keeps the value of the state folder.
+# way round; everything else keeps the value of the state folder. The provider is
+# yours: a project that names another one is held back, and `mag doctor
+# --proyecto` says so.
 [websearch]
 enabled = false
 ```
