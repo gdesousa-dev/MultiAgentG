@@ -727,3 +727,12 @@ def test_the_guides_say_that_discovery_authorizes_no_hook():
     assert ".opencode/plugins/" in plugins
     assert "origin" in plugins
     assert "not discovered for the turn" in " ".join(terminal.split())
+
+
+def test_an_entry_says_which_control_decided_it(tmp_path):
+    (tmp_path / "plugins" / "a").mkdir(parents=True)
+    manifest = tmp_path / "plugins_terminal.toml"
+    manifest.write_text('plugins = ["a", "-*"]\n', encoding="utf-8")
+    (plugin,) = resolver(manifest, {"MULTIAGENTG_HOME": str(tmp_path)}).plugins
+    assert (plugin.deciding_control, plugin.control_origin) == ("-*", "terminal")
+    assert (plugin.origin, plugin.runtime_grant) == ("global-discovery", None)
