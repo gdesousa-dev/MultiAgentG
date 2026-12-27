@@ -142,6 +142,7 @@ def test_a_snapshot_does_not_touch_the_input_of_the_process(tmp_path):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
     ) as proceso:
         assert proceso.stdout is not None
         linea = proceso.stdout.readline()
