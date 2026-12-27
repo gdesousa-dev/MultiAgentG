@@ -101,7 +101,9 @@ hand.
 - **A plugin, an agent definition or a skill** has no place to declare it.
 - **The model**: the gate protects the file in every mode, as it does the
   `settings.json` of the store, where the user's MCP servers live, and it refuses
-  the model's `mag mcp add`, `remove`, `auth` and `logout`.
+  the model's `mag mcp add`, `remove`, `auth` and `logout`. That refusal of the `mag mcp`
+  commands is a simple check of the command's text, not a sandbox: do not rely on it as
+  a security boundary.
 - **The administrator** can only take away ([managed-config.md](managed-config.md)).
 
 ## A private CA (TLS inspection)
