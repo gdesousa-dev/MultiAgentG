@@ -1479,9 +1479,12 @@ def _user_variables(**pares: str):
 
 
 @contextlib.contextmanager
-def _ollama_local_de_mentira():
-    """127.0.0.1:11434 contesta como Ollama a la pegada de F6 con cerebro
-    local (ese es el puerto que usa el instalador), sin salir a la red."""
+def _ollama_local_de_mentira(repo_root: Path, tmp_path: Path):
+    """A fake Ollama on a free port for F6 with a local brain.
+
+    The installer names Ollama's fixed port, which a real Ollama may hold, so
+    what runs is a copy of it that points at the fake one. Yields the root of
+    that copy, to be passed to `_ejecutar_fase`."""
 
     class Manejador(http.server.BaseHTTPRequestHandler):
         # HTTP/1.1 con Content-Length: si se contesta y se cierra en
@@ -1526,14 +1529,20 @@ def _ollama_local_de_mentira():
         daemon_threads = True
         allow_reuse_address = True
 
-    try:
-        servidor = Servidor(("127.0.0.1", 11434), Manejador)
-    except OSError as error:
-        pytest.fail(f"el puerto 11434 no se pudo abrir para el Ollama falso: {error}")
+    servidor = Servidor(("127.0.0.1", 0), Manejador)
+    script = (repo_root / "scripts" / "install-mag.ps1").read_bytes()
+    fixed = b'$localBaseUrl = "http://127.0.0.1:11434/v1"'
+    assert script.count(fixed) == 1
+    copy = tmp_path / "installer-copy"
+    (copy / "scripts").mkdir(parents=True)
+    port = str(servidor.server_address[1]).encode("ascii")
+    (copy / "scripts" / "install-mag.ps1").write_bytes(
+        script.replace(fixed, fixed.replace(b"11434", port))
+    )
     hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
     hilo.start()
     try:
-        yield
+        yield copy
     finally:
         servidor.shutdown()
         servidor.server_close()
@@ -1545,15 +1554,15 @@ def test_f6_con_exito_tambien_borra_el_fichero_de_claves(repo_root, tmp_path):
     proveedor en claro desde que se contesta el asistente. F6 es su último
     consumidor, así que al terminar BIEN tampoco puede quedar en `{tmp}` (ni
     copias). Se ejecuta F6 de verdad con cerebro local: `ollama` falso que
-    responde y la pegada contra el Ollama de mentira del puerto 11434."""
+    responde y la pegada contra el Ollama de mentira."""
     perfil = tmp_path / "perfil"
     perfil.mkdir()
     _programa_falso(tmp_path / "bin", "ollama", "exit /b 0", "exit 0")
     respuestas = tmp_path / "respuestas.txt"
     respuestas.write_text("brain=local\nkey=CLAVE-DE-PRUEBA-123\n", encoding="ascii")
-    with _ollama_local_de_mentira():
+    with _ollama_local_de_mentira(repo_root, tmp_path) as copia:
         resultado = _ejecutar_fase(
-            repo_root,
+            copia,
             perfil,
             "F6",
             {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"},
@@ -1649,9 +1658,9 @@ def test_una_instalacion_simulada_no_deja_claves_viejas_ni_respuestas(
     respuestas = tmp_path / "respuestas.txt"
     respuestas.write_text("brain=local\n", encoding="ascii")
     with _user_variables(MAG_BRAIN_PRUEBA_INSTALACION="CLAVE-VIEJA-789") as variables:
-        with _ollama_local_de_mentira():
+        with _ollama_local_de_mentira(repo_root, tmp_path) as copia:
             resultado = _ejecutar_fase(
-                repo_root,
+                copia,
                 perfil,
                 "F6",
                 {
