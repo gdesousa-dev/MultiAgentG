@@ -39,7 +39,7 @@ reason: it is not accepted "to see what happens" (`AgentDefinitionError`).
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from multiagentg.domain.brain import PROFILE_NAME
@@ -559,6 +559,61 @@ def fusionar(base: object, override: object) -> dict:
         else:
             fusion[clave] = valor
     return fusion
+
+
+#: Where each `mode` lets a declaration be called from.
+_LLAMADAS = {
+    AgentInvocation.PRIMARY: {AgentInvocation.PRIMARY},
+    AgentInvocation.SUBAGENT: {AgentInvocation.SUBAGENT},
+    AgentInvocation.ALL: {AgentInvocation.PRIMARY, AgentInvocation.SUBAGENT},
+}
+
+
+def acotada(
+    propia: AgentDefinition, fundida: AgentDefinition
+) -> tuple[AgentDefinition, tuple[str, ...]]:
+    """`(definition, fields held back)`: a merge that lifts no limit of `propia`.
+
+    `fundida` is the declaration of the user with a project's merged over it and
+    `propia` the user's alone (ADR-0086). Each limit is the stricter of the two;
+    what is not a limit —the model, the colour, the `request` overlay— is the
+    merged one. The rules are the merged ones too: a list is not comparable, so
+    the gate evaluates both lists.
+
+    Where the two leave nothing in common, no call it accepts or no tool, the
+    agent is disabled: an empty `tools` would mean every one.
+    """
+    execution = min(propia.execution, fundida.execution, key=list(AgentMode).index)
+    permission = min(
+        propia.permission, fundida.permission, key=list(PermissionMode).index
+    )
+    topes = [n for n in (propia.steps, fundida.steps) if n is not None]
+    tools = (
+        tuple(t for t in propia.tools if t in fundida.tools)
+        if propia.tools and fundida.tools
+        else propia.tools or fundida.tools
+    )
+    llamadas = _LLAMADAS[propia.mode] & _LLAMADAS[fundida.mode]
+    mode = next((m for m, de in _LLAMADAS.items() if de == llamadas), propia.mode)
+    vacia = not llamadas or (not tools and bool(propia.tools or fundida.tools))
+    resultado = replace(
+        fundida,
+        execution=execution,
+        permission=permission,
+        steps=min(topes, default=None),
+        tools=tools,
+        mode=mode,
+        disabled=propia.disabled or fundida.disabled or vacia,
+    )
+    sueltas = {
+        "execution": execution != fundida.execution,
+        "permission": permission != fundida.permission,
+        "steps": resultado.steps != fundida.steps,
+        "tools": bool(propia.tools) and set(fundida.tools) != set(tools),
+        "mode": mode != fundida.mode,
+        "disabled": propia.disabled and not fundida.disabled,
+    }
+    return resultado, tuple(campo for campo, suelta in sueltas.items() if suelta)
 
 
 def _fusionar_request(base: object, override: object) -> dict:

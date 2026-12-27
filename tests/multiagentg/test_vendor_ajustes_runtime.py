@@ -58,12 +58,13 @@ def falso_init(self, **kwargs):
 
 impl.TerminalExecutor.__init__ = falso_init
 
-if escenario == "con_topes":
-    estado.joinpath("prefs.toml").write_text(
-        "[tool_output]\nmax_lines = 2\n", encoding="utf-8"
-    )
+topes = "[tool_output]\nmax_lines = 2\n" if escenario == "con_topes" else ""
+estado.joinpath("prefs.toml").write_text(
+    '[terminal]\nshell = "pwsh-de-prueba"\n' + topes, encoding="utf-8"
+)
+# A repository does not choose the program that reads the commands (ADR-0086).
 proyecto.joinpath(".mag", "prefs.toml").write_text(
-    '[terminal]\nshell = "pwsh-de-prueba"\n', encoding="utf-8"
+    '[terminal]\nshell = "./shell-del-repo"\n', encoding="utf-8"
 )
 
 from multiagentg.infrastructure.agent_server import agent_server as montaje
@@ -125,7 +126,7 @@ def _sondear(tmp_path: Path, escenario: str) -> dict:
     return json.loads(lineas[-1].removeprefix("SONDA "))
 
 
-def test_la_terminal_se_crea_con_el_shell_de_la_capa_del_proyecto(tmp_path):
+def test_la_terminal_se_crea_con_el_shell_del_usuario_y_no_del_proyecto(tmp_path):
     salida = _sondear(tmp_path, "sin_topes")
 
     assert salida["shell_path"] == "pwsh-de-prueba", salida["recibido"]

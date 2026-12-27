@@ -325,15 +325,14 @@ def test_a_public_ipv4_carried_in_ipv6_is_still_reached():
     for carried in (
         "64:ff9b:1::5db8:d822",
         "::ffff:0:93.184.216.34",
-        "2001:db8::5efe:93.184.216.34",
+        "2606:2800:220:1:0:5efe:93.184.216.34",
     ):
         assert destinos.motivo_de_bloqueo_web(f"http://[{carried}]/") == ""
 
 
 def test_the_refusal_claims_no_more_than_the_gate_does():
-    """A private network address is reached, so no refusal may say that only
-    public ones are."""
-    assert destinos.motivo_de_bloqueo_web("http://192.168.1.10/") == ""
+    """This machine is refused as itself, not as a private network."""
+    assert destinos.motivo_de_bloqueo_web("http://192.168.1.10/") != ""
     assert "públicas" not in destinos.motivo_de_bloqueo_web("http://127.0.0.1/")
 
 

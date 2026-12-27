@@ -18,13 +18,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from multiagentg.application.hooks import Recordada
-from multiagentg.domain import agent_profiles, config
+from multiagentg.domain import agent_profiles, config, private_destinations
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
     CAMPOS,
     AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
+    acotada,
     can_be_invoked,
     definicion,
     fusionar,
@@ -34,6 +35,7 @@ from multiagentg.domain.brain import PROFILE_NAME
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import managed_config
+from multiagentg.infrastructure.agent_server import presupuesto
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
 from multiagentg.infrastructure.managed_config import ManagedConfigError
@@ -85,6 +87,10 @@ class MagApiError(ValueError):
     """Error 4xx con mensaje para la UI."""
 
 
+class SystemRulesError(MagApiError):
+    """The rules in force are the system's, so the state's cannot be edited (409)."""
+
+
 def _base():
     from multiagentg.infrastructure import doctor
 
@@ -114,10 +120,16 @@ def _ruta_de_lectura(ruta: Path) -> Path:
     """
     if ruta.suffix.lower() == ".jsonc":
         return ruta
-    if not ruta.is_file():
+    try:
+        ruta.lstat()
+    except FileNotFoundError, NotADirectoryError:
         hermana = ruta.with_suffix(".jsonc")
         if hermana.is_file():
             return hermana
+    except OSError:
+        # Something is there: the read that follows says why it cannot be read,
+        # and the twin does not stand in for it.
+        return ruta
     return ruta
 
 
@@ -135,14 +147,29 @@ def _leer_toml(ruta: Path, defecto: dict):
     in the same shape the TOML one has always been refused with —a name, a
     reason—, and never an empty configuration: a file nobody can read must not
     be answered as if nobody had written it.
+
+    Only a file that is not there answers `defecto`. One that is there and the
+    system refuses to open —a lock, an ACL, a link to nothing— is an error too:
+    a default in its place would lift what the file forbids, and a write that
+    started from it would erase the file.
     """
     import tomlkit
 
     ruta = _ruta_de_lectura(ruta)
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if ruta.is_symlink():
+            raise MagApiError(
+                f"{ruta.name} cannot be read: a link that points to nothing"
+            ) from exc
         return tomlkit.item(defecto)
+    except UnicodeDecodeError as exc:
+        raise MagApiError(f"{ruta.name} cannot be read: it is not UTF-8 text") from exc
+    except OSError as exc:
+        raise MagApiError(
+            f"{ruta.name} cannot be read: {exc.strerror or type(exc).__name__}"
+        ) from exc
     try:
         return _analizar(ruta, texto)
     except ValueError as exc:
@@ -200,13 +227,60 @@ def _documento_de_sistema(nombre: str):
     return fuente, fuente.data
 
 
+def _defectos_externos() -> dict[str, dict[str, object]]:
+    """The keys each section other modules model accepts, with the value in force
+    where nobody declares one, told by its model."""
+    from multiagentg.domain import server_env
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+
+    return {
+        "presupuesto": Budget.off().payload(),
+        "websearch": WebsearchPolicy().payload(),
+        "code_mode": CodeModePolicy().payload(),
+        "image_gen": ImageGenPolicy().payload(),
+        "server": {
+            server_env.CLAVE_HOSTNAME: "",
+            server_env.CLAVE_CORS: [],
+            server_env.CLAVE_ENV: {},
+        },
+        private_destinations.SECTION: {private_destinations.KEY: []},
+    }
+
+
+def _rechazar_claves_ignoradas(doc) -> None:
+    """Refuse the keys the models would ignore: one level below what `_aplicar`
+    checks, and the sections it does not see.
+
+    A mistyped key of the administrator is a restriction that is not applied:
+    the default would stand in for it without a word.
+    """
+    externas = _defectos_externos()
+    for seccion, valores in doc.items():
+        if not isinstance(valores, Mapping):
+            continue
+        for clave, valor in valores.items():
+            if seccion in externas:
+                if clave not in externas[seccion]:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}")
+                continue
+            entrada = config.entrada(seccion, clave)
+            if entrada is None or not isinstance(valor, Mapping):
+                continue
+            for hija in valor:
+                if hija not in entrada.tabla:
+                    raise MagApiError(f"clave desconocida: {seccion}.{clave}.{hija}")
+
+
 def _prefs_de_sistema() -> tuple[dict, dict]:
     """The system `prefs`: `(projected sections, external sections)`.
 
     The projected ones come out resolved against the system directory and
     validated on their own, so an invalid one is told apart from a lower layer's
-    mistake. The external ones are the readers' own and stay as declared. Any
-    other section is refused.
+    mistake. The external ones stay as declared: their keys are checked here and
+    their values by their own readers. Any other section or key is refused.
     """
     fuente, doc = _documento_de_sistema("prefs.toml")
     if doc is None:
@@ -225,6 +299,7 @@ def _prefs_de_sistema() -> tuple[dict, dict]:
                 )
             else:
                 raise MagApiError(f"sección desconocida: {seccion!r}")
+        _rechazar_claves_ignoradas(doc)
         _sustituir_en(proyectadas, fuente.folder)
         import tomlkit
 
@@ -260,7 +335,7 @@ def _hooks_de_sistema() -> dict[str, str]:
     return {nombre: str(doc[nombre]) for nombre in doc}
 
 
-def _reglas_de_sistema() -> list[dict[str, str]] | None:
+def reglas_de_sistema() -> list[dict[str, str]] | None:
     """The rule list the system declares, or None when it declares none.
 
     `reglas` is the only key: remembered approvals belong to the state folder.
@@ -402,10 +477,9 @@ def _carpeta_de_capa(cwd: str | None) -> Path | None:
     the per-repo `.mag` folder inside. No new environment variable and no
     parallel list of projects: the project is where the conversation is.
     """
-    if not cwd:
-        return None
-    carpeta = Path(cwd) / CARPETA_MAG
-    return carpeta if carpeta.is_dir() else None
+    # Whether the folder is there is told by reading its files: a folder that
+    # cannot be looked into is not a project that declares nothing.
+    return Path(cwd) / CARPETA_MAG if cwd else None
 
 
 def _leer_capa(cwd: str | None, nombre: str):
@@ -425,12 +499,19 @@ def _capa_de_prefs(cwd: str | None) -> dict:
 
     Only declared keys: everything the file does not name keeps the value of
     the state folder, and a key or a value that does not fit the contract is
-    refused with the same reason writing it to the state file would give.
+    refused with the same reason writing it to the state file would give. What
+    is looser than the user's is held back later (`_acotar_prefs`).
     """
     doc = _leer_capa(cwd, "prefs.toml")
     if not len(doc):
         return {}
     _rechazar_secretos(doc, "prefs.toml")
+    if private_destinations.SECTION in doc:
+        raise MagApiError(
+            f"[{private_destinations.SECTION}] cannot be declared by a project: "
+            "only the user's own prefs.toml says which private destinations are "
+            "allowed"
+        )
     # The sections other modules model are their readers' (`seccion_en_capas`):
     # a project that declares one is not declaring an unknown section.
     return {
@@ -438,6 +519,71 @@ def _capa_de_prefs(cwd: str | None) -> dict:
         for seccion, valores in doc.items()
         if seccion not in config.SECCIONES_EXTERNAS
     }
+
+
+def _acotar_prefs(doc, capa: dict, sistema: dict) -> tuple[dict, tuple[str, ...]]:
+    """`(patch, keys held back)`: a project's preferences without what is looser
+    than what governs without it (`doc`), defaults included (ADR-0086).
+
+    A key that is not a limit stays the administrator's when `sistema` declares
+    it. A nested table is compared key by key, and what the project does not name
+    in it stays as it was: replaced whole, naming one cap of `media.image` would
+    drop the others.
+    """
+    parche: dict = {}
+    retenidas: list[str] = []
+    for seccion, valores in capa.items():
+        previas = doc.get(seccion)
+        previas = previas if isinstance(previas, Mapping) else {}
+        del_sistema = sistema.get(seccion, {})
+        bloque: dict = {}
+        for clave, valor in valores.items():
+            entrada = config.entrada(seccion, clave)
+            if entrada is None:
+                bloque[clave] = valor
+                continue
+            if entrada.tipo == "tabla" and isinstance(valor, Mapping):
+                previa = previas.get(clave)
+                tabla = dict(previa) if isinstance(previa, Mapping) else {}
+                declarada = del_sistema.get(clave, {})
+                bloque[clave] = tabla
+                limites, propuestas, destino = entrada.tabla, valor, tabla
+                prefijo = f"{seccion}.{clave}"
+            else:
+                declarada = del_sistema
+                limites, propuestas, destino = {clave: entrada}, {clave: valor}, bloque
+                tabla = previas
+                prefijo = seccion
+            for hija, propuesta in propuestas.items():
+                clase = limites.get(hija)
+                if clase is None:
+                    destino[hija] = propuesta
+                elif not clase.limite:
+                    if hija not in declarada:
+                        destino[hija] = propuesta
+                elif config.afloja(
+                    clase.limite,
+                    tabla.get(hija, clase.defecto),
+                    propuesta,
+                    clase.valores,
+                ):
+                    retenidas.append(f"{prefijo}.{hija}")
+                else:
+                    destino[hija] = propuesta
+        parche[seccion] = bloque
+    return parche, tuple(retenidas)
+
+
+#: The modes of a hook, the strictest last.
+_DUREZA_DE_HOOK = ("allow", "ask", "deny")
+
+
+def _hook_acotado(propio: str, ajeno: str | None) -> str:
+    """The stricter mode of the user's and the project's; the user's when it is
+    not one the product knows, which already stops."""
+    if ajeno is None or propio not in _DUREZA_DE_HOOK:
+        return propio
+    return max(propio, ajeno, key=_DUREZA_DE_HOOK.index)
 
 
 def _validar_hook(nombre: str, modo: str) -> None:
@@ -460,14 +606,14 @@ def _capa_de_hooks(cwd: str | None) -> dict[str, str]:
     return {nombre: str(doc[nombre]) for nombre in doc}
 
 
-def _capa_de_permisos(cwd: str | None) -> list[dict[str, str]] | None:
+def reglas_del_proyecto(cwd: str | None) -> list[dict[str, str]] | None:
     """The rules a project declares, or None when it declares none.
 
-    `reglas` is ONE key, so a project that declares it governs with its whole
-    list: adding the project's rules to the state's would leave the same
-    (tool, pattern) in two files with no single source for the winning one.
-    Anything else in the file is refused, because the project governs the keys
-    it declares and no other.
+    They are limits added to the rules in force (`leer_permisos`), never a list
+    in their place: the gate reads them after those and keeps the stricter
+    verdict. Anything else in the file is refused; above all `recordadas`, the
+    answers the user asked to remember, which only the state folder holds: a
+    repository that ships one runs nothing.
     """
     doc = _leer_capa(cwd, "permisos.toml")
     for clave in doc:
@@ -484,11 +630,6 @@ def agente_de_sistema() -> dict:
     lower layer may not loosen."""
     proyectadas, _ = _prefs_de_sistema()
     return dict(proyectadas.get("agent", {}))
-
-
-def denegaciones_de_sistema() -> list[dict[str, str]]:
-    """The `deny` rules of the system list: they also hold over an agent's own."""
-    return [fila for fila in _reglas_de_sistema() or [] if fila["veredicto"] == "deny"]
 
 
 def de_reserva(seccion: str, construir, errores):
@@ -521,14 +662,22 @@ def claves_sustituidas(cwd: str | None = None) -> set[str]:
     so a diagnostic hides what was substituted by where it came from and not by
     what the resolved text looks like. Nothing is resolved here.
     """
-    documentos = [
-        _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO),
-        _capa_de_prefs(cwd),
-    ]
+    documentos = [_leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)]
     fuente = fuente_de_sistema("prefs.toml")
     fuente.require()
     if fuente.data is not None:
         documentos.append(fuente.data)
+    _, parche, _ = _prefs_en_capas(cwd)
+    documentos.append(
+        {
+            seccion: {
+                clave: valor
+                for clave, valor in bloque.items()
+                if clave in parche.get(seccion, {})
+            }
+            for seccion, bloque in _capa_de_prefs(cwd).items()
+        }
+    )
     ganadoras: dict[str, object] = {}
     for documento in documentos:
         for seccion, bloque in documento.items():
@@ -539,16 +688,50 @@ def claves_sustituidas(cwd: str | None = None) -> set[str]:
     return {clave for clave, valor in ganadoras.items() if _lleva_referencia(valor)}
 
 
+def _revisar_prefs_de_sistema() -> None:
+    """The system `prefs.toml` with every one of its readers.
+
+    `leer_prefs` leaves the values of the external sections to the modules that
+    model them; a file one of those refuses is not a usable one.
+    """
+    from multiagentg.domain.budget import Budget
+    from multiagentg.domain.codemode import CodeModePolicy
+    from multiagentg.domain.imagegen import ImageGenPolicy
+    from multiagentg.domain.websearch import WebsearchPolicy
+    from multiagentg.infrastructure.agent_server.entorno_servidor import (
+        exigir_politica_del_sistema,
+    )
+
+    _, externas = _prefs_de_sistema()
+    modelos: dict[str, Callable[[dict], object]] = {
+        "presupuesto": Budget.from_dict,
+        "websearch": WebsearchPolicy.from_dict,
+        "code_mode": CodeModePolicy.from_dict,
+        "image_gen": ImageGenPolicy.from_dict,
+        "server": exigir_politica_del_sistema,
+        private_destinations.SECTION: (
+            private_destinations.PrivateDestinations.from_dict
+        ),
+    }
+    for seccion, valores in externas.items():
+        try:
+            modelos[seccion](valores)
+        except ValueError as exc:
+            raise ManagedConfigError(
+                f"[{seccion}] invalid in the system configuration: {exc}"
+            ) from exc
+
+
 def revisar_fuente_de_sistema(nombre: str) -> tuple[managed_config.Source, str]:
     """A system file and why it cannot be honoured, or "" when it can.
 
-    It reads with the product's own reader of that file, so a diagnostic never
+    It reads with the product's own readers of that file, so a diagnostic never
     calls usable what the product would refuse.
     """
     lectores = {
-        "prefs.toml": _prefs_de_sistema,
+        "prefs.toml": _revisar_prefs_de_sistema,
         "hooks.toml": _hooks_de_sistema,
-        "permisos.toml": _reglas_de_sistema,
+        "permisos.toml": reglas_de_sistema,
         "agents.toml": _agentes_de_sistema,
     }
     fuente = fuente_de_sistema(nombre)
@@ -598,18 +781,38 @@ class SeccionEnCapas:
     """One section of `prefs.toml` as the layers declare it."""
 
     seccion: str
-    #: State, then project, then system, merged per key.
+    #: State, then system, then what the project tightens, merged per key.
     fusion: dict
     #: What the system alone declares.
     sistema: dict
+    #: The same merge without the project.
+    sin_proyecto: dict
+    #: The keys of the project looser than that merge: they are not in `fusion`.
+    retenidas: tuple[str, ...] = ()
 
     def modelo(self, construir, errores, por_defecto, sin_ella="defaults in force"):
         """The section as its model.
 
         A merged section the model refuses leaves the defaults in force, unless
         the system declares keys of it: then those stay, over the defaults, and
-        a refusal of them is raised, never replaced.
+        a refusal of them is raised, never replaced. A project whose values are
+        refused contributes none: the defaults in the place of the user's own
+        limits would lift them.
         """
+        if self.fusion != self.sin_proyecto:
+            try:
+                return construir(self.fusion)
+            except errores as exc:
+                _REGISTRO.warning(
+                    "%s invalid in the project's .mag/prefs.toml (%s): it "
+                    "contributes nothing",
+                    self.seccion,
+                    exc,
+                )
+                sola = SeccionEnCapas(
+                    self.seccion, self.sin_proyecto, self.sistema, self.sin_proyecto
+                )
+                return sola.modelo(construir, errores, por_defecto, sin_ella)
         try:
             return construir(self.fusion)
         except errores as exc:
@@ -633,11 +836,14 @@ class SeccionEnCapas:
 def seccion_en_capas(
     seccion: str, cwd: str | None = None, base: Path | None = None
 ) -> SeccionEnCapas:
-    """One section from the state, project and system layers, in that order.
+    """One section from the state, system and project layers.
 
     It is the one discovery of the sections `leer_prefs` does not project
     (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`):
-    a section has one meaning in every layer and one reading of each.
+    a section has one meaning in every layer and one reading of each. A project
+    only tightens what the other two say: a looser value, or one looser than the
+    default where neither says anything, is held back (ADR-0086). `[web]` is the
+    exception: only the user's file allows (`web_destinations`).
     """
     proyectadas, externas = _prefs_de_sistema()
     estado = seccion_de_fichero(
@@ -651,7 +857,66 @@ def seccion_en_capas(
         else {}
     )
     sistema = {**proyectadas.get(seccion, {}), **externas.get(seccion, {})}
-    return SeccionEnCapas(seccion, {**estado, **capa, **sistema}, sistema)
+    sin_proyecto = {**estado, **sistema}
+    limites = config.LIMITES_EXTERNOS.get(seccion, {})
+    defectos = _defectos_externos().get(seccion, {}) if capa else {}
+    retenidas = tuple(
+        clave
+        for clave, valor in capa.items()
+        if config.afloja(
+            limites.get(clave, ""), sin_proyecto.get(clave, defectos.get(clave)), valor
+        )
+    )
+    anadido = {
+        clave: valor
+        for clave, valor in capa.items()
+        if clave not in retenidas and (clave in limites or clave not in sistema)
+    }
+    return SeccionEnCapas(
+        seccion, {**sin_proyecto, **anadido}, sistema, sin_proyecto, retenidas
+    )
+
+
+def _prefs_en_capas(cwd: str | None) -> tuple:
+    """`(document, project's patch, keys held back)`: the layers merged.
+
+    The state first and the system over it, which is what governs without a
+    project; then what the project adds to that. Each layer is resolved against
+    its own folder. The project's own values are validated on their own before
+    they are compared, so one that is held back is refused all the same when it
+    does not fit the contract.
+    """
+    import tomlkit
+
+    sistema, _ = _prefs_de_sistema()
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    _avisar_migracion(doc, "prefs.toml")
+    _sustituir_en(doc, _base())
+    if sistema:
+        _aplicar(doc, sistema)
+    capa = _capa_de_prefs(cwd)
+    if not capa or cwd is None:
+        return doc, {}, ()
+    _sustituir_en(capa, Path(cwd))
+    ensayo = tomlkit.document()
+    _aplicar(ensayo, capa)
+    _validar_prefs(_proyectar(ensayo))
+    parche, retenidas = _acotar_prefs(doc, capa, sistema)
+    _aplicar(doc, parche)
+    return doc, parche, retenidas
+
+
+def agente_del_proyecto(cwd: str | None) -> dict:
+    """The `agent` keys a project declares, resolved, looser or not.
+
+    With an agent's definition in force its modes are the definition's, and the
+    ones the project declares are limits over them like any other.
+    """
+    capa = _capa_de_prefs(cwd)
+    if not capa or cwd is None:
+        return {}
+    _sustituir_en(capa, Path(cwd))
+    return dict(capa.get("agent", {}))
 
 
 def leer_prefs(cwd: str | None = None) -> dict:
@@ -660,9 +925,12 @@ def leer_prefs(cwd: str | None = None) -> dict:
 
     `cwd` is the working directory of the conversation. With one, what
     `<cwd>/.mag/prefs.toml` declares wins for the keys it names and everything
-    it does not name keeps the value of the state folder; the merged result is
-    validated as a whole, with the same validation writing the state file uses.
-    Without one this is exactly the state layer, as before.
+    it does not name keeps the value of the state folder, except where a key is
+    a limit: there the project only tightens, and a value looser than what
+    governs without it —the default, where nobody declares one— is held back
+    (ADR-0086, `retenido_del_proyecto`). The merged result is validated as a
+    whole, with the same validation writing the state file uses. Without one
+    this is exactly the state layer, as before.
 
     Each layer is read on its own terms before the merge (B-18): a
     `{env:VAR}`/`{file:ruta}` reference is resolved against the folder of the
@@ -672,23 +940,106 @@ def leer_prefs(cwd: str | None = None) -> dict:
     an unknown key must not configure anything (P-120). Neither touches the
     files: what a file declares is what a write stores.
 
-    What the system directory declares wins over both, and it is read first: its
-    refusal is the administrator's and outranks a mistake of a lower layer.
+    What the system directory declares wins over the state, and a project does no
+    more than tighten it. It is read first: its refusal is the administrator's
+    and outranks a mistake of a lower layer.
     """
-    sistema, _ = _prefs_de_sistema()
-    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
-    _avisar_migracion(doc, "prefs.toml")
-    _sustituir_en(doc, _base())
-    capa = _capa_de_prefs(cwd)
-    if capa and cwd is not None:
-        _sustituir_en(capa, Path(cwd))
-        _aplicar(doc, capa)
-    if sistema:
-        _aplicar(doc, sistema)
+    doc, parche, _ = _prefs_en_capas(cwd)
     nuevo = _proyectar(doc)
-    if capa:
+    if parche:
         _validar_prefs(nuevo)
     return nuevo
+
+
+def hay_capa_de_proyecto(cwd: str | None) -> bool:
+    """Whether a project declares any of the four files the gate reads."""
+    carpeta = _carpeta_de_capa(cwd)
+    return carpeta is not None and any(
+        os.path.lexists(carpeta / f"{nombre}{extension}")
+        for nombre in ("prefs", "hooks", "permisos", "agents")
+        for extension in (".toml", ".jsonc")
+    )
+
+
+def retenido_del_proyecto(cwd: str | None) -> tuple[str, ...]:
+    """What a project declares and is held back: looser than what governs without it.
+
+    Each entry is the file and the key, never the value: a reference may have
+    resolved it. The rules are not here: a list is not looser or stricter as a
+    whole, and each refusal says when a project's rules did not lift it.
+    """
+    if not hay_capa_de_proyecto(cwd):
+        return ()
+    _, parche, retenidas = _prefs_en_capas(cwd)
+    entradas = [f"prefs.toml {clave}" for clave in retenidas]
+    # Another agent governs, but the cap of the user's selected one still does.
+    selected = parche.get("agent", {}).get("definition")
+    if (
+        selected is not None
+        and selected != leer_prefs()["agent"].get("definition", "")
+        and presupuesto.budget_in_force(cwd).monthly_agent is not None
+    ):
+        entradas.append("prefs.toml agent.definition")
+    for seccion in config.SECCIONES_EXTERNAS:
+        entradas += [
+            f"prefs.toml {seccion}.{clave}"
+            for clave in seccion_en_capas(seccion, cwd).retenidas
+        ]
+    sin_proyecto = {hook["name"]: hook["mode"] for hook in leer_hooks()}
+    entradas += [
+        f"hooks.toml {nombre}"
+        for nombre, modo in _capa_de_hooks(cwd).items()
+        if _hook_acotado(sin_proyecto[nombre], modo) != modo
+    ]
+    _, sueltos = _agentes_en_capas(None, cwd)
+    return (*entradas, *(f"agents.toml {campo}" for campo in sueltos))
+
+
+def _exigir_claves_del_estado() -> None:
+    """Refuse an unknown section, key, hook or hook mode in the state files.
+
+    The sections other modules model are theirs, and a key the product renamed
+    keeps its migration warning.
+    """
+    for seccion, valores in _leer_toml(_base() / "prefs.toml", {}).items():
+        if seccion in config.SECCIONES_EXTERNAS or config.renombre(seccion):
+            continue
+        if seccion not in PREFS_DEFECTO:
+            raise MagApiError(f"prefs.toml: sección desconocida: {seccion!r}")
+        if not isinstance(valores, Mapping):
+            raise MagApiError(f"prefs.toml: {seccion} debe ser objeto")
+        for clave in valores:
+            nombre = f"{seccion}.{clave}"
+            if clave not in _claves_validas(seccion) and not config.renombre(nombre):
+                raise MagApiError(f"prefs.toml: clave desconocida: {nombre}")
+    hooks = _leer_toml(_base() / "hooks.toml", {})
+    for nombre in hooks:
+        try:
+            _validar_hook(nombre, hooks[nombre])
+        except MagApiError as exc:
+            raise MagApiError(f"hooks.toml: {exc}") from exc
+    for clave in _leer_toml(_base() / "permisos.toml", {}):
+        if clave not in ("reglas", "recordadas"):
+            raise MagApiError(f"permisos.toml: clave desconocida: {clave!r}")
+
+
+def prefs_de_la_puerta(cwd: str | None = None) -> dict:
+    """`leer_prefs` for the execution gate, which does not tolerate a mistake.
+
+    The merged values are validated against the schema whichever layer they come
+    from. The refusal names the key and never the value, which a reference may
+    have resolved from the environment or from a file.
+
+    The other readers drop a key of the state files that they do not know. Here
+    it is refused, in the three files the gate reads: a mistyped restriction is
+    one that is not applied.
+    """
+    _exigir_claves_del_estado()
+    _capa_de_hooks(cwd)
+    reglas_del_proyecto(cwd)
+    prefs = leer_prefs(cwd)
+    _validar_prefs(prefs)
+    return prefs
 
 
 def con_capa_de_sistema(escritas: dict) -> dict:
@@ -703,12 +1054,51 @@ def con_capa_de_sistema(escritas: dict) -> dict:
     return escritas
 
 
+def modos_en_vigor() -> dict[str, object]:
+    """The modes the execution gate enforces, which may not be the stored ones.
+
+    A declared agent runs with the modes of its definition, and the system caps
+    them. Where the gate denies everything —a file it cannot read, an agent that
+    is not declared— the stored modes are named with `motivo`, and nothing is
+    said to be executable.
+    """
+    from multiagentg.application.command_gate import motivo_de_rechazo
+    from multiagentg.domain.risk.modes import (
+        PermissionMode,
+        politica_vendor,
+        puede_ejecutar,
+    )
+    from multiagentg.infrastructure.agent_server import gate_ejecucion
+
+    guardados = leer_prefs()
+    _validar_prefs(guardados)
+    contexto = gate_ejecucion.leer_contexto()
+    motivo = motivo_de_rechazo(contexto)
+    if motivo is not None:
+        return {
+            "agent": guardados["agent"]["mode"],
+            "permission": guardados["agent"]["permission"],
+            "puede_ejecutar": False,
+            "politica_vendor": politica_vendor(PermissionMode.PREGUNTAR),
+            "motivo": motivo,
+        }
+    return {
+        "agent": contexto.agente.value,
+        "permission": contexto.permiso.value,
+        "puede_ejecutar": puede_ejecutar(contexto.agente),
+        "politica_vendor": politica_vendor(contexto.permiso),
+    }
+
+
 def guardar_prefs(parche: dict, check: Callable[[dict], None] | None = None) -> dict:
     """Write a patch over the state preferences, validated before it lands.
 
     `check` judges the patch once the schema has accepted it and before the file
-    is written: whatever it raises leaves the file as it was.
+    is written: whatever it raises leaves the file as it was. So does a system
+    file that cannot be honoured: a change its caller is told has failed must not
+    be waiting for that file to be repaired.
     """
+    _prefs_de_sistema()
     doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
     _aplicar(doc, parche)
     nuevo = _proyectar(doc)
@@ -859,15 +1249,16 @@ def _avisar_migracion(doc, nombre: str) -> None:
 def leer_hooks(
     base: Path | None = None, cwd: str | None = None
 ) -> list[dict[str, str]]:
-    """Los hooks con su modo; la capa del proyecto manda donde declara (P-120).
+    """Los hooks con su modo; la capa del proyecto solo endurece (P-120).
 
     `base` es el directorio de estado (por defecto el del doctor); `cwd` es el
     directorio de trabajo de la conversación, que es donde vive la capa. Un
     hook que el proyecto no declara conserva el modo del estado, y uno que
-    declara debe ser un hook conocido con un modo conocido.
+    declara debe ser un hook conocido con un modo conocido: vale el más estricto
+    de los dos (ADR-0086).
 
-    A hook the system declares keeps the system's mode, whatever the lower
-    layers say.
+    The system's mode takes the place of the state's, and a project may only be
+    stricter than it too.
     """
     sistema = _hooks_de_sistema()
     doc = _leer_toml((base or _base()) / "hooks.toml", {})
@@ -875,25 +1266,29 @@ def leer_hooks(
     return [
         {
             "name": nombre,
-            "mode": sistema.get(nombre, capa.get(nombre, doc.get(nombre, "allow"))),
+            "mode": _hook_acotado(
+                sistema.get(nombre, doc.get(nombre, "allow")), capa.get(nombre)
+            ),
         }
         for nombre in HOOKS_CONOCIDOS
     ]
 
 
 def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
+    """Store a hook's mode and answer the one in force: the system's, if any."""
     _validar_hook(nombre, modo)
+    sistema = _hooks_de_sistema()
     doc = _leer_toml(_base() / "hooks.toml", {})
     doc[nombre] = modo
     _guardar_toml(_base() / "hooks.toml", doc)
-    return {"name": nombre, "mode": modo}
+    return {"name": nombre, "mode": sistema.get(nombre, modo)}
 
 
 def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
-    # A declared system mode does not depend on the lower files being readable.
-    sistema = _hooks_de_sistema()
-    if nombre in sistema:
-        return sistema[nombre]
+    # Nothing is stricter than a `deny` of the system: it does not depend on the
+    # lower files being readable.
+    if _hooks_de_sistema().get(nombre) == "deny":
+        return "deny"
     for hook in leer_hooks(base, cwd):
         if hook["name"] == nombre:
             return hook["mode"]
@@ -1023,24 +1418,15 @@ def _reglas_de(crudas) -> list[dict[str, str]]:
     return salida
 
 
-def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
-    """The rules in force: the project's when it declares them (P-120).
+def leer_permisos() -> list[dict[str, str]]:
+    """The rules in force in any directory: the system's list, or the user's.
 
-    `cwd` is the working directory of the conversation. `reglas` is ONE key, so
-    a project that declares it governs with its whole list —adding its rules to
-    the state's would leave the same (tool, pattern) in two files with no
-    single source for the winning one— and a project that declares nothing
-    keeps the state's rules. Both lists are the same rows with the same
-    validation.
-
-    A list the system declares replaces both, and the lower files are not read.
+    A list the system declares replaces the user's. A project has no say here:
+    what it declares (`reglas_del_proyecto`) is added to these by the gate.
     """
-    sistema = _reglas_de_sistema()
+    sistema = reglas_de_sistema()
     if sistema is not None:
         return sistema
-    capa = _capa_de_permisos(cwd)
-    if capa is not None:
-        return capa
     from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
 
     doc = _leer_toml(_base() / "permisos.toml", {})
@@ -1060,20 +1446,31 @@ def declared_rule_lists(cwd: str | None = None) -> list[list[dict[str, str]]]:
     governs, and never the default rules, which nobody declared. A list of the
     system replaces both here too.
     """
-    sistema = _reglas_de_sistema()
+    sistema = reglas_de_sistema()
     if sistema is not None:
         return [sistema]
     crudas = _leer_toml(_base() / "permisos.toml", {}).get("reglas", None)
     listas = [] if crudas is None else [_reglas_de(crudas)]
-    capa = _capa_de_permisos(cwd)
+    capa = reglas_del_proyecto(cwd)
     return listas if capa is None else [*listas, capa]
 
 
 def guardar_permisos(reglas: list) -> list[dict[str, str]]:
+    """Store the whole rule list of the state, and answer the one in force.
+
+    An editor sends back the list it was shown, with its change. While the
+    system declares `reglas` that list is the system's, so storing it would
+    erase the user's own rules for an edit that has no effect: it is refused.
+    """
     import tomlkit
 
     if not isinstance(reglas, list):
         raise MagApiError("reglas debe ser lista")
+    if reglas_de_sistema() is not None:
+        raise SystemRulesError(
+            "the rules in force are those of the system's permisos.toml, so nothing "
+            "was stored: the state's own rules are kept as they are"
+        )
     doc = _leer_toml(_base() / "permisos.toml", {})
     lista = tomlkit.aot()
     for item in reglas:
@@ -1365,7 +1762,7 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
     """The `[[agents]]` tables a project declares in `<cwd>/.mag/agents.toml`.
 
     It is the SAME layer every other file of the state folder has (P-120): a
-    project's layer wins over the state's one in what it names, and an agent
+    project's layer is merged over the state's one in what it names, and an agent
     re-declared by its id merges over the one already declared
     (`domain.agent_def.fusionar`). Without a working directory there is no
     project layer, which is the behaviour of always.
@@ -1385,6 +1782,10 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
 
 def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     """The declared agents, keyed by name, validated, with their layers merged.
+
+    A project's declaration lifts no limit of an agent the user declares
+    (`domain.agent_def.acotada`, ADR-0086). One that only the project declares
+    comes out as declared: the gate caps what it may do.
 
     The manifest of the state folder is read first and the project's `.mag/`
     layer (P-120) is merged over it: an entry that re-declares an id already
@@ -1407,7 +1808,7 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     be honoured raises `ManagedConfigError`; a `brain` it contradicts is refused
     like any other contradiction.
     """
-    return _agentes_de_las_capas(_builtin_tables(base), base, cwd)
+    return _agentes_en_capas(base, cwd)[0]
 
 
 def implicit_agent(
@@ -1425,20 +1826,39 @@ def implicit_agent(
     seeds = [t for t in _builtin_tables(base, permission) if t["name"] == name]
     if not seeds:
         return None
-    return _agentes_de_las_capas(seeds, base, cwd, only=name)[name]
+    return _agentes_en_capas(base, cwd, seeds, only=name)[0][name]
 
 
-def _agentes_de_las_capas(
-    seeds: list[dict], base, cwd, only: str | None = None
+def _agentes_en_capas(
+    base, cwd: str | None, seeds: list[dict] | None = None, only: str | None = None
+) -> tuple[dict[str, AgentDefinition], tuple[str, ...]]:
+    """`(agents, fields held back)`: the manifest of a directory; `only` keeps one id."""
+    if seeds is None:
+        seeds = _builtin_tables(base)
+    capa = _capa_de_agentes(cwd, base)
+    fundidos = _agentes_fundidos(base, capa, seeds, only)
+    if not capa:
+        return fundidos, ()
+    propios = _agentes_fundidos(base, [], seeds, only)
+    sueltos: list[str] = []
+    for nombre, propio in propios.items():
+        fundidos[nombre], campos = acotada(propio, fundidos[nombre])
+        sueltos += [f"{nombre}.{campo}" for campo in campos]
+    return fundidos, tuple(sueltos)
+
+
+def _agentes_fundidos(
+    base, capa: list, seeds: list[dict], only: str | None
 ) -> dict[str, AgentDefinition]:
-    """The agents the layers declare over these seeds; `only` keeps one id."""
+    """The seeds and the tables of the state, a project's (`capa`) and the system's,
+    merged in that order and validated."""
     fuente, del_sistema = _agentes_de_sistema()
     gobernados = {_nombre_de(tabla) for tabla in del_sistema}
     manifiesto = (base or _base()) / "agents.toml"
     crudas = _tablas_de(_leer_toml(manifiesto, {}), "agents.toml")
     _warn_legacy_modes(crudas, manifiesto)
     _warn_legacy_modes(del_sistema, fuente.path)
-    crudas = [*seeds, *crudas, *_capa_de_agentes(cwd, base), *del_sistema]
+    crudas = [*seeds, *crudas, *capa, *del_sistema]
     if only is not None:
         crudas = [tabla for tabla in crudas if _nombre_de(tabla) == only]
     tablas: dict[str, dict] = {}
@@ -1948,6 +2368,8 @@ def register_mag_api(app, token) -> None:
     def _o_400(fn, *args):
         try:
             return fn(*args)
+        except SystemRulesError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except MagApiError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -2326,21 +2748,8 @@ def register_mag_api(app, token) -> None:
 
     @app.get("/api/modos")
     async def modos_get(request: Request):
-        from multiagentg.domain.risk.modes import (
-            AgentMode,
-            PermissionMode,
-            politica_vendor,
-            puede_ejecutar,
-        )
-
         _autorizar_modos(request)
-        actual = _o_400(leer_prefs)["agent"]
-        return {
-            "agent": actual["mode"],
-            "permission": actual["permission"],
-            "puede_ejecutar": puede_ejecutar(AgentMode(actual["mode"])),
-            "politica_vendor": politica_vendor(PermissionMode(actual["permission"])),
-        }
+        return _o_400(modos_en_vigor)
 
     @app.put("/api/modos")
     async def modos_put(request: Request, body: ModosBody):
@@ -2353,10 +2762,15 @@ def register_mag_api(app, token) -> None:
                 **parche.get("agent", {}),
                 "permission": body.permission,
             }
-        actual = _o_400(leer_prefs)["agent"]
+        _o_400(leer_prefs)
         if parche:
-            actual = con_capa_de_sistema(_o_400(guardar_prefs, parche))["agent"]
-        return {"agent": actual["mode"], "permission": actual["permission"]}
+            _o_400(guardar_prefs, parche)
+        en_vigor = _o_400(modos_en_vigor)
+        return {
+            clave: en_vigor[clave]
+            for clave in ("agent", "permission", "motivo")
+            if clave in en_vigor
+        }
 
     # --- MCP: servidores remotos configurados desde el producto (P-126) -------
     #

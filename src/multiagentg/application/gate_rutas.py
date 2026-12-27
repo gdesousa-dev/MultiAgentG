@@ -15,6 +15,13 @@ hay. Sirve a dos comprobaciones de la puerta:
 - las reglas `read` y `edit` de `permisos.toml`, aplicadas a los ficheros que un
   comando abre (`read`) o escribe, crea, mueve y borra (`edit`).
 
+Un fichero tiene muchos nombres, y aquí es el único sitio donde se reducen
+(`formas_canonicas`): `./x`, `a/../x` y `.\\x` en todos los sistemas, y en Windows
+también `x.`, `x `, `x::$DATA`, `C:x` y `\\\\?\\C:\\dir\\x`. Los nombres que Windows
+recorta son ficheros legales en Linux, y la puerta no sabe en qué disco caerán
+(una carpeta compartida, un cwd remoto): por eso juzga las dos lecturas, el nombre
+tal cual y el que abriría Windows, y manda la más estricta.
+
 Sin efectos: las variables de entorno llegan ya leídas.
 """
 
@@ -28,10 +35,14 @@ from multiagentg.domain.risk.reglas import Regla, regla_ganadora
 __all__ = [
     "RUTAS_DE_PROCESO",
     "Variables",
+    "dispositivo_de_windows",
     "es_incierta",
     "forma_canonica",
+    "formas_canonicas",
     "formas_para_reglas",
     "governing_rule_among",
+    "nombre_en_windows",
+    "regla_de_ruta",
     "regla_que_deniega",
     "ruta_protegida_tocada",
 ]
@@ -55,6 +66,12 @@ RUTAS_DE_PROCESO: tuple[str, ...] = (
 
 _VARIABLE = re.compile(r"\$\{(\w+)\}|\$env:(\w+)|\$(\w+)|%(\w+)%", re.IGNORECASE)
 _UNIDAD = re.compile(r"[A-Za-z]:/")
+#: `\\?\` y `\\.\` delante de una ruta con unidad o de red: la misma ruta.
+_PREFIJO_DE_DISPOSITIVO = re.compile(r"//[?.]/(?:(?=[A-Za-z]:)|(UNC/))", re.IGNORECASE)
+_DISPOSITIVO = re.compile(
+    r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:[.:].*)?",
+    re.IGNORECASE | re.DOTALL,
+)
 _INCIERTA = re.compile(r"[$*?\[`{]")
 _TILDE = re.compile(r"(?<![\w~])~(?=[/\\])")
 _LLAVES = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -90,11 +107,84 @@ def forma_canonica(texto: str, variables: Variables, cwd: str | None) -> str:
     """
     tabla = {nombre.upper(): valor for nombre, valor in variables}
     ruta = _expandir(texto, tabla).replace("\\", "/")
-    if not ruta or es_incierta(ruta):
+    return ruta if es_incierta(ruta) else _anclada(ruta, cwd)
+
+
+def _anclada(ruta: str, cwd: str | None) -> str:
+    """`ruta` (con `/`) absoluta respecto a `cwd` y normalizada, sin expandir nada."""
+    if not ruta:
         return ruta
     if cwd and not (ruta.startswith("/") or _UNIDAD.match(ruta)):
         ruta = posixpath.join(cwd.replace("\\", "/"), ruta)
     return posixpath.normpath(ruta)
+
+
+def _componente_en_windows(nombre: str) -> str:
+    """Un tramo sin lo que Windows no guarda: el flujo, y los puntos y espacios finales."""
+    nombre = nombre.partition(":")[0]
+    if nombre.rstrip(" ") in {".", ".."}:
+        return nombre.rstrip(" ")
+    return nombre.rstrip(" .") or nombre
+
+
+def nombre_en_windows(ruta: str, cwd: str | None = None) -> str:
+    """La ruta que abre Windows cuando le piden `ruta`, con `/` como separador.
+
+    `C:x` es relativa al directorio de esa unidad: es la de `cwd` si están en la
+    misma; de otra unidad no se sabe el directorio, y se lee desde su raíz.
+    """
+    ruta = _PREFIJO_DE_DISPOSITIVO.sub(
+        lambda prefijo: "//" if prefijo.group(1) else "",
+        ruta.replace("\\", "/"),
+        count=1,
+    )
+    unidad = ruta[:2] if re.match(r"[A-Za-z]:", ruta) else ""
+    resto = "/".join(map(_componente_en_windows, ruta[len(unidad) :].split("/")))
+    if not unidad or resto.startswith("/"):
+        return unidad + resto
+    otra = re.match(r"[A-Za-z]:", cwd or "")
+    if otra is None or otra.group().casefold() == unidad.casefold():
+        return resto
+    return f"{unidad}/{resto}"
+
+
+def _lecturas(
+    texto: str, variables: Variables, cwd: str | None, literal: bool
+) -> Iterator[str]:
+    tabla = {nombre.upper(): valor for nombre, valor in variables}
+    textos = [_expandir(texto, tabla), *([texto] if literal else [])]
+    for leido in dict.fromkeys(textos):
+        yield leido.replace("\\", "/")
+        yield nombre_en_windows(leido, cwd)
+
+
+def formas_canonicas(
+    texto: str, variables: Variables, cwd: str | None, *, literal: bool = False
+) -> tuple[str, ...]:
+    """Los ficheros que `texto` puede nombrar, cada uno en su forma canónica.
+
+    Son la ruta tal como está escrita y la que abriría Windows, que casi siempre
+    es la misma. `literal` es para las herramientas de ficheros: no expanden nada,
+    así que `$x` y `a[1]` son nombres como otros y se normalizan; la forma
+    expandida se juzga también, por si acaso. Sin `literal` —las palabras de un
+    comando—, lo que solo se sabe al expandir se devuelve como está.
+    """
+    return tuple(
+        dict.fromkeys(
+            ruta if es_incierta(ruta) and not literal else _anclada(ruta, cwd)
+            for ruta in _lecturas(texto, variables, cwd, literal)
+        )
+    )
+
+
+def dispositivo_de_windows(canonica: str) -> bool:
+    """True si la ruta es de Windows y nombra un dispositivo (`NUL`, `COM1.txt`).
+
+    En otro sistema esos nombres son ficheros normales.
+    """
+    return _UNIDAD.match(canonica) is not None and any(
+        _DISPOSITIVO.fullmatch(tramo) for tramo in canonica.split("/")
+    )
 
 
 def _nombrada_en(texto: str, objetivo: str, variables: Variables) -> bool:
@@ -114,6 +204,11 @@ def _nombrada_en(texto: str, objetivo: str, variables: Variables) -> bool:
     return _buscado(objetivo).search(plano) is not None
 
 
+#: Dónde acaba un nombre escrito en un texto: `.env.example` es otro fichero, pero
+#: `.env.` es el mismo en Windows (el punto final no cuenta).
+_FIN_DEL_NOMBRE = r"(?![\w-]|\.+[\w*?-])"
+
+
 def _buscado(objetivo: str) -> re.Pattern[str]:
     """Cómo se busca la ruta escrita entera dentro de un texto.
 
@@ -121,9 +216,9 @@ def _buscado(objetivo: str) -> re.Pattern[str]:
     o un punto delante, `/home/yo/proc/self/environ` no es `/proc/self/environ`.
     """
     if "*" not in objetivo:
-        return re.compile(re.escape(objetivo) + r"(?![\w.-])")
+        return re.compile(re.escape(objetivo) + _FIN_DEL_NOMBRE)
     cuerpo = re.escape(objetivo).replace(r"\*", r"[^\s'\"]*")
-    return re.compile(r"(?<![\w.-])" + cuerpo + r"(?![\w.-])")
+    return re.compile(r"(?<![\w.-])" + cuerpo + _FIN_DEL_NOMBRE)
 
 
 def _fragmentos(texto: str) -> Iterator[str]:
@@ -213,15 +308,21 @@ def _expande(texto: str, objetivo: str, comodin: bool) -> bool:
 
 
 def _patron_tocado(
-    texto: str, patron: str, variables: Variables, cwd: str | None, comodin: bool
+    texto: str,
+    patron: str,
+    variables: Variables,
+    cwd: str | None,
+    comodin: bool,
+    literal: bool,
 ) -> bool:
     """True si `texto` nombra una ruta que casa con el patrón protegido (con `*`)."""
     if _nombrada_en(texto, patron, variables):
         return True
     for fragmento in _fragmentos(texto):
-        forma = forma_canonica(fragmento, variables, cwd).casefold()
-        if fnmatchcase(forma, patron) or fnmatchcase(forma, patron + "/*"):
-            return True
+        for canonica in formas_canonicas(fragmento, variables, cwd, literal=literal):
+            forma = canonica.casefold()
+            if fnmatchcase(forma, patron) or fnmatchcase(forma, patron + "/*"):
+                return True
     muestras = tuple(patron.replace("*", muestra) for muestra in _MUESTRAS)
     return _expande(texto, patron, comodin) and _comodin_alcanza(
         texto, muestras, variables, cwd
@@ -235,6 +336,7 @@ def ruta_protegida_tocada(
     cwd: str | None,
     *,
     comodin: bool = False,
+    literal: bool = False,
 ) -> str | None:
     """La ruta protegida que `texto` nombra (o contiene, si es un directorio), si hay.
 
@@ -242,21 +344,24 @@ def ruta_protegida_tocada(
     también si lleva la ruta entera escrita dentro de un guion de otro lenguaje.
     Una ruta protegida con `*` (`/proc/*/environ`) casa con cualquier tramo. Con
     `comodin` —el operando lleva un comodín o unas llaves que el shell expande—,
-    también cuenta que pueda expandirse a una ruta protegida.
+    también cuenta que pueda expandirse a una ruta protegida. `literal` es el de
+    `formas_canonicas`: la ruta de una herramienta de ficheros.
     """
     for protegida in protegidas:
         objetivo = forma_canonica(protegida, variables, None).casefold()
         if "*" in objetivo:
-            if _patron_tocado(texto, objetivo, variables, cwd, comodin):
+            if _patron_tocado(texto, objetivo, variables, cwd, comodin, literal):
                 return protegida
             continue
         raiz = objetivo.rstrip("/") + "/"
         if _nombrada_en(texto, objetivo, variables):
             return protegida
         for fragmento in _fragmentos(texto):
-            forma = forma_canonica(fragmento, variables, cwd).casefold()
-            if forma == objetivo or forma.startswith(raiz):
-                return protegida
+            for canonica in formas_canonicas(
+                fragmento, variables, cwd, literal=literal
+            ):
+                if (canonica.casefold() + "/").startswith(raiz):
+                    return protegida
         if _expande(texto, objetivo, comodin) and _comodin_alcanza(
             texto, (objetivo,), variables, cwd
         ):
@@ -278,16 +383,76 @@ def formas_para_reglas(
     `desde` son otros directorios respecto a los que también se prueba la relativa
     (el del proyecto, cuando un `cd` cambió el `cwd`).
     """
-    canonica = forma_canonica(texto, variables, cwd)
-    formas = [canonica]
-    if canonica and not es_incierta(canonica):
-        for directorio in (cwd, *desde):
-            if not directorio:
-                continue
-            base = forma_canonica(directorio, variables, None).rstrip("/") + "/"
-            if canonica.casefold().startswith(base.casefold()):
-                formas.append(canonica[len(base) :])
+    formas: list[str] = []
+    for canonica in formas_canonicas(texto, variables, cwd):
+        formas.append(canonica)
+        if canonica and not es_incierta(canonica):
+            formas += _relativas(canonica, variables, (cwd, *desde))
     return tuple(dict.fromkeys(formas))
+
+
+def _relativas(
+    canonica: str, variables: Variables, directorios: tuple[str | None, ...]
+) -> Iterator[str]:
+    """La ruta canónica vista desde cada directorio que la contiene."""
+    for directorio in directorios:
+        if not directorio:
+            continue
+        base = forma_canonica(directorio, variables, None).rstrip("/") + "/"
+        if canonica.casefold().startswith(base.casefold()):
+            yield canonica[len(base) :]
+
+
+def _reglas_legibles(
+    reglas: tuple[Regla, ...], variables: Variables
+) -> tuple[Regla, ...]:
+    """Las reglas con su patrón escrito como las formas con las que se compara.
+
+    `./x`, `.\\x`, `C:\\dir\\*` y `~/x` son patrones que alguien escribe en
+    `permisos.toml`, y sin esto no casarían con ninguna forma canónica.
+    """
+    tabla = {nombre.upper(): valor for nombre, valor in variables}
+    legibles = []
+    for regla in reglas:
+        patron = _expandir(regla.patron, tabla).replace("\\", "/")
+        while patron.startswith("./"):
+            patron = patron[2:].lstrip("/")
+        legibles.append(Regla(regla.herramienta, patron or ".", regla.veredicto))
+    return tuple(legibles)
+
+
+_SEVERIDAD = {"deny": 2, "ask": 1, "allow": 0}
+
+
+def regla_de_ruta(
+    herramienta: str,
+    texto: str,
+    reglas: tuple[Regla, ...],
+    variables: Variables,
+    cwd: str | None,
+) -> Regla | None:
+    """La regla que gobierna la ruta de una herramienta de ficheros, o None.
+
+    Una regla vale para el fichero, lo escriba como lo escriba la herramienta:
+    casa si casa con la ruta absoluta, con la relativa al proyecto o con la que
+    vino, ya normalizada. Gana la última. Si el texto puede ser más de un fichero
+    (`formas_canonicas`), cada uno tiene su regla y manda la más estricta; None,
+    que es no dispensar, cuenta como `ask`.
+    """
+    legibles = _reglas_legibles(reglas, variables)
+    ganadoras = []
+    for ruta in _lecturas(texto, variables, cwd, True):
+        canonica = _anclada(ruta, cwd)
+        vistas = (
+            canonica,
+            _anclada(ruta, None),
+            *_relativas(canonica, variables, (cwd,)),
+        )
+        ganadoras.append(regla_ganadora(legibles, herramienta, *vistas))
+    return max(
+        ganadoras,
+        key=lambda regla: _SEVERIDAD[regla.veredicto if regla else "ask"],
+    )
 
 
 def regla_que_deniega(
@@ -305,6 +470,7 @@ def regla_que_deniega(
     que cae dentro también cuenta (`rm -r prod` con `edit prod/*` en deny), salvo
     que una regla posterior permita esa ruta exacta (`edit prod/ok.txt` en allow).
     """
+    reglas = _reglas_legibles(reglas, variables)
     for fragmento in _fragmentos(texto):
         if fragmento == texto and texto.startswith("-"):
             continue

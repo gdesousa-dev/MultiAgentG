@@ -173,6 +173,8 @@ def generar(
     background and the answer carries the job key it is collected with; with
     `trabajo` the call is that collection.
     """
+    from multiagentg.infrastructure.agent_server import web_destinations
+
     if trabajo.strip():
         return recoger(trabajo)
     politica = politica_de_generacion(cwd)
@@ -193,6 +195,7 @@ def generar(
             politica,
             ask=ask_of(proveedor),
             provider=proveedor,
+            allowed=web_destinations.of_the_user(),
             references=referencias,
             ledger=_ledger(),
             cwd=cwd,

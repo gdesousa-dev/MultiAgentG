@@ -234,7 +234,10 @@ def test_the_rule_would_catch_a_cycle(tmp_path: Path):
 def test_a_layer_facade_is_not_a_component():
     """`domain/__init__.py` publica el catálogo de su capa; no es un componente más."""
     assert layers.component_of(PACKAGE_ROOT / "domain" / "__init__.py") == "domain"
-    assert layers.component_of(PACKAGE_ROOT / "domain" / "models.py") == "domain.models"
+    assert (
+        layers.component_of(PACKAGE_ROOT / "domain" / "dialogue.py")
+        == "domain.dialogue"
+    )
     assert (
         layers.component_of(
             PACKAGE_ROOT / "infrastructure" / "agent_server" / "mag_api.py"
@@ -288,9 +291,10 @@ def test_the_api_server_uses_the_port_and_not_the_store():
     assert not [
         name for name in imports if name.startswith("multiagentg.infrastructure.store")
     ], "vuelve a depender del almacén de al lado"
-    assert "multiagentg.domain.harness:CodeStore" in layers.PORTS, (
-        "el puerto del dominio perdió su declaración"
-    )
+    for port in ("DialogueReads", "DialogueWrites"):
+        assert f"multiagentg.domain.dialogue:{port}" in layers.PORTS, (
+            f"el puerto {port} del dominio perdió su declaración"
+        )
     assert layers.component_for_target("multiagentg.infrastructure.store.sqlite") == (
         "infrastructure.store"
     )

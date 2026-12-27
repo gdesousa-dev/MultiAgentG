@@ -719,7 +719,7 @@ def test_a_list_of_the_system_keeps_its_own_order(state, project, monkeypatch):
         {"herramienta": "bash", "patron": "git status*", "veredicto": "allow"},
         {"herramienta": "read", "patron": "*.env", "veredicto": "deny"},
     ]
-    monkeypatch.setattr(mag_api, "_reglas_de_sistema", lambda: rows)
+    monkeypatch.setattr(mag_api, "reglas_de_sistema", lambda: rows)
     context = _context(project, "build")
     assert _decide(context, project, _shell("git status")) is Accion.PERMITIR
     assert _decide(context, project, _shell("git log")) is Accion.DENEGAR

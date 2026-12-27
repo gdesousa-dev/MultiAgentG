@@ -811,7 +811,7 @@ def test_the_body_refuses_a_provider_the_product_does_not_have(tmp_path, monkeyp
     assert not (tmp_path / "gato.png").exists()
 
 
-def test_the_policy_of_a_project_layer_wins_over_the_state_one(tmp_path, monkeypatch):
+def test_a_project_layer_does_not_turn_the_generation_on(tmp_path, monkeypatch):
     proyecto = tmp_path / "proyecto"
     proyecto.mkdir()
     (proyecto / ".mag").mkdir()
@@ -825,12 +825,12 @@ def test_the_policy_of_a_project_layer_wins_over_the_state_one(tmp_path, monkeyp
     )
     _falso(monkeypatch)
     monkeypatch.setattr(imagegen_body, "ask_of", lambda proveedor: _emitir)
-    assert imagegen_body.politica_de_generacion(str(proyecto)).enabled is True
+    assert imagegen_body.politica_de_generacion(str(proyecto)).enabled is False
     respuesta = imagegen_body.generar(
         "un gato", [], str(proyecto / "gato.png"), cwd=str(proyecto)
     )
-    assert respuesta.error is False
-    assert (proyecto / "gato.png").read_bytes() == IMAGEN_FALSA
+    assert respuesta.error is True
+    assert not (proyecto / "gato.png").exists()
 
 
 # --- The notice of a background job, through the shared notifier ---------------------

@@ -43,7 +43,7 @@ What this family does NOT have, on purpose:
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -347,23 +347,33 @@ def resolver(
 def ids_declarados(
     ruta: Path | None = None, entorno: Mapping[str, str] | None = None
 ) -> frozenset[str]:
-    """Every id this family's manifest names, with its wildcards expanded.
+    """Every id of the plugins folder this family's manifest names.
 
-    The general family's sweep asks it: a folder the terminal manifest claims
-    is a declared plugin, so the sweep does not refuse it as undeclared. A
-    manifest that cannot be read names nothing here —doubling a refusal whose
-    reason is the manifest itself would hide it instead of showing it—, and
-    this family's own answer says what is wrong with the file.
+    It is `reclamados` over what the plugins folder offers, wildcards included.
     """
     ids, _ = _descubrir(entorno)
+    return reclamados(ids, ruta, entorno)
+
+
+def reclamados(
+    nombres: Iterable[str],
+    ruta: Path | None = None,
+    entorno: Mapping[str, str] | None = None,
+) -> frozenset[str]:
+    """The ones of `nombres` this family's manifest names, on or off.
+
+    The general family's discovery asks it: a folder the terminal manifest
+    claims is the terminal's, so it is not discovered for the turn. The names
+    come from the caller, so asking about one looks at no folder. A manifest
+    that cannot be read names nothing here —doubling a refusal whose reason is
+    the manifest itself would hide it instead of showing it—, and this family's
+    own answer says what is wrong with the file.
+    """
     ruta = ruta if ruta is not None else ruta_del_manifiesto(entorno)
     try:
         entradas = leer_manifiesto(ruta)
     except PluginNoDeclarado:
         return frozenset()
-    nombrados: set[str] = set()
-    for entrada in entradas:
-        for identificador in ids:
-            if _coincide(entrada.id, identificador):
-                nombrados.add(identificador)
-    return frozenset(nombrados)
+    return frozenset(
+        nombre for nombre in nombres if any(_coincide(e.id, nombre) for e in entradas)
+    )

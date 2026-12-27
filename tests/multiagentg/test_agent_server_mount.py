@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
-from multiagentg.domain.models import CodeItem, CodeRun, CodeSession
+from multiagentg.domain.dialogue import Ask, Choices, Content, Dialogue, Entry, Turn
 from multiagentg.infrastructure import canal_token, clave_secretos, proceso_privado
 from multiagentg.infrastructure.agent_server import (
     LOOPBACK_HOST,
@@ -188,18 +188,17 @@ def test_epoch_cursor_single_db(tmp_path: Path):
         mount = mount_for_mag(store, host=None, port=8082, auth_token="t")
         assert mount.host == LOOPBACK_HOST
         assert mount.database_choice() == "epoch/cursor"
-        session = CodeSession(cwd="/tmp", model="test-model")
-        created = await store.create(session)
-        run = CodeRun(session_id=session.id, text="hola", model="test-model")
-        item = CodeItem(
-            session_id=session.id,
-            sequence=1,
-            run_id=run.id,
-            kind="user",
-            text="hola",
-            complete=True,
+        choices = Choices(model="test-model")
+        dialogue = await store.add(Dialogue(folder="/tmp", choices=choices))
+        ask = Ask(text="hola", model="test-model")
+        turn = Turn(dialogue_id=dialogue.id, ask=ask)
+        entry = Entry(
+            dialogue_id=dialogue.id,
+            turn_id=turn.id,
+            position=1,
+            content=Content(kind="user", text="hola", finished=True),
         )
-        await store.admit_run(created, run, item, expected_revision=1)
+        await store.open_turn(turn, entry, choices, revision=1)
         epoch = mount.epoch
         await store.close()
         return epoch

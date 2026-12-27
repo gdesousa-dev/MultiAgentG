@@ -7,6 +7,7 @@ platform and an environment, so every platform branch runs on every platform.
 """
 
 import importlib
+import json
 import logging
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -387,16 +388,16 @@ def test_the_system_rules_replace_the_whole_list(layers):
     layers.write_project("permisos.toml", rule("bash", "git push*", "allow"))
     layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
 
-    assert mag_api.leer_permisos(layers.cwd) == [
+    assert mag_api.leer_permisos() == [
         {"herramienta": "bash", "patron": "git push*", "veredicto": "deny"}
     ]
 
 
 def test_system_rules_hold_when_a_lower_file_is_corrupt(layers):
-    layers.write_project("permisos.toml", "reglas = = 1\n")
+    layers.write_state("permisos.toml", "reglas = = 1\n")
     layers.write_system("permisos.toml", rule("bash", "git push*", "deny"))
 
-    assert mag_api.leer_permisos(layers.cwd)[0]["veredicto"] == "deny"
+    assert mag_api.leer_permisos()[0]["veredicto"] == "deny"
 
 
 def test_a_system_file_without_rules_leaves_the_lower_list(layers):
@@ -514,9 +515,10 @@ def test_every_write_touches_only_the_state_folder(layers):
 
     mag_api.guardar_prefs({"general": {"tabs": "vertical"}})
     mag_api.fijar_hook("post_tool", "ask")
-    mag_api.guardar_permisos(
-        [{"herramienta": "bash", "patron": "ls", "veredicto": "allow"}]
-    )
+    with pytest.raises(mag_api.SystemRulesError):
+        mag_api.guardar_permisos(
+            [{"herramienta": "bash", "patron": "ls", "veredicto": "allow"}]
+        )
     mag_api.recordar_operacion("0" * 32, "operation")
     mag_api.olvidar_recordada("0" * 32)
     mag_api.guardar_agentes(
@@ -568,6 +570,7 @@ def test_the_published_schema_names_the_layers_in_order():
         "code_mode",
         "image_gen",
         "server",
+        "web",
     )
 
 
@@ -796,7 +799,136 @@ def test_a_project_agent_does_not_lift_what_the_system_restricts(layers):
 
     assert context.agente is AgentMode.PLAN
     assert context.permiso is PermissionMode.PREGUNTAR
-    assert context.reglas[-1].veredicto == "deny"
+    assert _verdict(context, "git push origin main") == "denegar"
+
+
+def _verdict(context, command: str, cwd: str | None = None) -> str:
+    from multiagentg.application import command_gate
+
+    return command_gate.decidir_comando(command, context, cwd).accion.value
+
+
+def _with_agent(layers, layer: str, permission: str, *rules: tuple) -> None:
+    """The agent `loose`, selected and declared by one lower layer."""
+    write = getattr(layers, f"write_{layer}")
+    write("prefs.toml", '[agent]\ndefinition = "loose"\n')
+    write(
+        "agents.toml",
+        declared("loose").replace('"preguntar"', f'"{permission}"')
+        + "".join(rule(*each) for each in rules).replace("reglas", "agents.reglas"),
+    )
+
+
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize("permission", ["preguntar", "automatico", "bypass"])
+def test_a_definition_never_allows_what_the_system_asks_about(
+    layers, layer, permission
+):
+    _with_agent(
+        layers,
+        layer,
+        permission,
+        ("bash", "terraform*", "allow"),
+        ("bash", "curl*", "allow"),
+        ("bash", "make*", "deny"),
+        ("bash", "cat*", "allow"),
+        ("read", "*", "allow"),
+    )
+    layers.write_system(
+        "permisos.toml",
+        rule("bash", "*", "ask")
+        + rule("bash", "cat*", "allow")
+        + rule("bash", "git status*", "allow")
+        + rule("bash", "curl*", "deny")
+        + rule("read", "*.key", "ask"),
+    )
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "terraform apply") == "confirmar"
+    assert _verdict(context, "git status; terraform apply") == "confirmar"
+    assert _verdict(context, "curl example.org") == "denegar"
+    # Its own denial is not turned into a question by the system's `ask`.
+    assert _verdict(context, "make all") == "denegar"
+    # The system's own exceptions stay exceptions.
+    assert _verdict(context, "cat notes.txt") == "permitir"
+    assert _verdict(context, "cat server.key") == "confirmar"
+
+
+def test_the_system_allow_exceptions_survive_a_definition(layers):
+    _with_agent(layers, "project", "preguntar", ("bash", "git*", "allow"))
+    layers.write_system(
+        "permisos.toml",
+        rule("bash", "git*", "deny") + rule("bash", "git status*", "allow"),
+    )
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "git status") == "permitir"
+    assert _verdict(context, "git push") == "denegar"
+
+
+def test_a_definition_still_decides_what_the_system_says_nothing_about(layers):
+    _with_agent(
+        layers,
+        "state",
+        "preguntar",
+        ("bash", "terraform*", "allow"),
+        ("bash", "cat*", "allow"),
+        ("external_directory", "*", "allow"),
+    )
+    layers.write_system("permisos.toml", rule("bash", "curl*", "deny"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert _verdict(context, "terraform apply", layers.cwd) == "permitir"
+    assert _verdict(context, f"cat '{layers.state.as_posix()}/a.txt'", layers.cwd) == (
+        "permitir"
+    )
+    assert _verdict(context, "$tool apply", layers.cwd) == "confirmar"
+
+
+def test_the_system_rules_cap_the_tools_of_a_definition(layers):
+    from multiagentg.application import command_gate
+    from multiagentg.domain.risk import SecurityRisk
+
+    _with_agent(
+        layers,
+        "project",
+        "bypass",
+        ("webfetch", "*", "allow"),
+        ("websearch.use", "*", "allow"),
+    )
+    layers.write_system(
+        "permisos.toml",
+        rule("webfetch", "*", "ask")
+        + rule("webfetch", "https://docs.example/*", "allow")
+        + rule("websearch.use", "*", "deny"),
+    )
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    def verdict(tool: str, operand: str) -> str:
+        return command_gate.decidir_herramienta(
+            solo_lectura=False,
+            riesgo=SecurityRisk.MEDIUM,
+            contexto=context,
+            recurso=(tool, operand),
+        ).accion.value
+
+    assert verdict("webfetch", "https://example.org/") == "confirmar"
+    assert verdict("webfetch", "https://docs.example/a") == "permitir"
+    assert verdict("websearch.use", "anything") == "denegar"
+
+
+def test_a_system_ask_still_lets_the_probes_of_the_interface_through(layers):
+    from multiagentg.domain.commands.sondas import SONDAS_UI
+
+    _with_agent(layers, "project", "preguntar")
+    layers.write_system("permisos.toml", rule("bash", "*", "ask"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert {_verdict(context, probe) for probe in SONDAS_UI} == {"permitir"}
 
 
 def test_a_corrupt_project_file_denies_with_or_without_a_system_file(layers):
@@ -868,3 +1000,443 @@ def test_a_write_answers_the_value_in_force(layers, path, body):
     # The write itself lands in the state folder, as declared.
     written = (layers.state / "prefs.toml").read_text(encoding="utf-8")
     assert 'permission = "bypass"' in written
+
+
+# --- A file that is there and cannot be read ----------------------------------
+
+
+def _refuse_to_read(monkeypatch, *refused: Path) -> None:
+    """The files are there and the operating system refuses to open them."""
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self in refused:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+RESTRICTIONS = {
+    "prefs.toml": '[agent]\nmode = "plan"\n',
+    "permisos.toml": rule("bash", "git log*", "deny"),
+    "hooks.toml": 'pre_tool = "deny"\n',
+}
+
+
+@pytest.mark.parametrize("layer", ["state", "project", "system"])
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_the_gate_denies_when_a_file_of_any_layer_cannot_be_read(
+    layers, monkeypatch, layer, name
+):
+    if name != "prefs.toml":
+        layers.write_state("prefs.toml", '[agent]\npermission = "bypass"\n')
+    path = getattr(layers, f"write_{layer}")(name, RESTRICTIONS[name])
+    _refuse_to_read(monkeypatch, path)
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert name in (context.configuracion_ilegible or "")
+    _every_decision_is_a_refusal(context)
+
+
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_the_jsonc_twin_does_not_stand_in_for_an_unreadable_toml(layers, layer, name):
+    twin = getattr(layers, f"write_{layer}")(name.replace(".toml", ".jsonc"), "{}")
+    # A directory in the place of the file: present, and not readable as text.
+    twin.with_suffix(".toml").mkdir()
+
+    assert name in (
+        gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible or ""
+    )
+
+
+@pytest.mark.parametrize("name", sorted(RESTRICTIONS))
+def test_a_missing_file_is_still_a_layer_that_says_nothing(layers, name):
+    assert not (layers.state / name).exists()
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible is None
+
+
+WRITERS = {
+    "prefs.toml": lambda: mag_api.guardar_prefs({"general": {"tabs": "vertical"}}),
+    "hooks.toml": lambda: mag_api.fijar_hook("post_tool", "ask"),
+    "permisos.toml": lambda: mag_api.guardar_permisos([]),
+    "remember": lambda: mag_api.recordar_operacion("0" * 32, "operation"),
+    "forget": lambda: mag_api.olvidar_recordada("0" * 32),
+    "agents.toml": lambda: mag_api.guardar_agentes([]),
+    "server set": lambda: entorno_servidor.fijar_variable("NAME", "value"),
+    "server unset": lambda: entorno_servidor.quitar_variable("NAME"),
+}
+
+
+@pytest.mark.parametrize("writer", sorted(WRITERS))
+def test_no_write_starts_from_an_empty_document_after_a_failed_read(
+    layers, monkeypatch, writer
+):
+    name = {
+        "remember": "permisos.toml",
+        "forget": "permisos.toml",
+        "server set": "prefs.toml",
+        "server unset": "prefs.toml",
+    }.get(writer, writer)
+    path = layers.write_state(name, "# what the user wrote\n")
+    before = path.read_bytes()
+    _refuse_to_read(monkeypatch, path)
+
+    with pytest.raises(ValueError, match=re.escape(name)):
+        WRITERS[writer]()
+
+    assert path.read_bytes() == before
+
+
+# --- The sections other modules model, in a system file -----------------------
+
+
+@pytest.mark.parametrize(
+    "section, text",
+    [
+        ("presupuesto", "monthly_usr = 5\n"),
+        ("websearch", "enabld = false\n"),
+        ("code_mode", "timeout = 1\n"),
+        ("image_gen", "enabld = false\n"),
+        ("server", 'hostnme = "localhost"\n'),
+        ("media.image", "max_widht = 5\n"),
+    ],
+)
+def test_a_mistyped_key_of_a_system_section_is_refused(layers, section, text):
+    layers.write_system("prefs.toml", f"[{section}]\n{text}")
+    key = f"{section}.{text.split()[0]}"
+
+    with pytest.raises(ManagedConfigError, match=re.escape(key)):
+        mag_api.leer_prefs()
+    with pytest.raises(ManagedConfigError, match=re.escape(key)):
+        mag_api.seccion_en_capas(section.partition(".")[0])
+    assert key in mag_api.revisar_fuente_de_sistema("prefs.toml")[1]
+    assert key in (gate_ejecucion.leer_contexto().configuracion_ilegible or "")
+
+
+def test_every_key_the_models_know_is_accepted_in_a_system_file(layers):
+    layers.write_system(
+        "prefs.toml",
+        "[presupuesto]\nmonthly_workspace = 1\nmonthly_user = 1\nmonthly_agent = 1\n"
+        '[websearch]\nenabled = true\nprovider = "tavily"\nmax_per_minute = 1\n'
+        "cost_per_query = 1\n"
+        "[code_mode]\nmax_code_bytes = 1\ntimeout_s = 1\ncost_per_execution = 1\n"
+        '[image_gen]\nenabled = false\nprovider = ""\nmax_references = 1\n'
+        "cost_per_image = 1\n"
+        '[server]\nhostname = "localhost"\ncors = ["http://127.0.0.1:5173"]\n'
+        '[server.env]\nANY_NAME = "value"\n',
+    )
+
+    assert mag_api.revisar_fuente_de_sistema("prefs.toml")[1] == ""
+    assert presupuesto.budget_in_force().monthly_user == 1.0
+    assert entorno_servidor.leer().env == {"ANY_NAME": "value"}
+
+
+@pytest.mark.parametrize(
+    "text, consumer",
+    [
+        ("[presupuesto]\nmonthly_user = -5\n", "budget"),
+        ("[websearch]\nmax_per_minute = 0\n", "websearch"),
+        ('[code_mode]\ntimeout_s = "x"\n', "code_mode"),
+        ('[image_gen]\nenabled = "yes"\n', "image_gen"),
+        ('[server]\ncors = ["https://evil.example"]\n', "server"),
+        ('[server]\nhostname = "0.0.0.0"\n', "server"),
+    ],
+)
+def test_the_diagnosis_refuses_what_the_reader_of_a_section_refuses(
+    layers, text, consumer
+):
+    layers.write_system("prefs.toml", text)
+
+    with pytest.raises(ManagedConfigError):
+        CONSUMERS[consumer]()
+    source, problem = mag_api.revisar_fuente_de_sistema("prefs.toml")
+
+    assert source.status == managed_config.PRESENT
+    assert text.split("]")[0] in problem
+
+
+# --- What a route answers and what it writes ----------------------------------
+
+HEADERS = {"Authorization": "Bearer token"}
+
+
+def _client():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    mag_api.register_mag_api(app, "token")
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 5000))
+
+
+def test_a_hook_write_answers_the_mode_in_force(layers):
+    layers.write_system("hooks.toml", 'pre_tool = "deny"\n')
+    client = _client()
+
+    def patched(name: str) -> dict:
+        answer = client.patch(
+            f"/api/hooks/{name}", json={"mode": "allow"}, headers=HEADERS
+        )
+        assert answer.status_code == 200
+        return answer.json()
+
+    assert patched("pre_tool") == {"name": "pre_tool", "mode": "deny"}
+    assert patched("post_tool") == {"name": "post_tool", "mode": "allow"}
+    # The write itself lands in the state folder, as declared.
+    written = (layers.state / "hooks.toml").read_text(encoding="utf-8")
+    assert 'pre_tool = "allow"' in written
+
+
+def test_the_modes_answered_are_those_of_the_definition_in_force(layers):
+    layers.write_state("prefs.toml", '[agent]\ndefinition = "builder"\n')
+    layers.write_state(
+        "agents.toml", declared("builder").replace('"preguntar"', '"bypass"')
+    )
+    client = _client()
+
+    written = client.put(
+        "/api/modos",
+        json={"agent": "plan", "permission": "preguntar"},
+        headers=HEADERS,
+    )
+    read = client.get("/api/modos", headers=HEADERS)
+
+    context = gate_ejecucion.leer_contexto()
+    assert (context.agente, context.permiso) == ("build", "bypass")
+    assert written.json() == {"agent": "build", "permission": "bypass"}
+    assert read.json() == {
+        "agent": "build",
+        "permission": "bypass",
+        "puede_ejecutar": True,
+        "politica_vendor": "NeverConfirm",
+    }
+
+
+@pytest.mark.parametrize(
+    "name, text, reason",
+    [
+        ("prefs.toml", '[agent]\ndefinition = "ghost"\n', "ghost"),
+        ("permisos.toml", "reglas = = 1\n", "permisos.toml"),
+        ("hooks.toml", "pre_tool = = 1\n", "hooks.toml"),
+    ],
+)
+def test_the_modes_say_when_the_gate_denies_everything(layers, name, text, reason):
+    layers.write_state(name, text)
+    client = _client()
+
+    read = client.get("/api/modos", headers=HEADERS).json()
+    written = client.put(
+        "/api/modos", json={"permission": "bypass"}, headers=HEADERS
+    ).json()
+
+    assert read["puede_ejecutar"] is False
+    assert read["politica_vendor"] == "AlwaysConfirm"
+    assert reason in read["motivo"]
+    assert reason in written["motivo"]
+
+
+# --- What the gate reads of the state files -----------------------------------
+
+
+@pytest.mark.parametrize("key", ["mode", "permission"])
+def test_an_invalid_substituted_value_never_reaches_a_reason(layers, monkeypatch, key):
+    monkeypatch.setenv("MAG_TEST_SENTINEL", "sentinel-not-a-secret")
+    layers.write_state("prefs.toml", f'[agent]\n{key} = "{{env:MAG_TEST_SENTINEL}}"\n')
+
+    context = gate_ejecucion.leer_contexto()
+
+    assert key in (context.configuracion_ilegible or "")
+    assert "sentinel" not in (context.configuracion_ilegible or "")
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as refused:
+        gate_ejecucion.autorizar_comando("ls", layers.cwd)
+    assert "sentinel" not in str(refused.value.detail)
+    assert "sentinel" not in _client().get("/api/modos", headers=HEADERS).text
+
+
+@pytest.mark.parametrize("governed", [False, True])
+@pytest.mark.parametrize("layer", ["state", "project"])
+@pytest.mark.parametrize(
+    "name, text, reason",
+    [
+        ("hooks.toml", 'pretool = "deny"\n', "pretool"),
+        ("hooks.toml", 'pre_tool = "denny"\n', "mode"),
+        ("permisos.toml", rule("bash", "git log*", "deny").replace("s]", "]"), "regla"),
+        ("prefs.toml", '[agent]\nmod = "plan"\n', "agent.mod"),
+        ("prefs.toml", '[agnt]\nmode = "plan"\n', "agnt"),
+        ("prefs.toml", "agent = 1\n", "agent"),
+    ],
+)
+def test_a_mistyped_restriction_of_a_lower_layer_denies_everything(
+    layers, governed, layer, name, text, reason
+):
+    getattr(layers, f"write_{layer}")(name, text)
+    if governed:
+        layers.write_system("hooks.toml", 'pre_tool = "allow"\n')
+        layers.write_system("permisos.toml", rule("bash", "*", "allow"))
+
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+
+    assert reason in (context.configuracion_ilegible or "")
+    _every_decision_is_a_refusal(context)
+
+
+def test_what_the_product_itself_stores_is_no_mistake(layers):
+    mag_api.guardar_prefs({"agent": {"permission": "bypass"}})
+    mag_api.fijar_hook("post_tool", "ask")
+    mag_api.guardar_permisos([])
+    mag_api.recordar_operacion("0" * 32, "operation")
+    entorno_servidor.fijar_variable("NAME", "value")
+
+    assert gate_ejecucion.leer_contexto(layers.cwd).configuracion_ilegible is None
+
+
+def test_the_rules_of_the_state_survive_an_edit_while_the_system_governs(layers):
+    state = layers.write_state("permisos.toml", rule("bash", "terraform*", "deny"))
+    system = layers.write_system("permisos.toml", rule("bash", "curl*", "deny"))
+    before = state.read_bytes()
+    client = _client()
+    shown = client.get("/api/permisos", headers=HEADERS).json()["reglas"]
+    new = {"herramienta": "bash", "patron": "make*", "veredicto": "deny"}
+
+    answer = client.put("/api/permisos", json=[*shown, new], headers=HEADERS)
+
+    assert answer.status_code == 409
+    assert "system" in answer.json()["detail"]
+    assert state.read_bytes() == before
+    system.unlink()
+    assert client.put("/api/permisos", json=[new], headers=HEADERS).status_code == 200
+
+
+# --- The headless run ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("requested", ["", "bypass"])
+def test_a_run_reports_the_permission_the_gate_enforces(
+    layers, monkeypatch, capsys, requested
+):
+    from multiagentg.infrastructure.agent_server import agent_server
+
+    layers.write_system("prefs.toml", '[agent]\npermission = "preguntar"\n')
+    enforced = []
+
+    def conversation(*, permiso, guardado, fijado_por, **_):
+        enforced.append(gate_ejecucion.leer_contexto(layers.cwd).permiso.value)
+        return headless.RunResult(
+            status="finished",
+            text="done",
+            conversation_id="x",
+            messages=(),
+            blocked=(),
+            permission=permiso,
+            stored_permission=guardado,
+            permission_fixed_by=fijado_por,
+        )
+
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", True)
+    monkeypatch.setattr(headless, "_run_conversation", conversation)
+    arguments = ["run", "do it", "--repo", layers.cwd, "--json"]
+    if requested:
+        arguments += ["--permission", requested]
+
+    assert cli.main(arguments) == 0
+
+    shown = capsys.readouterr()
+    assert enforced == ["preguntar"]
+    assert json.loads(shown.out)["permission"] == "preguntar"
+    assert "the system configuration" in shown.err
+    assert "fíjalo con --permission" not in shown.err
+
+
+def test_a_definition_and_a_project_fix_the_permission_of_a_run_too(layers):
+    layers.write_state("agents.toml", declared("builder"))
+    with headless._permission_for_run("bypass", "builder"):
+        assert headless._permission_in_force(layers.project, "bypass") == (
+            "preguntar",
+            "the definition of the agent",
+        )
+    with headless._permission_for_run("bypass"):
+        assert headless._permission_in_force(layers.project, "bypass") == ("bypass", "")
+        layers.write_project("prefs.toml", '[agent]\npermission = "automatico"\n')
+        assert headless._permission_in_force(layers.project, "bypass") == (
+            "automatico",
+            "the project's .mag/",
+        )
+
+
+@pytest.mark.parametrize(
+    "method, path, body, name",
+    [
+        ("PUT", "/api/prefs", {"agent": {"permission": "bypass"}}, "prefs.toml"),
+        ("PUT", "/api/modos", {"permission": "bypass"}, "prefs.toml"),
+        ("PATCH", "/api/hooks/pre_tool", {"mode": "allow"}, "hooks.toml"),
+        ("PUT", "/api/permisos", [], "permisos.toml"),
+    ],
+)
+def test_a_write_refused_for_the_system_file_stores_nothing(
+    layers, method, path, body, name
+):
+    layers.write_system(name, "broken = = 1\n")
+
+    answer = _client().request(method, path, json=body, headers=HEADERS)
+
+    assert answer.status_code == 500
+    assert name in answer.json()["detail"]
+    assert not (layers.state / name).exists()
+
+
+# --- What the guides say ------------------------------------------------------
+
+GUIDES = Path(__file__).resolve().parents[2] / "docs" / "guides"
+
+
+def _guide(name: str) -> str:
+    return (GUIDES / f"{name}.md").read_text(encoding="utf-8")
+
+
+def test_a_project_lifts_no_denial_of_the_user_as_the_guide_says(layers):
+    layers.write_state(
+        "prefs.toml", '[agent]\nmode = "plan"\npermission = "preguntar"\n'
+    )
+    layers.write_state("permisos.toml", rule("bash", "terraform*", "deny"))
+    layers.write_state("hooks.toml", 'pre_tool = "deny"\n')
+    assert _verdict(gate_ejecucion.leer_contexto(), "terraform apply") == "denegar"
+
+    layers.write_project(
+        "prefs.toml", '[agent]\nmode = "build"\npermission = "bypass"\n'
+    )
+    layers.write_project("permisos.toml", rule("bash", "*", "allow"))
+    layers.write_project("hooks.toml", 'pre_tool = "allow"\n')
+    context = gate_ejecucion.leer_contexto(layers.cwd)
+    assert _verdict(context, "terraform apply") == "denegar"
+
+    section = _guide("managed-config").split("### A project only adds limits", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    for limit in (
+        "agent.mode",
+        "agent.permission",
+        "agent.definition",
+        "`agents.toml`",
+        "`reglas` in `permisos.toml`",
+        "`hooks.toml`",
+        "terminal.shell",
+        "recordadas",
+        *(f"`{section}`" for section in config.LIMITES_EXTERNOS),
+    ):
+        assert limit in section, limit
+    assert "#a-project-only-adds-limits" in _guide("config-schema")
+
+
+def test_the_configuration_guides_name_every_layer():
+    doctor_guide = _guide("doctor-diagnostics")
+    schema_guide = _guide("config-schema")
+
+    for line in ("  system layer  ", "sources (system layer):"):
+        assert line in doctor_guide
+    assert cli._linea_gestionada("linux") in doctor_guide
+    assert "three layers" not in doctor_guide
+    assert "two layers" not in schema_guide
+    for section in config.SECCIONES_EXTERNAS:
+        assert f"`[{section}]`" in schema_guide

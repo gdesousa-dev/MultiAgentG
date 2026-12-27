@@ -123,7 +123,10 @@ OUTSIDE: tuple[str, ...] = (
 #: entra aquí: sería una interfaz de adorno, y este repositorio prefiere no tener
 #: interfaces a tenerlas vacías. `módulo:nombre` -> `módulo:nombre`.
 PORTS: dict[str, str] = {
-    "multiagentg.domain.harness:CodeStore": (
+    "multiagentg.domain.dialogue:DialogueReads": (
+        "multiagentg.infrastructure.store.sqlite:SqliteStore"
+    ),
+    "multiagentg.domain.dialogue:DialogueWrites": (
         "multiagentg.infrastructure.store.sqlite:SqliteStore"
     ),
     # El núcleo del mapa no abre sqlite (R4): pide una caché y el adaptador pone
@@ -173,7 +176,7 @@ def depth_of(name: str) -> int | None:
 def package_of(path: Path, root: Path | None = None) -> str:
     """Subpaquete de `multiagentg` al que pertenece un fichero.
 
-    `src/multiagentg/domain/models.py` -> `domain`
+    `src/multiagentg/domain/dialogue.py` -> `domain`
     `src/multiagentg/__init__.py` -> `(raíz)`
     """
     root = root or PACKAGE_ROOT
@@ -185,7 +188,7 @@ def package_of(path: Path, root: Path | None = None) -> str:
 
 
 def component_of(path: Path, root: Path | None = None) -> str:
-    """Componente al que pertenece un fichero: `infrastructure.store`, `domain.models`.
+    """Componente al que pertenece un fichero: `infrastructure.store`, `domain.dialogue`.
 
     Un paquete dentro de la capa es un componente (`infrastructure/store/…`), y un
     módulo suelto en la raíz de la capa también (`infrastructure/doctor.py`), porque

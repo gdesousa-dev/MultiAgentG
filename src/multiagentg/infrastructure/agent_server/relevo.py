@@ -43,7 +43,9 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -54,6 +56,8 @@ from urllib.error import URLError
 #: two `Request` in one module is one name too many.
 from urllib.request import Request as PedidoHTTP
 from urllib.request import urlopen
+
+from multiagentg.infrastructure.logs import bitacora
 
 #: The name of the boot record, in the state folder next to `prefs.toml`.
 NOMBRE_DEL_FICHERO = "motor.json"
@@ -71,9 +75,27 @@ ESPERA_S = 60.0
 #: The interval of that wait, and of the wait for the new run, in seconds.
 SONDEO_S = 0.25
 
+#: How long a server that was asked to leave waits for its open connections, in
+#: seconds. The replacement also waits for the lock of the state folder, which
+#: its predecessor frees when it ends: a stream a browser keeps open must not
+#: outlast `ESPERA_S`.
+DRENAJE_S = 30
+
+#: The same wait when nobody takes over: a server that is only being stopped.
+DRENAJE_AL_PARAR_S = 10
+
+#: How long a server that was asked to leave may still be a process, in seconds.
+#: Under `ESPERA_S`, which is what its replacement waits for the state folder.
+SALIDA_S = 50.0
+
+#: How long the process may outlive the end of its server, in seconds. What is
+#: left by then is a thread nobody can interrupt, typically the one waiting for
+#: a model to answer: its conversation is already paused and closed.
+REMATE_S = 5.0
+
 #: How long the caller waits for the new run to answer, in seconds: the handover
-#: above plus the boot of a whole server.
-ESPERA_ARRANQUE_S = 180.0
+#: above plus the boot of a whole server, for which the window waits 180 s.
+ESPERA_ARRANQUE_S = ESPERA_S + 180.0
 
 #: The route that asks for a restart. Loopback only, like every route of this
 #: product; the nonce is what makes the request the one this machine asked for.
@@ -111,6 +133,10 @@ class Registro:
     `/api/server_info` publishes and a caller compares. It is not a credential
     and it is not stored in a second place: it is how one says "this is another
     process" without reading a pid that belongs to another process.
+
+    `instancia` and `carpeta` are of the per-user service only (spec 028): the
+    UUID of the service this run belongs to, which is not a secret, and its
+    absolute state folder. A foreground server leaves both empty.
     """
 
     pid: int
@@ -118,6 +144,8 @@ class Registro:
     host: str
     nonce: str
     arranque: str
+    instancia: str = ""
+    carpeta: str = ""
 
 
 # --- The record on disk ------------------------------------------------------
@@ -131,7 +159,9 @@ def _ruta(carpeta: str | Path | None) -> Path:
     return base / NOMBRE_DEL_FICHERO
 
 
-def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
+def escribir(
+    carpeta: str | Path | None, port: int, host: str, instancia: str = ""
+) -> Registro:
     """Write this run's record and answer with it, nonce and run id included.
 
     Written atomically, and left for its owner only: the nonce is not a
@@ -144,6 +174,8 @@ def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
         host=str(host),
         nonce=secrets.token_hex(16),
         arranque=secrets.token_hex(4),
+        instancia=instancia,
+        carpeta=str(_ruta(carpeta).parent.resolve()) if instancia else "",
     )
     carga = {
         "version": 1,
@@ -153,6 +185,8 @@ def escribir(carpeta: str | Path | None, port: int, host: str) -> Registro:
         "nonce": registro.nonce,
         "arranque": registro.arranque,
     }
+    if instancia:
+        carga |= {"instancia": registro.instancia, "carpeta": registro.carpeta}
     ruta = _ruta(carpeta)
     try:
         ruta.parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +228,8 @@ def leer(carpeta: str | Path | None = None) -> Registro | None:
             host=str(datos["host"]),
             nonce=str(datos["nonce"]),
             arranque=str(datos["arranque"]),
+            instancia=str(datos.get("instancia", "")),
+            carpeta=str(datos.get("carpeta", "")),
         )
     except KeyError, TypeError, ValueError:
         return None
@@ -207,6 +243,32 @@ def borrar(carpeta: str | Path | None = None) -> None:
 
 # --- The handover, server side ----------------------------------------------
 
+#: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, by value: the names only exist
+#: on Windows, and the flags are also checked on the other platforms.
+_DETACHED_FLAGS = 0x0000_0008 | 0x0000_0200
+
+
+def detached_launch(
+    env: Mapping[str, str], platform: str = sys.platform
+) -> dict[str, Any]:
+    """What `Popen` needs to launch a worker of the per-user service.
+
+    On POSIX the worker leads its own session, hence its own process group. On
+    Windows it has no console, and there the `python.exe` of a virtual
+    environment is a launcher that starts the real interpreter as its child: a
+    child without a console gets a visible one, and it has another pid. So the
+    real interpreter is started directly and told which environment it belongs
+    to, which is what `multiprocessing` does.
+    """
+    if platform != "win32":
+        return {"env": dict(env), "start_new_session": True}
+    options: dict[str, Any] = {"env": dict(env), "creationflags": _DETACHED_FLAGS}
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+    if os.path.normcase(interpreter) != os.path.normcase(sys.executable):
+        options["executable"] = interpreter
+        options["env"]["__PYVENV_LAUNCHER__"] = sys.executable
+    return options
+
 
 def _orden_del_relevo(registro: Registro) -> list[str]:
     """The command line of the replacement: the same one the window starts.
@@ -217,8 +279,12 @@ def _orden_del_relevo(registro: Registro) -> list[str]:
     the run being replaced. `--data-dir` is deliberately absent: the replacement
     inherits the environment, and `OH_PERSISTENCE_DIR` already points at the
     folder this run used (P-027), so a handover cannot move the store.
+
+    The worker of the per-user service (spec 028) is the exception: its folder
+    and its instance are how `mag service` recognises it, so the replacement
+    carries the same two.
     """
-    return [
+    orden = [
         sys.executable,
         "-m",
         "multiagentg.presentation.cli",
@@ -228,6 +294,10 @@ def _orden_del_relevo(registro: Registro) -> list[str]:
         "--host",
         registro.host,
     ]
+    if registro.instancia:
+        orden += ["--data-dir", registro.carpeta]
+        orden += ["--daemon-instance", registro.instancia]
+    return orden
 
 
 @contextlib.contextmanager
@@ -246,6 +316,16 @@ def _destino_de_la_salida(salida_a: Path | None):
         salida_a.parent.mkdir(parents=True, exist_ok=True)
     with open(salida_a, "a", encoding="utf-8", errors="replace") as archivo:
         yield archivo
+
+
+#: Who has to know the pid of a replacement before it is one. The per-user
+#: service installs its own (spec 028); a foreground server has nobody to tell.
+_ANUNCIAR: list[Callable[[int], None]] = []
+
+
+def anunciar_con(anunciar: Callable[[int], None]) -> None:
+    """Call `anunciar` with the pid of each replacement this process launches."""
+    _ANUNCIAR.append(anunciar)
 
 
 def lanzar_relevo(
@@ -268,28 +348,40 @@ def lanzar_relevo(
 
     base = dict(os.environ if entorno is None else entorno)
     base[MARCA] = str(registro.port)
-    banderas = 0
-    if sys.platform == "win32":
+    # The server works from its state folder, and `-m` looks for modules in the
+    # current one first: what somebody left there is not the product.
+    base["PYTHONSAFEPATH"] = "1"
+    opciones: dict[str, Any] = {"env": base}
+    if registro.instancia:
+        # Launched as `mag service start` launches it, so that stopping it later
+        # reaches it the same way, and with the same log.
+        opciones = detached_launch(base)
+        salida_a = salida_a or bitacora.del_servicio(registro.carpeta)
+    elif sys.platform == "win32":
         # CREATE_NO_WINDOW: the replacement has no window of its own, whatever
         # the console of the process that died was doing (the window of the
         # product spawns the server the same way, `motor.rs`).
-        banderas = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        opciones["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with _destino_de_la_salida(salida_a) as destino:
         hijo = subprocess.Popen(
             _orden_del_relevo(registro),
             stdin=subprocess.PIPE,
             stdout=destino,
             stderr=subprocess.STDOUT,
-            env=base,
-            creationflags=banderas,
+            **opciones,
         )
         # `stdin=PIPE` hands a buffered writer; the parameter of the frame's
         # writer asks for `BinaryIO`, which the stubs type as a union with None.
         # The cast states what the pipe already is, and a pipe that is not there
         # is an OSError of the write, which is handled below.
+        # Announced first: whoever stops the service must find the replacement
+        # even if the command that asked for it is not there any more, so one
+        # that cannot be announced gets no credentials and does not take over.
         try:
+            for anunciar in _ANUNCIAR:
+                anunciar(hijo.pid)
             canal_token.write(cast("BinaryIO", hijo.stdin), token, aprobacion)
-        except OSError:
+        except Exception:
             hijo.kill()
             raise
     return hijo.pid
@@ -428,20 +520,101 @@ def solicitar_reinicio(
 _SERVIDOR: list[Any] = []
 
 
+class Final:
+    """The end of this process, by a moment that can only come closer.
+
+    A server that has closed everything can still be a process: the interpreter
+    waits for its threads, and one of them may be waiting for a model for as long
+    as the model likes. It keeps the lock of the state folder meanwhile, so the
+    server that should follow cannot start.
+    """
+
+    def __init__(self) -> None:
+        self._limite: float | None = None
+        self._cambio = threading.Condition()
+
+    def antes_de(self, segundos: float) -> None:
+        """End the process in `segundos` at most, unless it ends by itself."""
+        limite = time.monotonic() + segundos
+        with self._cambio:
+            nuevo = self._limite is None
+            if self._limite is None or limite < self._limite:
+                self._limite = limite
+            self._cambio.notify()
+        if nuevo:
+            threading.Thread(target=self._vigilar, name="final", daemon=True).start()
+
+    def anular(self) -> None:
+        with self._cambio:
+            self._limite = None
+            self._cambio.notify()
+
+    def _vigilar(self) -> None:
+        with self._cambio:
+            while self._limite is not None:
+                resto = self._limite - time.monotonic()
+                if resto <= 0:
+                    break
+                self._cambio.wait(resto)
+            else:
+                return
+        with contextlib.suppress(Exception):
+            sys.stderr.write("The server is closed and its process is ended.\n")
+            sys.stderr.flush()
+        os._exit(0)
+
+
+#: The end of the process of each server above, in the same order.
+_FINALES: list[Final] = []
+
+
 def instalar_servidor(servidor: Any) -> None:
     """Remember the server this process runs, so a request can stop it."""
     _SERVIDOR.append(servidor)
 
 
-def solicitar_salida() -> None:
+def servir(servidor: Any, dedicado: bool = False) -> None:
+    """Run `servidor`, and do not let the process outlive it for long.
+
+    `dedicado` says that the process exists for this server and nothing follows
+    it, like the worker of the per-user service. Otherwise the end is only forced
+    while `run` has not returned or when a replacement is waiting.
+    """
+    final = Final()
+    _FINALES.append(final)
+    sirve = getattr(servidor, "serve", None)
+    if sirve is not None:
+
+        async def serve(sockets: Any = None) -> None:
+            try:
+                await sirve(sockets)
+            finally:
+                final.antes_de(REMATE_S)
+
+        servidor.serve = serve
+    try:
+        servidor.run()
+    finally:
+        if final in _FINALES:
+            _FINALES.remove(final)
+            if not dedicado:
+                final.anular()
+
+
+def solicitar_salida(drenaje_s: int = DRENAJE_S) -> None:
     """Ask uvicorn to stop serving: the graceful exit of a running server.
 
     uvicorn checks `should_exit` between requests, so a request that answers
-    first —this one— is answered, and the shutdown starts afterwards.
+    first —this one— is answered, and the shutdown starts afterwards. From here
+    on the process has a last moment, and `servir` can no longer lift it.
     """
     for servidor in _SERVIDOR:
         with contextlib.suppress(AttributeError, TypeError):
+            servidor.config.timeout_graceful_shutdown = drenaje_s
+        with contextlib.suppress(AttributeError, TypeError):
             servidor.should_exit = True
+    while _FINALES:
+        _FINALES.pop().antes_de(SALIDA_S)
 
 
 def instalar_ruta(app, token: str, aprobacion: str, registro: Registro | None) -> None:

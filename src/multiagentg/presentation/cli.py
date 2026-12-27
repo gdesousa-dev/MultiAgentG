@@ -1,5 +1,5 @@
 """Command-line interface for MultiAgentG (mag: version, doctor, server,
-pair, install-agent, uninstall, bench, ladder, health, reset, capas,
+service, pair, install-agent, uninstall, bench, ladder, health, reset, capas,
 loop-post-pr, brain, cerebro, comando, run, acp, tui, deshacer, formato, env,
 secreto, mcp, plugins-terminal, conversacion, logs, stats, api)."""
 
@@ -130,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Además emite un enlace de emparejamiento: un solo uso, cinco "
         "minutos, solo de loopback (B-37).",
     )
+    server_parser.add_argument(
+        "--daemon-instance",
+        default=argparse.SUPPRESS,
+        metavar="UUID",
+        help="Internal: how `mag service` names the worker it launches.",
+    )
     # B-15: los knobsdel servidor en el estado. `mag server` a secas arranca el
     # servidor; con `set`/`unset`/`get` cambia la configuración persistida y
     # reinicia el servidor que esté corriendo, que es la única forma de que un
@@ -194,6 +200,20 @@ def build_parser() -> argparse.ArgumentParser:
         "get", help="Lo guardado, por nombre: ningún valor de variable se imprime."
     )
     _argumentos_de_los_knobs(get_parser)
+
+    # Spec 028: the same server, detached from the terminal. No option chooses the
+    # folder, the host or the port: one service per state folder, on loopback.
+    service_parser = subparsers.add_parser(
+        "service", help="The background server of this user: one per state folder."
+    )
+    service_sub = service_parser.add_subparsers(dest="service_cmd", required=True)
+    for verb, text in (
+        ("status", "Print running, stopped, failed or unmanaged."),
+        ("start", "Launch it and print its private credential frame."),
+        ("stop", "Stop it. Only the process that `start` launched."),
+        ("restart", "Stop it and start it with new credentials."),
+    ):
+        service_sub.add_parser(verb, help=text)
 
     # B-37: el emparejamiento es `server` con el enlace emitido. No es un
     # servidor distinto ni un puerto distinto: es la misma app, el mismo canal
@@ -952,7 +972,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Gestiona los plugins locales que declara `plugins.toml` de la "
             "carpeta de estado: añade una carpeta que ya está dentro de la "
             "carpeta de plugins, lista lo declarado con su carga, comprueba o "
-            "actualiza su carga y quita una declaración. No copia ni borra "
+            "actualiza su carga y quita una declaración. `list`, `check` y "
+            "`update` ven también los plugins descubiertos en la carpeta de "
+            "plugins y en `.opencode/plugins/` del directorio actual, sin "
+            "autorizar ninguno de sus hooks. No copia ni borra "
             "código, no descarga nada, no ejecuta hooks y no toca "
             "`plugins_terminal.toml`, que se escribe a mano."
         ),
@@ -966,7 +989,8 @@ def build_parser() -> argparse.ArgumentParser:
         "ruta", help="Carpeta del plugin: relativa al directorio actual o absoluta."
     )
     listar_plugin = plugin_sub.add_parser(
-        "list", help="Lo declarado, con sus hooks y su estado de carga."
+        "list",
+        help="Lo declarado y lo descubierto, con sus hooks, su carga y su origen.",
     )
     listar_plugin.add_argument(
         "--builtin",
@@ -981,16 +1005,17 @@ def build_parser() -> argparse.ArgumentParser:
         "nombre",
         nargs="?",
         default=None,
-        help="Un plugin declarado (por defecto, todos).",
+        help="Un plugin declarado o descubierto (por defecto, todos).",
     )
     actualizar_plugin = plugin_sub.add_parser(
-        "update", help="Recarga en el registro de esta ejecución lo declarado."
+        "update",
+        help="Recarga en el registro de esta ejecución lo declarado y lo descubierto.",
     )
     actualizar_plugin.add_argument(
         "nombre",
         nargs="?",
         default=None,
-        help="Un plugin declarado (por defecto, todos).",
+        help="Un plugin declarado o descubierto (por defecto, todos).",
     )
     quitar_plugin = plugin_sub.add_parser(
         "remove", help="Quita la declaración NAME; su carpeta no se toca."
@@ -1391,36 +1416,29 @@ def _linea_gestionada(plataforma: str) -> str:
 
 def _origen_de_las_reglas(
     estado: Path,
-    proyecto: str,
     definicion: str,
     no_declarado: str | None = None,
     perfil: str | None = None,
 ) -> str:
     """Which layer the rule set in force comes from, said with its own file.
 
-    It is the same reading the resolver does, not a second resolution: the
-    project's `reglas` is ONE key (P-120), an agent definition carries its own
-    rules (P-125) and, with neither, the state's file or the default set is
-    what governs. An agent profile the product ships adds its rules after those.
+    It is the same reading the resolver does, not a second resolution: an agent
+    definition carries its own rules (P-125) and, without one, the system's file,
+    the state's or the default set is what governs. The rules of a project are
+    listed apart: they are limits added to these (ADR-0086). An agent profile the
+    product ships adds its rules after those.
     """
     from multiagentg.infrastructure.agent_server import mag_api
 
     if no_declarado:
         return "the defaults (the agent named is not declared)"
     if perfil:
-        de_base = _origen_de_las_reglas(estado, proyecto, "", None)
+        de_base = _origen_de_las_reglas(estado, "", None)
         return f"{de_base}, then those of the agent profile {perfil!r}"
     if definicion:
-        negadas = (
-            " and the deny rules of the system's permisos.toml"
-            if mag_api.denegaciones_de_sistema()
-            else ""
-        )
-        return f"the agent definition {definicion!r} of agents.toml{negadas}"
-    if mag_api._reglas_de_sistema() is not None:
+        return f"the agent definition {definicion!r} of agents.toml"
+    if mag_api.reglas_de_sistema() is not None:
         return "the system's permisos.toml"
-    if proyecto and mag_api._capa_de_permisos(proyecto) is not None:
-        return "the project layer (.mag/permisos.toml)"
     if (estado / "permisos.toml").is_file():
         return "the state's permisos.toml"
     return "the defaults (no permisos.toml declares any rule)"
@@ -1435,6 +1453,8 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     (`_valor_imprimible`); the exit code stays the environment's, so a broken
     configuration file is reported here and the checks above still decide.
     """
+    from multiagentg.application.command_gate import motivo_de_rechazo
+    from multiagentg.domain.risk.reglas import Regla
     from multiagentg.infrastructure import managed_config
     from multiagentg.infrastructure.agent_server import mag_api
     from multiagentg.infrastructure.managed_config import ManagedConfigError
@@ -1484,10 +1504,15 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
         definicion = str(fusionadas.get("agent", {}).get("definition", "") or "")
         origen_reglas = _origen_de_las_reglas(
             estado,
-            proyecto,
             definicion,
             contexto.agente_no_declarado,
             contexto.builtin_profile,
+        )
+        retenido = gate_ejecucion.retenido_en(proyecto or None, contexto)
+        suyas = (
+            tuple(Regla(**fila) for fila in mag_api.reglas_del_proyecto(proyecto) or ())
+            if proyecto and motivo_de_rechazo(contexto) is None
+            else ()
         )
     except (mag_api.MagApiError, ManagedConfigError) as exc:
         salida.append(f"  merged result   cannot be read: {exc}")
@@ -1525,12 +1550,40 @@ def _lineas_de_configuracion(args: argparse.Namespace) -> list[str]:
     salida.append(
         "    hooks     " + ", ".join(f"{hook['name']}={hook['mode']}" for hook in hooks)
     )
-    salida.append(f"    rules     {len(contexto.reglas)}, from {origen_reglas}")
-    for numero, regla in enumerate(contexto.reglas, start=1):
+    if retenido:
         salida.append(
-            f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
-            f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+            f"    held back {', '.join(retenido)}: looser than what governs "
+            "without the project"
         )
+    en_vigor = contexto.reglas[: len(contexto.reglas) - len(suyas)]
+    listas = [(en_vigor, origen_reglas)]
+    if suyas:
+        listas.append(
+            (
+                suyas,
+                "the project layer (.mag/permisos.toml): they only add limits, the "
+                "stricter verdict wins",
+            )
+        )
+    listas += [
+        (reglas, "what governs without the project: the stricter verdict wins")
+        for reglas in dict.fromkeys(tope.reglas for tope in contexto.topes)
+        if reglas not in (contexto.reglas, en_vigor)
+    ]
+    if contexto.reglas_del_sistema is not None:
+        listas.append(
+            (
+                contexto.reglas_del_sistema,
+                "the system's permisos.toml: the stricter verdict of the two wins",
+            )
+        )
+    for reglas, origen_de_estas in listas:
+        salida.append(f"    rules     {len(reglas)}, from {origen_de_estas}")
+        for numero, regla in enumerate(reglas, start=1):
+            salida.append(
+                f"      {numero:>3}  {_valor_imprimible(regla.herramienta):<8} "
+                f"{_valor_imprimible(regla.patron):<28} {regla.veredicto}"
+            )
     return salida
 
 
@@ -1746,6 +1799,69 @@ def _cerrar_fila(stream) -> None:
 
 
 def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) -> int:
+    # Spec 028: the worker of `mag service` has no terminal, so its output goes
+    # to its log from the first line, before anything here can print.
+    instancia = getattr(args, "daemon_instance", "")
+    registro_del_servicio = None
+    if instancia:
+        from multiagentg.infrastructure.logs import bitacora
+        from multiagentg.infrastructure.service import log, process, state
+
+        if not state.is_instance(instancia):
+            stream.write("Error: --daemon-instance is not a UUID\n")
+            return 1
+        args.data_dir = Path(args.data_dir or doctor.default_state_dir()).resolve()
+        process.give_children_a_hidden_console()
+        registro_del_servicio = log.redirect_output(
+            bitacora.del_servicio(args.data_dir)
+        )
+        stream = sys.stdout
+    es_relevo = bool(os.environ.get("MAG_RELEVO"))
+    if instancia or es_relevo:
+        # Only for the launch: the programs the agent runs do not need it.
+        os.environ.pop("PYTHONSAFEPATH", None)
+
+    # Spec 028: one server per state folder. The lock is held until this one
+    # stops serving, and the one that already has it is never touched. Taken
+    # before anything is loaded, so that a refusal is immediate; a replacement
+    # takes it later, because it can load while its predecessor leaves.
+    from multiagentg.infrastructure.service import state as service_state
+
+    carpeta = Path(args.data_dir or doctor.default_state_dir()).expanduser().resolve()
+    candado = service_state.lifetime_lock(carpeta)
+    try:
+        if not es_relevo and not candado.acquire(
+            wait=True, timeout=_ESPERA_DEL_CANDADO_S
+        ):
+            stream.write(_carpeta_ocupada(carpeta))
+            return 1
+        return _preparar_servidor(
+            args, stream, candado, registro_del_servicio, emparejar=emparejar
+        )
+    finally:
+        candado.release()
+
+
+#: Longer than the instant for which `mag doctor` takes the lock to look at it.
+_ESPERA_DEL_CANDADO_S = 2.0
+
+
+def _carpeta_ocupada(carpeta: Path) -> str:
+    return (
+        f"Error: another MultiAgentG server is using {carpeta}; it was left "
+        "running. Close it first (`mag service stop` if it is the service).\n"
+    )
+
+
+def _preparar_servidor(
+    args: argparse.Namespace,
+    stream,
+    candado,
+    registro_del_servicio,
+    *,
+    emparejar: bool,
+) -> int:
+    """Read what the server starts with, and serve once the folder is its own."""
     from multiagentg.infrastructure import canal_token
 
     # Bind lo decide el montaje del agent-server: siempre 127.0.0.1, haya auth o no.
@@ -1766,10 +1882,15 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     vendor = _vendor_dir()
     if vendor is not None and str(vendor) not in sys.path:
         sys.path.insert(0, str(vendor))
-    _persistencia_vendor(
-        Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
-        os.environ,
-    )
+    # What is loaded here is not what the user started `mag` with, and a key of
+    # the store must not pass for one the user exported: the names are noted.
+    from multiagentg.infrastructure.launch_environment import recording
+
+    with recording(os.environ):
+        _persistencia_vendor(
+            Path(args.data_dir) if args.data_dir else doctor.default_state_dir(),
+            os.environ,
+        )
     # B-15: el entorno que el estado declara (`[server].env`) entra en el
     # entorno de ESTE proceso antes de que nada lo lea, y lo que el entorno ya
     # trae gana: un lanzador que pone una variable está hablando de esta corrida.
@@ -1778,7 +1899,8 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     from multiagentg.infrastructure.managed_config import ManagedConfigError
 
     try:
-        os.environ.update(entorno_servidor.entorno_del_servidor())
+        with recording(os.environ):
+            os.environ.update(entorno_servidor.entorno_del_servidor())
     except ManagedConfigError:
         raise  # the system's refusal stops the start: no default stands in
     except Exception as e:  # un estado ilegible no debe impedir arrancar
@@ -1809,6 +1931,10 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     except canal_token.ChannelError as e:
         stream.write(f"Error: el canal privado del token no se pudo leer: {e}\n")
         return 1
+    if registro_del_servicio is not None:
+        registro_del_servicio.hide(
+            auth_token, aprobacion, os.environ.get("OH_SECRET_KEY")
+        )
     if not auth_token:
         stream.write(
             "Error: sin token de sesión. Entrégalo por el canal privado —una "
@@ -1841,6 +1967,30 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     # fija antes de entrar, porque `--data-dir` puede ser relativo.
     legacy_cfg.data_dir = Path(legacy_cfg.data_dir).expanduser().resolve()
     legacy_cfg.data_dir.mkdir(parents=True, exist_ok=True)
+
+    # Already taken, unless this is a replacement: its predecessor is on its way
+    # out, and frees it when it ends.
+    if not candado.acquire(wait=True, timeout=relevo.ESPERA_S):
+        stream.write(_carpeta_ocupada(legacy_cfg.data_dir))
+        return 1
+    # The mark has done its work: a server the agent starts has no predecessor.
+    os.environ.pop(relevo.MARCA, None)
+    return _servir(args, stream, legacy_cfg, host, aprobacion, emparejar=emparejar)
+
+
+def _servir(
+    args: argparse.Namespace,
+    stream,
+    legacy_cfg,
+    host: str,
+    aprobacion: str | None,
+    *,
+    emparejar: bool,
+) -> int:
+    """Mount the server on its state folder and serve until it is asked to stop."""
+    from multiagentg.infrastructure.agent_server import relevo
+
+    instancia = getattr(args, "daemon_instance", "")
     os.chdir(legacy_cfg.data_dir)
 
     try:
@@ -1870,7 +2020,17 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
     # lee el registro: `entorno_servidor` la resuelve igual
     # (`_carpeta_de_estado`), y un registro en otra carpeta sería un servidor que
     # el comando que lo busca no encontraría.
-    registro = relevo.escribir(doctor.default_state_dir(), legacy_cfg.port, host)
+    # Unless somebody is serving that folder, and then the record there is of
+    # that server: this one, of another folder, leaves its own in its own.
+    casa = doctor.default_state_dir().resolve()
+    if instancia or (casa != legacy_cfg.data_dir and _otro_la_sirve(casa)):
+        casa = legacy_cfg.data_dir
+    registro = relevo.escribir(
+        casa,
+        legacy_cfg.port,
+        host,
+        instancia,
+    )
 
     try:
         import uvicorn
@@ -1945,7 +2105,7 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             # B-15: el objeto servidor queda a mano de `relevo`, que es lo que
             # `POST /api/motor/reiniciar` usa para pedir la salida elegante.
             relevo.instalar_servidor(servidor)
-            hilo = threading.Thread(target=servidor.run, daemon=True)
+            hilo = threading.Thread(target=relevo.servir, args=(servidor,), daemon=True)
             hilo.start()
             # Un solo exe en ejecución: al abrir, todo arranca; al cerrar
             # esta ventana, el hilo muere y con él el servidor.
@@ -1961,7 +2121,32 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
             uvicorn.Config(app, host=mount.host, port=mount.port, log_level="info")
         )
         relevo.instalar_servidor(servidor)
-        servidor.run()
+        if not instancia:
+            relevo.servir(servidor)
+            return 0
+        from multiagentg.infrastructure.service import farewell, lifecycle
+
+        # What `mag service stop` does: `SIGTERM` on POSIX, which uvicorn hears
+        # by itself, and this request on Windows. A browser that keeps a stream
+        # open must not make either of them long.
+        servidor.config.timeout_graceful_shutdown = relevo.DRENAJE_AL_PARAR_S
+        relevo.anunciar_con(
+            lambda pid: lifecycle.announce(
+                legacy_cfg.data_dir, instancia, mount.host, mount.port, pid
+            )
+        )
+        try:
+            farewell.listen(
+                instancia,
+                os.getpid(),
+                lambda: relevo.solicitar_salida(relevo.DRENAJE_AL_PARAR_S),
+            )
+        except OSError as e:
+            stream.write(f"Warning: `mag service stop` will have to force: {e}\n")
+        with lifecycle.publication(
+            legacy_cfg.data_dir, instancia, mount.host, mount.port, servidor
+        ):
+            relevo.servir(servidor, dedicado=True)
         return 0
     except Exception as e:
         stream.write(f"Error arrancando servidor: {e}\n")
@@ -1969,6 +2154,70 @@ def _run_server(args: argparse.Namespace, stream, *, emparejar: bool = False) ->
 
         stream.write(traceback.format_exc() + "\n")
         return 1
+
+
+def _run_service(args: argparse.Namespace) -> int:
+    """`mag service status/start/stop/restart` (spec 028).
+
+    The output is a contract, byte for byte: the state, or the credential frame,
+    on the standard output; and one `error:` line on the other when it failed.
+    The frame only goes to a terminal whose user asks for it (`start`, `restart`).
+    """
+    from multiagentg.infrastructure.service.lifecycle import Service
+    from multiagentg.infrastructure.service.log import one_line
+    from multiagentg.infrastructure.service.state import ServiceError
+
+    service = Service(doctor.default_state_dir().resolve())
+    try:
+        if args.service_cmd == "status":
+            service.status(lambda word: _escribir_exacto(sys.stdout, f"{word}\n"))
+        elif args.service_cmd == "stop":
+            service.stop()
+            _escribir_exacto(sys.stdout, "stopped\n")
+        elif not _user_takes_the_credentials():
+            # Refused before anything starts or stops: a service whose
+            # credentials nobody receives is of no use.
+            _escribir_exacto(
+                sys.stderr,
+                f"error: {args.service_cmd} prints the service's credentials: "
+                "run it in a terminal and answer yes\n",
+            )
+            return 1
+        else:
+            launch = service.start if args.service_cmd == "start" else service.restart
+            _escribir_exacto(sys.stdout, launch().decode("utf-8"))
+    except (ServiceError, OSError) as e:
+        _escribir_exacto(sys.stderr, f"error: {one_line(str(e))}\n")
+        return 1
+    return 0
+
+
+def _user_takes_the_credentials() -> bool:
+    """Whether someone at a terminal says yes to printing the credentials there."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    _escribir_exacto(
+        sys.stderr,
+        "The credentials of the service will be printed on this terminal. "
+        "Type yes to go on: ",
+    )
+    return sys.stdin.readline().strip().lower() == "yes"
+
+
+def _escribir_exacto(stream, texto: str) -> None:
+    """Write these bytes: a text stream of Windows would change the newlines."""
+    stream.flush()
+    stream.buffer.write(texto.encode("utf-8"))
+    stream.buffer.flush()
+
+
+def _otro_la_sirve(carpeta: Path) -> bool:
+    from multiagentg.infrastructure.service import state
+
+    try:
+        return state.lifetime_lock_held(carpeta)
+    except state.StateError:
+        return True
 
 
 _AFIRMATIVAS = ("s", "si", "sí", "y", "yes")
@@ -2660,7 +2909,18 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
         if resultado.agent:
             stream.write(f"(agente declarado: {resultado.agent})\n")
         stream.write((resultado.text or "(el agente no dejó texto)") + "\n")
-    if resultado.permission != resultado.stored_permission:
+    if resultado.held_back:
+        sys.stderr.write(
+            "Aviso: the project asks for more than you have without it, and it is "
+            f"held back: {', '.join(resultado.held_back)}.\n"
+        )
+    if resultado.permission_fixed_by:
+        sys.stderr.write(
+            f"Aviso: the run used the permission mode «{resultado.permission}»: "
+            f"{resultado.permission_fixed_by} fixes it, and --permission does not "
+            "change it.\n"
+        )
+    elif resultado.permission != resultado.stored_permission:
         # El modo guardado pide confirmaciones y aquí no hay quien las dé: se
         # dice en voz alta en vez de cambiarlo en silencio.
         sys.stderr.write(
@@ -2914,12 +3174,26 @@ def _reinicio_del_servidor(args: argparse.Namespace, stream) -> int:
     restarts nor announces (B-15). The answer is the one measured by
     `relevo.solicitar_reinicio`, never an assumption: the process that served
     the port stopped answering and a different run answers it now.
+
+    When that server is the per-user service (spec 028), the restart is one more
+    lifecycle command: it takes its turn, and it ends when the replacement is the
+    one `mag service` knows.
     """
     from multiagentg.infrastructure.agent_server import relevo
+    from multiagentg.infrastructure.service.lifecycle import Service
+    from multiagentg.infrastructure.service.state import ServiceError
 
+    carpeta = _carpeta_de_los_knobs(args)
+    registro = relevo.leer(carpeta)
     try:
-        resultado = relevo.solicitar_reinicio(carpeta=_carpeta_de_los_knobs(args))
-    except relevo.RelevoError as e:
+        if registro is not None and registro.instancia:
+            with Service(Path(registro.carpeta)).handoff() as reemplazado:
+                resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+                if resultado.estado == "reiniciado":
+                    reemplazado()
+        else:
+            resultado = relevo.solicitar_reinicio(carpeta=carpeta)
+    except (relevo.RelevoError, ServiceError) as e:
         stream.write(f"Aviso: el cambio está guardado, pero {e}\n")
         return 1
     if resultado.estado == "sin-servidor":
@@ -3708,6 +3982,7 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
     """
     from multiagentg.infrastructure import doctor
     from multiagentg.infrastructure.plugins import terminal
+    from multiagentg.infrastructure.plugins.descubrimiento import legible
 
     estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
     resultado = terminal.resolver(
@@ -3730,11 +4005,11 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
             opciones = ", ".join(
                 f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
             )
-            linea += f"\topciones: {opciones}"
-        linea += f"\t({plugin.motivo})"
+            linea += f"\topciones: {legible(opciones)}"
+        linea += f"\t({legible(plugin.motivo)})"
         stream.write(linea + "\n")
     for entrada, motivo in resultado.rechazados:
-        stream.write(f"rechazado: {entrada} — {motivo}\n")
+        stream.write(f"rechazado: {legible(entrada)} — {legible(motivo)}\n")
     return 0
 
 
@@ -3744,32 +4019,34 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
     The grammar, the output and the exit codes live here; what each command
     means (strict reads, atomic writes, registry lifetime) lives in
     `infrastructure.plugins.lifecycle`, which answers lines and a code.
-    `add` and `remove` never load a source, not even with the switch off.
+    `add` and `remove` never load a source, not even with the switch off. The
+    other three discover the plugins of the project the command runs in.
     """
     from multiagentg.infrastructure.plugins import lifecycle
+    from multiagentg.infrastructure.plugins.descubrimiento import legible
 
     if args.plugin_cmd == "add":
         try:
             fuente = lifecycle.anadir(args.nombre, args.ruta)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {exc}\n")
+            stream.write(f"Error: {legible(str(exc))}\n")
             return 1
-        stream.write(f"plugin {args.nombre.strip()} añadido: {fuente}\n")
+        stream.write(f"plugin {args.nombre.strip()} añadido: {legible(fuente)}\n")
         return 0
     if args.plugin_cmd == "remove":
         try:
             lifecycle.quitar(args.nombre)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {exc}\n")
+            stream.write(f"Error: {legible(str(exc))}\n")
             return 1
         stream.write(f"plugin {args.nombre.strip()} quitado\n")
         return 0
     if args.plugin_cmd == "list":
-        salida = lifecycle.listar(con_builtin=args.builtin)
+        salida = lifecycle.listar(con_builtin=args.builtin, cwd=Path.cwd())
     elif args.plugin_cmd == "check":
-        salida = lifecycle.comprobar(args.nombre)
+        salida = lifecycle.comprobar(args.nombre, cwd=Path.cwd())
     else:
-        salida = lifecycle.actualizar(args.nombre)
+        salida = lifecycle.actualizar(args.nombre, cwd=Path.cwd())
     for linea in salida.lineas:
         stream.write(linea + "\n")
     return salida.codigo
@@ -4868,6 +5145,8 @@ def _ejecutar(argv: Sequence[str] | None) -> int:
         if getattr(args, "server_cmd", ""):
             return _run_server_knobs(args, sys.stdout)
         return _run_server(args, sys.stdout, emparejar=args.pair)
+    if args.command == "service":
+        return _run_service(args)
     if args.command == "pair":
         return _run_server(args, sys.stdout, emparejar=True)
     if args.command == "install-agent":

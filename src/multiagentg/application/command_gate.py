@@ -80,21 +80,26 @@ ejecución es de infraestructura.
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from multiagentg.application.external_boundary import (
+    HERRAMIENTA_EXTERNA,
     forma_fuera,
+    fuera_del_proyecto,
     regla_externa,
     veredicto_externo,
 )
 from multiagentg.application.gate_rutas import (
     Variables,
+    dispositivo_de_windows,
     es_incierta,
     forma_canonica,
+    formas_canonicas,
     formas_para_reglas,
     governing_rule_among,
+    regla_de_ruta,
     regla_que_deniega,
     ruta_protegida_tocada,
 )
@@ -143,6 +148,7 @@ __all__ = [
     "decidir_shell",
     "directorio_de_trabajo",
     "is_plan_file",
+    "motivo_de_rechazo",
     "refused_by_name",
 ]
 
@@ -175,6 +181,10 @@ class ContextoDePuerta:
     agente: AgentMode = AgentMode.BUILD
     permiso: PermissionMode = PermissionMode.PREGUNTAR
     reglas: tuple[Regla, ...] = REGLAS_DEFECTO
+    #: The rules the system declares, when `reglas` are those of an agent's
+    #: definition; None when `reglas` already are the only list. Both are
+    #: evaluated and the stricter verdict wins (`_con_el_sistema`).
+    reglas_del_sistema: tuple[Regla, ...] | None = None
     pre_tool: str = "allow"
     #: Ficheros o directorios que ningún comando ni herramienta puede nombrar, en
     #: ningún modo y diga lo que diga `permisos.toml`: el `.env` del estado, que
@@ -224,10 +234,24 @@ class ContextoDePuerta:
     #: allowed, ahead of every other reason: a default standing in for what the
     #: user or the administrator declared could allow what they forbade.
     configuracion_ilegible: str | None = None
+    #: The readings that decide in the place of this one, when a project's `.mag/`
+    #: declares something: the project's first, then what governs without it. The
+    #: strictest verdict wins (`_sin_aflojar`, ADR-0086), so a project only adds
+    #: limits. The modes, the hook and the step cap here are the strictest ones.
+    topes: tuple["ContextoDePuerta", ...] = ()
+    #: The limits of the agent in force that are looser than the user's own, and
+    #: are held back for that. It decides nothing: it is what a report says.
+    retenido: tuple[str, ...] = ()
 
     def rule_lists(self) -> tuple[tuple[Regla, ...], ...]:
-        """Every list a `deny` may win in: the rules in force and the declared."""
-        return (self.reglas, *self.declared_lists)
+        """Every list a `deny` may win in: the rules in force, the declared and
+        the system's; with `topes`, those of every reading.
+        """
+        if self.topes:
+            return tuple(lista for tope in self.topes for lista in tope.rule_lists())
+        sistema = self.reglas_del_sistema
+        propias = (self.reglas, *self.declared_lists)
+        return propias if sistema is None else (*propias, sistema)
 
     def denies_something_of(self, herramienta: str) -> bool:
         """Whether some `deny` rule is about this tool, whatever its pattern."""
@@ -485,19 +509,23 @@ def _frontera_de_herramienta(
     """
     if not recurso or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
         return None
-    canonica, fuera = forma_fuera(recurso[1], contexto.variables, cwd, cwd)
-    if not fuera:
-        return None
-    veredicto = veredicto_externo(contexto.reglas, canonica, contexto.variables)
-    if veredicto == "allow":
-        return None
-    if veredicto == "deny":
+    fuera = {
+        veredicto_externo(contexto.reglas, canonica, contexto.variables): canonica
+        for canonica in formas_canonicas(
+            recurso[1], contexto.variables, cwd, literal=True
+        )
+        if fuera_del_proyecto(canonica, cwd)
+    }
+    if "deny" in fuera:
+        canonica = fuera["deny"]
         regla = regla_externa(contexto.reglas, canonica, contexto.variables)
         return (
             "deny",
             f"una regla de permisos deniega «{recurso[1]}» fuera del proyecto "
             f"(external_directory {regla.patron if regla else '*'})",
         )
+    if "ask" not in fuera:
+        return None
     return (
         "ask",
         f"«{recurso[1]}» cae fuera del proyecto y ninguna regla "
@@ -678,6 +706,38 @@ def _riesgo_de_git(guion: Analisis) -> str | None:
     return None
 
 
+#: What `mag mcp` does to the user's servers. `list` only reads them.
+_MCP_CHANGES = frozenset({"add", "remove", "auth", "logout"})
+
+#: What of `mag service` prints the credentials of the server it starts.
+_SERVICE_STARTS = frozenset({"start", "restart"})
+
+
+def _is_this_product(word: str) -> bool:
+    """Whether `word` names the CLI: the program, or its module after `-m`."""
+    name = word.removeprefix("-m").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        name = name.removesuffix(suffix)
+    return name in ("mag", "multiagentg") or name.startswith("multiagentg.")
+
+
+def _runs_of_this_product(
+    guion: Analisis, command: str, actions: frozenset[str]
+) -> bool:
+    """Whether a command of the script runs one of `actions` of `mag <command>`."""
+    for invocation in guion.invocaciones:
+        words = [invocation.programa or "", *(w.texto for w in invocation.palabras)]
+        for index, word in enumerate(words):
+            rest = words[index + 1 :]
+            if (
+                _is_this_product(word)
+                and command in rest
+                and not actions.isdisjoint(rest[rest.index(command) + 1 :])
+            ):
+                return True
+    return False
+
+
 def _negativa_de_agente(
     contexto: ContextoDePuerta, riesgo: SecurityRisk
 ) -> Decision | None:
@@ -718,6 +778,81 @@ def _negativa_de_agente(
     )
 
 
+def motivo_de_rechazo(contexto: ContextoDePuerta) -> str | None:
+    """Why this context runs nothing at all, or None when it decides per action."""
+    negativa = _negativa_de_agente(contexto, SecurityRisk.UNKNOWN)
+    return None if negativa is None else negativa.motivo
+
+
+def _sin_aflojar(
+    contexto: ContextoDePuerta, decidir: Callable[[ContextoDePuerta], Decision]
+) -> Decision:
+    """The strictest decision of the readings in `topes`.
+
+    They are decided apart, each with its own rules and mode, so the exceptions
+    the user makes inside their own denials stay exceptions, and a rule of a
+    project is not read as an answer to a question of the user.
+    """
+    decisiones = [decidir(tope) for tope in contexto.topes]
+    estricta = max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+    if estricta.accion is decisiones[0].accion:
+        return decisiones[0]
+    return replace(
+        estricta,
+        motivo=f"{estricta.motivo}; the project's .mag/ does not lift it",
+    )
+
+
+#: What the system says of a path outside the project when it declares no rule
+#: about it: nothing. Without it, that family's default would count as an `ask`.
+_SIN_FRONTERA = Regla(HERRAMIENTA_EXTERNA, "*", "allow")
+
+
+def _con_el_sistema(
+    contexto: ContextoDePuerta,
+    decidir: Callable[[ContextoDePuerta], Decision],
+    *,
+    pregunta: bool = True,
+) -> Decision:
+    """The decision of an agent's definition, no looser than the system's rules.
+
+    The two lists are evaluated apart and the stricter verdict wins, so the
+    exceptions of each one stay in its own order: joining them would let the
+    system's `ask *` soften a `deny` of the definition, or lift the system's own
+    `allow`. What the system denies is denied and what one of its `ask` rules
+    matches is confirmed, whatever the definition's rules and mode say; what it
+    allows, or says nothing about, the definition decides.
+
+    `bypass` leaves the rules alone with the decision. An `ask` rule adds
+    nothing to a decision, so the second reading turns each one into a `deny`:
+    it stops exactly what the rule matches. `pregunta` turns that reading off.
+    """
+    sistema = contexto.reglas_del_sistema or ()
+    solo = replace(contexto, reglas_del_sistema=None)
+    propia = decidir(solo)
+    if propia.accion is Accion.DENEGAR:
+        return propia
+    base = replace(solo, permiso=PermissionMode.BYPASS)
+    negada = decidir(replace(base, reglas=(_SIN_FRONTERA, *sistema)))
+    if negada.accion is Accion.DENEGAR:
+        return negada
+    if propia.accion is Accion.CONFIRMAR or not pregunta:
+        return propia
+    frenan = tuple(
+        replace(regla, veredicto="deny") if regla.veredicto == "ask" else regla
+        for regla in sistema
+    )
+    pedida = decidir(replace(base, reglas=(_SIN_FRONTERA, *frenan)))
+    if pedida.accion is Accion.PERMITIR:
+        return propia
+    return Decision(
+        Accion.CONFIRMAR,
+        propia.riesgo,
+        "the system's permission rules ask to confirm this, and the definition "
+        "of an agent does not lift them",
+    )
+
+
 def decidir_comando(
     comando: str, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -727,7 +862,15 @@ def decidir_comando(
     de los operandos se comparan con las reglas y las rutas protegidas como
     absolutas.
     """
+    if contexto.topes:
+        return _sin_aflojar(contexto, lambda uno: decidir_comando(comando, uno, cwd))
     sonda = es_sonda_de_ui(comando)
+    if contexto.reglas_del_sistema is not None:
+        return _con_el_sistema(
+            contexto,
+            lambda uno: decidir_comando(comando, uno, cwd),
+            pregunta=not sonda,
+        )
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
 
     negativa = _negativa_de_agente(contexto, riesgo)
@@ -754,6 +897,21 @@ def decidir_comando(
         if motivo is not None:
             return Decision(Accion.DENEGAR, riesgo, motivo)
     frontera = _frontera_del_guion(guion, contexto, cwd)
+    # A server is something the user declares: one the model added would get the
+    # network and the tools that nobody chose.
+    if _runs_of_this_product(guion, "mcp", _MCP_CHANGES):
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "the user's MCP servers are changed by the user only (`mag mcp`)",
+        )
+    if _runs_of_this_product(guion, "service", _SERVICE_STARTS):
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            "the service is started by the user only (`mag service`): it prints "
+            "the user's credentials",
+        )
 
     if _diff_opaco(guion, contexto):
         return Decision(
@@ -944,6 +1102,20 @@ def decidir_herramienta(
             denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
+
+    def con(uno: ContextoDePuerta) -> Decision:
+        return decidir_herramienta(
+            solo_lectura=solo_lectura,
+            riesgo=riesgo,
+            contexto=uno,
+            recurso=recurso,
+            cwd=cwd,
+        )
+
+    if contexto.topes:
+        return _sin_aflojar(contexto, con)
+    if contexto.reglas_del_sistema is not None:
+        return _con_el_sistema(contexto, con)
     negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
         return negativa
@@ -955,9 +1127,14 @@ def decidir_herramienta(
     )
     if contexto.agente == AgentMode.PLAN and not solo_lectura and not exenta:
         return Decision(Accion.DENEGAR, riesgo, _plan_refusal(contexto))
+    de_ruta = recurso is not None and recurso[0] in _HERRAMIENTAS_DE_RUTA
     protegida = (
         ruta_protegida_tocada(
-            recurso[1], contexto.rutas_protegidas, contexto.variables, cwd
+            recurso[1],
+            contexto.rutas_protegidas,
+            contexto.variables,
+            cwd,
+            literal=de_ruta,
         )
         if recurso
         else None
@@ -969,6 +1146,21 @@ def decidir_herramienta(
             f"«{recurso[1]}» es una ruta protegida ({protegida}): "
             "ninguna herramienta la toca",
         )
+    if (
+        recurso
+        and recurso[0] == "edit"
+        and any(
+            map(
+                dispositivo_de_windows,
+                formas_canonicas(recurso[1], contexto.variables, cwd, literal=True),
+            )
+        )
+    ):
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"«{recurso[1]}» nombra un dispositivo de Windows, no un fichero",
+        )
     declarada = _declared_denial(recurso, contexto, cwd) if recurso else None
     if declarada is not None:
         return Decision(Accion.DENEGAR, riesgo, declarada)
@@ -977,6 +1169,8 @@ def decidir_herramienta(
         return Decision(Accion.DENEGAR, riesgo, frontera[1])
     if plan_file is not None:
         regla = _rule_of_the_plan_file(plan_file, contexto, cwd)
+    elif recurso and de_ruta:
+        regla = regla_de_ruta(*recurso, contexto.reglas, contexto.variables, cwd)
     else:
         regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
     if regla is not None and regla.veredicto == "deny" and recurso:

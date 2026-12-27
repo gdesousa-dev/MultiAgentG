@@ -33,6 +33,8 @@ Qué se formatea:
   (que es `_recursos_de`, lo que la puerta ya usa para decidir un `edit`): no hay
   una segunda lista de ficheros. El editor de ficheros y `apply_patch` escriben;
   `view`, `grep` y `glob` solo leen y no se formatean.
+- Solo dentro de la carpeta de la conversación, y las rutas relativas son de ella
+  (las de un parche siempre lo son), no de la carpeta en la que corre el servidor.
 - Con `formato.formatear`, el mismo formateador de `mag formato`, que salta lo
   que no tiene herramienta y lo que está ignorado. Nunca se escribe un segundo
   formateador.
@@ -46,6 +48,7 @@ peor que dejarlo sin formatear.
 import functools
 import logging
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 from multiagentg.application.command_gate import is_plan_file
@@ -53,6 +56,7 @@ from multiagentg.application.hooks import Efecto, sentido_de_hook
 from multiagentg.infrastructure import formato
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    _directorio_de_trabajo,
     modo_de_hook,
     rutas_editadas,
 )
@@ -73,10 +77,30 @@ def _in_the_plan_folder(path: str) -> bool:
     return any(is_plan_file(Path(name).as_posix(), folder) for name in named)
 
 
-def _formatear_editadas(action_event) -> None:
-    """Formatea, una a una y en silencio, las rutas que esta acción escribió."""
+def _ficheros_escritos(action_event, carpeta: str | None) -> Iterator[Path]:
+    """Where the paths of the action lead, inside the folder of the conversation.
+
+    A relative path belongs to that folder: the server runs in another one, which
+    may hold a file with the same name. Links are followed before deciding, and a
+    file outside, or a conversation without a folder, gives nothing.
+    """
+    if not carpeta:
+        return
+    raiz = Path(carpeta).resolve()
     for ruta in rutas_editadas(action_event):
-        if not Path(ruta).is_file() or _in_the_plan_folder(ruta):
+        try:
+            fichero = (raiz / ruta).resolve()
+        except OSError, ValueError:
+            # A text that is no path: whoever wrote it has already said so.
+            continue
+        if fichero.is_relative_to(raiz):
+            yield fichero
+
+
+def _formatear_editadas(action_event, carpeta: str | None) -> None:
+    """Formatea, una a una y en silencio, las rutas que esta acción escribió."""
+    for ruta in _ficheros_escritos(action_event, carpeta):
+        if not ruta.is_file() or _in_the_plan_folder(str(ruta)):
             # Un parche que borra o mueve deja la ruta sin fichero: no hay nada
             # que formatear, y avisar sería ruido.
             continue
@@ -101,7 +125,8 @@ def _envolver_ejecucion(clase) -> None:
         eventos = original(self, conversation, action_event)
         sentido = sentido_de_hook("post_tool", modo_de_hook("post_tool"))
         if sentido.efecto is Efecto.PERMITIR:
-            _formatear_editadas(action_event)
+            carpeta = _directorio_de_trabajo(getattr(conversation, "state", None))
+            _formatear_editadas(action_event, carpeta)
         return eventos
 
     setattr(_execute_action_event, _MARCA, True)

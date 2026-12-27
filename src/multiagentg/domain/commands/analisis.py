@@ -309,7 +309,8 @@ def _invocacion(
     if comando.name is None:
         return None
     nodo = comando.name.node
-    hijos = nodo.named_children
+    # A name written after a redirection (`0<f rm x`) is a bare word of the tree.
+    hijos = nodo.named_children if nodo.type == "command_name" else [nodo]
     nombre = _valor(hijos[0], datos) if len(hijos) == 1 else None
     palabras = _palabras(comando, datos)
     nombre_programa = (
