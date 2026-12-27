@@ -524,9 +524,9 @@ def test_una_redeclaracion_por_id_fusiona_escalares_request_y_reglas(estado, tmp
 
     fusion = mag_api.leer_agentes(estado, str(proyecto))["revisor"]
 
-    # Later scalars replace the earlier ones, and the ones it does not name stay.
-    assert fusion.execution is AgentMode.BUILD
-    assert fusion.permission is PermissionMode.BYPASS
+    # A looser limit is held back, and what it does not name stays.
+    assert fusion.execution is AgentMode.PLAN
+    assert fusion.permission is PermissionMode.PREGUNTAR
     assert fusion.model == "modelo-dos"
     assert fusion.tools == ("terminal", "file_editor")
     # The rules append: the declared one first, the override's after, because
@@ -539,8 +539,8 @@ def test_una_redeclaracion_por_id_fusiona_escalares_request_y_reglas(estado, tmp
     # The gate decides with the MERGED definition, not with the state's one.
     mag_api.guardar_prefs({"agent": {"definition": "revisor"}})
     contexto = leer_contexto(str(proyecto))
-    assert contexto.agente is AgentMode.BUILD
-    assert contexto.permiso is PermissionMode.BYPASS
+    assert contexto.agente is AgentMode.PLAN
+    assert contexto.permiso is PermissionMode.PREGUNTAR
     assert decidir_comando("rm -rf /tmp/x", contexto).accion is Accion.DENEGAR
 
 

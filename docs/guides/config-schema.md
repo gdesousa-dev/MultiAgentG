@@ -86,7 +86,8 @@ tabs = "vertical"
 
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120).
-# What the project declares wins for the keys it names; everything it does
+# What the project declares wins for the keys it names, except that it only
+# tightens the ones that are limits (see below); everything it does
 # not name keeps the value of the state folder.
 [appearance]
 theme = "dark"
@@ -101,11 +102,13 @@ not: it denies everything until the file is right. Reading never writes: the
 state file stays the only file that is written (P-120), and the merged result is
 what the gate, the caps and the canvas read.
 
-The project wins also when it is the looser one: `agent.mode`,
-`agent.permission` and `agent.definition` of a repository replace the user's, and
-so do its `reglas` (the whole list) and each hook it declares in the other two
-files. Only the system layer resists them:
-[managed-config.md](managed-config.md#a-project-can-lift-what-the-user-denied).
+A key that is a limit is different: the schema publishes it with a `limite`, and
+there a project only tightens. A looser value is held back and the one below it
+stays, default included. They are `agent.mode`, `agent.permission`,
+`general.auto_accept`, the caps of `media.image` and `tool_output`, and
+`terminal.shell`, which a project does not set at all. The same holds for its
+rules, hooks and agents in the other files:
+[managed-config.md](managed-config.md#a-project-only-adds-limits).
 
 Above both sits the machine administrator's system directory, which wins per
 key over the project and the state folder and is never written: where it is, its

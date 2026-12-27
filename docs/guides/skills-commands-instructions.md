@@ -32,8 +32,8 @@ tool a rule names and the skill's own name as the pattern:
 
 ```toml
 # The state folder of the product, or the project layer, .mag/permisos.toml
-# next to the working tree (P-120): what the project declares wins for the keys
-# it names, everything else keeps the value of the state folder.
+# next to the working tree (P-120): the project's rules only add limits to the
+# ones of the state folder.
 [[reglas]]
 herramienta = "skill"
 patron     = "pdf-tools"

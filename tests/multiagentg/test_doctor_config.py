@@ -114,12 +114,13 @@ def test_doctor_muestra_la_fusion_con_la_capa_del_proyecto(
     assert f"project layer   {proyecto / '.mag'} (exists)" in salida
     assert "permisos.toml exists (1 rules)" in salida
     assert "agent.mode=plan" in salida
-    # `reglas` es UNA clave: las del proyecto sustituyen a las del estado.
+    # Las del proyecto se añaden a las del estado, que se siguen viendo.
+    assert "rules     1, from the state's permisos.toml" in salida
     assert "rules     1, from the project layer (.mag/permisos.toml)" in salida
-    assert "git status*" not in salida
     # Lo que imprime es lo que la puerta resuelve de verdad.
     resuelto = gate_ejecucion.leer_contexto(str(proyecto)).reglas
     assert [(r.herramienta, r.patron, r.veredicto) for r in resuelto] == [
+        ("bash", "git status*", "allow"),
         ("bash", "npm run *", "deny"),
     ]
     assert "npm run *" in salida

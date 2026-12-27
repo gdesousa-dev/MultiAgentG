@@ -34,12 +34,15 @@ even when both say the same. The check is made once, on the merged declaration, 
 
 | State entry | Project override | Result |
 |---|---|---|
-| `mode = "plan"` | `mode = "subagent"` | subagent, `build`: the replaced alias leaves nothing behind |
+| `mode = "plan"` | `mode = "subagent"` | disabled: the user's agent takes primary calls only, and a project does not open another way in |
+| `mode = "all"` | `mode = "subagent"` | subagent |
 | `execution = "plan"` | `mode = "build"` | refused |
 | `mode = "build"` | `execution = "plan"` | refused |
 
 A project layer that overrides an agent written by the product therefore uses `execution`, not a
-legacy `mode`.
+legacy `mode`. It narrows the agent and never widens it: a looser `execution`, `permission`, `mode`,
+`tools`, `steps` or `disabled` is held back
+([managed-config.md](managed-config.md#a-project-only-adds-limits)).
 
 ## Who may run as what
 

@@ -88,10 +88,11 @@ Readings taken while developing, for the audit to accept or refuse:
 5. **The published schema already names `managed`**, as the design asks; r2 is what reads it. Until then `mag doctor` on macOS says it is not read by this version.
 6. **Files beyond the table's list:** `application/command_gate.py` (the deny-everything mark of the context), `presentation/cli.py` in T2 (the refusal at the command line), a comment in `infrastructure/cerebros/claves_api.py`.
 7. **Versions** are 6.2.240 to 6.2.243 (assigned at the start of the work), not the next patch after 6.2.209; the branch is cut from `0f034288`.
-8. **The gate no longer degrades** (orchestrator, 2026-12-26; replaces "existing state/project degradation" of R3 for the gate): a `prefs.toml`, `permisos.toml` or `hooks.toml` of any layer that cannot be read denies everything. A project's external sections are skipped by `leer_prefs` instead of refused, and `PUT /api/prefs`/`/api/modos` answer the values in force. Point 2 still holds for the readers that are not the gate. Not changed: a valid project layer still overrides the state per key (P-120), so a repository can lift the user's own denials; the guides say it exactly (A023-08), and whether it should is the owner's decision.
+8. **The gate no longer degrades** (orchestrator, 2026-12-26; replaces "existing state/project degradation" of R3 for the gate): a `prefs.toml`, `permisos.toml` or `hooks.toml` of any layer that cannot be read denies everything. A project's external sections are skipped by `leer_prefs` instead of refused, and `PUT /api/prefs`/`/api/modos` answer the values in force. Point 2 still holds for the readers that are not the gate. Not changed: a valid project layer still overrides the state per key (P-120), so a repository could lift the user's own denials (A023-08). Replaced by point 12.
 9. **What the gate refuses in the state files** (A023-01, A023-07, A023-09): a file that is there and cannot be opened, an unknown section, key, hook or hook mode and an invalid value, also where a higher layer decides. The sections other modules model keep degrading in the state and project layers. The other readers drop an unknown key of the state, as before.
 10. **`PUT /api/permisos` answers `409` while the system declares `reglas`** (A023-10): the interface sends back the list it was shown, which would replace the user's rules.
 11. **`GET` and `PUT /api/modos` answer the modes of the gate** (A023-06), with `motivo` when it denies everything.
+12. **A project only adds limits** (owner, 2026-12-27, ADR-0086; replaces the last sentence of point 8): its values, rules, hooks and agents are decided together with what governs without it, and the stricter applies. It may tighten what the system declares too. `terminal.shell` and `[server]` are no longer read from a project.
 
 ## Deviations accepted in the audit
 
@@ -102,3 +103,4 @@ None yet.
 - 2026-12-26 · Owner decided B-5 (state-only approvals) and I-6 (no new substitution surface); spec approved under ADR-0078 and tasks opened.
 - 2026-12-26 · T1, T2 and T3 developed and committed; full suite left to CI, and r2 not opened.
 - 2026-12-26 · Audit of the revision: FAIL with 13 findings, A023-01 to A023-13, fixed on `fix/023-audit` in 6.2.400 to 6.2.410 (A023-08 in the documents only: the precedence is the owner's decision).
+- 2026-12-27 · The owner decided P-120: the stricter rule wins (ADR-0086). Implemented on `fix/config-and-web-safety`.

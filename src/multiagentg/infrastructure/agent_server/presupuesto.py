@@ -30,7 +30,7 @@ none is). A subagent's calls are its own agent's instead: they name it in a
 signed header (`agent_mark`). The money those identities spend is `UsoV1`'s,
 the one accounting;
 The two reads that force is made of —the state folder's `prefs.toml` and a
-project's `.mag/prefs.toml` layer, the project winning per key— are
+project's `.mag/prefs.toml` layer, which only tightens— are
 `section_in_force` and `section_of_file`, at the end of this file. They are
 shared with `websearch_route.politica_de_busqueda` (B-41): `[websearch]` is the
 same problem, also a section `leer_prefs` does not project, and a third copy of

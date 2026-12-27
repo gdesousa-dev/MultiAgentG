@@ -49,14 +49,16 @@ def test_el_shell_de_la_configuracion_llega_a_la_terminal(monkeypatch, tmp_path)
     assert spec.params["shell_path"] == "/bin/zsh"
 
 
-def test_la_capa_del_proyecto_elige_el_shell_de_su_terminal(monkeypatch, tmp_path):
+def test_la_capa_del_proyecto_no_elige_el_shell(monkeypatch, tmp_path):
+    """The shell is a program that runs with the first command allowed: one a
+    repository names would run with nobody asked (ADR-0086)."""
     _estado(monkeypatch, tmp_path, '[terminal]\nshell = "/bin/bash"\n')
     proyecto = _proyecto(tmp_path, '[terminal]\nshell = "pwsh"\n')
     spec = _Spec("terminal")
 
     herramientas._fijar_shell_de_la_terminal(spec, str(proyecto))
 
-    assert spec.params["shell_path"] == "pwsh"
+    assert spec.params["shell_path"] == "/bin/bash"
 
 
 def test_un_shell_ya_escrito_no_se_pisa(monkeypatch, tmp_path):

@@ -8,7 +8,7 @@ to stop it.
 
 The caps are the product's own configuration, like every other knob: the
 `presupuesto` section of `prefs.toml`, with a project's `.mag/prefs.toml` layer
-over it for the keys it names (P-120). No second configuration file, no
+over it, which only lowers them (P-120). No second configuration file, no
 environment variable, and **no default: without a declared cap there is no
 budget**, which is the state the product ships in.
 
@@ -30,8 +30,8 @@ monthly_agent = 5.0
 ```
 
 ```toml
-# A project's own layer, .mag/prefs.toml next to its working tree (P-120): what
-# the project declares wins for the keys it names.
+# A project's own layer, .mag/prefs.toml next to its working tree (P-120): it
+# lowers a cap, or adds one where there is none, and never raises it.
 [presupuesto]
 monthly_workspace = 2.5
 ```
@@ -44,7 +44,8 @@ zero money already spent is already at zero.
 A value that is not a non-negative number, or that carries a credential
 (`domain.secretos.hallazgos`: a cap never holds one), leaves NO caps in force
 and says so in the log. A budget that cannot be read must not stop the product
-from working, so it never falls back to a number nobody wrote.
+from working, so it never falls back to a number nobody wrote. One a project
+declares wrong drops the project's caps only: yours stay.
 
 ## What counts
 

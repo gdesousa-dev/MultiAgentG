@@ -54,14 +54,12 @@ unload_after = 900
 ```
 
 A project declares its own layer in `.mag/prefs.toml`, next to its working tree.
-What the project declares wins for the keys it names; everything it does not name
-keeps the value of the state folder:
+What the project declares wins for the keys it names, except that it lowers the
+caps of `tool_output` and does not raise them, and does not set `terminal.shell`
+([managed-config.md](managed-config.md#a-project-only-adds-limits)); everything it
+does not name keeps the value of the state folder:
 
 ```toml
-# The shell of this repository's terminal, whatever the machine's is.
-[terminal]
-shell = "/usr/bin/fish"
-
 [tool_output]
 max_lines = 500
 ```
@@ -116,9 +114,11 @@ terminal is created with that shell and the probe never runs:
 shell = "C:/Program Files/PowerShell/7/pwsh.exe"
 ```
 
-It is read on every tool resolution, with the working directory of the
-conversation, so a shell changed in a running server applies to the next command
-—the same freshness the execution gate has for every other knob.
+It is read on every tool resolution, so a shell changed in a running server
+applies to the next command —the same freshness the execution gate has for every
+other knob. It is the user's or the administrator's: a project does not set it,
+because the program it names would run with the first command allowed and the gate
+judges the command, not what reads it.
 
 ## The update policy
 
@@ -212,4 +212,4 @@ point where the agent turns each tool of its list into a tool with an executor).
 | `tests/multiagentg/test_ajustes_dominio.py` | Each model: defaults, a malformed value with its reason, when a cap cuts text, when an idle shell is unloaded, which globs are covered |
 | `tests/multiagentg/test_ajustes_config.py` | The configuration side: defaults, patch, validation, project layer, the readers, and the update policy that never touches the network |
 | `tests/multiagentg/test_ajustes_aplicados.py` | The shell, the unload and the caps applied on `resolve_tool`, with false tools and a false clock |
-| `tests/multiagentg/test_vendor_ajustes_runtime.py` | The whole mount in a separate process, with the vendored tree: the terminal is created with the shell the project declares, nothing is wrapped while a knob is zero, and the caps install when one is set |
+| `tests/multiagentg/test_vendor_ajustes_runtime.py` | The whole mount in a separate process, with the vendored tree: the terminal is created with the user's shell and not the project's, nothing is wrapped while a knob is zero, and the caps install when one is set |

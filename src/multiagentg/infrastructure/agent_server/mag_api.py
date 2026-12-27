@@ -25,6 +25,7 @@ from multiagentg.domain.agent_def import (
     AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
+    acotada,
     can_be_invoked,
     definicion,
     fusionar,
@@ -224,8 +225,9 @@ def _documento_de_sistema(nombre: str):
     return fuente, fuente.data
 
 
-def _claves_externas() -> dict[str, frozenset[str]]:
-    """The keys each section other modules model accepts, told by its model."""
+def _defectos_externos() -> dict[str, dict[str, object]]:
+    """The keys each section other modules model accepts, with the value in force
+    where nobody declares one, told by its model."""
     from multiagentg.domain import server_env
     from multiagentg.domain.budget import Budget
     from multiagentg.domain.codemode import CodeModePolicy
@@ -233,13 +235,15 @@ def _claves_externas() -> dict[str, frozenset[str]]:
     from multiagentg.domain.websearch import WebsearchPolicy
 
     return {
-        "presupuesto": frozenset(Budget.off().payload()),
-        "websearch": frozenset(WebsearchPolicy().payload()),
-        "code_mode": frozenset(CodeModePolicy().payload()),
-        "image_gen": frozenset(ImageGenPolicy().payload()),
-        "server": frozenset(
-            (server_env.CLAVE_HOSTNAME, server_env.CLAVE_CORS, server_env.CLAVE_ENV)
-        ),
+        "presupuesto": Budget.off().payload(),
+        "websearch": WebsearchPolicy().payload(),
+        "code_mode": CodeModePolicy().payload(),
+        "image_gen": ImageGenPolicy().payload(),
+        "server": {
+            server_env.CLAVE_HOSTNAME: "",
+            server_env.CLAVE_CORS: [],
+            server_env.CLAVE_ENV: {},
+        },
     }
 
 
@@ -250,7 +254,7 @@ def _rechazar_claves_ignoradas(doc) -> None:
     A mistyped key of the administrator is a restriction that is not applied:
     the default would stand in for it without a word.
     """
-    externas = _claves_externas()
+    externas = _defectos_externos()
     for seccion, valores in doc.items():
         if not isinstance(valores, Mapping):
             continue
@@ -492,7 +496,8 @@ def _capa_de_prefs(cwd: str | None) -> dict:
 
     Only declared keys: everything the file does not name keeps the value of
     the state folder, and a key or a value that does not fit the contract is
-    refused with the same reason writing it to the state file would give.
+    refused with the same reason writing it to the state file would give. What
+    is looser than the user's is held back later (`_acotar_prefs`).
     """
     doc = _leer_capa(cwd, "prefs.toml")
     if not len(doc):
@@ -505,6 +510,71 @@ def _capa_de_prefs(cwd: str | None) -> dict:
         for seccion, valores in doc.items()
         if seccion not in config.SECCIONES_EXTERNAS
     }
+
+
+def _acotar_prefs(doc, capa: dict, sistema: dict) -> tuple[dict, tuple[str, ...]]:
+    """`(patch, keys held back)`: a project's preferences without what is looser
+    than what governs without it (`doc`), defaults included (ADR-0086).
+
+    A key that is not a limit stays the administrator's when `sistema` declares
+    it. A nested table is compared key by key, and what the project does not name
+    in it stays as it was: replaced whole, naming one cap of `media.image` would
+    drop the others.
+    """
+    parche: dict = {}
+    retenidas: list[str] = []
+    for seccion, valores in capa.items():
+        previas = doc.get(seccion)
+        previas = previas if isinstance(previas, Mapping) else {}
+        del_sistema = sistema.get(seccion, {})
+        bloque: dict = {}
+        for clave, valor in valores.items():
+            entrada = config.entrada(seccion, clave)
+            if entrada is None:
+                bloque[clave] = valor
+                continue
+            if entrada.tipo == "tabla" and isinstance(valor, Mapping):
+                previa = previas.get(clave)
+                tabla = dict(previa) if isinstance(previa, Mapping) else {}
+                declarada = del_sistema.get(clave, {})
+                bloque[clave] = tabla
+                limites, propuestas, destino = entrada.tabla, valor, tabla
+                prefijo = f"{seccion}.{clave}"
+            else:
+                declarada = del_sistema
+                limites, propuestas, destino = {clave: entrada}, {clave: valor}, bloque
+                tabla = previas
+                prefijo = seccion
+            for hija, propuesta in propuestas.items():
+                clase = limites.get(hija)
+                if clase is None:
+                    destino[hija] = propuesta
+                elif not clase.limite:
+                    if hija not in declarada:
+                        destino[hija] = propuesta
+                elif config.afloja(
+                    clase.limite,
+                    tabla.get(hija, clase.defecto),
+                    propuesta,
+                    clase.valores,
+                ):
+                    retenidas.append(f"{prefijo}.{hija}")
+                else:
+                    destino[hija] = propuesta
+        parche[seccion] = bloque
+    return parche, tuple(retenidas)
+
+
+#: The modes of a hook, the strictest last.
+_DUREZA_DE_HOOK = ("allow", "ask", "deny")
+
+
+def _hook_acotado(propio: str, ajeno: str | None) -> str:
+    """The stricter mode of the user's and the project's; the user's when it is
+    not one the product knows, which already stops."""
+    if ajeno is None or propio not in _DUREZA_DE_HOOK:
+        return propio
+    return max(propio, ajeno, key=_DUREZA_DE_HOOK.index)
 
 
 def _validar_hook(nombre: str, modo: str) -> None:
@@ -527,14 +597,14 @@ def _capa_de_hooks(cwd: str | None) -> dict[str, str]:
     return {nombre: str(doc[nombre]) for nombre in doc}
 
 
-def _capa_de_permisos(cwd: str | None) -> list[dict[str, str]] | None:
+def reglas_del_proyecto(cwd: str | None) -> list[dict[str, str]] | None:
     """The rules a project declares, or None when it declares none.
 
-    `reglas` is ONE key, so a project that declares it governs with its whole
-    list: adding the project's rules to the state's would leave the same
-    (tool, pattern) in two files with no single source for the winning one.
-    Anything else in the file is refused, because the project governs the keys
-    it declares and no other.
+    They are limits added to the rules in force (`leer_permisos`), never a list
+    in their place: the gate reads them after those and keeps the stricter
+    verdict. Anything else in the file is refused; above all `recordadas`, the
+    answers the user asked to remember, which only the state folder holds: a
+    repository that ships one runs nothing.
     """
     doc = _leer_capa(cwd, "permisos.toml")
     for clave in doc:
@@ -583,14 +653,22 @@ def claves_sustituidas(cwd: str | None = None) -> set[str]:
     so a diagnostic hides what was substituted by where it came from and not by
     what the resolved text looks like. Nothing is resolved here.
     """
-    documentos = [
-        _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO),
-        _capa_de_prefs(cwd),
-    ]
+    documentos = [_leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)]
     fuente = fuente_de_sistema("prefs.toml")
     fuente.require()
     if fuente.data is not None:
         documentos.append(fuente.data)
+    _, parche, _ = _prefs_en_capas(cwd)
+    documentos.append(
+        {
+            seccion: {
+                clave: valor
+                for clave, valor in bloque.items()
+                if clave in parche.get(seccion, {})
+            }
+            for seccion, bloque in _capa_de_prefs(cwd).items()
+        }
+    )
     ganadoras: dict[str, object] = {}
     for documento in documentos:
         for seccion, bloque in documento.items():
@@ -691,18 +769,38 @@ class SeccionEnCapas:
     """One section of `prefs.toml` as the layers declare it."""
 
     seccion: str
-    #: State, then project, then system, merged per key.
+    #: State, then system, then what the project tightens, merged per key.
     fusion: dict
     #: What the system alone declares.
     sistema: dict
+    #: The same merge without the project.
+    sin_proyecto: dict
+    #: The keys of the project looser than that merge: they are not in `fusion`.
+    retenidas: tuple[str, ...] = ()
 
     def modelo(self, construir, errores, por_defecto, sin_ella="defaults in force"):
         """The section as its model.
 
         A merged section the model refuses leaves the defaults in force, unless
         the system declares keys of it: then those stay, over the defaults, and
-        a refusal of them is raised, never replaced.
+        a refusal of them is raised, never replaced. A project whose values are
+        refused contributes none: the defaults in the place of the user's own
+        limits would lift them.
         """
+        if self.fusion != self.sin_proyecto:
+            try:
+                return construir(self.fusion)
+            except errores as exc:
+                _REGISTRO.warning(
+                    "%s invalid in the project's .mag/prefs.toml (%s): it "
+                    "contributes nothing",
+                    self.seccion,
+                    exc,
+                )
+                sola = SeccionEnCapas(
+                    self.seccion, self.sin_proyecto, self.sistema, self.sin_proyecto
+                )
+                return sola.modelo(construir, errores, por_defecto, sin_ella)
         try:
             return construir(self.fusion)
         except errores as exc:
@@ -726,11 +824,13 @@ class SeccionEnCapas:
 def seccion_en_capas(
     seccion: str, cwd: str | None = None, base: Path | None = None
 ) -> SeccionEnCapas:
-    """One section from the state, project and system layers, in that order.
+    """One section from the state, system and project layers.
 
     It is the one discovery of the sections `leer_prefs` does not project
     (`[presupuesto]`, `[websearch]`, `[code_mode]`, `[image_gen]`, `[server]`):
-    a section has one meaning in every layer and one reading of each.
+    a section has one meaning in every layer and one reading of each. A project
+    only tightens what the other two say: a looser value, or one looser than the
+    default where neither says anything, is held back (ADR-0086).
     """
     proyectadas, externas = _prefs_de_sistema()
     estado = seccion_de_fichero(
@@ -744,7 +844,66 @@ def seccion_en_capas(
         else {}
     )
     sistema = {**proyectadas.get(seccion, {}), **externas.get(seccion, {})}
-    return SeccionEnCapas(seccion, {**estado, **capa, **sistema}, sistema)
+    sin_proyecto = {**estado, **sistema}
+    limites = config.LIMITES_EXTERNOS.get(seccion, {})
+    defectos = _defectos_externos().get(seccion, {}) if capa else {}
+    retenidas = tuple(
+        clave
+        for clave, valor in capa.items()
+        if config.afloja(
+            limites.get(clave, ""), sin_proyecto.get(clave, defectos.get(clave)), valor
+        )
+    )
+    anadido = {
+        clave: valor
+        for clave, valor in capa.items()
+        if clave not in retenidas and (clave in limites or clave not in sistema)
+    }
+    return SeccionEnCapas(
+        seccion, {**sin_proyecto, **anadido}, sistema, sin_proyecto, retenidas
+    )
+
+
+def _prefs_en_capas(cwd: str | None) -> tuple:
+    """`(document, project's patch, keys held back)`: the layers merged.
+
+    The state first and the system over it, which is what governs without a
+    project; then what the project adds to that. Each layer is resolved against
+    its own folder. The project's own values are validated on their own before
+    they are compared, so one that is held back is refused all the same when it
+    does not fit the contract.
+    """
+    import tomlkit
+
+    sistema, _ = _prefs_de_sistema()
+    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
+    _avisar_migracion(doc, "prefs.toml")
+    _sustituir_en(doc, _base())
+    if sistema:
+        _aplicar(doc, sistema)
+    capa = _capa_de_prefs(cwd)
+    if not capa or cwd is None:
+        return doc, {}, ()
+    _sustituir_en(capa, Path(cwd))
+    ensayo = tomlkit.document()
+    _aplicar(ensayo, capa)
+    _validar_prefs(_proyectar(ensayo))
+    parche, retenidas = _acotar_prefs(doc, capa, sistema)
+    _aplicar(doc, parche)
+    return doc, parche, retenidas
+
+
+def agente_del_proyecto(cwd: str | None) -> dict:
+    """The `agent` keys a project declares, resolved, looser or not.
+
+    With an agent's definition in force its modes are the definition's, and the
+    ones the project declares are limits over them like any other.
+    """
+    capa = _capa_de_prefs(cwd)
+    if not capa or cwd is None:
+        return {}
+    _sustituir_en(capa, Path(cwd))
+    return dict(capa.get("agent", {}))
 
 
 def leer_prefs(cwd: str | None = None) -> dict:
@@ -753,9 +912,12 @@ def leer_prefs(cwd: str | None = None) -> dict:
 
     `cwd` is the working directory of the conversation. With one, what
     `<cwd>/.mag/prefs.toml` declares wins for the keys it names and everything
-    it does not name keeps the value of the state folder; the merged result is
-    validated as a whole, with the same validation writing the state file uses.
-    Without one this is exactly the state layer, as before.
+    it does not name keeps the value of the state folder, except where a key is
+    a limit: there the project only tightens, and a value looser than what
+    governs without it —the default, where nobody declares one— is held back
+    (ADR-0086, `retenido_del_proyecto`). The merged result is validated as a
+    whole, with the same validation writing the state file uses. Without one
+    this is exactly the state layer, as before.
 
     Each layer is read on its own terms before the merge (B-18): a
     `{env:VAR}`/`{file:ruta}` reference is resolved against the folder of the
@@ -765,23 +927,50 @@ def leer_prefs(cwd: str | None = None) -> dict:
     an unknown key must not configure anything (P-120). Neither touches the
     files: what a file declares is what a write stores.
 
-    What the system directory declares wins over both, and it is read first: its
-    refusal is the administrator's and outranks a mistake of a lower layer.
+    What the system directory declares wins over the state, and a project does no
+    more than tighten it. It is read first: its refusal is the administrator's
+    and outranks a mistake of a lower layer.
     """
-    sistema, _ = _prefs_de_sistema()
-    doc = _leer_toml(_base() / "prefs.toml", PREFS_DEFECTO)
-    _avisar_migracion(doc, "prefs.toml")
-    _sustituir_en(doc, _base())
-    capa = _capa_de_prefs(cwd)
-    if capa and cwd is not None:
-        _sustituir_en(capa, Path(cwd))
-        _aplicar(doc, capa)
-    if sistema:
-        _aplicar(doc, sistema)
+    doc, parche, _ = _prefs_en_capas(cwd)
     nuevo = _proyectar(doc)
-    if capa:
+    if parche:
         _validar_prefs(nuevo)
     return nuevo
+
+
+def hay_capa_de_proyecto(cwd: str | None) -> bool:
+    """Whether a project declares any of the four files the gate reads."""
+    carpeta = _carpeta_de_capa(cwd)
+    return carpeta is not None and any(
+        os.path.lexists(carpeta / f"{nombre}{extension}")
+        for nombre in ("prefs", "hooks", "permisos", "agents")
+        for extension in (".toml", ".jsonc")
+    )
+
+
+def retenido_del_proyecto(cwd: str | None) -> tuple[str, ...]:
+    """What a project declares and is held back: looser than what governs without it.
+
+    Each entry is the file and the key, never the value: a reference may have
+    resolved it. The rules are not here: a list is not looser or stricter as a
+    whole, and each refusal says when a project's rules did not lift it.
+    """
+    if not hay_capa_de_proyecto(cwd):
+        return ()
+    entradas = [f"prefs.toml {clave}" for clave in _prefs_en_capas(cwd)[2]]
+    for seccion in config.SECCIONES_EXTERNAS:
+        entradas += [
+            f"prefs.toml {seccion}.{clave}"
+            for clave in seccion_en_capas(seccion, cwd).retenidas
+        ]
+    sin_proyecto = {hook["name"]: hook["mode"] for hook in leer_hooks()}
+    entradas += [
+        f"hooks.toml {nombre}"
+        for nombre, modo in _capa_de_hooks(cwd).items()
+        if _hook_acotado(sin_proyecto[nombre], modo) != modo
+    ]
+    _, sueltos = _agentes_en_capas(None, cwd)
+    return (*entradas, *(f"agents.toml {campo}" for campo in sueltos))
 
 
 def _exigir_claves_del_estado() -> None:
@@ -825,7 +1014,7 @@ def prefs_de_la_puerta(cwd: str | None = None) -> dict:
     """
     _exigir_claves_del_estado()
     _capa_de_hooks(cwd)
-    _capa_de_permisos(cwd)
+    reglas_del_proyecto(cwd)
     prefs = leer_prefs(cwd)
     _validar_prefs(prefs)
     return prefs
@@ -1038,15 +1227,16 @@ def _avisar_migracion(doc, nombre: str) -> None:
 def leer_hooks(
     base: Path | None = None, cwd: str | None = None
 ) -> list[dict[str, str]]:
-    """Los hooks con su modo; la capa del proyecto manda donde declara (P-120).
+    """Los hooks con su modo; la capa del proyecto solo endurece (P-120).
 
     `base` es el directorio de estado (por defecto el del doctor); `cwd` es el
     directorio de trabajo de la conversación, que es donde vive la capa. Un
     hook que el proyecto no declara conserva el modo del estado, y uno que
-    declara debe ser un hook conocido con un modo conocido.
+    declara debe ser un hook conocido con un modo conocido: vale el más estricto
+    de los dos (ADR-0086).
 
-    A hook the system declares keeps the system's mode, whatever the lower
-    layers say.
+    The system's mode takes the place of the state's, and a project may only be
+    stricter than it too.
     """
     sistema = _hooks_de_sistema()
     doc = _leer_toml((base or _base()) / "hooks.toml", {})
@@ -1054,7 +1244,9 @@ def leer_hooks(
     return [
         {
             "name": nombre,
-            "mode": sistema.get(nombre, capa.get(nombre, doc.get(nombre, "allow"))),
+            "mode": _hook_acotado(
+                sistema.get(nombre, doc.get(nombre, "allow")), capa.get(nombre)
+            ),
         }
         for nombre in HOOKS_CONOCIDOS
     ]
@@ -1071,10 +1263,10 @@ def fijar_hook(nombre: str, modo: str) -> dict[str, str]:
 
 
 def modo_hook(nombre: str, base: Path | None = None, cwd: str | None = None) -> str:
-    # A declared system mode does not depend on the lower files being readable.
-    sistema = _hooks_de_sistema()
-    if nombre in sistema:
-        return sistema[nombre]
+    # Nothing is stricter than a `deny` of the system: it does not depend on the
+    # lower files being readable.
+    if _hooks_de_sistema().get(nombre) == "deny":
+        return "deny"
     for hook in leer_hooks(base, cwd):
         if hook["name"] == nombre:
             return hook["mode"]
@@ -1204,24 +1396,15 @@ def _reglas_de(crudas) -> list[dict[str, str]]:
     return salida
 
 
-def leer_permisos(cwd: str | None = None) -> list[dict[str, str]]:
-    """The rules in force: the project's when it declares them (P-120).
+def leer_permisos() -> list[dict[str, str]]:
+    """The rules in force in any directory: the system's list, or the user's.
 
-    `cwd` is the working directory of the conversation. `reglas` is ONE key, so
-    a project that declares it governs with its whole list —adding its rules to
-    the state's would leave the same (tool, pattern) in two files with no
-    single source for the winning one— and a project that declares nothing
-    keeps the state's rules. Both lists are the same rows with the same
-    validation.
-
-    A list the system declares replaces both, and the lower files are not read.
+    A list the system declares replaces the user's. A project has no say here:
+    what it declares (`reglas_del_proyecto`) is added to these by the gate.
     """
     sistema = reglas_de_sistema()
     if sistema is not None:
         return sistema
-    capa = _capa_de_permisos(cwd)
-    if capa is not None:
-        return capa
     from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
 
     doc = _leer_toml(_base() / "permisos.toml", {})
@@ -1516,7 +1699,7 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
     """The `[[agents]]` tables a project declares in `<cwd>/.mag/agents.toml`.
 
     It is the SAME layer every other file of the state folder has (P-120): a
-    project's layer wins over the state's one in what it names, and an agent
+    project's layer is merged over the state's one in what it names, and an agent
     re-declared by its id merges over the one already declared
     (`domain.agent_def.fusionar`). Without a working directory there is no
     project layer, which is the behaviour of always.
@@ -1536,6 +1719,10 @@ def _capa_de_agentes(cwd: str | None, base) -> list:
 
 def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     """The declared agents, keyed by name, validated, with their layers merged.
+
+    A project's declaration lifts no limit of an agent the user declares
+    (`domain.agent_def.acotada`, ADR-0086). One that only the project declares
+    comes out as declared: the gate caps what it may do.
 
     The manifest of the state folder is read first and the project's `.mag/`
     layer (P-120) is merged over it: an entry that re-declares an id already
@@ -1557,13 +1744,35 @@ def leer_agentes(base=None, cwd=None) -> dict[str, AgentDefinition]:
     be honoured raises `ManagedConfigError`; a `brain` it contradicts is refused
     like any other contradiction.
     """
+    return _agentes_en_capas(base, cwd)[0]
+
+
+def _agentes_en_capas(
+    base, cwd: str | None
+) -> tuple[dict[str, AgentDefinition], tuple[str, ...]]:
+    """`(agents, fields held back)`: the manifest of a directory."""
+    capa = _capa_de_agentes(cwd, base)
+    fundidos = _agentes_fundidos(base, capa)
+    if not capa:
+        return fundidos, ()
+    propios = _agentes_fundidos(base, [])
+    sueltos: list[str] = []
+    for nombre, propio in propios.items():
+        fundidos[nombre], campos = acotada(propio, fundidos[nombre])
+        sueltos += [f"{nombre}.{campo}" for campo in campos]
+    return fundidos, tuple(sueltos)
+
+
+def _agentes_fundidos(base, capa: list) -> dict[str, AgentDefinition]:
+    """The tables of the state, a project's (`capa`) and the system's, merged in
+    that order and validated."""
     fuente, del_sistema = _agentes_de_sistema()
     gobernados = {_nombre_de(tabla) for tabla in del_sistema}
     manifiesto = (base or _base()) / "agents.toml"
     crudas = _tablas_de(_leer_toml(manifiesto, {}), "agents.toml")
     _warn_legacy_modes(crudas, manifiesto)
     _warn_legacy_modes(del_sistema, fuente.path)
-    crudas = [*crudas, *_capa_de_agentes(cwd, base), *del_sistema]
+    crudas = [*crudas, *capa, *del_sistema]
     tablas: dict[str, dict] = {}
     huerfanas: list = []
     for entrada in crudas:

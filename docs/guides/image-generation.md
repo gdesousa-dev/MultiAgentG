@@ -36,8 +36,8 @@ cost_per_image = 0.04
 
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120):
-# what the project declares wins for the keys it names, everything else keeps
-# the value of the state folder.
+# it switches the surface off or lowers its limits, and does not switch it on;
+# everything it does not name keeps the value of the state folder.
 [image_gen]
 enabled = false
 ```

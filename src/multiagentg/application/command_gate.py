@@ -205,6 +205,14 @@ class ContextoDePuerta:
     #: allowed, ahead of every other reason: a default standing in for what the
     #: user or the administrator declared could allow what they forbade.
     configuracion_ilegible: str | None = None
+    #: The readings that decide in the place of this one, when a project's `.mag/`
+    #: declares something: the project's first, then what governs without it. The
+    #: strictest verdict wins (`_sin_aflojar`, ADR-0086), so a project only adds
+    #: limits. The modes, the hook and the step cap here are the strictest ones.
+    topes: tuple["ContextoDePuerta", ...] = ()
+    #: The limits of the agent in force that are looser than the user's own, and
+    #: are held back for that. It decides nothing: it is what a report says.
+    retenido: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -638,6 +646,25 @@ def motivo_de_rechazo(contexto: ContextoDePuerta) -> str | None:
     return None if negativa is None else negativa.motivo
 
 
+def _sin_aflojar(
+    contexto: ContextoDePuerta, decidir: Callable[[ContextoDePuerta], Decision]
+) -> Decision:
+    """The strictest decision of the readings in `topes`.
+
+    They are decided apart, each with its own rules and mode, so the exceptions
+    the user makes inside their own denials stay exceptions, and a rule of a
+    project is not read as an answer to a question of the user.
+    """
+    decisiones = [decidir(tope) for tope in contexto.topes]
+    estricta = max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+    if estricta.accion is decisiones[0].accion:
+        return decisiones[0]
+    return replace(
+        estricta,
+        motivo=f"{estricta.motivo}; the project's .mag/ does not lift it",
+    )
+
+
 #: What the system says of a path outside the project when it declares no rule
 #: about it: nothing. Without it, that family's default would count as an `ask`.
 _SIN_FRONTERA = Regla(HERRAMIENTA_EXTERNA, "*", "allow")
@@ -697,6 +724,8 @@ def decidir_comando(
     de los operandos se comparan con las reglas y las rutas protegidas como
     absolutas.
     """
+    if contexto.topes:
+        return _sin_aflojar(contexto, lambda uno: decidir_comando(comando, uno, cwd))
     sonda = es_sonda_de_ui(comando)
     if contexto.reglas_del_sistema is not None:
         return _con_el_sistema(
@@ -838,17 +867,20 @@ def decidir_herramienta(
             denied, whatever the rule says (and so are arguments naming it).
         cwd: El directorio de trabajo, para las rutas relativas.
     """
-    if contexto.reglas_del_sistema is not None:
-        return _con_el_sistema(
-            contexto,
-            lambda uno: decidir_herramienta(
-                solo_lectura=solo_lectura,
-                riesgo=riesgo,
-                contexto=uno,
-                recurso=recurso,
-                cwd=cwd,
-            ),
+
+    def con(uno: ContextoDePuerta) -> Decision:
+        return decidir_herramienta(
+            solo_lectura=solo_lectura,
+            riesgo=riesgo,
+            contexto=uno,
+            recurso=recurso,
+            cwd=cwd,
         )
+
+    if contexto.topes:
+        return _sin_aflojar(contexto, con)
+    if contexto.reglas_del_sistema is not None:
+        return _con_el_sistema(contexto, con)
     negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
         return negativa

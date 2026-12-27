@@ -40,9 +40,12 @@ Configuration in force (paths and merged result):
   managed: not applicable (macOS only)
   merged result
     prefs     appearance.theme=dark, general.auto_accept=false, ..., agent.mode=plan
-    agent     mode=plan, permission=bypass
+    agent     mode=plan, permission=preguntar
     hooks     pre_tool=allow, post_tool=allow, pre_message=allow, post_message=allow
-    rules     2, from the project layer (.mag/permisos.toml)
+    held back prefs.toml agent.permission: looser than what governs without the project
+    rules     1, from the state's permisos.toml
+        1  bash     git status*                  allow
+    rules     2, from the project layer (.mag/permisos.toml): they only add limits, the stricter verdict wins
         1  bash     npm run *                    deny
         2  read     *.secret                     deny
 ```
@@ -77,15 +80,19 @@ Lowest first:
 |---|---|---|
 | the defaults | `domain/risk/reglas.py:REGLAS_DEFECTO`, `mag_api.PREFS_DE_*` | what governs when no file says anything |
 | the state | `<estado>/{prefs,permisos,hooks,agents,brains}.toml` | the whole installation |
-| the project (P-120) | `<proyecto>/.mag/{prefs,permisos,hooks,agents}.toml` | the keys it names, also when they are looser than the user's; everything else keeps the state's value |
+| the project (P-120) | `<proyecto>/.mag/{prefs,permisos,hooks,agents}.toml` | the keys it names, and only to tighten the ones that are limits; everything else keeps the state's value |
 | the system | `<system directory>/{prefs,permisos,hooks,agents}.toml` | the keys it names, over any project and user |
 | managed (macOS) | the managed preferences | above the system; not read yet by this version |
 
-`reglas` is ONE key: a project that declares rules governs with its whole list, which is why
-the state's `git status*` disappears from the report above instead of coexisting with the
-project's. With an agent declared (P-125), `agent.definition` names an entry of `agents.toml`
-and it is THAT definition's rule set that governs, not `permisos.toml`. The system's `reglas`
-hold next to it: the report lists both sets, and the stricter verdict of the two wins.
+A project's `reglas` are limits added to the ones in force, so the report lists both sets, and
+the stricter verdict of the two wins. With an agent declared (P-125), `agent.definition` names an
+entry of `agents.toml` and it is THAT definition's rule set that governs, not `permisos.toml`; one
+the project selects is listed with what governs without the project. The system's `reglas` hold
+next to a definition's too.
+
+A value of the project that is looser than what governs without it is not in force. The merged
+result shows the one that is, and the `held back` line names the file and the key
+([managed-config.md](managed-config.md#a-project-only-adds-limits)).
 
 ## No secret in the output
 

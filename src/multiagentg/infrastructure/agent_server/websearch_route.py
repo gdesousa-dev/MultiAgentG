@@ -5,7 +5,7 @@ call and no step of a search is decided anywhere else:
 
 1. **the policy** is read from the product's own configuration —the `websearch`
    section of `prefs.toml`, in the state folder first and in a project's
-   `.mag/prefs.toml` layer over it (P-120), the project winning key by key, with
+   `.mag/prefs.toml` layer over it (P-120), which only tightens it, with
    the reader `presupuesto.budget_in_force` already reads `[presupuesto]` with
    (`presupuesto.section_in_force`). There is no second configuration store for
    these knobs, exactly as there is none for `media.image`.
