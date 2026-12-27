@@ -34,9 +34,10 @@ never touched is yours too: a project does not raise it.
 | `reglas` in `permisos.toml` | deny or ask about something you allow | lift a `deny` or an `ask` of yours |
 | a hook in `hooks.toml` | `allow` to `ask` to `deny` | the way back |
 | `presupuesto`, `websearch`, `code_mode`, `image_gen`, `media.image`, `tool_output` | lower a cap, raise a declared price, switch off | raise a cap, lower a price, switch on |
+| `provider` of `websearch` and `image_gen` | nothing | choose it: a provider spends your credentials or money |
 | `terminal.shell`, `server` | nothing | set them: a shell is a program that runs with the first command allowed, and `server` reaches past the project's folder |
 
-The rest of `prefs.toml` (theme, keybinds, the provider of a search…) is a choice
+The rest of `prefs.toml` (theme, keybinds…) is a choice
 and not a limit: the project's wins, unless the system declares the key.
 
 How it is decided:

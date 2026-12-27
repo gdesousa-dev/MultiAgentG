@@ -11,7 +11,7 @@ Four knobs, one section of the product's own configuration:
 | Knob | Default | What it does |
 |---|---|---|
 | `enabled` | `true` | The off switch. With `false` nobody is asked: no request is built, no socket is opened and nothing is counted. |
-| `provider` | `tavily` | Which provider answers a query. Five names exist; the section below is each one. An unknown name is refused with the valid ones. |
+| `provider` | `tavily` | Which provider answers a query. Six names exist; the section below is each one. An unknown name is refused with the valid ones. |
 | `max_per_minute` | `10` | How many queries may go out inside one minute. The same sliding window the search route has always used. |
 | `cost_per_query` | *(absent)* | What ONE query of that provider costs. Absent means "no price declared": queries are counted without money, exactly as a brain profile without a declared price counts its tokens and says so. |
 
@@ -21,9 +21,9 @@ is never shown as if it had been measured.
 
 ## The providers and their keys
 
-Five providers can answer a search, each with its own address and its own key,
-read from the environment (or from the protected store, which `mag server`
-loads into it):
+Five of the six providers have their own address and their own key, read from
+the environment (or from the protected store, which `mag server` loads into
+it):
 
 | `provider` | Key | Notes |
 |---|---|---|
@@ -36,9 +36,72 @@ loads into it):
 A key counts as absent only when it is exactly the empty string, and it is never
 trimmed: a whitespace-only value is a key and travels as written. The four
 direct providers are spoken to by the product itself over standard-library
-HTTP (no SDK); a *hosted* connector (an account of a search service that runs
-the search for us) is a different thing, is not in this list, and would need
-its own spec before it could be named here.
+HTTP (no SDK). The sixth provider, `claude-agent`, has neither an address nor a
+key here: it is the next section.
+
+## Claude Agent: the search of your own Claude Code
+
+`claude-agent` asks the Claude Code installed on this machine to do one web
+search with its Haiku model, and answers a short summary followed by at most
+five links. It is used only when you name it; no other provider falls back to
+it and it falls back to none:
+
+```toml
+[websearch]
+provider = "claude-agent"
+```
+
+**What it needs.** Claude Code 2.1.248 or later, signed in with
+`claude auth login`. The program is the `claude` on your `PATH` (only its
+absolute folders are looked at, never the current one), or the one whose full
+path `OPENCODE_CLAUDE_PATH` holds; a relative one is not used.
+
+**Who pays.** The account Claude Code is signed in to, normally your
+subscription: searches count against the usage of your plan. The credentials are
+Claude Code's own, in its usual folder or the one `CLAUDE_CONFIG_DIR` names;
+this product never reads them. `ANTHROPIC_API_KEY` is not needed. If you want
+the searches billed to the API, start `mag` with that variable already in its
+environment: that is your choice, and Claude Code uses the key. The same goes
+for `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`.
+A key in the protected store is never used for it, nor is one of an account of
+`mag` or of the `[server]` section: `mag` loads those for its brains, and they
+do not decide who pays for a search. `cost_per_query` works as with any other
+provider: nothing is inferred from your plan or from an API price.
+
+**What the search can and cannot do.** Each query is one process with one tool,
+WebSearch, and two turns:
+
+- your query is only text to search for. One that starts with `/`, such as
+  `/config nginx`, is searched and never run as a command of Claude Code, whose
+  commands and skills are off;
+- your settings, the project's and the local ones are not loaded, nor are their
+  variables, hooks, plugins, skills or MCP servers, and no session is saved. The
+  managed settings of the machine, written by whoever administers it, do apply;
+- it sees a closed list of variables: what the system and the account need. No
+  proxy and no key of another provider reaches it, and its updates, telemetry
+  and other background traffic are off;
+- it runs in an empty temporary folder of its own, removed when it ends, and
+  never in your project;
+- it has 120 seconds, the version check of the first search included, and a
+  limit on what it may write. Past either, it is ended with everything it
+  launched. Nothing is tried twice;
+- an `ANTHROPIC_BASE_URL` you started `mag` with is used only if it is an `http` or `https`
+  address with no user, password, query or fragment, and one the product goes
+  out to: this machine and link-local addresses are refused.
+
+**When it fails**, the reason is one of these and nothing else: what the program
+wrote is never repeated.
+
+| Message | What to do |
+|---|---|
+| `Claude Agent: executable not found; install Claude Code` | Install it, or write its full path in `OPENCODE_CLAUDE_PATH`. |
+| `Claude Agent: incompatible Claude Code; run claude update` | It is older than 2.1.248, or does not know an option it needs: run `claude update`. |
+| `Claude Agent: authentication required; run claude auth login` | Sign in with `claude auth login`. With an `ANTHROPIC_API_KEY` in the environment, check that key. |
+| `Claude Agent: unsafe ANTHROPIC_BASE_URL` | Correct or remove the variable. |
+| `Claude Agent: process timed out` | It did not end in 120 seconds; search again. |
+| `Claude Agent: output exceeds limit` | It wrote more than a search answer; search again. |
+| `Claude Agent: process failed` | It could not be launched or ended with an error: run `claude` in a terminal to see it. |
+| `Claude Agent: invalid response` | It did not answer the summary and the links in the agreed form; search again. |
 
 ## Where they live
 
@@ -54,7 +117,9 @@ cost_per_query = 0.004
 ```toml
 # A project's own layer, .mag/prefs.toml next to its working tree (P-120): it
 # switches the search off, lowers its rate or raises its price, and not the other
-# way round; everything else keeps the value of the state folder.
+# way round; everything else keeps the value of the state folder. The provider is
+# yours: a project that names another one is held back, and `mag doctor
+# --proyecto` says so.
 [websearch]
 enabled = false
 ```
@@ -96,14 +161,16 @@ behind:
 4. **the destination** — the rule `webfetch` already applies
    (`destinos.motivo_de_bloqueo_web`, P-117): no loopback, no link-local (in a
    cloud machine that is the metadata service). A search and a page read cannot
-   disagree about which addresses are the web.
+   disagree about which addresses are the web. `claude-agent` has no address of
+   its own; the rule judges `ANTHROPIC_BASE_URL` when you set it.
 5. **the rate** — the limiter the application already has, re-aimed at
    `max_per_minute`. Past it the answer is 429 with `Retry-After`, and the
    provider is not called. What the mode refused is not spent either: a rejected
    query neither lowers the quota nor lengthens the wait.
 6. **the query** — through the client the product already has for that provider
-   (`investigar` for Tavily, `providers_http` for the four direct ones), with the
-   key from the protected store. No key travels in the answer.
+   (`investigar` for Tavily, `providers_http` for the four direct ones, with the
+   key from the protected store; `claude_agent` for Claude Code). No key travels
+   in the answer.
 7. **the cost** — one call per answered query in the only accounting
    (`UsoV1`, the one `/api/uso/v1` reads), with `cost_per_query` or with none.
 
@@ -151,7 +218,9 @@ differences that belong to the agent and not to the HTTP route:
   (`contado` says whether it reached the accounting: `false` when the mount
   wired none, never a second accumulator), and a refusal, a spent rate or a
   provider failure comes back marked as an error with the reason instead of an
-  exception. An over-rate answer keeps the route's `Retry-After` line.
+  exception. An over-rate answer keeps the route's `Retry-After` line. An answer
+  of `claude-agent` starts with its summary:
+  `{"resumen": "...", "resultados": [...], "proveedor": "claude-agent", "coste": null, "contado": true}`.
 
 An empty or whitespace-only query is refused with `consulta vacía` before the
 policy, the gate, the provider, the limiter or the accounting: it spends no
