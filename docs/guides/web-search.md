@@ -71,6 +71,9 @@ provider: nothing is inferred from your plan or from an API price.
 **What the search can and cannot do.** Each query is one process with one tool,
 WebSearch, and two turns:
 
+- your query is only text to search for. One that starts with `/`, such as
+  `/config nginx`, is searched and never run as a command of Claude Code, whose
+  commands and skills are off;
 - your settings, the project's and the local ones are not loaded, nor are their
   variables, hooks, plugins, skills or MCP servers, and no session is saved. The
   managed settings of the machine, written by whoever administers it, do apply;
