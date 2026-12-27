@@ -9,10 +9,12 @@ inspection and the selected loads are the product's own, and that is what this
 file measures: nothing here runs a vendored hook or touches the network.
 """
 
+import io
 import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from multiagentg.infrastructure.plugins.registro import (
     cargar_declarados,
     leer_manifiesto,
 )
+from multiagentg.presentation import cli
 
 #: The closed, case-sensitive remote-prefix matrix of the source policy.
 PREFIJOS_REMOTOS = (
@@ -1089,6 +1092,29 @@ def test_list_says_the_three_origins_in_its_last_field(tmp_path: Path, monkeypat
         ),
         ("suelto", "hooks: ninguna", "cargado: v1.0.0", "origin=global-discovery"),
     ]
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_a_name_the_output_cannot_carry_does_not_empty_the_command(
+    orden: str, tmp_path: Path, monkeypatch
+):
+    """A redirected stream of Windows writes a code page, not UTF-8."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    _lecturas(monkeypatch)
+    proyecto = tmp_path / "proyecto"
+    (proyecto / ".opencode" / "plugins").mkdir(parents=True)
+    (proyecto / ".opencode" / "plugins" / "\u6f22.ts").write_text("1", "utf-8")
+    monkeypatch.chdir(proyecto)
+    crudo = io.BytesIO()
+    salida = io.TextIOWrapper(crudo, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", salida)
+    codigo = cli.main(["plugin", orden])
+    salida.flush()
+    texto = crudo.getvalue().decode("cp1252")
+    assert codigo in (0, 1)
+    assert "uno" in texto
+    assert "\\u6f22" in texto
 
 
 def test_check_and_update_see_what_was_discovered_with_their_own_fields(
