@@ -85,7 +85,17 @@ def sonda(tmp_path_factory):
     cwd, home = base / "cwd", base / "home"
     cwd.mkdir()
     home.mkdir()
+    # The shipped subagents exist only with a brain to run on.
+    estado = base / "estado"
+    estado.mkdir()
+    (estado / "brains.toml").write_text(
+        'default_profile = "b"\n[[profiles]]\nname = "b"\nkind = "local"\n'
+        'band = "B"\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+        'api_key_env = ""\n',
+        encoding="utf-8",
+    )
     entorno = dict(os.environ)
+    entorno["MULTIAGENTG_HOME"] = str(estado)
     entorno["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")])
     entorno["HOME"] = str(home)
     entorno["USERPROFILE"] = str(home)
@@ -134,7 +144,7 @@ def test_ni_el_catalogo_de_herramientas_ni_el_servidor_lo_anuncian(sonda):
 
 def test_no_hay_sub_agente_que_dependa_del_navegador(sonda):
     assert "web-researcher" not in sonda["subagentes"]
-    assert "general-purpose" in sonda["subagentes"]
+    assert {"explore", "general"} <= set(sonda["subagentes"])
 
 
 def test_las_conversaciones_no_llevan_el_navegador(sonda):
