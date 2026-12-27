@@ -83,6 +83,11 @@ Todo lo que escribe, ejecuta o borra en local pasa por el runner local y sus per
 
 ## 3. El contrato central: `HarnessConnection`
 
+> **Note (2026-12-27).** The names of this section are those of its day. The types and ports in force are in
+> `domain/dialogue.py`, `domain/driving.py` and `domain/dialogue_service.py`, described in part D of
+> [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md#d-the-dialogue-types); its table M1 gives the new name of
+> each old one, and M3 the behaviour that changed. The text below stays as it was written.
+
 Es la pieza más importante del diseño y la que más cuesta rehacer. Define
 "cualquier cosa que sepa ejecutar código en local", sin atarse a un agente
 concreto.
@@ -122,6 +127,11 @@ El cerebro (asistente) hace el grueso del trabajo.
 ---
 
 ## 4. Modelo de datos
+
+> **Note (2026-12-27).** The names of this section are those of its day. The types and ports in force are in
+> `domain/dialogue.py`, `domain/driving.py` and `domain/dialogue_service.py`, described in part D of
+> [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md#d-the-dialogue-types); its table M1 gives the new name of
+> each old one, and M3 the behaviour that changed. The text below stays as it was written.
 
 ```
 CodeSession   la conversación   cwd, model, mode, thread_id, revision

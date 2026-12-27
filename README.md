@@ -193,5 +193,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-MIT. [LICENSE](LICENSE) names the copyright holders. Third-party code keeps its own licences, listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT. [LICENSE](LICENSE) names the copyright holder. The code in `vendor/` is apart: it keeps its own
+licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

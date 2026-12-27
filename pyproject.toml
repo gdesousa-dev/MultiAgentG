@@ -1,134 +1,89 @@
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+# The package, its dependencies and the settings of the development tools.
+#
+# Every version range ends before the next major of the version in `uv.lock` (P-035):
+# a new major is a decision, not a surprise. A pin with `==` says why next to it.
 
 [project]
 name = "multiagentg"
-version = "6.2.420"
+version = "6.2.450"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
 dependencies = [
-    # Every range carries its ceiling: `<next major>` of the version the lock
-    # resolves (P-035), so a new major arrives as a decision instead of a
-    # silent upgrade and `uv lock --check` stays clean. The `voice` and
-    # `voice_local` extras and the `dev` group follow the same rule.
-    "anyio>=4.15.1,<5.0.0",
-    "filelock>=4.3.0,<5.0.0",
+    # The server and its clients.
     "fastapi[standard]>=0.141.1,<1.0.0",
     "uvicorn>=0.52.1,<1.0.0",
+    "anyio>=4.15.1,<5.0.0",
     "httpx[socks]>=0.28.1,<1.0.0",
-    "pydantic>=2.13.5,<3.0.0",
-    "python-dotenv>=1.2.2,<2.0.0",
-    # Acotado a <3 porque litellm>=1.93.0 y el SDK vendido exigen
-    # `openai>=2.20.0,<3.0.0`; medido el 2026-09-21 resolviendo el lock en CI
-    # («No solution found»). La API que se usa existe en la 2.33.0 (verificado
-    # símbolo a símbolo: las 7 excepciones, AsyncOpenAI, types, responses y
-    # chat.completions).
-    "openai>=2.33.0,<3",
     "aiohttp>=3.14.3,<4.0.0",
-    "jsonschema>=4.25.0,<5.0.0",
-    "tomlkit>=0.13.3,<1.0.0",
-    "Pillow>=12.0.0,<14.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
-    # Mapa del repo: símbolos por tree-sitter + PageRank bajo presupuesto de
-    # tokens. El pin exacto del paquete de gramáticas no es manía: a partir de
-    # 1.x descarga las gramáticas en runtime desde GitHub (medido el
-    # 2026-09-20: `DownloadError: Failed to fetch manifest`), y este proyecto
-    # exige que el mapa se haga sin red y de forma determinista. La 0.13.0 las
-    # trae dentro del wheel y es `cp310-abi3`, así que sirve también para el
-    # 3.14 de CI.
-    "grep-ast>=0.9.0,<1.0.0",
-    "tree-sitter>=0.26.0,<1.0.0",
-    "tree-sitter-language-pack==0.13.0",
-    "networkx>=3.6.1,<4.0.0",
-    # El PageRank de `networkx` no tiene camino puro en Python: importa
-    # `numpy` y `scipy` (medido el 2026-09-20 con 3.4.2 y con 3.6.1). aider
-    # los declara por lo mismo: «the one networkx dependency that we need».
-    # Los dos estaban ya en el lock por el extra `voice_local`, así que el
-    # delta son los bordes; el coste real es de instalación (~158 MB).
-    "numpy>=2.3.5,<3.0.0",
-    "scipy>=1.17.0,<2.0.0",
-    "pygments>=2.21.0,<3.0.0",
-    # Servidor de agentes vendido detrás de mag: lo que el árbol vendido
-    # importa de verdad (medido el 2026-09-21: cierre de imports de `api.py`,
-    # 25 paquetes externos; de ellos estos 12 no estaban declarados). Los
-    # rangos son los del vendor, incluido el pin de `agent-client-protocol`
-    # (0.11.0 reordenó los argumentos de `prompt()` y rompió el cliente). NO
-    # entran `sqlalchemy`/`alembic`/`aiosqlite`/`wsproto`: el vendor las
-    # anuncia pero el código no las importa — persiste en ficheros JSON—.
-    # LiteLLM es además el transporte que cumple el requisito de producto
-    # «cualquier LLM OpenAI-compatible o local» (base_url / ollama /
-    # litellm_proxy, medido en `sdk/llm/llm.py`); el server expone /v1/*.
-    "agent-client-protocol>=0.10.1,<0.11.0",
-    "Authlib>=1.3.0,<2.0.0",
-    "deprecation>=2.1.0,<3.0.0",
-    "joserfc>=1.6.8,<2.0.0",
-    "libtmux>=0.53.0,<1.0.0",
-    # 1.101.0 added ReadOnly to ChatCompletionReasoningItem.summary and Pydantic
-    # warned while the SDK built LLMResponse (warnings are errors here), which
-    # kept the pin at 1.100.5. 1.100.5 is flagged by GHSA-237m-2qxv-ww7c
-    # (CVE-2026-89032), so the pin moves to the latest stable and the focused
-    # transport tests decide whether the schema warning still fires.
-    "litellm==1.114.2",
-    "Pillow>=12.3.0,<14.0.0",
-    # The pairing QR (spec 038): the maintained encoder the owner approved
-    # (ADR-0082). No `pil` extra: the terminal text comes from `print_ascii`
-    # and no image factory is used, so Pillow is not needed for this.
-    "qrcode==8.2",
-    "python-frontmatter>=1.1.0,<2.0.0",
-    # The ceiling is 5.0.0 and not 4.0.0: the lock resolves 4.2.0, so
-    # major 4 has to stay inside the range.
-    "python-json-logger>=3.3.0,<5.0.0",
-    "tenacity>=9.1.2,<10.0.0",
-    "tree-sitter-bash>=0.25,<1.0.0",
     "websockets>=12,<16.0.0",
-    # Subárbol MCP del servidor vendido (P-017): sin estos tres, `uv sync
-    # --frozen` deja `VENDOR_AVAILABLE=False`. `fastmcp==4.0.8` es un
-    # metapaquete vacío (RECORD sin código): por eso los pines exactos. La
-    # 3.4.10 (aviso GHSA-7xgj-8392-5q4r hasta la 3.4.9) también es un
-    # metapaquete, sobre `fastmcp-slim[client,server]==3.4.10`: el módulo
-    # `fastmcp` lo trae `fastmcp-slim`, y por eso se declara esa distribución
-    # con los mismos extras que pedía el metapaquete (el vendor usa el cliente,
-    # `scripts/verify.py` levanta un `FastMCP` de prueba). `mcp` 1.30.0
-    # cierra CVE-2026-59951.
+    # Settings, data and files.
+    "pydantic>=2.13.5,<3.0.0",
+    "pydantic-settings>=2.14.2,<3.0.0",
+    "python-dotenv>=1.2.2,<2.0.0",
+    "python-frontmatter>=1.1.0,<2.0.0",
+    "pyyaml>=6,<7.0.0",
+    "tomlkit>=0.13.3,<1.0.0",
+    "jsonschema>=4.25.0,<5.0.0",
+    "jmespath>=1.0,<2.0.0",
+    "cachetools>=7.0.5,<8.0.0",
+    "filelock>=4.3.0,<5.0.0",
+    "binaryornot==0.4.4",
+    "Pillow>=12.0.0,<14.0.0; sys_platform == 'win32' or sys_platform == 'darwin'",
+    "Pillow>=12.3.0,<14.0.0",
+    # Brains. LiteLLM reaches any compatible or local model, and it needs an `openai`
+    # below 3. It has an exact version because each one may bring warnings, which the tests
+    # take as errors: its transport tests go with any change.
+    "litellm==1.114.2",
+    "openai>=2.33.0,<3",
+    "tenacity>=9.1.2,<10.0.0",
+    # What the vendored agent server imports. In 0.11 the client protocol changed the
+    # order of the arguments of `prompt()`, which breaks that server.
+    "agent-client-protocol>=0.10.1,<0.11.0",
+    "deprecation>=2.1.0,<3.0.0",
+    "libtmux>=0.53.0,<1.0.0",
+    "python-json-logger>=3.3.0,<5.0.0",
+    # MCP. `fastmcp` itself is an empty package over `fastmcp-slim`, so the one with the
+    # code is named, with the parts in use. The versions are exact because without
+    # them the vendored server does not load (P-017).
     "fastmcp-slim[client,server]==3.4.10",
     "mcp==1.30.0",
-    "binaryornot==0.4.4",
-    # Bóveda local (login): PBKDF2 + Fernet de este paquete, ya en el lock
-    # como transitiva; se declara directa para usarla en producto.
-    "cryptography>=50.0.0,<51.0.0",
-    # Servicio de automatizaciones vendido (`vendor/openhands/automation`), en
-    # modo local: lo que su camino local importa de verdad (medido el
-    # 2026-10-05 con el cierre de imports de sus routers, del planificador, del
-    # despachador y del vigilante). La base es SQLite (`sqlalchemy`+`aiosqlite`)
-    # con migraciones de `alembic`; los horarios, `croniter`; en Windows no hay
-    # base de zonas horarias del sistema, la trae `tzdata`. NO entran
-    # `asyncpg`, `pg8000`, `cloud-sql-python-connector`, `google-cloud-storage`,
-    # `slack-sdk` ni `prometheus-client`: son de la nube, de Slack y del almacén
-    # de claves/valores, que el producto no monta (docs/specs/005-automations/tasks-r1.md).
+    # The vendored automation service in local mode: SQLite, its migrations and its
+    # schedules. Windows has no time zones of its own, and `tzdata` is numbered by year.
     "sqlalchemy[asyncio]>=2.0.40,<3.0.0",
     "aiosqlite>=0.20,<1.0.0",
     "alembic>=1.14,<2.0.0",
     "croniter>=2,<7.0.0",
-    # tzdata is calendar-versioned: the ceiling is the next year.
     "tzdata>=2024.1,<2027.0.0",
-    # Ya en el lock como transitivas; se declaran porque el servicio las importa.
-    "pydantic-settings>=2.14.2,<3.0.0",
+    # Credentials and the local vault.
+    "cryptography>=50.0.0,<51.0.0",
+    "Authlib>=1.3.0,<2.0.0",
+    "joserfc>=1.6.8,<2.0.0",
     "pyjwt>=2.13.0,<3.0.0",
-    "jmespath>=1.0,<2.0.0",
-    "cachetools>=7.0.5,<8.0.0",
-    "pyyaml>=6,<7.0.0",
-    # La interfaz de terminal (`mag tui`, P-112): el territorio de consola que
-    # el CLI de argparse y el canvas no cubren, para conducir el agente desde
-    # un servidor o por ssh. Es la ÚNICA dependencia nueva que aporta: habla
-    # con el mismo servidor que el canvas (`create_app`) por loopback, sin red
-    # propia. El techo es la siguiente mayor, como en el resto de rangos.
+    # Reading commands and code. The language pack carries its grammars up to 0.13; from
+    # 1.0 on it downloads them, and the map of a repository has to work without a network.
+    "tree-sitter>=0.26.0,<1.0.0",
+    "tree-sitter-bash>=0.25,<1.0.0",
+    "tree-sitter-language-pack==0.13.0",
+    "grep-ast>=0.9.0,<1.0.0",
+    "pygments>=2.21.0,<3.0.0",
+    # The ranking of that map. The PageRank of `networkx` runs on the other two.
+    "networkx>=3.6.1,<4.0.0",
+    "numpy>=2.3.5,<3.0.0",
+    "scipy>=1.17.0,<2.0.0",
+    # The terminal interface (`mag tui`) and the pairing code it can show (ADR-0082).
     "textual>=8.2.8,<9.0.0",
+    "qrcode==8.2",
 ]
 
 [project.scripts]
 mag = "multiagentg.presentation.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/gdesousa-dev/MultiAgentG"
+Issues = "https://github.com/gdesousa-dev/MultiAgentG/issues"
+
+# Speech to text, through a service or on this machine.
 [project.optional-dependencies]
 voice = [
     "grpcio>=1.83.1,<2.0.0",
@@ -142,43 +97,39 @@ voice_local = [
     "librosa>=1.0.0,<2.0.0",
 ]
 
-[project.urls]
-Homepage = "https://github.com/gdesousa-dev/MultiAgentG"
-Issues = "https://github.com/gdesousa-dev/MultiAgentG/issues"
+[dependency-groups]
+dev = [
+    "httpx2>=2.0.0,<3.0.0",
+    "pytest-asyncio>=1.4.0,<2.0.0",
+    "pytest-cov>=7.1.0,<8.0.0",
+    "pytest-playwright>=0.9.0,<1.0.0",
+    "pytest-xdist>=3.8.0,<4.0.0",
+    "pytest>=9.1.1,<10.0.0",
+    "ruff>=0.16.7,<1.0.0",
+    "ty>=0.0.80,<1.0.0",
+]
+
+# ------------------------------------------------------------------------- building
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/multiagentg"]
 
-# El servidor vendido (vendor/) viaja dentro de la rueda: `mag server` lo monta
-# y sin el una instalacion por pip responde 404 a toda /api/*. No es un paquete,
-# es codigo de terceros con su propia licencia, por eso va como artefacto y no
-# como modulo. Su licencia y sus avisos siguen en `LICENSE` y
-# `THIRD_PARTY_NOTICES.md`; sus hashes, en `vendor/openhands/MANIFEST.sha256`.
+# `mag server` serves the vendored agent server, so the wheel has to carry it. It goes
+# in as files and not as a package of ours, with its licence and its `.dist-info`: the
+# server asks for its own version when it starts, and without an answer no route of
+# `/api` exists.
 [tool.hatch.build.targets.wheel.force-include]
 "vendor/openhands" = "multiagentg/_vendor/openhands"
-# Los metadatos de distribucion del vendor viajan tambien: su api.py hace
-# importlib.metadata.version("openhands-agent-server") al construirse, y sin el
-# .dist-info el servidor entero cae en el stub (PackageNotFoundError), que es lo
-# que dejaba /api/* en 404 en la instalacion por pip.
 "vendor/openhands_agent_server-6.2.41.dist-info" = "multiagentg/_vendor/openhands_agent_server-6.2.41.dist-info"
 
 [tool.uv]
 required-version = ">=0.12.13"
-# `uvloop` is not declared in `dependencies` on purpose: nobody imports it in
-# this repo —it arrives through `uvicorn[standard]`, which is the only place it
-# is used— and `tests/scripts/test_dependencias_usadas.py` refuses a declared
-# dependency that no production code imports. It is CONSTRAINED here instead,
-# which is the same version decision without the false declaration.
-#
-# Why the constraint exists at all: measured on 2026-12-03 on a real Linux
-# kernel, uvloop 0.22.1 calls `asyncio.iscoroutinefunction` inside its
-# `run_in_executor` —deprecated in Python 3.14, removed in 3.16— and the suite
-# runs with `filterwarnings = error`, so every `/v1` request failed on Linux
-# with a DeprecationWarning. On Windows uvloop cannot even be installed (it does
-# not support the platform), so the loop is asyncio's own and the deprecated call
-# never happens: that is why the seven gates, all on the Windows runner, never
-# saw it. 0.23.0 uses `inspect`; the same call measured in isolation answers
-# "FALLO -> ... is deprecated" with 0.22.1 and "OK -> 42" with 0.23.0.
+# Nothing here imports `uvloop`: it comes with uvicorn, on Linux only. Before 0.23 it
+# calls a function that Python 3.14 deprecates, and the tests take that as an error.
 constraint-dependencies = ["uvloop>=0.23.0"]
 
 [tool.uv.sources]
@@ -189,172 +140,70 @@ name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
-[dependency-groups]
-dev = [
-    # Same rule as `dependencies`: ceiling at the next major of the
-    # resolved version (P-035).
-    "pytest>=9.1.1,<10.0.0",
-    "pytest-asyncio>=1.4.0,<2.0.0",
-    "pytest-cov>=7.1.0,<8.0.0",
-    "ty>=0.0.80,<1.0.0",
-    "ruff>=0.16.7,<1.0.0",
-    "pytest-xdist>=3.8.0,<4.0.0",
-    "pytest-playwright>=0.9.0,<1.0.0",
-    "httpx2>=2.0.0,<3.0.0",
-]
+# ------------------------------------------------------------------------- checking
+#
+# `vendor/` stays outside both tools: it is third-party code, and its manifests hold the
+# hash of every file.
 
 [tool.ruff]
-target-version = "py314"
-line-length = 88
-# Los árboles externos quedan fuera de ruff, y no por comodidad: su código es
-# ajeno pinneado por commit y verificado con manifiestos sha256, y `vendor/` se
-# genera a partir de él. Reformatearlos rompería los manifiestos, que son la
-# prueba de que el material está intacto. Nuestro código y tests sí se comprueban.
 extend-exclude = ["vendor"]
+line-length = 88
+target-version = "py314"
+
+[tool.ruff.format]
+indent-style = "space"
+line-ending = "auto"
+quote-style = "double"
+skip-magic-trailing-comma = false
 
 [tool.ruff.lint]
-select = [
-    "E",    # pycodestyle errors
-    "W",    # pycodestyle warnings
-    "F",    # Pyflakes (undefined names, unused imports)
-    "I",    # isort (import ordering)
-    "UP",   # pyupgrade (modernise syntax for target Python version)
-    "B",    # flake8-bugbear (common bugs and anti-patterns)
-    "C4",   # flake8-comprehensions (idiomatic comprehensions)
-    "SIM",  # flake8-simplify (simplifiable code patterns)
-    "PERF", # Perflint (performance anti-patterns)
-    "RUF",  # Ruff-specific rules
-]
+# Errors and imports first, then likely bugs, and last what could be written better.
+select = ["E", "F", "I", "W", "B", "PERF", "RUF", "C4", "SIM", "UP"]
 ignore = [
-    "E501",  # line too long — enforced by the formatter instead
-    "B008",  # FastAPI Depends() in argument defaults is intentional
-    "RUF006",  # fire-and-forget tasks intentionally not awaited
-    # Bloqueadas por el intérprete de desarrollo, no por gusto. El objetivo real
-    # es 3.14 (donde las tres son válidas), pero el taller local corre 3.11 y no
-    # puede ni parsear la sintaxis PEP 695 que piden UP040 (`type X = ...`) y
-    # UP047 (función genérica con parámetros de tipo). UP037 es peor: su arreglo
-    # (quitar comillas) solo es seguro con anotaciones diferidas (PEP 649, 3.14);
-    # en 3.11 una auto-referencia como `def __enter__(self) -> InterprocessFileLock`
-    # revienta con NameError al importar. Verificado a mano: el import falla.
-    # Cuando haya un intérprete >=3.12 en el entorno, quitar estas tres líneas es
-    # la primera tarea.
-    "UP037",  # quotes in annotations — needs PEP 649 semantics to be safe
-    "UP040",  # `type X = ...` — needs the 3.12 parser
-    "UP047",  # `def f[T](...)` — needs the 3.12 parser
+    "B008",  # `Depends()` as a default value is how FastAPI works
+    "E501",  # the formatter decides where a line ends
+    "RUF006",  # some tasks are started and not awaited
+    "UP037",  # quoted annotations stay as they are
+    "UP040",  # so do the aliases written with `TypeAlias`
+    "UP047",  # and the generic functions written with `TypeVar`
 ]
 
 [tool.ruff.lint.isort]
 known-first-party = ["multiagentg"]
 
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-line-ending = "auto"
-skip-magic-trailing-comma = false
-
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-n auto"
+# Any warning fails a test, except two that come from inside the libraries and that
+# nothing here can avoid. Each exception names its message and the module that gives it.
 filterwarnings = [
     "error",
-    # Starlette's test client uses this deprecated alias, including in 1.6.0.
     'ignore:^The anyio\.abc\.BlockingPortal alias is deprecated, use anyio\.from_thread\.BlockingPortal instead\.$:DeprecationWarning:^starlette\.testclient$',
-    # Pydantic's TypedDict schema generation warns when a field is ReadOnly
-    # (the pinned 2.13.5 already does; LiteLLM's wire types mark some). It is
-    # informational: nothing in this product mutates those dictionaries.
-    # Scoped to the exact message and to the module that raises it.
     'ignore:^Items? .* on TypedDict class .* (are|is) using the `ReadOnly` qualifier\. Pydantic will not protect items from any mutation on dictionary instances\.$:UserWarning:^pydantic\._internal\._generate_schema$',
 ]
-testpaths = ["tests"]
-
-[tool.ty.src]
-# Los árboles externos quedan fuera del analizador por el mismo motivo que de ruff: es
-# código ajeno pinneado por commit y verificado con manifiestos sha256 (y aquí
-# suponen 6.354 de los 6.383 diagnósticos del repo). Nuestro código se analiza.
-exclude = ["vendor"]
 
 [tool.ty.environment]
 python-version = "3.14"
 
+[tool.ty.src]
+exclude = ["vendor"]
+
+# Modules that the checker cannot find and that the code imports on purpose.
 [tool.ty.analysis]
-# Optional voice_local extra: torch, transformers, librosa for local whisper transcription
-# Optional voice extra: nvidia-riva-client for nvidia_nim transcription provider
 allowed-unresolved-imports = [
+    # Extras that an installation may not have.
+    "PIL",
+    "librosa",
+    "pystray",
+    "riva.client",
+    "sse_starlette.sse",
     "torch",
     "transformers",
-    "librosa",
-    "riva.client",
-    "pystray",
-    "PIL",
-    # SSE opcional: el servidor lo prefiere y, si no está, se queda con su
-    # respaldo (`StreamingResponse` de starlette). No está en las dependencias
-    # porque no hace falta para nada más.
-    "sse_starlette.sse",
-    # Sintéticos: los tests los crean en disco (o añaden `scripts/` al
-    # sys.path) dentro de la propia prueba, así que no existen para el
-    # analizador estático. Ver tests/multiagentg/test_lazy_root.py.
-    "fakesdk",
+    # Written to disk by the tests that import them.
     "absorb_openhands",
-    # El montaje importa openhands.* a propósito. En CI 3.14 el paquete no
-    # está instalado como dependencia (está vendorizado en vendor/), así que ty
-    # no lo resuelve. Se permite aquí para que el gate ty no falle por
-    # imports intencionales.
-    "openhands",
-    "openhands.sdk",
-    "openhands.sdk.agent",
-    "openhands.sdk.llm",
-    "openhands.sdk.tool",
-    # The registry of tools and the conversation state: the tools the agent adds
-    # (the question one of P-123 and the web one of P-117) are registered with the
-    # same `register_tool` the vendored tools use, and their `create` takes the
-    # conversation state as they do.
-    "openhands.sdk.tool.registry",
-    "openhands.sdk.conversation",
-    "openhands.sdk.event",
-    "openhands.agent_server",
-    "openhands.agent_server.api",
-    "openhands.agent_server.config",
-    "openhands.agent_server.middleware",
-    "openhands.agent_server.bash_service",
-    "openhands.agent_server.conversation_service",
-    "openhands.agent_server.persistence",
-    # El ejemplo de petición que el vendor publica (`your-model-provider/
-    # your-model-name`): `llm_agente` lo lee para reconocer el LLM de fábrica
-    # que llega con la config vendida y no confundirlo con una elección (P-110).
-    "openhands.agent_server.conversation_router",
-    "openhands.agent_server.server_details_router",
-    "openhands.agent_server.mcp_router",
-    "openhands.agent_server.mcp_oauth_store",
-    # Engram door (P-121): the SDK's MCP models, the same reason as the rest.
-    "openhands.sdk.mcp.config",
-    "openhands.sdk.mcp",
-    "openhands.sdk.conversation.state",
-    "openhands.sdk.security.confirmation_policy",
-    "openhands.sdk.hooks.executor",
-    "openhands.sdk.mcp.utils",
-    # The subagent factory (spec 026): the vendored registry, the task tool it
-    # is mounted over and what a child is built with.
-    "openhands.sdk.subagent",
-    "openhands.sdk.subagent.registry",
-    "openhands.sdk.subagent.schema",
-    "openhands.sdk.context.condenser",
-    "openhands.sdk.conversation.persistence_const",
-    "openhands.tools.task",
-    "openhands.sdk.mcp.client",
-    "openhands.sdk.mcp.definition",
-    "openhands.sdk.mcp.tool",
-    "openhands.sdk.conversation.impl",
-    "openhands.sdk.skills.execute",
-    "openhands.agent_server.file_router",
-    "openhands.sdk.git.utils",
-    "openhands.sdk.skills.utils",
-    # ACP registry of the vendor (P-040): `acp_permitidos` reads the closed list
-    # of approved providers from it, for the same reason as the rest of
-    # `openhands.*`.
-    "openhands.sdk.settings.acp_install_catalog",
-    "openhands.sdk.settings.acp_providers",
-    # Servicio de automatizaciones vendido (vendor/openhands/automation), por la misma
-    # razón que el resto de `openhands.*`.
+    "fakesdk",
+    # Vendored: the automation service.
     "openhands.automation",
     "openhands.automation.auth",
     "openhands.automation.backends",
@@ -374,4 +223,47 @@ allowed-unresolved-imports = [
     "openhands.automation.telemetry_router",
     "openhands.automation.utils.agent_server",
     "openhands.automation.watchdog",
+    # Vendored: the agent server.
+    "openhands.agent_server",
+    "openhands.agent_server.api",
+    "openhands.agent_server.bash_service",
+    "openhands.agent_server.config",
+    "openhands.agent_server.conversation_router",
+    "openhands.agent_server.conversation_service",
+    "openhands.agent_server.file_router",
+    "openhands.agent_server.mcp_oauth_store",
+    "openhands.agent_server.mcp_router",
+    "openhands.agent_server.middleware",
+    "openhands.agent_server.persistence",
+    "openhands.agent_server.server_details_router",
+    # Vendored: the agent, its tools and its conversations.
+    "openhands",
+    "openhands.sdk",
+    "openhands.sdk.agent",
+    "openhands.sdk.context.condenser",
+    "openhands.sdk.conversation",
+    "openhands.sdk.conversation.impl",
+    "openhands.sdk.conversation.persistence_const",
+    "openhands.sdk.conversation.state",
+    "openhands.sdk.event",
+    "openhands.sdk.git.utils",
+    "openhands.sdk.hooks.executor",
+    "openhands.sdk.llm",
+    "openhands.sdk.mcp",
+    "openhands.sdk.mcp.client",
+    "openhands.sdk.mcp.config",
+    "openhands.sdk.mcp.definition",
+    "openhands.sdk.mcp.tool",
+    "openhands.sdk.mcp.utils",
+    "openhands.sdk.security.confirmation_policy",
+    "openhands.sdk.settings.acp_install_catalog",
+    "openhands.sdk.settings.acp_providers",
+    "openhands.sdk.skills.execute",
+    "openhands.sdk.skills.utils",
+    "openhands.sdk.subagent",
+    "openhands.sdk.subagent.registry",
+    "openhands.sdk.subagent.schema",
+    "openhands.sdk.tool",
+    "openhands.sdk.tool.registry",
+    "openhands.tools.task",
 ]

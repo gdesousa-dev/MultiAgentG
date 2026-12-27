@@ -129,9 +129,8 @@ figure.
 8. **Actions minutes exhausted = jobs with 0 steps in 3-7 s** (P-012): it looks
    like a workflow bug and it is not. Before "fixing" CI: read the ANNOTATIONS
    of the check-run (`gh api repos/<o>/<r>/check-runs/<id>/annotations`) and
-   compare the history of the same code. Do not add workflows with hosted
-   runners: they spend the cap (`tests/scripts/test_runner_propio.py` watches
-   it).
+   compare the history of the same code. While the repository is private the
+   hosted runners spend the plan's quota.
 9. **The CLI tests run the module** (`test_cli.py` runs `python -m
    multiagentg.presentation.cli` and requires non-empty output).
 10. **tree-sitter grammars pin = `tree-sitter-language-pack==0.13.0`**: it
@@ -185,7 +184,7 @@ figure.
     `~/.local/bin` is 0.8.17 and fails on `required-version`):
     `export PATH=/usr/local/bin:$PATH`. PowerShell 7 is installed from
     Microsoft's apt repository (`packages.microsoft.com`, allowed; GitHub
-    releases are not): without it, 4 tests of `test_ci_scripts.py` and the
+    releases are not): without it, the `ci.ps1` tests of `test_ci_scripts.py` and the
     PowerShell cache one skip. With the vendor already importable,
     `scripts/verify.py --rapido` gives 15 OK and 0 FAIL. Use
     `ty --python-platform linux`. Do not work on `main`.
