@@ -142,7 +142,7 @@ which asks for the edge through a port.
 |---|---|---|
 | `tooling/` (`layers`) | the tools the repo is built with: the layer map that `mag capas` draws | it may import everything; **only `presentation` imports it** (R3) |
 | `tests/fixtures/` | test data: tree-sitter tag queries (`.scm`) | never imported |
-| `vendor/openhands/`, `vendor/agent-canvas/` | the vendored code: the third-party SDK, agent-server and automation service (`vendor/openhands/automation`), and the UI (Agent Canvas) | they are not layer code; today only `infrastructure/agent_server` and `infrastructure/automatizaciones` import the vendored code |
+| `vendor/openhands/`, `vendor/agent-canvas/` | the vendored code: the third-party SDK, agent-server and automation service (`vendor/openhands/automation`), and the UI (Agent Canvas) | they are not layer code; today only `infrastructure/agent_server`, `infrastructure/automatizaciones` and `infrastructure/terminal_action` import the vendored code |
 
 ### Inside a layer: components and crossings
 
@@ -171,6 +171,7 @@ Today there are **34 crossings within the same layer** (those that
 | `infrastructure.brain_hooks` → `infrastructure.agent_server` | the hook gate (`TomlHookGate`) lives next to the reading of `hooks.toml`, in `agent_server.mag_api`, because the `/v1` mount passes it to the router; `brain_hooks` publishes it under its name. The arrow goes one way: defining it in `brain_hooks` and asking for it from `agent_server` would be a cycle (R5) |
 | `infrastructure.api`, `installer`, `brain_profiles` → `infrastructure.doctor` | checking the environment is a shared concern; the arrow goes one way |
 | `infrastructure.sidecar` → `infrastructure.shell_env` | the sidecar launches processes with the user's environment |
+| `infrastructure.agent_server`, `automatizaciones` → `infrastructure.terminal_action` | the server gives the agents the terminal action with its own parameters, and the process of an unattended run has to know that class to read the events that name it; it lives outside both because `automatizaciones` does not import `agent_server` |
 | `presentation.cli` → `presentation.ui` | the CLI assembles the server with the interface: it is the composition root |
 
 Forbidding them ("no package talks to its sibling") sounds tidy and is noise: a
