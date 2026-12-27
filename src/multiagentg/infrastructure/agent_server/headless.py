@@ -85,6 +85,7 @@ from multiagentg.domain.agent_def import (
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure.agent_server.tool_set_mount import TAG, offered_here
 
 #: The agent's tool set: the one the canvas asks for a code agent
 #: (`vendor/agent-canvas/src/api/agent-server-adapter.ts`, `DEFAULT_TOOL_NAMES`),
@@ -306,6 +307,7 @@ def _es_del_usuario(nombre: str, estado: Path) -> bool:
 
 def _herramientas_de_la_corrida(
     declarado: AgentDefinition | None,
+    disponibles: tuple[str, ...] = TOOLS,
 ) -> tuple[str, ...]:
     """The run's tool set, narrowed to what the agent declares (P-125).
 
@@ -316,12 +318,12 @@ def _herramientas_de_la_corrida(
     instead of silently widening the declaration.
     """
     if declarado is None or not declarado.tools:
-        return TOOLS
-    propias = tuple(nombre for nombre in TOOLS if nombre in declarado.tools)
+        return disponibles
+    propias = tuple(nombre for nombre in disponibles if nombre in declarado.tools)
     if not propias:
         raise HeadlessNotReady(
             "la definición del agente no declara ninguna herramienta de la "
-            "corrida (" + ", ".join(TOOLS) + ")"
+            "corrida (" + ", ".join(disponibles) + ")"
         )
     return propias
 
@@ -616,7 +618,9 @@ def run(
 
         if declarado is not None:
             llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
-            herramientas = _herramientas_de_la_corrida(declarado)
+            herramientas = _herramientas_de_la_corrida(
+                declarado, offered_here(str(trabajo), attended=False)
+            )
         else:
             integrado = _implicit_agent(permiso, estado, trabajo)
             if integrado is None:
@@ -626,7 +630,9 @@ def run(
                 llm = mag_api.modelo_de_definicion(
                     integrado, base=estado, cwd=str(trabajo)
                 )
-            herramientas = _herramientas_de_la_corrida(integrado)
+            herramientas = _herramientas_de_la_corrida(
+                integrado, offered_here(str(trabajo), attended=False)
+            )
 
         with _permission_for_run(permiso, definicion):
             permiso, fijado_por = _permission_in_force(trabajo, permiso)
@@ -704,6 +710,7 @@ def _run_conversation(
             "llm": llm,
             "tools": [{"name": nombre} for nombre in herramientas],
         },
+        "tags": {TAG: ",".join(herramientas)},
         "workspace": {"working_dir": str(trabajo)},
         "initial_message": {
             "role": "user",

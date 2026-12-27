@@ -1872,6 +1872,11 @@ def create_app(
     )
 
     install_search_filter()
+    from multiagentg.infrastructure.agent_server.tool_set_hook import (
+        install_profile_tools,
+    )
+
+    install_profile_tools()
     # The caps of `tool_output` (B-42), installed after the tolerance so they
     # are the outermost hook: the cap reads the observation the caps of
     # `media.image` and the shell/idle wrappers already produced. With no cap

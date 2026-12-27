@@ -322,7 +322,8 @@ def test_a_run_without_an_agent_is_the_profile_of_the_stored_execution(
     assert run["agente"] == ""
     assert run["context"].builtin_profile == "plan"
     assert run["permiso"] == run["context"].permiso.value == "automatico"
-    assert run["herramientas"] == headless.TOOLS
+    assert set(headless.TOOLS) < set(run["herramientas"])
+    assert "pregunta" not in run["herramientas"]
     assert run["llm"]["model"].endswith("first-model")
 
 

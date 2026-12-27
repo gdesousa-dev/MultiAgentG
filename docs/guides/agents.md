@@ -122,6 +122,22 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   everything with the reason. A mistake in some other agent does not.
 - Without a `brains.toml` that loads there are no such agents, and the global modes and rules decide.
 
+## The tools of a conversation
+
+A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `grep`, `websearch`,
+`pregunta` and `execute` ([ADR-0087](../adr/0087-the-default-tool-set-of-the-agent.md)).
+
+| Tool | Offered when |
+|---|---|
+| `websearch` | search is enabled and the provider has its key, or your own `prefs.toml` names `tinyfish` or `claude-agent`; a project cannot name the provider |
+| `pregunta` | somebody can answer: not in `mag run`, `mag acp`, an automation or a subagent |
+| `execute` | `node` is on PATH |
+
+`grep` answers `path:line: text`, at most 200 lines of 500 characters. `grep` and `glob` leave out
+the files the agent could not read without being asked, and say how many. An agent's `tools` and
+the `--tools` flag of `mag run` and `mag tui` only narrow the set. A subagent without declared
+`tools` keeps `terminal`, `file_editor` and `task_tracker`.
+
 ## Rules that name a tool, and `*`
 
 A rule names a tool as in `permisos.toml`. Two forms are worth knowing:

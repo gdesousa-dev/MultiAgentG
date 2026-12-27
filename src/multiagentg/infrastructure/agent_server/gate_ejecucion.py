@@ -153,7 +153,12 @@ from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import callers, mag_api, request_overlay
+from multiagentg.infrastructure.agent_server import (
+    callers,
+    mag_api,
+    request_overlay,
+    tool_set_hook,
+)
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
@@ -2269,6 +2274,16 @@ def conectar_bandeja_a_la_sesion() -> None:
     CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
 
 
+def _declared_tools(carpeta: str | None) -> tuple[str, ...]:
+    """The `tools` of the agent in force there, or none declared."""
+    try:
+        defn = primary_in_force(carpeta)
+    except mag_api.MagApiError, KeyError, ValueError:
+        # An unreadable configuration is the gate's to refuse, action by action.
+        return ()
+    return defn.tools if defn is not None else ()
+
+
 def refuse_ineligible_primary(carpeta: str | None) -> None:
     """Refuse a conversation whose selected agent cannot be its primary.
 
@@ -2383,19 +2398,25 @@ def _envolver_conversaciones(servicio) -> None:
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
                 contexto = leer_contexto(str(carpeta) if carpeta else None)
-                politica = politica_para_conversacion_nueva(
-                    request.confirmation_policy,
-                    contexto,
-                    _herramientas_del_agente(request),
-                    sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
-                )
-                if politica is not request.confirmation_policy:
-                    request = request.model_copy(
-                        update={"confirmation_policy": politica}
+                carpeta_de_trabajo = str(carpeta) if carpeta else None
+                with tool_set_hook.creating(
+                    request, carpeta_de_trabajo, _declared_tools(carpeta_de_trabajo)
+                ) as request:
+                    politica = politica_para_conversacion_nueva(
+                        request.confirmation_policy,
+                        contexto,
+                        _herramientas_del_agente(request),
+                        sin_supervision=politica_de_corridas.es_espacio_de_corrida(
+                            carpeta
+                        ),
                     )
-                request = _aplicar_superposicion_al_llm(request, carpeta)
-                request = _with_plan_instruction(request, contexto)
-                info = await original(self, request)
+                    if politica is not request.confirmation_policy:
+                        request = request.model_copy(
+                            update={"confirmation_policy": politica}
+                        )
+                    request = _aplicar_superposicion_al_llm(request, carpeta)
+                    request = _with_plan_instruction(request, contexto)
+                    info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")
                 )

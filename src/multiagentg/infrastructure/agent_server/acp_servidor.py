@@ -382,11 +382,15 @@ class ServidorACP(Agent):
         # An editor shows confirmations, not the agent's questions.
         tool_set_mount.register_unanswerable(carpeta)
         declarados = self._autorizar_servidores(mcp_servers, cwd)
+        herramientas = list(self._montaje.herramientas)
+        if "websearch" not in tool_set_mount.offered_here(str(carpeta), attended=False):
+            herramientas = [n for n in herramientas if n != "websearch"]
         cuerpo = {
             "agent": {
                 "llm": self._montaje.llm,
-                "tools": [{"name": nombre} for nombre in self._montaje.herramientas],
+                "tools": [{"name": nombre} for nombre in herramientas],
             },
+            "tags": {tool_set_mount.TAG: ",".join(herramientas)},
             "workspace": {"working_dir": str(carpeta)},
             "autotitle": False,
             "worktree": False,
@@ -962,7 +966,9 @@ def montar(
     )
     try:
         llm = headless._llm_de_la_corrida(declarado, perfil, estado)
-        herramientas = headless._herramientas_de_la_corrida(declarado)
+        herramientas = headless._herramientas_de_la_corrida(
+            declarado, tool_set_mount.offered_here(None, attended=False)
+        )
     except Exception as e:
         raise ACPNoListo(f"el cerebro o las herramientas no resuelven: {e}") from None
     if permiso or definicion:
