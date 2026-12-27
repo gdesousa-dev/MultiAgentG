@@ -233,3 +233,42 @@ def test_the_tools_of_a_child_are_within_those_its_parent_declares(
     with subagentes.context_of(parent):
         defn = subagentes.subagent_definition("aide", str(state))
         assert subagentes.tools_within(defn, str(state)) == tools
+
+
+@pytest.mark.parametrize(
+    ("given", "only", "tools"),
+    [
+        ([], None, ()),
+        (["terminal"], None, ("terminal", "grep", "webfetch")),
+        (["file_editor"], None, ("file_editor", "grep")),
+        (["terminal", "file_editor"], "file_", ("file_editor", "grep")),
+    ],
+)
+def test_a_child_is_built_within_the_tools_its_parents_conversation_was_given(
+    state, given, only, tools
+):
+    declare(state, aide={"tools": ["terminal", "file_editor", "grep", "webfetch"]})
+    parent = conversation(state, "root")
+    parent.agent = SimpleNamespace(
+        tools=[SimpleNamespace(name=name) for name in given], filter_tools_regex=only
+    )
+
+    with subagentes.context_of(parent):
+        defn = subagentes.subagent_definition("aide", str(state))
+        assert subagentes.tools_within(defn, str(state)) == tools
+
+
+@pytest.mark.parametrize("what", ["removed", "unrecorded"])
+def test_a_child_that_lost_its_parent_runs_nothing(state, what):
+    declare(state)
+    child = child_of_boss(state)
+
+    if what == "removed":
+        mag_api.guardar_agentes([agent("aide", "subagent")], state)
+    else:
+        # What a server that restarted reads: the stored tags, and no record.
+        stored = callers.tags_of_child("aide", "root")
+        child = conversation(state, "child")
+        child.state.tags = stored
+
+    assert decided(state, child, "ls") is Accion.DENEGAR

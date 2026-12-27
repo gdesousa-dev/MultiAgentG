@@ -29,8 +29,11 @@ strictest one wins: deny, then ask, then allow.
   without asking: an `allow` of the child's own definition, those of `explore` included, lifts
   nothing. To give a child more, the user allows it to the parent too.
 - A restriction that reaches a parent after it launched a child reaches the child too.
-- The tools that narrow are the declared ones of an agent, not the list a client sends for one
-  conversation. A child that is already open keeps its tools, as its parent does.
+- Both the tools an agent declares and the list the parent's conversation was opened with narrow
+  the child's. A tool that only reads (`grep`, `glob`, `webfetch`, `websearch`) is kept when that
+  list has another that does the same (the shell; for the two searches, the file editor too), so
+  that `explore` keeps its tools in an ordinary conversation. A child that is already open keeps
+  its tools, as its parent does.
 - Monthly budgets do not change: a child spends its own agent's (spec 026, R9).
 
 ## Alternatives discarded

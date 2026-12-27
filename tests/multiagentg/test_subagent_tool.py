@@ -371,7 +371,7 @@ def told(cid, count):
     return notices(cid)
 
 
-def conversation():
+def conversation(tools=("subagent", "file_editor")):
     created = client.post(
         "/api/conversations",
         headers=SESSION,
@@ -383,7 +383,7 @@ def conversation():
                     "api_key": "k",
                     "usage_id": "agent",
                 },
-                "tools": [{"name": "subagent"}, {"name": "file_editor"}],
+                "tools": [{"name": name} for name in tools],
             },
             "workspace": {"working_dir": str(work)},
             "autotitle": False,
@@ -457,8 +457,11 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
     out["writer"] = ask(
         cid, prompt=f"WRITE {(work / 'made.txt').as_posix()}", background=False
     )
+    # The parent is given the tool whose factory brings delegation ones: a child
+    # has no tool its parent lacks.
+    nesting = conversation(tools=("subagent", "file_editor", "disguised"))
     out["nested"] = [
-        ask(cid, agent="nester", prompt=f"NEST {name}", background=False)
+        ask(nesting, agent="nester", prompt=f"NEST {name}", background=False)
         for name in ("subagent", "task", "delegate")
     ]
     out["nested_directly"] = nested
@@ -505,6 +508,11 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
         sorted(a["tools"]) for a in asked[before:] if a["model"] == "fake-model"
     ]
     select("boss")
+
+    # A parent opened with fewer tools than it declares lends none it lacks.
+    bare = conversation(tools=("subagent",))
+    ask(bare, prompt=write("ungiven.txt"), background=False)
+    out["ungiven"] = sorted(p.name for p in work.glob("ungiven*"))
 
     # Closing the parent waits for the child at work.
     last = conversation()
@@ -760,3 +768,7 @@ def test_a_child_is_bound_by_its_parent_in_the_background_and_continued(result):
 def test_a_child_has_no_tool_its_parent_does_not_declare(result):
     [tools] = result["bounded_tools"]
     assert "file_editor" not in tools
+
+
+def test_a_child_has_no_tool_its_parents_conversation_was_not_given(result):
+    assert result["ungiven"] == []

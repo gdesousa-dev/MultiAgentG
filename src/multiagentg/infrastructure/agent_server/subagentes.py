@@ -23,6 +23,7 @@ import functools
 import importlib
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -84,6 +85,16 @@ DELEGATION_SPECS: Final = DELEGATION_TOOLS | {"task_tool_set"}
 #: asks ends the run at each step, and running it again undoes a stop, restarts the
 #: count of iterations and lets a follow-up in between a call and its result.
 _CONFIRMATION: Final = "never_confirm"
+
+#: A tool that only reads, and the others that do the same: a child may have it
+#: when its parent's conversation was given any of them. Nothing that changes
+#: something stands in for another one.
+_ALSO_DONE_BY: Final = {
+    "grep": ("terminal", "file_editor"),
+    "glob": ("terminal", "file_editor"),
+    "webfetch": ("terminal",),
+    "websearch": ("terminal",),
+}
 
 
 class SubagentRefused(ValueError):
@@ -147,13 +158,28 @@ def tools_of(defn: AgentDefinition) -> tuple[str, ...]:
     return tuple(name for name in defn.tools or TOOLS if name not in DELEGATION_SPECS)
 
 
-def tools_within(defn: AgentDefinition, cwd: str) -> tuple[str, ...]:
-    """The tools of a child, within those every agent above it declares.
+def _within_given(names: tuple[str, ...], conversation: object) -> tuple[str, ...]:
+    """`names` within what this conversation was given, whatever its agent declares."""
+    agent = getattr(conversation, "agent", None)
+    if agent is None:
+        return names
+    only = agent.filter_tools_regex
+    given = {
+        tool.name for tool in agent.tools if only is None or re.match(only, tool.name)
+    }
+    return tuple(name for name in names if given & {name, *_ALSO_DONE_BY.get(name, ())})
 
-    An agent that declares no tools narrows nothing.
+
+def tools_within(defn: AgentDefinition, cwd: str) -> tuple[str, ...]:
+    """The tools of a child, within those of everyone above it.
+
+    Those its parent's conversation was given, which already are within the ones of
+    the conversations above, and those every agent above it declares. An agent
+    that declares no tools narrows nothing.
     """
-    kept = tools_of(defn)
-    parent = getattr(_PARENT.get(), "state", None)
+    conversation = _PARENT.get()
+    kept = _within_given(tools_of(defn), conversation)
+    parent = getattr(conversation, "state", None)
     for launcher in callers.launchers_above(parent):
         if launcher.agent is None:
             try:
