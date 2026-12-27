@@ -18,20 +18,25 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from multiagentg.domain.imagegen import ImageProvider
 from multiagentg.domain.instrucciones import declaracion
 from multiagentg.domain.private_destinations import KEY, PrivateDestinations
 from multiagentg.domain.references import InvalidReference
 from multiagentg.infrastructure.agent_server import (
     codemode_body,
+    imagegen_body,
     instrucciones,
     references,
+    websearch_route,
 )
 from multiagentg.infrastructure.brain_health import destinos
+from multiagentg.infrastructure.web import imagegen, providers
 from multiagentg.infrastructure.web.fetch import FetchError, read
 from tests.multiagentg.destinos_falsos import (
     PUBLICO,
@@ -441,3 +446,31 @@ def test_the_tool_of_the_agent_reads_the_users_list(state):
 def test_the_tables_of_this_file_are_addresses():
     for address in (*PRIVATE.values(), *METADATA.values(), *PUBLIC):
         ipaddress.ip_address(address)
+
+
+def test_the_search_reads_the_users_list(state, monkeypatch):
+    write_list(state, "192.168.1.10")
+    with (state / "prefs.toml").open("a", encoding="utf-8") as prefs:
+        prefs.write('[websearch]\nenabled = true\nprovider = "exa"\n')
+    own = replace(providers.PROVIDERS["exa"], endpoint="http://192.168.1.10/")
+    monkeypatch.setitem(providers.PROVIDERS, "exa", own)
+    monkeypatch.setattr(providers, "ask_of", lambda _: lambda query, key: [])
+
+    assert websearch_route.buscar("q", None).provider == "exa"
+
+
+def test_the_image_generation_reads_the_users_list(state, monkeypatch, tmp_path):
+    write_list(state, "192.168.1.10")
+    with (state / "prefs.toml").open("a", encoding="utf-8") as prefs:
+        prefs.write('[image_gen]\nenabled = true\nprovider = "own"\n')
+    own = ImageProvider("own", "Own", "http://192.168.1.10/", "OWN_KEY")
+    monkeypatch.setitem(imagegen.PROVIDERS, "own", own)
+    monkeypatch.setattr(
+        imagegen_body,
+        "ask_of",
+        lambda _: lambda prompt, references, key: (b"png", "image/png"),
+    )
+
+    imagegen_body.generar("a cat", (), "cat.png", cwd=str(tmp_path))
+
+    assert (tmp_path / "cat.png").read_bytes() == b"png"

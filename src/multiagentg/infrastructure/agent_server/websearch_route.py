@@ -157,6 +157,7 @@ def buscar(
     query, cost— and a query refused at any step leaves nothing behind: no
     request, no socket, no line in the accounting.
     """
+    from multiagentg.infrastructure.agent_server import web_destinations
     from multiagentg.infrastructure.agent_server.limite_frecuencia import (
         ajustar_a_la_politica,
         exigir_cupo,
@@ -185,6 +186,7 @@ def buscar(
         politica,
         ask=ask_of(proveedor),
         provider=proveedor,
+        allowed=web_destinations.of_the_user(),
         limiter=None
         if limite is None
         else lambda: exigir_cupo(ajustar_a_la_politica(limite, politica)),
