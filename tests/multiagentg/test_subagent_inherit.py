@@ -335,19 +335,21 @@ def test_the_question_shows_all_that_the_approval_would_cover(state, monkeypatch
     asked = answered(monkeypatch)
     child = asking_child(state)
     secret = "sk-" + "a1B2" * 6
-    command = f"mkdir {'long' * 400} API_KEY={secret};rm -rf tail"
+    command = (
+        f"mkdir {'long' * 400} API_KEY={secret} token=/srv/data "
+        "https://user:evil.example@host/pkg;rm -rf tail"
+    )
     action = Terminal(command=command, is_input=True, timeout=5, reset=True)
 
     assert gate(child, wanted("a", action)) == {}
 
     [text] = asked
-    for part in ("long" * 400, ";rm -rf tail", '"is_input": true', '"reset": true'):
+    # Nothing that would run is hidden or cut, whatever it looks like.
+    for part in (command, '"is_input": true', '"reset": true', '"timeout": 5'):
         assert part in text
-    assert '"timeout": 5' in text
-    assert secret not in text
 
 
-def test_the_question_redacts_a_secret_field_of_any_tool(state, monkeypatch):
+def test_the_question_shows_every_field_of_any_tool(state, monkeypatch):
     declare(state, boss=ASKS)
     asked = answered(monkeypatch)
     action = Other(data={"api_key": "hunter2hunter2", "path": "kept"})
@@ -356,7 +358,7 @@ def test_the_question_redacts_a_secret_field_of_any_tool(state, monkeypatch):
 
     [text] = asked
     assert "kept" in text
-    assert "hunter2hunter2" not in text
+    assert "hunter2hunter2" in text
 
 
 def test_what_is_denied_while_the_user_answers_does_not_run(state, monkeypatch):
@@ -376,3 +378,37 @@ def test_what_is_denied_while_the_user_answers_does_not_run(state, monkeypatch):
     )
 
     assert set(blocked) == {"first", "second"}
+
+
+@pytest.mark.parametrize(("second", "blocked"), [(True, set()), (False, {"first"})])
+def test_what_needs_confirmation_after_the_wait_is_asked_too(
+    state, monkeypatch, second, blocked
+):
+    declare(state, boss={**ASKS, "reglas": [rule("allow", "touch *")]})
+    child = asking_child(state)
+    asked = []
+    answers = [True, second]
+
+    def verdict(key):
+        asked.extend(
+            entry["operacion"]
+            for entry in gate_ejecucion.CONFIRMACIONES.pendientes()
+            if entry["id"] == key
+        )
+        # What was allowed when the batch was decided now has to be confirmed.
+        declare(state, boss=ASKS)
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr(gate_ejecucion.CONFIRMACIONES, "veredicto", verdict)
+
+    got = gate(
+        child,
+        wanted("first", Terminal(command="touch made")),
+        wanted("second", Terminal(command="mkdir made")),
+    )
+
+    assert [("mkdir" in text, "touch" in text) for text in asked] == [
+        (True, False),
+        (False, True),
+    ]
+    assert set(got) == blocked
