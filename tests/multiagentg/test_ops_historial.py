@@ -1,10 +1,16 @@
 """Undo total sobre el repo: congela y restaura de verdad."""
 
+import os
+import re
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from multiagentg.infrastructure import ops_historial as ops
+
+RAIZ = Path(__file__).resolve().parents[2]
 
 
 def _repo(tmp_path):
@@ -108,3 +114,36 @@ def test_restaurar_vacio_vuelve_a_head_limpio(tmp_path):
     assert (repo / "a.txt").read_text(encoding="utf-8") == "v1\n"
     assert not (repo / "nuevo.txt").exists()
     assert ops.captura(repo, "x") == ""
+
+
+SONDA_DE_LA_ENTRADA = """
+import sys, threading
+threading.Thread(target=sys.stdin.read, daemon=True).start()
+from multiagentg.infrastructure import ops_historial
+print("SHA " + ops_historial.captura(sys.argv[1]), flush=True)
+import os
+os._exit(0)
+"""
+
+
+def test_a_snapshot_does_not_touch_the_input_of_the_process(tmp_path):
+    """A program that is spoken to over its standard input can take snapshots.
+
+    `mag acp` reads its input all the time. On Windows a git that inherits that
+    pipe waits for the read in progress, and the snapshot gave up after 15 s.
+    """
+    repo = _repo(tmp_path)
+    (repo / "new.txt").write_text("new\n", encoding="utf-8")
+    entorno = {**os.environ, "PYTHONPATH": str(RAIZ / "src")}
+    with subprocess.Popen(
+        [sys.executable, "-c", SONDA_DE_LA_ENTRADA, str(repo)],
+        env=entorno,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proceso:
+        assert proceso.stdout is not None
+        linea = proceso.stdout.readline()
+        proceso.kill()
+    assert re.fullmatch(r"SHA [0-9a-f]{40}\n", linea)
