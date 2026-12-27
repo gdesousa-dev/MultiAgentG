@@ -12,8 +12,10 @@ The gate decides the call as `("subagent", <agent id>)` before it gets here, and
 half that denies is decided again before any child exists.
 """
 
+import shutil
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from openhands.sdk.conversation.response_utils import get_agent_final_response
@@ -272,6 +274,12 @@ class SubagentTaskManager(TaskManager):
 
     def report(self, handle: str, text: str) -> None:
         parent = self.parent_conversation
+        folder = parent.state.persistence_dir
+        if folder and not (Path(folder) / "base_state.json").is_file():
+            # The conversation was deleted while this child could not be stopped,
+            # and what the child saved as it ended has made its folder again.
+            shutil.rmtree(folder, ignore_errors=True)
+            return
         with parent.state:
             self.charge(handle)
             background_events.emit(parent, text)

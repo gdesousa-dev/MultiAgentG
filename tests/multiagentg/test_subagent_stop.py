@@ -106,3 +106,10 @@ def test_a_follow_up_of_an_asking_child_keeps_its_history_in_order(tmp_path):
     assert result["broken"] == []
     [notice] = result["notices"]
     assert notice["state"] == "completed"
+
+
+@pytest.mark.parametrize("scenario", ["delete-background", "delete-foreground"])
+def test_a_deleted_conversation_does_not_come_back_to_disk(tmp_path, scenario):
+    result = _run(tmp_path, scenario)
+    assert result["deleted"] == 200
+    assert result["folder"] is False
