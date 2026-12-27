@@ -83,34 +83,19 @@ Todo lo que escribe, ejecuta o borra en local pasa por el runner local y sus per
 
 ## 3. El contrato central: `HarnessConnection`
 
-> **Note (2026-12-27).** The names of this section are those of its day. The types and ports in force are in
-> `domain/dialogue.py`, `domain/driving.py` and `domain/dialogue_service.py`, described in part D of
-> [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md#d-the-dialogue-types); its table M1 gives the new name of
-> each old one, and M3 the behaviour that changed. The text below stays as it was written.
+> **Note (2026-12-27).** The interface listing that stood here is replaced by a summary of what is in force; the rest
+> of the prose is as it was written. Table M1 of [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md) gives the
+> new name of each old one, and M3 the behaviour that changed.
 
 Es la pieza más importante del diseño y la que más cuesta rehacer. Define
 "cualquier cosa que sepa ejecutar código en local", sin atarse a un agente
 concreto.
 
-```python
-class HarnessConnection(Protocol):
-    generation: str
-    thread_id: str | None
-
-    def  supports(self, selection) -> bool
-    async def create_thread(self) -> NativeThread
-    async def resume_thread(self, thread_id) -> NativeThread
-    async def start_turn(self, text, selection, client_id,
-                         permission_defaults) -> str
-    async def interrupt(self, turn_id) -> None
-    def  prepare_answer(self, request_id, answer) -> JsonObject
-    async def respond(self, request_id, response) -> None
-    async def delete_thread(self, thread_id) -> None
-    async def close(self) -> None
-```
-
-Encima: `HarnessSelection.open(cwd, sink) -> HarnessConnection` y
-`HarnessFactory` con `availability()` y `catalog()`.
+The contract in force has three parts, in `domain/driving.py`: `AgentDriver` (one per agent program), `AgentLink`
+(runs turns, on one thread at a time) and `ThreadArchive` (reads and forgets old threads). A program must say why it
+cannot be used and what it offers; accept a model, effort and access level before connecting to a folder; resume or
+begin a thread; start and interrupt a turn; check a person's answer before the question is claimed, and send it
+after; and close. Signatures: part D of [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md#d-the-dialogue-types).
 
 **Regla no negociable:** los eventos se entregan **en orden y con `await`**.
 Nada de pub/sub asíncrono sin garantía de orden, o la UI mostrará "archivo
@@ -131,7 +116,8 @@ El cerebro (asistente) hace el grueso del trabajo.
 > **Note (2026-12-27).** The names of this section are those of its day. The types and ports in force are in
 > `domain/dialogue.py`, `domain/driving.py` and `domain/dialogue_service.py`, described in part D of
 > [spec 041, revision 2](../041-own-code-rewrite/tasks-r2.md#d-the-dialogue-types); its table M1 gives the new name of
-> each old one, and M3 the behaviour that changed. The text below stays as it was written.
+> each old one, and M3 the behaviour that changed. The text below stays as it was written, except the line of
+> access levels, which names the ones in force.
 
 ```
 CodeSession   la conversación   cwd, model, mode, thread_id, revision
@@ -161,9 +147,7 @@ después obliga a migrar.
 
 ### Niveles de permiso
 
-```python
-type CodeMode = Literal["config", "ask", "auto_review", "full_access"]
-```
+The levels are `config`, `ask`, `auto_review` and `full_access` (`AccessLevel`, `domain/dialogue.py`).
 
 Cuatro, no dos. `auto_review` es el nivel intermedio que casi todo el mundo
 olvida y el que hace el sistema usable: ni pregunta por cada `ls`, ni borra tu
@@ -210,6 +194,7 @@ class FailureKind(StrEnum):
         "context_window_exceeded"  # salta por TAMAÑO, no por inteligencia
     )
     OVERLOADED = "overloaded"
+    UPSTREAM = "upstream"
 ```
 
 Un rate limit se recupera en segundos; una cuota mensual, el día 1. Si los

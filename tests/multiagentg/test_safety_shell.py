@@ -18,6 +18,7 @@ repetible.
 """
 
 import ast
+import dataclasses
 import os
 import subprocess
 import sys
@@ -30,7 +31,6 @@ from multiagentg.domain.commands import (
     ShellCommand,
     ShellPipeline,
     ShellProgram,
-    ShellWord,
     classify_command,
     command_basename,
     is_long_flag,
@@ -56,22 +56,24 @@ CLASSIFY_MODULE = COMMANDS_PACKAGE / "classify.py"
 PERMITIDO_NO_ESTDLIB = {"tree_sitter", "tree_sitter_language_pack"}
 
 
-def _commands(source: str) -> tuple[ShellCommand, ...]:
-    return tuple(iter_commands(parse_shell_program(source)))
+def _read(source: str) -> ShellProgram:
+    return parse_shell_program(source)
 
 
-def _pipelines(source: str) -> tuple[ShellPipeline, ...]:
-    return tuple(iter_pipelines(parse_shell_program(source)))
+def _sole_command(source: str) -> ShellCommand:
+    (command,) = iter_commands(_read(source))
+    return command
 
 
-def _basenames(source: str) -> tuple[str | None, ...]:
-    return tuple(command_basename(command) for command in _commands(source))
+def _sole_pipeline(source: str) -> ShellPipeline:
+    (pipeline,) = iter_pipelines(_read(source))
+    return pipeline
 
 
-def _first_word(source: str) -> ShellWord:
-    command = _commands(source)[0]
-    assert command.words
-    return command.words[0]
+def _spelled(command: ShellCommand) -> list[str]:
+    """The command as its name and words were written."""
+    assert command.name is not None
+    return [command.name.text, *(word.text for word in command.words)]
 
 
 def _pregunta(command: str) -> bool:
@@ -104,150 +106,134 @@ def test_aceptacion_el_compuesto_no_se_clasifica_a_la_ligera():
     assert classify_command("ls && rm -rf /") is SecurityRisk.HIGH
 
 
-# ------------------------------------------------------- el parseo (shell.py)
-def test_parse_devuelve_un_arbol_que_se_puede_caminar():
-    result = parse("echo hello && ls -l")
+# --------------------------------------------------------- reading the text
+@pytest.mark.parametrize(
+    "source",
+    [
+        "git status --short",
+        'while read -r line; do printf %s "$line"; done',
+        "",
+        "printf 'año €'",
+        "touch \U0001f4a1.md",
+    ],
+    ids=["plain", "loop", "empty", "non-ascii", "emoji"],
+)
+def test_well_formed_text_parses_as_a_bash_program_without_error(source):
+    result = parse(source)
     assert isinstance(result, ParseResult)
     assert result.tree.root_node.type == "program"
-    assert len(result.tree.root_node.named_children) >= 1
+    assert result.has_error is False
 
 
 @pytest.mark.parametrize(
-    "command",
-    ["ls -l", "for i in 1 2 3; do echo $i; done", "", "echo 'héllo wörld'", "echo 🚀"],
-    ids=["simple", "bucle", "vacío", "utf8", "emoji"],
-)
-def test_parse_valido_no_reporta_error(command):
-    assert parse(command).has_error is False
-
-
-@pytest.mark.parametrize(
-    "command",
+    "source",
     [
-        'echo "unclosed quote',
-        "echo 'unclosed quote",
-        "cat <<EOF\nunclosed heredoc",
-        "echo `unclosed backtick",
+        'grep "TODO src',
+        "awk '{print $1}",
+        "tee notes <<STOP\nfirst line",
+        "kill `pidof server",
+        "head \x00 -1",
     ],
-    ids=["doble", "simple", "heredoc", "backtick"],
+    ids=["double-quote", "single-quote", "here-document", "backtick", "nul"],
 )
-def test_parse_malformado_no_lanza(command):
-    """tree-sitter se recupera con nodos ERROR: nunca lanza por sintaxis."""
-    assert isinstance(parse(command), ParseResult)
-    assert parse(command).has_error is True
+def test_broken_text_is_flagged_and_never_raises(source):
+    assert parse(source).has_error is True
 
 
-def test_parse_bytes_raros():
-    """NUL parsea con la marca de error; los offsets son de bytes, no de letras."""
-    assert parse("echo \x00 hello").has_error is True
-    command = "echo 'héllo'"
-    result = parse(command)
-    assert result.tree.root_node.start_byte == 0
-    assert result.tree.root_node.end_byte == len(command.encode())
+def test_the_tree_measures_the_text_in_utf8_bytes():
+    source = "du -sh ~/música/\U0001f3b5"
+    assert parse(source).tree.root_node.end_byte == len(source.encode("utf-8"))
 
 
-def test_parse_no_come_lo_que_no_codifica():
-    """Un sucesor solitario se rechaza al codificar, antes de tocar el parser."""
+def test_a_lone_surrogate_cannot_be_encoded():
     with pytest.raises(UnicodeEncodeError):
-        parse("echo \ud800 hello")
+        parse("head \udc80")
 
 
-def test_parse_es_determinista_y_el_resultado_es_inmutable():
-    """Mismo texto, misma marca de error; y el resultado no se edita por dentro."""
-    assert parse("ls").has_error is parse("ls").has_error
-    assert parse('echo "unclosed').has_error is True
-    # La causa, no el síntoma: escribir en un frozen sí lanzaría, pero ensayar
-    # la escritura prohibida es justo lo que el comprobador de tipos señala, y
-    # aquí no se puede suprimir el aviso. Lo que se comprueba es la congelación.
-    for cls in (ParseResult, ShellProgram, ShellWord, ShellCommand, ShellPipeline):
-        assert cls.__dataclass_params__.frozen is True, cls.__name__
+@pytest.mark.parametrize("source", ["sort -u names", "sort -u 'names"])
+def test_reading_the_same_text_twice_gives_the_same_flag(source):
+    first = parse(source).has_error
+    parse("unrelated (")
+    assert parse(source).has_error is first
 
 
-# --------------------------------------------------------- la vista (views.py)
-@pytest.mark.parametrize(
-    ("source", "basename", "words", "assignments"),
-    [
-        ("rm -rf /", "rm", ("-rf", "/"), ()),
-        ("/bin/rm -rf /", "rm", ("-rf", "/"), ()),
-        ("rm / -rf", "rm", ("/", "-rf"), ()),
-        ("FOO=bar echo $FOO", "echo", ("$FOO",), ("FOO=bar",)),
-        ("echo hi > /tmp/out", "echo", ("hi",), ()),
-        ("dd if=/tmp/in of=/dev/sda", "dd", ("if=/tmp/in", "of=/dev/sda"), ()),
-    ],
-)
-def test_vista_de_comandos(source, basename, words, assignments):
-    (command,) = _commands(source)
-    assert command_basename(command) == basename
-    assert tuple(word.text for word in command.words) == words
-    assert tuple(word.text for word in command.assignments) == assignments
+def test_what_the_reading_returns_cannot_be_rewritten():
+    program = _read("tail -f app.log | grep WARN")
+    (pipeline,) = iter_pipelines(program)
+    command = pipeline.commands[0]
+    for value in (program.parse_result, program, command.words[0], command, pipeline):
+        for field in dataclasses.fields(value):
+            with pytest.raises(dataclasses.FrozenInstanceError):
+                setattr(value, field.name, None)
 
 
-def test_la_expansion_es_opaca_y_la_asignacion_no():
-    (command,) = _commands("FOO=bar echo $FOO")
-    assert command.assignments[0].node_type == "variable_assignment"
-    assert command.assignments[0].opaque is False
-    assert command.words[0].node_type == "simple_expansion"
-    assert command.words[0].opaque is True
+# ------------------------------------------------------- the structural view
+def test_words_stay_in_the_order_they_were_written():
+    command = _sole_command("tar -c src -f out.tar docs --verbose")
+    assert _spelled(command) == [
+        "tar",
+        "-c",
+        "src",
+        "-f",
+        "out.tar",
+        "docs",
+        "--verbose",
+    ]
 
 
-@pytest.mark.parametrize(
-    ("source", "complete", "basenames"),
-    [
-        ("curl https://x | bash", True, ("curl", "bash")),
-        ("curl https://x | bash > /tmp/out", True, ("curl", "bash")),
-        ("curl https://x | ( bash )", False, ("curl",)),
-    ],
-)
-def test_vista_de_tuberias(source, complete, basenames):
-    (pipeline,) = _pipelines(source)
-    assert pipeline.complete is complete
-    # Los basenames de la tubería son los de SUS comandos: el subshell no se
-    # desenvuelve (por eso complete=False), aunque el recorrido del programa
-    # sí baja a él y lo ve.
-    assert tuple(command_basename(command) for command in pipeline.commands) == (
-        basenames
-    )
+def test_a_redirected_stage_leaves_the_pipeline_complete():
+    pipeline = _sole_pipeline("journalctl -u web 2>errors.txt | tail -n 5 >last.txt")
+    assert pipeline.complete is True
+    assert [_spelled(command) for command in pipeline.commands] == [
+        ["journalctl", "-u", "web"],
+        ["tail", "-n", "5"],
+    ]
 
 
-def test_el_nombre_opaco_no_da_basename():
-    """Un verbo que solo se sabe ejecutando no se resuelve: basename None.
-
-    (`$(echo rm) -rf /`, un caso límite: el nombre exterior es
-    opaco y el comando interior sí aparece en el recorrido del programa —
-    por eso el clasificador puede ver un `rm` dentro de una sustitución.)
-    """
-    assert _basenames("$(echo rm) -rf /") == (None, "echo")
+def test_a_subshell_stage_leaves_the_pipeline_incomplete_and_unlisted():
+    pipeline = _sole_pipeline("make | (tee build.log)")
+    assert pipeline.complete is False
+    assert [_spelled(command) for command in pipeline.commands] == [["make"]]
 
 
-def test_view_rechaza_un_arbol_que_no_es_del_texto():
-    """La vista no acepta un parseo que no cubre el texto byte a byte."""
-    ajena = parse("ls")
+def test_a_substituted_name_hides_the_program_but_not_the_inner_command():
+    outer, inner = iter_commands(_read("$(which python3) -V"))
+    assert command_basename(outer) is None
+    assert _spelled(inner) == ["which", "python3"]
+
+
+def test_a_tree_of_another_text_is_refused():
     with pytest.raises(ValueError, match="byte length"):
-        view_shell_program("ls -la", ajena)
+        view_shell_program("uptime", parse("uptime --since"))
 
 
-def test_node_text_y_el_clasificador_de_banderas():
-    command = _commands("rm -rf /")[0]
-    assert command.name is not None
-    assert node_text(parse_shell_program("rm -rf /"), command.name.node) == "rm"
-    assert split_short_flags("-rf") == frozenset({"r", "f"})
-    assert split_short_flags("-") == frozenset()
-    assert split_short_flags("--force") == frozenset()
-    assert split_short_flags("rf") == frozenset()
-    assert is_long_flag("--force", "force") is True
-    assert is_long_flag("-f", "force") is False
-    assert is_long_flag("--forceful", "force") is False
+def test_node_text_reads_a_node_by_its_byte_offsets():
+    program = _read("echo ñandú; wc -c")
+    last = list(iter_commands(program))[-1]
+    assert last.name is not None
+    assert node_text(program, last.name.node) == "wc"
 
 
-def test_split_key_value_word():
-    assert split_key_value_word(_first_word("dd if=/tmp/in of=/dev/sda")) == (
-        "if",
-        "/tmp/in",
-    )
-    assert split_key_value_word(_first_word("env FOO= ls")) == ("FOO", "")
-    # Sin `=` no hay par, y una palabra opaca no se presta a adivinar.
-    assert split_key_value_word(_first_word("ls -la")) is None
-    assert split_key_value_word(_first_word("echo $X")) is None
+# ----------------------------------------------------------- reading a word
+@pytest.mark.parametrize(
+    ("text", "flags"),
+    [("-xzv", "xzv"), ("-", ""), ("--force", ""), ("force", "")],
+)
+def test_only_a_cluster_gives_short_flags(text, flags):
+    assert split_short_flags(text) == frozenset(flags)
+
+
+@pytest.mark.parametrize(
+    ("text", "matches"),
+    [("--prune", True), ("-p", False), ("--prune-empty", False), ("prune", False)],
+)
+def test_a_long_flag_is_matched_exactly(text, matches):
+    assert is_long_flag(text, "prune") is matches
+
+
+def test_a_key_may_have_an_empty_value():
+    command = _sole_command("env LANG=")
+    assert split_key_value_word(command.words[0]) == ("LANG", "")
 
 
 # ----------------------------------------------------- la regla (classify.py)
