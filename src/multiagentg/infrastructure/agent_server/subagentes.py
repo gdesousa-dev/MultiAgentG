@@ -20,6 +20,7 @@ Three rules hold throughout:
 
 import contextlib
 import functools
+import importlib
 import json
 import logging
 import threading
@@ -710,7 +711,10 @@ def _wrap_listing() -> None:
 
 def _wrap_service() -> None:
     from openhands.agent_server.conversation_service import ConversationService
-    from openhands.agent_server.event_service import EventService
+    # `importlib` here: the type check, without the vendor, does not resolve it.
+    EventService = importlib.import_module(
+        "openhands.agent_server.event_service"
+    ).EventService
 
     start = ConversationService._start_event_service
     evictable = EventService.is_idle_evictable
