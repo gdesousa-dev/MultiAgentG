@@ -973,7 +973,8 @@ def build_parser() -> argparse.ArgumentParser:
             "carpeta de estado: añade una carpeta que ya está dentro de la "
             "carpeta de plugins, lista lo declarado con su carga, comprueba o "
             "actualiza su carga y quita una declaración. `list`, `check` y "
-            "`update` ven también los plugins descubiertos en la carpeta de "
+            "`update` ven también los plugins descubiertos (carpetas y ficheros "
+            "`.ts` o `.js`) en la carpeta de "
             "plugins y en `.opencode/plugins/` del directorio actual, sin "
             "autorizar ninguno de sus hooks. No copia ni borra "
             "código, no descarga nada, no ejecuta hooks y no toca "
@@ -3995,10 +3996,21 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
             )
             linea += f"\topciones: {legible(opciones)}"
         linea += f"\t({legible(plugin.motivo)})"
-        stream.write(linea + "\n")
+        stream.write(_cabe_en(linea + "\n", stream))
     for entrada, motivo in resultado.rechazados:
-        stream.write(f"rechazado: {legible(entrada)} — {legible(motivo)}\n")
+        rechazo = f"rechazado: {legible(entrada)} — {legible(motivo)}\n"
+        stream.write(_cabe_en(rechazo, stream))
     return 0
+
+
+def _cabe_en(texto: str, stream) -> str:
+    """`texto` with what the encoding of `stream` cannot carry escaped.
+
+    A redirected output of Windows writes a code page, and one name outside it
+    would end the command with nothing listed.
+    """
+    codificacion = getattr(stream, "encoding", None) or "utf-8"
+    return texto.encode(codificacion, "backslashreplace").decode(codificacion)
 
 
 def _run_plugin(args: argparse.Namespace, stream) -> int:
@@ -4017,17 +4029,18 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
         try:
             fuente = lifecycle.anadir(args.nombre, args.ruta)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {legible(str(exc))}\n")
+            stream.write(_cabe_en(f"Error: {legible(str(exc))}\n", stream))
             return 1
-        stream.write(f"plugin {args.nombre.strip()} añadido: {legible(fuente)}\n")
+        añadido = f"plugin {args.nombre.strip()} añadido: {legible(fuente)}\n"
+        stream.write(_cabe_en(añadido, stream))
         return 0
     if args.plugin_cmd == "remove":
         try:
             lifecycle.quitar(args.nombre)
         except lifecycle.PluginLifecycleError as exc:
-            stream.write(f"Error: {legible(str(exc))}\n")
+            stream.write(_cabe_en(f"Error: {legible(str(exc))}\n", stream))
             return 1
-        stream.write(f"plugin {args.nombre.strip()} quitado\n")
+        stream.write(_cabe_en(f"plugin {args.nombre.strip()} quitado\n", stream))
         return 0
     if args.plugin_cmd == "list":
         salida = lifecycle.listar(con_builtin=args.builtin, cwd=Path.cwd())
@@ -4036,7 +4049,7 @@ def _run_plugin(args: argparse.Namespace, stream) -> int:
     else:
         salida = lifecycle.actualizar(args.nombre, cwd=Path.cwd())
     for linea in salida.lineas:
-        stream.write(linea + "\n")
+        stream.write(_cabe_en(linea + "\n", stream))
     return salida.codigo
 
 

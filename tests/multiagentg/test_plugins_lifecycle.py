@@ -9,10 +9,12 @@ inspection and the selected loads are the product's own, and that is what this
 file measures: nothing here runs a vendored hook or touches the network.
 """
 
+import io
 import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from multiagentg.infrastructure.plugins.registro import (
     cargar_declarados,
     leer_manifiesto,
 )
+from multiagentg.presentation import cli
 
 #: The closed, case-sensitive remote-prefix matrix of the source policy.
 PREFIJOS_REMOTOS = (
@@ -1091,6 +1094,49 @@ def test_list_says_the_three_origins_in_its_last_field(tmp_path: Path, monkeypat
     ]
 
 
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_a_name_the_output_cannot_carry_does_not_empty_the_command(
+    orden: str, tmp_path: Path, monkeypatch
+):
+    """A redirected stream of Windows writes a code page, not UTF-8."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    _lecturas(monkeypatch)
+    proyecto = tmp_path / "proyecto"
+    (proyecto / ".opencode" / "plugins").mkdir(parents=True)
+    (proyecto / ".opencode" / "plugins" / "\u6f22.ts").write_text("1", "utf-8")
+    monkeypatch.chdir(proyecto)
+    crudo = io.BytesIO()
+    salida = io.TextIOWrapper(crudo, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", salida)
+    codigo = cli.main(["plugin", orden])
+    salida.flush()
+    texto = crudo.getvalue().decode("cp1252")
+    assert codigo in (0, 1)
+    assert "uno" in texto
+    assert "\\u6f22" in texto
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["1.0" + " " * 12 + "origin=manifest" + " " * 200, "9" * 300_000],
+    ids=["padded", "long"],
+)
+def test_a_version_cannot_draw_other_columns_nor_fill_the_screen(
+    version: str, tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar",
+        lambda ruta: PluginCargado(name="uno", version=version, path=str(ruta)),
+    )
+    (linea,) = lifecycle.listar().lineas
+    campo = linea.split("\t")[3]
+    assert "  " not in campo
+    assert len(campo) <= len("cargado: v") + lifecycle.TOPE_DE_VERSION + 3
+
+
 def test_check_and_update_see_what_was_discovered_with_their_own_fields(
     tmp_path: Path, monkeypatch
 ):
@@ -1260,3 +1306,94 @@ def test_a_declared_source_and_an_error_stay_on_their_line(tmp_path: Path, monke
     for salida in (lifecycle.listar(), lifecycle.comprobar(), lifecycle.actualizar()):
         assert salida.codigo == 1
         _una_por_linea(salida, 1)
+
+
+# --- Parts and direct files in the output (spec 030) ----------------------------
+
+
+def test_list_adds_the_parts_after_the_fields_there_were(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    raiz = estado / "plugins"
+    for nombre, ficheros in (
+        ("completo", ("server.ts", "tui.ts", "rpc.ts")),
+        ("solo-tui", ("tui.js",)),
+        ("sin-partes", ()),
+    ):
+        ruta = _plugin(estado, nombre)
+        for fichero in ficheros:
+            (ruta / fichero).write_text("throw 1", encoding="utf-8")
+    (raiz / "suelto.ts").write_text("throw 1", encoding="utf-8")
+    leidas = _lecturas(monkeypatch)
+    salida = lifecycle.listar()
+    assert salida.codigo == 0
+    comun = ["cargado: v1.0.0", "origin=global-discovery"]
+    assert [linea.split("\t")[3:] for linea in salida.lineas] == [
+        [*comun, "parts=server,tui,rpc"],
+        comun,
+        [*comun, "parts=tui", "terminal_only=true"],
+        [
+            "encontrado, sin ejecutar",
+            "origin=global-discovery",
+            "parts=server",
+            "id=pending",
+        ],
+    ]
+    assert [r.name for r in leidas] == ["completo", "sin-partes", "solo-tui"]
+
+
+def test_check_and_update_accept_a_direct_file_with_their_own_fields(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = estado / "plugins" / "suelto.ts"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("throw 1", encoding="utf-8")
+    fuente = str(ruta.resolve())
+    leidas = _lecturas(monkeypatch)
+    registro = Registro()
+    assert lifecycle.comprobar("suelto") == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=unknown\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.actualizar("suelto", registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\thooks: ninguna\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.comprobar(registro=registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=known\tsin cambios: encontrado, sin ejecutar",)
+    )
+    assert leidas == []
+
+
+def test_two_plugins_of_one_name_have_their_own_line_and_reason(
+    tmp_path: Path, monkeypatch
+):
+    """The lines of `foo/` and `foo.ts` share a name and nothing else."""
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "foo")
+    (estado / "plugins" / "foo.ts").write_text("throw 1", encoding="utf-8")
+    _lecturas(monkeypatch)
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert primera.split("\t")[3] == "cargado: v1.0.0"
+        assert "otro plugin con ese nombre" in segunda.split("\t")[3]
+    assert lifecycle.actualizar().codigo == 1
+    (ruta / "hooks" / "hooks.json").write_text("{", encoding="utf-8")
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert "no se pudo cargar" in primera
+        assert "otro plugin con ese nombre" in segunda
+
+
+def test_check_refuses_a_package_whose_parts_do_not_resolve(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "uno")
+    (ruta / "package.json").write_text(
+        json.dumps({"name": FORJA, "exports": {"./tui": FORJA}}), encoding="utf-8"
+    )
+    _lecturas(monkeypatch)
+    salida = lifecycle.comprobar("uno")
+    assert salida.codigo == 1
+    assert "'./tui'" in salida.lineas[0]
+    _una_por_linea(salida, 4)
+    _una_por_linea(lifecycle.listar(), 5)

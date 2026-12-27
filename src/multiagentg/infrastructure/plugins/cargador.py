@@ -28,11 +28,14 @@ Four things it does NOT do, all on purpose:
 
 import importlib
 import logging
+import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from multiagentg.infrastructure.plugins.descubrimiento import legible
+from multiagentg.infrastructure.plugins.entries import Origin, PluginEntries
 
 #: The modules imported in this order before touching the plugin subsystem, the
 #: same order `infrastructure/automatizaciones/servicio.py:56` fixes (measured:
@@ -89,12 +92,18 @@ class HookCargado:
 
 @dataclass(frozen=True, slots=True)
 class PluginCargado:
-    """What was read from disk, with nothing of it decided yet."""
+    """What was read from disk, with nothing of it decided yet.
+
+    `entries` are the files of its server, TUI and RPC parts, resolved and never
+    opened (`entries`). `cargar` does not fill it: whoever knows where the plugin
+    came from does (`registro.cargador_de`).
+    """
 
     name: str
     version: str
     path: str
     hooks: tuple[HookCargado, ...] = ()
+    entries: PluginEntries | None = None
 
 
 def raiz_vendida() -> Path | None:
@@ -229,4 +238,25 @@ def cargar(ruta: Path) -> PluginCargado:
         version=str(getattr(manifiesto, "version", "") or ""),
         path=str(ruta),
         hooks=_hooks(configuracion),
+    )
+
+
+def tomar_fichero(ruta: Path, nombre: str, origin: Origin) -> PluginCargado:
+    """The plugin of a direct file, from what its folder says and nothing else.
+
+    `ruta` is the real file. Neither the SDK nor this module opens it, so there
+    is no version and no hook, and `nombre` is only the key it is listed by: the
+    id of the plugin is inside the file, for whoever runs it to read.
+    """
+    try:
+        regular = stat.S_ISREG(os.lstat(ruta).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        raise PluginNoCargable(f"el fichero del plugin {nombre!r} ya no está")
+    return PluginCargado(
+        name=nombre,
+        version="",
+        path=str(ruta),
+        entries=PluginEntries(package=ruta, server=ruta, origin=origin),
     )

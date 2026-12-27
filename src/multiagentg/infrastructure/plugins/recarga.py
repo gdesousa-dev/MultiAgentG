@@ -28,12 +28,17 @@ fingerprint that says whether to ask again.
 """
 
 import os
+import stat
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from multiagentg.infrastructure.plugins.cargador import PluginCargado, PluginNoCargable
-from multiagentg.infrastructure.plugins.descubrimiento import TOPE_DE_ENTRADAS
+from multiagentg.infrastructure.plugins.descubrimiento import (
+    TOPE_DE_ENTRADAS,
+    destino_dentro,
+    escrita_asi,
+)
 
 #: Files of one plugin whose stamp is kept at most. A plugin folder holds a
 #: manifest and a handful of directories, so a number this large is not a
@@ -42,10 +47,17 @@ from multiagentg.infrastructure.plugins.descubrimiento import TOPE_DE_ENTRADAS
 #: is still a change.
 TOPE_DE_FICHEROS = 512
 
+#: The path of the closing stamp of a folder. No file is called this in one that
+#: is a plugin by itself: those end in `.js` or `.ts`.
+CIERRE = "#"
+
 #: Plugin folders the registry keeps at most. The registry is keyed by resolved
 #: path, so the bound is on folders that were declared at some point and not on
 #: the ones a manifest declares now; the oldest leaves first.
 TOPE_DE_CARPETAS = 256
+
+#: Resolves again where the files of a loaded plugin are, from its folder.
+Partes = Callable[[Path, PluginCargado], PluginCargado]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,8 +118,9 @@ class Inspeccion:
 def huella_de(ruta: Path) -> tuple[Sello, ...]:
     """The fingerprint of the declaration on disk: path, mtime and size.
 
-    An empty tuple when the folder is not there, which is the only answer the
-    registry needs to drop a plugin: no folder, no declaration. Otherwise one
+    An empty tuple when nothing is there, which is the only answer the registry
+    needs to drop a plugin: no folder, no declaration. A direct file has one
+    stamp, its own, and is not opened. For a folder there is one
     stamp per FILE of the folder —sorted by path— plus a closing stamp with the
     number of entries seen, files and folders, so an entry added or removed
     beyond `TOPE_DE_FICHEROS` still changes the fingerprint. The walk ends at
@@ -132,7 +145,7 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
     files, not a copy of them kept anywhere else.
     """
     if not ruta.is_dir():
-        return ()
+        return _sello_de_fichero(ruta)
     sellos: list[Sello] = []
     pendientes: list[Path] = [ruta]
     entradas = 0
@@ -158,8 +171,55 @@ def huella_de(ruta: Path) -> tuple[Sello, ...]:
                 if sello is not None:
                     sellos.append(sello)
     if not sellos:
-        return (Sello("#", entradas, 0),)
-    return (*sorted(sellos, key=lambda s: s.ruta), Sello("#", entradas, 0))
+        return (Sello(CIERRE, entradas, 0),)
+    return (*sorted(sellos, key=lambda s: s.ruta), Sello(CIERRE, entradas, 0))
+
+
+def _sello_de_fichero(ruta: Path) -> tuple[Sello, ...]:
+    """The stamp of a direct file; empty for a link or anything that is not one."""
+    try:
+        estado = os.lstat(ruta)
+    except OSError:
+        return ()
+    if not stat.S_ISREG(estado.st_mode):
+        return ()
+    return (Sello(ruta.name, estado.st_mtime_ns, estado.st_size),)
+
+
+def _misma_clase(una: tuple[Sello, ...], otra: tuple[Sello, ...]) -> bool:
+    """True when both fingerprints are of a folder, or both of a direct file."""
+    return (una[-1].ruta == CIERRE) == (otra[-1].ruta == CIERRE)
+
+
+def _sigue_en_su_sitio(parte: Path, paquete: Path) -> bool:
+    """True if `parte` is still a regular file of `paquete` reached by no link."""
+    try:
+        if destino_dentro(parte, paquete) != parte or not escrita_asi(parte, paquete):
+            return False
+        return stat.S_ISREG(os.lstat(parte).st_mode)
+    except OSError:
+        return False
+
+
+def _con_las_partes_en_pie(plugin: PluginCargado) -> PluginCargado:
+    """A last good plugin without the parts that no longer resolve.
+
+    The hooks and the version were read and stay as they were. A part is a path,
+    not content: there is no last good of it, only what is at that path now.
+    """
+    entries = plugin.entries
+    if entries is None or entries.direct:
+        return plugin
+    perdidas = {
+        nombre: None
+        for nombre in entries.parts()
+        if not _sigue_en_su_sitio(getattr(entries, nombre), entries.package)
+    }
+    if not perdidas:
+        return plugin
+    entries = replace(entries, **perdidas)
+    terminal_only = entries.tui is not None and entries.server is None
+    return replace(plugin, entries=replace(entries, terminal_only=terminal_only))
 
 
 def _sello(base: Path, entrada: os.DirEntry) -> Sello | None:
@@ -188,15 +248,21 @@ class Registro:
         self._entradas: dict[str, Entrada] = {}
         self._tope = tope
 
-    def cargar(self, ruta: Path, cargar: Callable[[Path], PluginCargado]) -> Vigente:
+    def cargar(
+        self,
+        ruta: Path,
+        cargar: Callable[[Path], PluginCargado],
+        partes: Partes | None = None,
+    ) -> Vigente:
         """The plugin in force for `ruta`, read through the loader given.
 
         `cargar` is `cargador.cargar` —the one and only loader— and it is a
         parameter so that the registry never holds a reference to it: the caller
         names the door, as the gate does with the execution gate.
 
-        The same fingerprint returns what is loaded without reading the disk
-        again. A different one reads again, and the answer depends on what the
+        The same fingerprint returns what is loaded without loading it again;
+        only `partes`, which says where its files are, is asked on every read,
+        because the fingerprint does not reach all of them. A different one reads again, and the answer depends on what the
         folder holds now: a declaration that loads replaces the one in force, a
         folder that is gone drops the plugin, and a folder that is there but
         cannot be read keeps the last good one with the reason.
@@ -204,23 +270,33 @@ class Registro:
         clave = str(ruta.resolve())
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
+        anterior = None
         if entrada is not None and huella and entrada.huella == huella:
-            return Vigente(cargado=entrada.cargado)
+            anterior = entrada.cargado
+        if anterior is not None and partes is None:
+            return Vigente(cargado=anterior)
         try:
-            plugin = cargar(ruta)
+            if anterior is None or partes is None:
+                plugin = cargar(ruta)
+            else:
+                plugin = partes(ruta, anterior)
         except PluginNoCargable as exc:
-            if huella:
+            if huella and (entrada is None or _misma_clase(entrada.huella, huella)):
                 # The folder is there but its declaration cannot be read: what
                 # was loaded stays loaded, and the reason travels beside it.
                 return Vigente(
-                    cargado=entrada.cargado if entrada is not None else None,
+                    cargado=None
+                    if entrada is None
+                    else _con_las_partes_en_pie(entrada.cargado),
                     motivo=str(exc),
                     recargado=True,
                 )
-            # Nothing there any more: the plugin is dropped, with the reason the
-            # loader gives for a folder that does not exist.
+            # Nothing there any more, or a file where the folder was: the plugin
+            # is dropped, with the reason the loader gives.
             self._entradas.pop(clave, None)
             return Vigente(motivo=str(exc), recargado=True)
+        if anterior is not None and plugin == anterior:
+            return Vigente(cargado=anterior)
         if huella:
             self._guardar(clave, Entrada(huella=huella, cargado=plugin))
         else:  # pragma: no cover — a loader that reads a folder that is not there
@@ -232,7 +308,10 @@ class Registro:
         return self._entradas.get(str(ruta.resolve()))
 
     def inspeccionar(
-        self, ruta: Path, cargar: Callable[[Path], PluginCargado]
+        self,
+        ruta: Path,
+        cargar: Callable[[Path], PluginCargado],
+        partes: Partes | None = None,
     ) -> Inspeccion:
         """What `ruta` is right now, without saving or removing any entry.
 
@@ -248,12 +327,20 @@ class Registro:
         huella = huella_de(ruta)
         entrada = self._entradas.get(clave)
         base = "known" if entrada is not None else "unknown"
+        anterior = None
         if entrada is not None and huella and entrada.huella == huella:
-            return Inspeccion(cargado=entrada.cargado, estado="sin-cambio", base=base)
+            anterior = entrada.cargado
+        if anterior is not None and partes is None:
+            return Inspeccion(cargado=anterior, estado="sin-cambio", base=base)
         try:
-            plugin = cargar(ruta)
+            if anterior is None or partes is None:
+                plugin = cargar(ruta)
+            else:
+                plugin = partes(ruta, anterior)
         except PluginNoCargable as exc:
             return Inspeccion(motivo=str(exc), estado="fallo", base=base)
+        if anterior is not None and plugin == anterior:
+            return Inspeccion(cargado=anterior, estado="sin-cambio", base=base)
         return Inspeccion(cargado=plugin, estado="cargado", base=base)
 
     def _guardar(self, clave: str, entrada: Entrada) -> None:

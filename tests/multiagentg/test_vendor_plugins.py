@@ -107,6 +107,15 @@ suelto = estado / "plugins" / "sueltito"
     .replace("marco.txt", "marco-suelto.txt"),
     encoding="utf-8",
 )
+# Its parts, and a file of the root that is a plugin by itself: both would throw.
+(suelto / "package.json").write_text(
+    json.dumps({"name": "suelto-npm", "exports": {"./server": "./s.js"}}),
+    encoding="utf-8",
+)
+(suelto / "s.js").write_text("throw new Error('ran')", encoding="utf-8")
+(estado / "plugins" / "directo.ts").write_text(
+    "throw new Error('ran')", encoding="utf-8"
+)
 
 (estado / "plugins.toml").write_text(
     '[[plugins]]\nname = "falso-de-la-prueba-p122"\n'
@@ -182,6 +191,8 @@ salida["suelto"] = {
     ],
     "marco": marcador_suelto.exists(),
 }
+partes = descubierto.cargado.entries
+salida["partes"] = {"package": partes.name, "parts": partes.parts()}
 salida["marco"] = (
     marcador.read_text(encoding="utf-8") if marcador.exists() else None
 )
@@ -337,3 +348,11 @@ def test_nothing_of_an_undeclared_plugin_controls_the_terminal(hostil, orden):
     for salida in (proceso.stdout, proceso.stderr):
         assert "\x1b[2K" not in salida
         assert not any(x.startswith("LINEA-FORJADA") for x in salida.splitlines())
+
+
+def test_the_parts_come_with_the_real_loader(sonda):
+    """The vendored loader ignores `package.json`; the parts are added to it."""
+    assert sonda["partes"] == {"package": "suelto-npm", "parts": ["server"]}
+    directo = next(p for p in sonda["cuerpo"]["plugins"] if p["name"] == "directo")
+    assert (directo["version"], directo["hooks"]) == ("", [])
+    assert directo["origin"] == "global-discovery"
