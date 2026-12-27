@@ -97,10 +97,13 @@ from multiagentg.application.gate_rutas import (
     es_incierta,
     forma_canonica,
     formas_canonicas,
+    formas_para_reglas,
+    governing_rule_among,
     regla_de_ruta,
     regla_que_deniega,
     ruta_protegida_tocada,
 )
+from multiagentg.domain.agent_profiles import EDIT_NOTHING
 from multiagentg.domain.commands import (
     classify_command,
     iter_commands,
@@ -125,7 +128,12 @@ from multiagentg.domain.risk.modes import (
     PermissionMode,
     politica_de_permiso,
 )
-from multiagentg.domain.risk.reglas import REGLAS_DEFECTO, Regla, regla_ganadora
+from multiagentg.domain.risk.reglas import (
+    REGLAS_DEFECTO,
+    Regla,
+    names_tool,
+    regla_ganadora,
+)
 
 __all__ = [
     "TOPE_DE_TIMEOUT_MS",
@@ -139,7 +147,9 @@ __all__ = [
     "decidir_recursos",
     "decidir_shell",
     "directorio_de_trabajo",
+    "is_plan_file",
     "motivo_de_rechazo",
+    "refused_by_name",
 ]
 
 _HERRAMIENTA_SHELL = "bash"
@@ -201,6 +211,25 @@ class ContextoDePuerta:
     #: with the conversation, whose steps are counted where the gate is applied
     #: (`gate_ejecucion.pasar_por_la_puerta`).
     steps_maximo: int | None = None
+    #: The agent profile the product ships that governs here, or None when the
+    #: agent is one the user declared or there is no agent at all.
+    builtin_profile: str | None = None
+    #: The lists of rules that files declare, each on its own, while a shipped
+    #: profile governs. `reglas` then ends with the rules of the profile, and the
+    #: last match would let them open what the user closed: a `deny` that wins in
+    #: any of these lists is final, before any rule or exception of the profile.
+    declared_lists: tuple[tuple[Regla, ...], ...] = ()
+    #: The `ask` rules that are honoured as a confirmation. Any other `ask` leaves
+    #: the question to the permission mode, and a read would run unasked in
+    #: `automatico`. `bypass` asks nothing, these included.
+    confirming_rules: tuple[Regla, ...] = ()
+    #: What the `plan` execution lets through although it is not a read, by the
+    #: name its permission rules use. The rules still decide it.
+    plan_exempt: frozenset[str] = frozenset()
+    #: Where the shipped `plan` profile keeps its files, absolute, with links
+    #: resolved and `/`, or None when it does not govern. Editing a file inside is
+    #: the one write that profile has; the rules still decide it.
+    plan_directory: str | None = None
     #: Why the configuration in force cannot be read, or None. With it NOTHING is
     #: allowed, ahead of every other reason: a default standing in for what the
     #: user or the administrator declared could allow what they forbade.
@@ -213,6 +242,24 @@ class ContextoDePuerta:
     #: The limits of the agent in force that are looser than the user's own, and
     #: are held back for that. It decides nothing: it is what a report says.
     retenido: tuple[str, ...] = ()
+
+    def rule_lists(self) -> tuple[tuple[Regla, ...], ...]:
+        """Every list a `deny` may win in: the rules in force, the declared and
+        the system's; with `topes`, those of every reading.
+        """
+        if self.topes:
+            return tuple(lista for tope in self.topes for lista in tope.rule_lists())
+        sistema = self.reglas_del_sistema
+        propias = (self.reglas, *self.declared_lists)
+        return propias if sistema is None else (*propias, sistema)
+
+    def denies_something_of(self, herramienta: str) -> bool:
+        """Whether some `deny` rule is about this tool, whatever its pattern."""
+        return any(
+            regla.veredicto == "deny" and names_tool(regla, herramienta)
+            for reglas in self.rule_lists()
+            for regla in reglas
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,6 +584,69 @@ def _escritura_denegada(
     return _regla_que_deniega_a("edit", guion, palabras, contexto, cwd)
 
 
+def _command_denied_by_rules(
+    analisis: _Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """Why the rules of the context deny a command, or None when none does.
+
+    The command itself, what it reads, what it writes and what of it falls
+    outside the project, in that order.
+    """
+    negada = _regla_que_deniega(contexto.reglas, analisis)
+    if negada is not None:
+        candidato, regla = negada
+        return f"una regla de permisos deniega «{candidato}» (bash {regla.patron})"
+    lectura = _lectura_denegada(analisis.guion, contexto, cwd)
+    if lectura is not None:
+        return (
+            f"una regla de permisos deniega leer «{lectura[0]}» "
+            f"(read {lectura[1].patron})"
+        )
+    escritura = _escritura_denegada(analisis.guion, contexto, cwd)
+    if escritura is not None:
+        return (
+            f"una regla de permisos deniega escribir «{escritura[0]}» "
+            f"(edit {escritura[1].patron})"
+        )
+    frontera = _frontera_del_guion(analisis.guion, contexto, cwd)
+    if frontera is not None and frontera[0] == "deny":
+        return frontera[1]
+    return None
+
+
+def _read_to_confirm(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """Why a command that reads asks first, by a confirming rule, or None."""
+    if not contexto.confirming_rules or contexto.permiso == PermissionMode.BYPASS:
+        return None
+    for directorio in _directorios(guion, contexto, cwd):
+        for palabra in _palabras_de_lectura(guion):
+            for forma in palabra.formas:
+                motivo = _confirmed_read(forma, contexto, directorio, cwd)
+                if motivo is not None:
+                    return motivo
+    return None
+
+
+def _confirmed_read(
+    ruta: str, contexto: ContextoDePuerta, cwd: str | None, proyecto: str | None
+) -> str | None:
+    """Why reading this path asks first, by a confirming rule, or None."""
+    hallada = governing_rule_among(
+        "read",
+        ruta,
+        contexto.reglas,
+        contexto.confirming_rules,
+        contexto.variables,
+        cwd,
+        (proyecto,) if proyecto and proyecto != cwd else (),
+    )
+    if hallada is None:
+        return None
+    return f"reading «{hallada[0]}» asks first (read {hallada[1].patron})"
+
+
 def _ruta_incierta(
     palabras: tuple[Palabra, ...], contexto: ContextoDePuerta, cwd: str | None
 ) -> bool:
@@ -570,10 +680,9 @@ def _diff_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
     `patch -p1 < d.diff` y `git apply d.diff` escriben lo que dice el diff, que la
     puerta no lee: con una regla `edit … deny no se puede asegurar que no la rompan.
     """
-    return any(
-        regla.herramienta == "edit" and regla.veredicto == "deny"
-        for regla in contexto.reglas
-    ) and any(escribe_sin_destino(invocacion) for invocacion in guion.invocaciones)
+    return contexto.denies_something_of("edit") and any(
+        escribe_sin_destino(invocacion) for invocacion in guion.invocaciones
+    )
 
 
 def _programa_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
@@ -584,10 +693,7 @@ def _programa_opaco(guion: Analisis, contexto: ContextoDePuerta) -> bool:
     agente: confirmar, la opción recomendada y la más conservadora). Sin reglas
     bash deny no hay nada que esquivar. Para dejarlo pasar, basta devolver False.
     """
-    return guion.dinamico and any(
-        regla.herramienta == _HERRAMIENTA_SHELL and regla.veredicto == "deny"
-        for regla in contexto.reglas
-    )
+    return guion.dinamico and contexto.denies_something_of(_HERRAMIENTA_SHELL)
 
 
 def _riesgo_de_git(guion: Analisis) -> str | None:
@@ -773,20 +879,8 @@ def decidir_comando(
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
     if contexto.agente == AgentMode.PLAN and riesgo != SecurityRisk.LOW:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
-        )
+        return Decision(Accion.DENEGAR, riesgo, _plan_refusal(contexto))
     analisis = _analizar(comando)
-    negada = _regla_que_deniega(contexto.reglas, analisis)
-    if negada is not None:
-        candidato, regla = negada
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            f"una regla de permisos deniega «{candidato}» (bash {regla.patron})",
-        )
     guion = analisis.guion
     protegida = _ruta_protegida(guion, contexto, cwd)
     if protegida is not None:
@@ -796,24 +890,13 @@ def decidir_comando(
             f"«{protegida[0]}» es una ruta protegida ({protegida[1]}): "
             "ningún comando la toca",
         )
-    lectura = _lectura_denegada(guion, contexto, cwd)
-    if lectura is not None:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            f"una regla de permisos deniega leer «{lectura[0]}» (read {lectura[1].patron})",
+    for reglas in contexto.rule_lists():
+        motivo = _command_denied_by_rules(
+            analisis, replace(contexto, reglas=reglas), cwd
         )
-    escritura = _escritura_denegada(guion, contexto, cwd)
-    if escritura is not None:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            f"una regla de permisos deniega escribir «{escritura[0]}» "
-            f"(edit {escritura[1].patron})",
-        )
+        if motivo is not None:
+            return Decision(Accion.DENEGAR, riesgo, motivo)
     frontera = _frontera_del_guion(guion, contexto, cwd)
-    if frontera is not None and frontera[0] == "deny":
-        return Decision(Accion.DENEGAR, riesgo, frontera[1])
     # A server is something the user declares: one the model added would get the
     # network and the tools that nobody chose.
     if _runs_of_this_product(guion, "mcp", _MCP_CHANGES):
@@ -849,6 +932,10 @@ def decidir_comando(
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
         return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
+
+    lectura = _read_to_confirm(guion, contexto, cwd)
+    if lectura is not None:
+        return Decision(Accion.CONFIRMAR, riesgo, lectura)
 
     if not politica_de_permiso(contexto.permiso).should_confirm(riesgo):
         if _programa_opaco(guion, contexto):
@@ -887,6 +974,107 @@ def decidir_comando(
     if peligro is not None:
         motivo += f"; {peligro}"
     return Decision(Accion.CONFIRMAR, riesgo, motivo)
+
+
+def _declared_denial(
+    recurso: tuple[str, str], contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """Why a list declared in a file denies this resource, or None.
+
+    A path is compared in every form it has, as the operands of a command are:
+    `edit prod/*` holds for the absolute path the file editor uses.
+    """
+    herramienta, entrada = recurso
+    for reglas in contexto.declared_lists:
+        frontera = _frontera_de_herramienta(
+            recurso, replace(contexto, reglas=reglas), cwd
+        )
+        if frontera is not None and frontera[0] == "deny":
+            return frontera[1]
+        if herramienta in _HERRAMIENTAS_DE_RUTA:
+            hallada = regla_que_deniega(
+                herramienta, entrada, reglas, contexto.variables, cwd
+            )
+            regla = None if hallada is None else hallada[1]
+        else:
+            regla = regla_ganadora(reglas, herramienta, entrada)
+        if regla is not None and regla.veredicto == "deny":
+            return (
+                f"una regla de permisos deniega «{entrada}» "
+                f"({herramienta} {regla.patron})"
+            )
+    return None
+
+
+def is_plan_file(ruta: str, directorio: str) -> bool:
+    """Whether an absolute path is strictly inside the plan directory.
+
+    Only a Windows path is compared without case: elsewhere `PLAN` is a sibling.
+    """
+    ruta, raiz = ruta.replace("\\", "/"), directorio.rstrip("/") + "/"
+    if raiz[1:3] == ":/":
+        ruta, raiz = ruta.casefold(), raiz.casefold()
+    return ruta.startswith(raiz) and len(ruta) > len(raiz)
+
+
+def _edits_the_plan(
+    recurso: tuple[str, str] | None, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """The canonical path of a plan file an action edits, or None."""
+    if not recurso or recurso[0] != "edit" or contexto.plan_directory is None:
+        return None
+    canonica = forma_canonica(recurso[1], contexto.variables, cwd)
+    if es_incierta(canonica) or not is_plan_file(canonica, contexto.plan_directory):
+        return None
+    return canonica
+
+
+def _rule_of_the_plan_file(
+    canonica: str, contexto: ContextoDePuerta, cwd: str | None
+) -> Regla | None:
+    """The rule that decides a plan file: the last for its path, or a denial.
+
+    The path is compared as the profile's rules write it, absolute and with `/`.
+    A rule of the user may name it from the project, and its `deny` counts too;
+    the one that is not counted there is the profile's own `edit *`, which the
+    absolute path has already answered.
+    """
+    regla = regla_ganadora(contexto.reglas, "edit", canonica)
+    if regla is not None and regla.veredicto == "deny":
+        return regla
+    for forma in formas_para_reglas(canonica, contexto.variables, cwd):
+        otra = regla_ganadora(contexto.reglas, "edit", forma)
+        if otra is None or otra.veredicto != "deny" or otra == EDIT_NOTHING:
+            continue
+        return otra
+    return regla
+
+
+def _plan_refusal(contexto: ContextoDePuerta) -> str:
+    """Why the `plan` execution runs nothing that is not a read."""
+    motivo = "modo plan: propone, no ejecuta (solo se permite lo de lectura)"
+    if contexto.plan_directory is None:
+        return motivo
+    return f"{motivo}; the plan files go in {contexto.plan_directory}"
+
+
+def refused_by_name(nombre: str, contexto: ContextoDePuerta) -> Decision | None:
+    """The denial of a tool by its name alone, or None.
+
+    It is for an action that carries no resource, or whose resource is not the
+    tool itself: a `deny` rule for the name —or for every tool, `*`— would have
+    nothing to match otherwise.
+    """
+    for reglas in contexto.rule_lists():
+        regla = regla_ganadora(reglas, nombre, "")
+        if regla is not None and regla.veredicto == "deny":
+            return Decision(
+                Accion.DENEGAR,
+                SecurityRisk.UNKNOWN,
+                f"a permission rule denies the tool «{nombre}» "
+                f"({regla.herramienta} {regla.patron})",
+            )
+    return None
 
 
 def decidir_herramienta(
@@ -933,12 +1121,12 @@ def decidir_herramienta(
         return negativa
     if contexto.pre_tool == "deny":
         return Decision(Accion.DENEGAR, riesgo, "el hook pre_tool está en deny")
-    if contexto.agente == AgentMode.PLAN and not solo_lectura:
-        return Decision(
-            Accion.DENEGAR,
-            riesgo,
-            "modo plan: propone, no ejecuta (solo se permite lo de lectura)",
-        )
+    plan_file = _edits_the_plan(recurso, contexto, cwd)
+    exenta = plan_file is not None or (
+        recurso is not None and recurso[0] in contexto.plan_exempt
+    )
+    if contexto.agente == AgentMode.PLAN and not solo_lectura and not exenta:
+        return Decision(Accion.DENEGAR, riesgo, _plan_refusal(contexto))
     de_ruta = recurso is not None and recurso[0] in _HERRAMIENTAS_DE_RUTA
     protegida = (
         ruta_protegida_tocada(
@@ -973,10 +1161,15 @@ def decidir_herramienta(
             riesgo,
             f"«{recurso[1]}» nombra un dispositivo de Windows, no un fichero",
         )
+    declarada = _declared_denial(recurso, contexto, cwd) if recurso else None
+    if declarada is not None:
+        return Decision(Accion.DENEGAR, riesgo, declarada)
     frontera = _frontera_de_herramienta(recurso, contexto, cwd)
     if frontera is not None and frontera[0] == "deny":
         return Decision(Accion.DENEGAR, riesgo, frontera[1])
-    if recurso and de_ruta:
+    if plan_file is not None:
+        regla = _rule_of_the_plan_file(plan_file, contexto, cwd)
+    elif recurso and de_ruta:
         regla = regla_de_ruta(*recurso, contexto.reglas, contexto.variables, cwd)
     else:
         regla = regla_ganadora(contexto.reglas, *recurso) if recurso else None
@@ -993,6 +1186,11 @@ def decidir_herramienta(
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
         return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
+
+    if recurso and recurso[0] == "read" and contexto.permiso != PermissionMode.BYPASS:
+        lectura = _confirmed_read(recurso[1], contexto, cwd, cwd)
+        if lectura is not None:
+            return Decision(Accion.CONFIRMAR, riesgo, lectura)
 
     efectivo = SecurityRisk.LOW if solo_lectura else riesgo
     if not politica_de_permiso(contexto.permiso).should_confirm(efectivo):

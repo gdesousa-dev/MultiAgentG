@@ -106,10 +106,13 @@ from multiagentg.application.command_gate import (
     Decision,
     decidir_comando,
     decidir_entrada,
+    decidir_herramienta,
     decidir_recursos,
+    is_plan_file,
     motivo_de_rechazo,
+    refused_by_name,
 )
-from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
+from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO, forma_canonica
 from multiagentg.application.hooks import (
     HOOKS_ANTERIORES,
     MemoriaDeAprobaciones,
@@ -119,10 +122,19 @@ from multiagentg.application.hooks import (
 from multiagentg.application.patching import patch_paths
 from multiagentg.domain.agent_def import (
     CALL_KINDS,
+    OVERLAY_FIELD,
+    AgentDefinition,
     AgentDefinitionError,
     AgentInvocation,
     can_be_invoked,
     child_identity,
+)
+from multiagentg.domain.agent_profiles import (
+    ENVIRONMENT_ASKS,
+    PLAN,
+    PLAN_EXEMPT,
+    is_builtin,
+    plan_instruction,
 )
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.mcp import (
@@ -141,7 +153,7 @@ from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import mag_api
+from multiagentg.infrastructure.agent_server import callers, mag_api, request_overlay
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
@@ -257,6 +269,13 @@ def leer_contexto(
     layer: a broken file of a repository must not put the defaults in the place
     of what the user or the administrator forbade.
 
+    Without `agent.definition` the profile the product ships for the global
+    execution governs (`build` or `plan`, `mag_api.implicit_agent`), with the
+    global permission mode. The rules of a shipped profile, chosen or implicit,
+    are added after the rules in force instead of taking their place, and a
+    `deny` that a file declares stays final over them. With no
+    brain registry there are no profiles, and the global modes and rules decide.
+
     `invocation` is the kind of call being decided, `primary` or `subagent`,
     and `agent_id` the agent it names. A primary call without one follows
     `agent.definition`; a subagent call always names its agent. A named agent
@@ -319,7 +338,12 @@ def _contexto_de_las_capas(
     if filas:
         # After the ones in force: what they do not match stays as it was.
         suyas = tuple(Regla(**fila) for fila in filas)
-        lecturas.insert(0, replace(propio, reglas=(*propio.reglas, *suyas)))
+        # The declared lists stay in `propio`: without them here, the refusal
+        # that wins over the project's `allow` says the project did not lift it.
+        con_las_suyas = replace(
+            propio, reglas=(*propio.reglas, *suyas), declared_lists=()
+        )
+        lecturas.insert(0, con_las_suyas)
     pasos = [uno.steps_maximo for uno in lecturas if uno.steps_maximo is not None]
     en_vigor = replace(
         lecturas[0],
@@ -346,6 +370,8 @@ def _ya_dicho_por(uno: ContextoDePuerta, otro: ContextoDePuerta) -> bool:
     """Whether `otro` has the same rules and no looser mode: `uno` adds nothing."""
     return (
         (uno.reglas, uno.reglas_del_sistema) == (otro.reglas, otro.reglas_del_sistema)
+        and (uno.declared_lists, uno.builtin_profile)
+        == (otro.declared_lists, otro.builtin_profile)
         and _MODOS.index(otro.agente) <= _MODOS.index(uno.agente)
         and _PERMISOS.index(otro.permiso) <= _PERMISOS.index(uno.permiso)
         and _DUREZA.index(otro.pre_tool) >= _DUREZA.index(uno.pre_tool)
@@ -422,7 +448,6 @@ def _contexto_en(
         definicion = str(agente_y_permiso.get("definition", "") or "")
     else:
         definicion = agent_id
-    defn = None
     if definicion:
         try:
             defn = mag_api.leer_agentes(None, cwd)[definicion]
@@ -430,6 +455,9 @@ def _contexto_en(
             return _refused_context(
                 agente=agente, permiso=permiso, agente_no_declarado=definicion
             )
+    else:
+        defn = mag_api.implicit_agent(agente, permiso, cwd=cwd)
+    if defn is not None:
         if defn.disabled:
             return _refused_context(agente_deshabilitado=defn.name)
         if not can_be_invoked(defn.mode, invocation):
@@ -445,18 +473,29 @@ def _contexto_en(
     protegidas, variables = _rutas_y_variables()
     steps = None
     del_sistema = None
+    perfil = None
+    declaradas = ()
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and the system's
-        # rules are evaluated next to its own, the stricter verdict winning.
+        # rules are evaluated next to its own, the stricter verdict winning. Over a
+        # shipped profile the system's whole list is also one of the declared ones.
         sistema = mag_api.agente_de_sistema()
         filas = mag_api.reglas_de_sistema()
         if filas is not None:
             del_sistema = tuple(Regla(**fila) for fila in filas)
         agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
         permiso = _mas_estricto(defn.permission, sistema.get("permission"))
-        reglas = defn.reglas
         steps = defn.steps
+        if is_builtin(defn.name):
+            perfil = defn.name
+            reglas = (*reglas, *defn.reglas)
+            declaradas = tuple(
+                tuple(Regla(**fila) for fila in lista)
+                for lista in mag_api.declared_rule_lists(cwd)
+            )
+        else:
+            reglas = defn.reglas
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -466,6 +505,11 @@ def _contexto_en(
         rutas_protegidas=protegidas,
         variables=variables,
         steps_maximo=steps,
+        builtin_profile=perfil,
+        declared_lists=declaradas,
+        confirming_rules=ENVIRONMENT_ASKS if perfil else (),
+        plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
+        plan_directory=mag_api.plan_directory() if perfil == PLAN else None,
     )
 
 
@@ -478,10 +522,18 @@ def _refused_context(**reason) -> ContextoDePuerta:
 def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
     """The context of the conversation carrying these tags.
 
-    Without identity tags it is the ordinary primary. A subagent's conversation
+    They are the ones `callers.believed_tags` answers, never those of a conversation
+    as they are: any client of the API writes tags. Without identity tags it is the ordinary primary. A subagent's conversation
     is decided with the agent its tags name, and one whose tags are incomplete
     or unknown runs nothing.
     """
+    if tags == callers.UNRECORDED:
+        return _refused_context(
+            invocation_refusal=(
+                "this conversation says it is a subagent and this server did not "
+                "open it as one: nothing runs"
+            )
+        )
     try:
         identity = child_identity(tags)
     except AgentDefinitionError as exc:
@@ -1673,6 +1725,124 @@ def _recurso_de_skill(accion) -> tuple[str, str] | None:
     return _skill_como_recurso(getattr(accion.action, "name", None))
 
 
+#: The tools that call a subagent, with the field that names it.
+_SUBAGENT_TOOLS = {"task": "subagent_type", "subagent": "agent"}
+#: The name the permission rules give to calling a subagent.
+SUBAGENT_ACTION = "subagent"
+
+
+def _subagent_resource(accion) -> tuple[str, str] | None:
+    """`(subagent, agent id)` of an action that calls a subagent, for the rules."""
+    field_name = _SUBAGENT_TOOLS.get(getattr(accion, "tool_name", ""))
+    if field_name is None:
+        return None
+    called = getattr(accion.action, field_name, None)
+    return (SUBAGENT_ACTION, called) if isinstance(called, str) and called else None
+
+
+def decide_subagent_call(tags: object, cwd: str | None, agent_id: str) -> Decision:
+    """The parent's side of a subagent call, decided before the child exists.
+
+    `tags` are the parent's. What the mode would ask for was asked by the gate on
+    the action itself; this is the half that denies, for the call that reaches
+    the subagents by any other way.
+    """
+    return decidir_herramienta(
+        solo_lectura=False,
+        riesgo=SecurityRisk.MEDIUM,
+        contexto=leer_contexto_de(tags, cwd),
+        recurso=(SUBAGENT_ACTION, agent_id),
+        cwd=cwd,
+    )
+
+
+def _without_linked_plan_files(
+    recursos, contexto: ContextoDePuerta, cwd: str | None
+) -> ContextoDePuerta:
+    """The context without the plan directory when an edit really lands outside it.
+
+    The rules compare the path as a shell reads it. A link inside the directory
+    would take the write elsewhere, and so would a `~` the file tools do not
+    expand, so the path is also followed on the disk here. With `topes` each
+    reading decides with its own directory, so each one is checked.
+    """
+    if contexto.topes:
+        topes = tuple(
+            _without_linked_plan_files(recursos, tope, cwd) for tope in contexto.topes
+        )
+        return replace(contexto, topes=topes)
+    if contexto.plan_directory is None:
+        return contexto
+    for tipo, ruta in recursos:
+        read_as = forma_canonica(ruta, contexto.variables, cwd)
+        lands_in = os.path.realpath(os.path.join(cwd or "", ruta))
+        if (
+            tipo == "edit"
+            and is_plan_file(read_as, contexto.plan_directory)
+            and not is_plan_file(lands_in, contexto.plan_directory)
+        ):
+            return replace(contexto, plan_directory=None)
+    return contexto
+
+
+def plan_context(directory: str) -> str:
+    """The instruction of the `plan` profile, with its directory made to exist.
+
+    The file tool does not create the folder of a file, and the profile has no
+    other way to. A folder that cannot be made is an error the tool will report.
+    """
+    with contextlib.suppress(OSError):
+        Path(directory).mkdir(parents=True, exist_ok=True)
+    return plan_instruction(directory)
+
+
+def _with_plan_instruction(request, contexto: ContextoDePuerta):
+    """The request with the instruction of `plan` added to its system context.
+
+    It travels with what the server adds after resolving the agent, so an agent
+    that comes from a saved profile gets it too and no prompt is replaced.
+    """
+    if contexto.plan_directory is None or not hasattr(
+        request, "agent_launch_additions"
+    ):
+        return request
+    from openhands.sdk.conversation.request import AgentLaunchAdditions
+
+    additions = request.agent_launch_additions
+    before = ((additions and additions.system_message_suffix_append) or "").strip()
+    added = plan_context(contexto.plan_directory)
+    text = f"{before}\n\n{added}" if before else added
+    return request.model_copy(
+        update={
+            "agent_launch_additions": AgentLaunchAdditions(
+                system_message_suffix_append=text
+            )
+        }
+    )
+
+
+def _search_resource(accion) -> tuple[str, str] | None:
+    """`(glob|grep, pattern)` of a search that names no folder, for the rules.
+
+    One that names a folder is decided as reading it. Without one there would be
+    nothing for a rule to match, and an `allow` of the search would waive nothing.
+    """
+    if accion.tool_name not in _BUSQUEDAS or getattr(accion.action, "path", None):
+        return None
+    return (accion.tool_name, str(getattr(accion.action, "pattern", "") or ""))
+
+
+def _refused_name(nombre: str, recursos, contexto) -> Decision | None:
+    """The denial of the tool by its name, where no resource carries it.
+
+    A search is asked by name too: its resource may be the folder it reads. `finish`
+    and `think` do nothing outside the turn, and no rule takes them away.
+    """
+    if nombre in _SIN_CONFIRMAR or (recursos and nombre not in _BUSQUEDAS):
+        return None
+    return refused_by_name(nombre, contexto)
+
+
 def decidir_accion(
     herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
 ) -> Decision:
@@ -1688,16 +1858,22 @@ def decidir_accion(
     P-117) with its URL and the vendored `invoke_skill` (B-30) with the name of
     the skill it loads. Code Mode (`execute`, B-24) brings `*`: it has no single
     operand —what a script does is the catalog it calls— so denying `execute *`
-    removes it from a profile in every mode. The rest depend only on the modes,
-    on the hook and on whether they declare themselves read-only.
+    removes it from a profile in every mode. Calling a subagent brings its id
+    (`subagent`). The rest depend only on the modes, on the hook and on whether
+    they declare themselves read-only, unless a `deny` rule takes the tool away by
+    its name, or every tool with `*`.
     """
     comando = _comando_de_terminal(accion)
     if comando is not None:
         entrada = getattr(accion.action, "is_input", False) is True
         if entrada and es_tecla(comando):
-            return decidir_entrada(contexto)
+            tecla = decidir_entrada(contexto)
+            if tecla.accion is Accion.DENEGAR:
+                return tecla
+            return refused_by_name("bash", contexto) or tecla
         return decidir_comando(comando, contexto, cwd)
     recursos = _recursos_de(accion)
+    contexto = _without_linked_plan_files(recursos, contexto, cwd)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
     negativa = _negativa_de_memoria(recurso_mcp)
     if negativa is not None:
@@ -1716,6 +1892,12 @@ def decidir_accion(
     recurso_skill = _recurso_de_skill(accion)
     if recurso_skill is not None:
         recursos = (*recursos, recurso_skill)
+    busqueda = _search_resource(accion)
+    if busqueda is not None:
+        recursos = (*recursos, busqueda)
+    recurso_subagente = _subagent_resource(accion)
+    if recurso_subagente is not None:
+        recursos = (*recursos, recurso_subagente)
     recurso_ejecuta = _recurso_de_ejecuta(accion)
     if recurso_ejecuta is not None:
         recursos = (*recursos, recurso_ejecuta)
@@ -1725,13 +1907,16 @@ def decidir_accion(
         or (bool(recursos) and all(tipo == "read" for tipo, _ in recursos))
         or accion.tool_name in _HERRAMIENTAS_DE_PLAN
     )
-    return decidir_recursos(
+    decision = decidir_recursos(
         solo_lectura=solo_lectura,
         riesgo=_riesgo_declarado(accion),
         contexto=contexto,
         recursos=recursos,
         cwd=cwd,
     )
+    if decision.accion is Accion.DENEGAR:
+        return decision
+    return _refused_name(accion.tool_name, recursos, contexto) or decision
 
 
 def _directorio_de_trabajo(state) -> str | None:
@@ -1827,7 +2012,7 @@ MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
 
 
 def contexto_de_un_hijo(tags: object) -> bool:
-    """Whether these tags are those of a subagent, complete or not."""
+    """Whether these believed tags are those of a subagent, complete or not."""
     try:
         return child_identity(tags) is not None
     except AgentDefinitionError:
@@ -1847,7 +2032,7 @@ def _envolver_ejecucion(agente) -> None:
     @functools.wraps(original)
     def _execute_action_event(self, conversation, action_event):
         state = getattr(conversation, "state", None)
-        with on_behalf_of(getattr(state, "tags", None)):
+        with on_behalf_of(callers.believed_tags(state)):
             return original(self, conversation, action_event)
 
     setattr(_execute_action_event, _MARCA_EJECUCION, True)
@@ -1879,7 +2064,7 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
-    tags = getattr(state, "tags", None)
+    tags = callers.believed_tags(state)
     contexto = leer_contexto_de(tags, cwd)
     # A subagent's conversation has nobody who can accept: what would be asked
     # is refused, because its runner accepts a pending action on its own.
@@ -1896,10 +2081,10 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
+        elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
+            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
-            if de_un_hijo:
-                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
-            elif sin_nadie:
+            if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
                 # supervisión), y la conversación no se queda esperando.
@@ -1979,39 +2164,62 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
-def _aplicar_superposicion_al_llm(request, carpeta):
-    """Apply the selected agent's request overlay to the conversation's real LLM.
+def _implicit_primary(agent_prefs: dict, cwd: str | None):
+    """The shipped profile these preferences leave in charge, or None."""
+    return mag_api.implicit_agent(
+        AgentMode(agent_prefs["mode"]),
+        PermissionMode(agent_prefs["permission"]),
+        cwd=cwd,
+    )
 
-    The gate already reads the selected definition from the project/state layer.
-    Reusing the LLM helper also registers every overlay value for log redaction.
-    An unreadable declaration is left to the gate's existing refusal path.
+
+def primary_in_force(cwd: str | None) -> AgentDefinition | None:
+    """The agent a conversation there runs as, or None without a brain registry.
+
+    One that cannot be read, or cannot be a primary, raises with its reason.
     """
+    try:
+        prefs = mag_api.leer_prefs(cwd)
+    except mag_api.MagApiError:
+        prefs = mag_api.prefs_de_reserva()
+    selected = str(prefs["agent"].get("definition", "") or "")
+    if selected:
+        return mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
+    defn = _implicit_primary(prefs["agent"], cwd)
+    if defn is not None:
+        mag_api.check_invocation(defn, AgentInvocation.PRIMARY)
+    return defn
+
+
+def _aplicar_superposicion_al_llm(request, carpeta):
+    """Leave in the conversation's LLM whose `request` overlay its calls carry.
+
+    It is a reference to the agent in force, and the values stay in its declaration
+    (`request_overlay`). A reference the request brings is taken out first. An
+    unreadable declaration is left to the gate's existing refusal path.
+    """
+    agente = getattr(request, "agent", None)
+    llm = getattr(agente, "llm", None)
+    if agente is None or llm is None:
+        return request
+    request_overlay.without_references(agente)
     if not carpeta:
         return request
     try:
-        try:
-            prefs = mag_api.leer_prefs(str(carpeta))
-        except mag_api.MagApiError:
-            prefs = mag_api.prefs_de_reserva()
-        definicion = str(prefs["agent"].get("definition", "") or "")
-        if not definicion:
-            return request
-        defn = mag_api.leer_agentes(None, str(carpeta))[definicion]
-    except mag_api.MagApiError, KeyError:
+        defn = primary_in_force(str(carpeta))
+    except mag_api.MagApiError, ManagedConfigError, KeyError, ValueError:
         return request
-    if defn.request.vacio():
+    if defn is None:
         return request
-    agente = getattr(request, "agent", None)
-    if agente is None:
-        return request
-    llm = getattr(agente, "llm", None)
-    if llm is None:
-        return request
-    from multiagentg.infrastructure.agent_server.llm_agente import (
-        _aplicar_superposicion,
+    referencia = request_overlay.reference_to(
+        defn, AgentInvocation.PRIMARY, str(carpeta)
     )
-
-    campos = _aplicar_superposicion({}, defn.request)
+    if referencia is None:
+        return request
+    campos = {
+        "extra_headers": None,
+        "litellm_extra_body": {OVERLAY_FIELD: request_overlay.sealed(referencia)},
+    }
     agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
     return request.model_copy(update={"agent": agente})
 
@@ -2067,22 +2275,81 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
     It is asked before anything of the conversation exists —no confirmation, no
     LLM, no vendor call—, on the preference in force where the conversation is,
     state and project merged, so a project that narrows a valid agent is caught
-    too. With no `agent.definition` there is nothing to judge, and unreadable
-    preferences are left to the gate, which already asks for everything then.
+    too. With no `agent.definition` the shipped profile that would govern is the
+    one judged, and a configuration that cannot be read is left to the gate,
+    which denies everything then.
     """
     try:
-        selected = str(mag_api.leer_prefs(carpeta)["agent"].get("definition", "") or "")
-    except mag_api.MagApiError, KeyError:
+        agent_prefs = mag_api.leer_prefs(carpeta)["agent"]
+        selected = str(agent_prefs.get("definition", "") or "")
+        implicit = None if selected else _implicit_primary(agent_prefs, carpeta)
+    except mag_api.MagApiError, KeyError, ValueError:
         return
-    if not selected:
+    if not selected and implicit is None:
         return
     try:
-        mag_api.check_primary_selection(selected, carpeta)
+        if implicit is not None:
+            mag_api.check_invocation(implicit, AgentInvocation.PRIMARY)
+        else:
+            mag_api.check_primary_selection(selected, carpeta)
     except mag_api.MagApiError as exc:
         raise HTTPException(
             status_code=403,
             detail={"error": "agente_no_invocable", "motivo": str(exc)},
         ) from None
+
+
+def _refuse_reserved_tags(tags: object) -> None:
+    """Refuse the tags that say a conversation is a subagent's.
+
+    Only this server writes them, on the children it opens. The gate would run
+    nothing in a conversation that carries them, and saying it here says why.
+    """
+    if callers.claims_identity(tags):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "reserved_tags",
+                "motivo": "these tags are written by the server: "
+                + ", ".join(sorted(callers.RESERVED_TAGS)),
+            },
+        )
+
+
+async def _directory_of(servicio, conversation_id) -> str | None:
+    """Where a conversation works, or None when there is no such conversation."""
+    event_service = await servicio.get_event_service(conversation_id)
+    espacio = getattr(getattr(event_service, "stored", None), "workspace", None)
+    ruta = getattr(espacio, "working_dir", None)
+    return str(ruta) if ruta else None
+
+
+def _envolver_cambios(servicio) -> None:
+    """Changing and forking a conversation take no more than creating one does."""
+    cambiar = getattr(servicio, "update_conversation", None)
+    if cambiar is not None and not getattr(cambiar, _MARCA, False):
+
+        @functools.wraps(cambiar)
+        async def update_conversation(self, conversation_id, request):
+            _refuse_reserved_tags(getattr(request, "tags", None))
+            return await cambiar(self, conversation_id, request)
+
+        setattr(update_conversation, _MARCA, True)
+        servicio.update_conversation = update_conversation
+
+    bifurcar = getattr(servicio, "fork_conversation", None)
+    if bifurcar is not None and not getattr(bifurcar, _MARCA, False):
+
+        @functools.wraps(bifurcar)
+        async def fork_conversation(self, source_id, **options):
+            _refuse_reserved_tags(options.get("tags"))
+            carpeta = await _directory_of(self, source_id)
+            if carpeta is not None:
+                refuse_ineligible_primary(carpeta)
+            return await bifurcar(self, source_id, **options)
+
+        setattr(fork_conversation, _MARCA, True)
+        servicio.fork_conversation = fork_conversation
 
 
 def _envolver_conversaciones(servicio) -> None:
@@ -2109,14 +2376,16 @@ def _envolver_conversaciones(servicio) -> None:
                 carpeta = getattr(
                     getattr(request, "workspace", None), "working_dir", None
                 )
+                _refuse_reserved_tags(getattr(request, "tags", None))
                 refuse_ineligible_primary(str(carpeta) if carpeta else None)
                 # El comando ACP de la petición se decide ANTES de crear nada: si
                 # no está en la lista cerrada (`acp_permitidos`) pasa por esta
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
+                contexto = leer_contexto(str(carpeta) if carpeta else None)
                 politica = politica_para_conversacion_nueva(
                     request.confirmation_policy,
-                    leer_contexto(str(carpeta) if carpeta else None),
+                    contexto,
                     _herramientas_del_agente(request),
                     sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
                 )
@@ -2125,6 +2394,7 @@ def _envolver_conversaciones(servicio) -> None:
                         update={"confirmation_policy": politica}
                     )
                 request = _aplicar_superposicion_al_llm(request, carpeta)
+                request = _with_plan_instruction(request, contexto)
                 info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")
@@ -2176,6 +2446,7 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
     _envolver_conversaciones(ConversationService)
+    _envolver_cambios(ConversationService)
     _registrar_rutas(app, token)
 
     from multiagentg.infrastructure.agent_server.gate_mensajes import (

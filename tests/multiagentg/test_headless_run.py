@@ -33,7 +33,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
 
-CASOS = ("finish", "blocked", "sin_prompt")
+CASOS = ("finish", "blocked", "sin_prompt", "plan")
 
 SONDA = r"""
 import json
@@ -128,6 +128,10 @@ threading.Thread(target=servidor.serve_forever, daemon=True).start()
 )
 
 argv = ["run", "--state-dir", str(estado), "--repo", str(trabajo)]
+if caso == "plan":
+    (estado / "prefs.toml").write_text(
+        '[agent]\nmode = "plan"\npermission = "automatico"\n', encoding="utf-8"
+    )
 if caso == "blocked":
     argv += ["--permission", "preguntar", "--json"]
 else:
@@ -137,11 +141,13 @@ if caso != "sin_prompt":
 codigo = cli.main(argv)
 
 tool_text = ""
+system = ""
 if (datos / "llamadas.jsonl").exists():
     llamadas = [
         json.loads(line)
         for line in (datos / "llamadas.jsonl").read_text(encoding="utf-8").splitlines()
     ]
+    system = json.dumps(llamadas[0]["messages"][0]) if llamadas else ""
     for mensaje in reversed(llamadas[-1].get("messages", []) if llamadas else []):
         if mensaje.get("role") == "tool":
             contenido = mensaje.get("content")
@@ -156,7 +162,15 @@ if (datos / "llamadas.jsonl").exists():
             )
             break
 
-print("RESULTADO " + json.dumps({"rc": codigo, "tool_text": tool_text[:400]}))
+plan = "Create or update a plan file under the " + (
+    Path(os.path.realpath(estado)).as_posix() + "/plan directory"
+)
+print(
+    "RESULTADO "
+    + json.dumps(
+        {"rc": codigo, "tool_text": tool_text[:400], "plans": system.count(plan)}
+    )
+)
 """
 
 
@@ -205,6 +219,11 @@ def salida_sin_prompt(tmp_path_factory):
     return _ejecutar_escenario("sin_prompt", tmp_path_factory)
 
 
+@pytest.fixture(scope="module")
+def salida_plan(tmp_path_factory):
+    return _ejecutar_escenario("plan", tmp_path_factory)
+
+
 def _json_de(proceso) -> dict:
     for linea in proceso.stdout.splitlines():
         if linea.startswith("{"):
@@ -251,6 +270,13 @@ def test_la_corrida_acaba_finished_y_contesta(salida_finish):
     # nombre del directorio y no una columna concreta.
     assert "src" in datos["tool_text"]
     assert "Action rejected" not in datos["tool_text"]
+
+
+def test_a_run_in_plan_is_told_once_where_its_plans_go(salida_plan, salida_finish):
+    _, process, data = salida_plan
+    assert data["rc"] == 0, process.stdout[-2000:]
+    assert data["plans"] == 1
+    assert salida_finish[2]["plans"] == 0
 
 
 def test_la_puerta_deniega_sin_nadie_delante(salida_blocked):

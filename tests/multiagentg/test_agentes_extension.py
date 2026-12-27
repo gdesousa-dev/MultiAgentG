@@ -17,8 +17,8 @@ value is an error with its reason, and nothing is a flag nobody reads—:
 - an id re-declared by a later layer merges over the one already declared
   (J-8): scalars replace, the `request` maps merge and the rules append.
 
-J-7 (the built-in profile set) is NOT here: it is a separate decision, and
-`domain/agents.py` is the installer catalog, not a profile set.
+J-7 (the built-in profile set) is in `test_builtin_agents.py`; `domain/agents.py`
+is the installer catalog, not a profile set.
 
 Seventeen tests, each naming the behaviour it proves.
 """
@@ -34,6 +34,7 @@ from multiagentg.application.command_gate import (
     decidir_herramienta,
 )
 from multiagentg.domain.agent_def import AgentDefinitionError, definicion
+from multiagentg.domain.agent_profiles import BUILTIN_IDS
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure.agent_server import (
@@ -41,11 +42,13 @@ from multiagentg.infrastructure.agent_server import (
     guardia,
     headless,
     mag_api,
+    request_overlay,
 )
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     leer_contexto,
     pasar_por_la_puerta,
 )
+from tests.multiagentg.llamadas import as_it_leaves
 
 #: FAKE brain: `base_url` points at a port with nothing behind it. These tests
 #: only read the registry; no LLM call is ever made. `modelo-dos` declares the
@@ -402,9 +405,13 @@ def test_la_superposicion_viaja_solo_con_las_llamadas_de_su_agente(estado):
         ],
     )
 
+    # The model says whose they are; the values are read when a call leaves.
     con = mag_api.modelo_de_agente("cortito", base=estado)
-    assert con["extra_headers"] == {"X-Acme": "ruta-uno"}
-    assert con["litellm_extra_body"] == {"temperature": 0.2}
+    assert "extra_headers" not in con
+    assert "ruta-uno" not in str(con)
+    llamada = as_it_leaves(con)
+    assert llamada["extra_headers"] == {"X-Acme": "ruta-uno"}
+    assert llamada["extra_body"] == {"temperature": 0.2}
 
     # Another agent's calls carry nothing of it.
     sin = mag_api.modelo_de_agente("revisor", base=estado)
@@ -412,16 +419,66 @@ def test_la_superposicion_viaja_solo_con_las_llamadas_de_su_agente(estado):
     assert "litellm_extra_body" not in sin
 
 
+def _llamada_de(estado, **campos):
+    """A call of `cortito` as it leaves, with these headers of the client's own."""
+    fields = mag_api.modelo_de_agente("cortito", base=estado)
+    body = {**fields["litellm_extra_body"], "suyo": 1}
+    return as_it_leaves(fields, body, **campos)
+
+
+def test_la_superposicion_se_suma_a_lo_que_la_llamada_ya_lleva(estado):
+    headers = {"x-title": "del-agente", "X-Litellm-Session-Id": "otra", "X-A": "a"}
+    _definir(estado, [{**CORTITO, "request": {"headers": headers}}])
+    suyas = {"X-Title": "del-cliente", "x-litellm-session-id": "s", "X-B": "b"}
+    llamada = _llamada_de(estado, extra_headers=suyas, model="m")
+    # The agent's win over the client's by the same name, whatever its case, except
+    # the ones that say which call this is.
+    assert llamada == {
+        "model": "m",
+        "extra_body": {"suyo": 1},
+        "extra_headers": {
+            "x-title": "del-agente",
+            "x-litellm-session-id": "s",
+            "X-A": "a",
+            "X-B": "b",
+        },
+    }
+
+
+def test_una_llamada_a_nuestro_v1_no_lleva_la_superposicion(estado):
+    _definir(estado, [{**CORTITO, "request": {"headers": {"X-A": CREDENCIAL}}}])
+    # `/v1` adds it by the ticket: it does not have to travel twice.
+    own = "http://127.0.0.1:41999/v1"
+    request_overlay.own_v1(own)
+    assert "extra_headers" not in _llamada_de(estado, api_base=own)
+
+
+@pytest.mark.parametrize(
+    ("cambio", "motivo"),
+    [
+        ({"disabled": True}, "deshabilitado"),
+        ({"mode": "subagent"}, "cannot run as a primary"),
+        ({"brain": "varios"}, "declared for the brain 'varios'"),
+    ],
+)
+def test_una_referencia_que_ya_no_vale_para_la_llamada(estado, cambio, motivo):
+    agente = {**CORTITO, "request": {"headers": {"X-A": CREDENCIAL}}}
+    _definir(estado, [agente])
+    campos = mag_api.modelo_de_agente("cortito", base=estado)
+    _definir(estado, [{**agente, **cambio}])
+    with pytest.raises(request_overlay.OverlayRefused, match=motivo) as negada:
+        as_it_leaves(campos)
+    assert CREDENCIAL not in str(negada.value)
+
+
 def test_una_credencial_de_la_superposicion_no_llega_al_log(estado):
     _definir(
         estado,
         [{**CORTITO, "request": {"headers": {"X-Credencial": CREDENCIAL}}}],
     )
-    # Seeding the agent's LLM is what registers the credential for redaction: a
-    # pydantic error or a traceback would otherwise write it out.
-    assert mag_api.modelo_de_agente("cortito", base=estado)["extra_headers"] == {
-        "X-Credencial": CREDENCIAL
-    }
+    # Making the agent's LLM registers the credential for redaction: the error of a
+    # provider that repeats it would otherwise write it out.
+    assert CREDENCIAL not in str(mag_api.modelo_de_agente("cortito", base=estado))
 
     registro = logging.LogRecord(
         "uvicorn.error",
@@ -505,8 +562,13 @@ def test_el_servidor_aplica_la_superposicion_al_llm_de_la_conversacion(
     assert recibida is not None
     llm = recibida.agent.llm
     assert llm.model == "openai/existente"
-    assert llm.extra_headers == {"X-Acme": "ruta-uno"}
-    assert llm.litellm_extra_body == {"temperature": 0.2}
+    assert llm.extra_headers is None
+    llamada = as_it_leaves(
+        {"model": llm.model, "base_url": "http://127.0.0.1:9/v1"},
+        llm.litellm_extra_body,
+    )
+    assert llamada["extra_headers"] == {"X-Acme": "ruta-uno"}
+    assert llamada["extra_body"] == {"temperature": 0.2}
 
 
 # --- J-8 · overriding a declared id ------------------------------------------
@@ -618,5 +680,5 @@ def test_un_id_nuevo_de_la_capa_del_proyecto_es_su_propio_agente(estado, tmp_pat
     )
 
     agentes = mag_api.leer_agentes(estado, str(proyecto))
-    assert sorted(agentes) == ["revisor", "traductor"]
-    assert len(mag_api.listar_agentes(estado, str(proyecto))) == 2
+    assert sorted(set(agentes) - set(BUILTIN_IDS)) == ["revisor", "traductor"]
+    assert len(mag_api.listar_agentes(estado, str(proyecto))) == 2 + len(BUILTIN_IDS)

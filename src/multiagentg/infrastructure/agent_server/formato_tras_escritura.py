@@ -47,11 +47,14 @@ peor que dejarlo sin formatear.
 
 import functools
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
+from multiagentg.application.command_gate import is_plan_file
 from multiagentg.application.hooks import Efecto, sentido_de_hook
 from multiagentg.infrastructure import formato
+from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     _directorio_de_trabajo,
     modo_de_hook,
@@ -61,6 +64,17 @@ from multiagentg.infrastructure.agent_server.gate_ejecucion import (
 logger = logging.getLogger(__name__)
 
 _MARCA = "_mag_formato_tras_escritura"
+
+
+def _in_the_plan_folder(path: str) -> bool:
+    """Whether a written path is, or lands, in the folder of the `plan` profile.
+
+    That profile may write any file there, and a formatter runs the configuration it
+    finds next to the file it formats: formatting one would run what `plan` wrote.
+    """
+    folder = mag_api.plan_directory()
+    named = (os.path.abspath(path), os.path.realpath(path))
+    return any(is_plan_file(Path(name).as_posix(), folder) for name in named)
 
 
 def _ficheros_escritos(action_event, carpeta: str | None) -> Iterator[Path]:
@@ -86,7 +100,7 @@ def _ficheros_escritos(action_event, carpeta: str | None) -> Iterator[Path]:
 def _formatear_editadas(action_event, carpeta: str | None) -> None:
     """Formatea, una a una y en silencio, las rutas que esta acción escribió."""
     for ruta in _ficheros_escritos(action_event, carpeta):
-        if not ruta.is_file():
+        if not ruta.is_file() or _in_the_plan_folder(str(ruta)):
             # Un parche que borra o mueve deja la ruta sin fichero: no hay nada
             # que formatear, y avisar sería ruido.
             continue

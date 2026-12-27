@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from multiagentg.infrastructure import formato
-from multiagentg.infrastructure.agent_server import formato_tras_escritura
+from multiagentg.infrastructure.agent_server import formato_tras_escritura, mag_api
 from multiagentg.infrastructure.agent_server.gate_ejecucion import rutas_editadas
 
 
@@ -187,6 +187,28 @@ def test_el_envoltorio_es_idempotente_y_devuelve_los_eventos():
     primera = clase._execute_action_event
     formato_tras_escritura._envolver_ejecucion(clase)
     assert clase._execute_action_event is primera
+
+
+def test_a_file_of_the_plan_folder_is_never_formatted(estado, monkeypatch):
+    """A formatter runs the configuration it finds next to the file it formats, and
+    the `plan` profile may write any file of its folder (A025-027-05)."""
+    formatted = []
+
+    def formatear(path, **_):
+        formatted.append(path)
+        return "ok", ""
+
+    monkeypatch.setattr(formato, "formatear", formatear)
+    folder = Path(mag_api.plan_directory())
+    (folder / "deeper").mkdir(parents=True)
+    agent = _agente([])
+    formato_tras_escritura._envolver_ejecucion(agent)
+    for name in ("prettier.config.mjs", "deeper/a.json"):
+        agent()._execute_action_event(_conversacion(estado), _escritura(folder / name))
+    outside = estado / "outside.json"
+    agent()._execute_action_event(_conversacion(estado), _escritura(outside))
+
+    assert formatted == [outside.resolve()]
 
 
 # --- The folder of the conversation, and nothing outside it ------------------

@@ -3,6 +3,10 @@
 Cada regla dice allow/ask/deny para una herramienta y un patrón fnmatch
 (`*`, `?`) sobre la entrada. Gana la ÚLTIMA que coincida; sin coincidencia,
 `ask`. Los patrones se escriben minúsculos y comparan sin mayúsculas.
+
+`*` in the place of the tool means any tool, in a `deny` rule only: an `allow` or
+an `ask` that names no tool would open more than whoever wrote it can see, so it
+matches nothing.
 """
 
 from dataclasses import dataclass
@@ -16,6 +20,9 @@ class Regla:
 
 
 VEREDICTOS = ("allow", "ask", "deny")
+
+#: The tool of a `deny` rule that reaches every tool.
+ANY_TOOL = "*"
 
 #: Subcomandos de git que solo leen: lo único de git que se dispensa por defecto.
 #: Un `git *` dispensaba `git config core.fsmonitor RUTA`, `git reset --hard` o
@@ -79,6 +86,13 @@ REGLAS_DEFECTO: tuple[Regla, ...] = (
 )
 
 
+def names_tool(regla: Regla, herramienta: str) -> bool:
+    """Whether a rule is about this tool: by its name, or as a `*` deny."""
+    if regla.herramienta == ANY_TOOL:
+        return regla.veredicto == "deny"
+    return regla.herramienta.lower() == herramienta
+
+
 def regla_ganadora(
     reglas: tuple[Regla, ...], herramienta: str, *entradas: str
 ) -> Regla | None:
@@ -93,9 +107,9 @@ def regla_ganadora(
     textos = [(entrada or "").lower() for entrada in entradas]
     ganadora = None
     for regla in reglas:
-        if regla.herramienta.lower() != buscado:
-            continue
         if regla.veredicto not in VEREDICTOS:
+            continue
+        if not names_tool(regla, buscado):
             continue
         patron = regla.patron.lower()
         if any(fnmatchcase(texto, patron) for texto in textos):

@@ -142,7 +142,7 @@ class LiteLLMTransport(LLMTransport):
                 _aplicar_opciones(kwargs, perfil, options)
             response = self.complete_fn(**kwargs)
         except openai.APIError as e:
-            raise _fallo_de(e) from e
+            raise _fallo_de(e, options) from e
         return Completion(
             tuple(
                 TextChunk(_text_of(choice), _tool_calls_of(choice), _finish_of(choice))
@@ -161,13 +161,22 @@ class LiteLLMTransport(LLMTransport):
         return self._transporte_websocket
 
 
-def _fallo_de(exc: openai.APIError) -> TransportFailure:
-    """El TransportFailure que corresponde a una excepción de litellm."""
+def _fallo_de(
+    exc: openai.APIError, options: RequestOptions | None = None
+) -> TransportFailure:
+    """El TransportFailure que corresponde a una excepción de litellm.
+
+    Su texto se guarda con la salud del proveedor, así que no lleva los valores de
+    la superposición con la que se llamó: hay proveedores que los repiten.
+    """
+    texto = str(exc)
+    if options is not None and options.overlay is not None:
+        texto = options.overlay.covered(texto)
     for clase, kind in _FALLOS:
         if isinstance(exc, clase):
             retry = _retry_after_ms(exc) if kind in _CON_RETRY_AFTER else None
-            return TransportFailure(kind, str(exc), retry)
-    return TransportFailure(FailureKind.UPSTREAM, str(exc))
+            return TransportFailure(kind, texto, retry)
+    return TransportFailure(FailureKind.UPSTREAM, texto)
 
 
 def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
@@ -189,12 +198,21 @@ def _aplicar_opciones(kwargs: dict, perfil, options: RequestOptions) -> None:
         valor = getattr(options, campo)
         if valor is not None:
             kwargs[campo] = valor
+    overlay = options.overlay_for(perfil.name)
+    if overlay is not None:
+        if overlay.headers:
+            kwargs["extra_headers"] = dict(overlay.headers)
+        if overlay.body:
+            kwargs["extra_body"] = dict(overlay.body)
     if options.session_id is not None:
         # `litellm_session_id` is the session the library reads (it fills a
         # provider's own affinity header from it); the explicit header is what
         # reaches every other backend, the one the websocket handshake sends.
         kwargs["litellm_session_id"] = options.session_id
-        kwargs["extra_headers"] = {"x-litellm-session-id": options.session_id}
+        kwargs["extra_headers"] = {
+            **kwargs.get("extra_headers", {}),
+            "x-litellm-session-id": options.session_id,
+        }
 
 
 def _finish_of(choice) -> str | None:

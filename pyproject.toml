@@ -5,7 +5,7 @@
 
 [project]
 name = "multiagentg"
-version = "6.2.510"
+version = "6.2.520"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -240,10 +240,14 @@ allowed-unresolved-imports = [
     "openhands",
     "openhands.sdk",
     "openhands.sdk.agent",
+    "openhands.sdk.agent.base",
     "openhands.sdk.context.condenser",
     "openhands.sdk.conversation",
     "openhands.sdk.conversation.impl",
+    "openhands.sdk.conversation.impl.local_conversation",
     "openhands.sdk.conversation.persistence_const",
+    "openhands.sdk.conversation.request",
+    "openhands.sdk.conversation.response_utils",
     "openhands.sdk.conversation.state",
     "openhands.sdk.event",
     "openhands.sdk.git.utils",
@@ -266,6 +270,8 @@ allowed-unresolved-imports = [
     "openhands.sdk.tool",
     "openhands.sdk.tool.registry",
     "openhands.sdk.utils",
+    "openhands.sdk.utils.async_executor",
     "openhands.sdk.utils.path",
     "openhands.tools.task",
+    "openhands.tools.task.manager",
 ]

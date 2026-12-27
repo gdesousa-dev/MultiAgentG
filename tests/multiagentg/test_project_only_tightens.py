@@ -8,6 +8,7 @@ route uses (`autorizar_comando`), with the files of the three layers on disk.
 
 import itertools
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -611,7 +612,11 @@ def test_doctor_shows_what_is_in_force_and_what_was_held_back(layers, capsys):
     assert "agent.permission=preguntar" in shown
     assert "agent     mode=build, permission=preguntar" in shown
     assert "held back prefs.toml agent.permission" in shown
-    assert "rules     1, from the state's permisos.toml" in shown
+    assert re.search(
+        r"rules     \d+, from the state's permisos.toml, then those of the agent "
+        r"profile 'build'",
+        shown,
+    )
     assert "rules     1, from the project layer (.mag/permisos.toml)" in shown
 
 

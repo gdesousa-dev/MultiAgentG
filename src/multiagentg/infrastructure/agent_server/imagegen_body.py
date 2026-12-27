@@ -49,6 +49,7 @@ from multiagentg.application.command_gate import (
 )
 from multiagentg.domain.imagegen import ImageGenPolicy, ImageGenPolicyError
 from multiagentg.domain.risk import SecurityRisk
+from multiagentg.infrastructure.agent_server import background_events
 from multiagentg.infrastructure.web.imagegen import (
     TOOL_NAME,
     ImageAnswer,
@@ -242,42 +243,10 @@ def _ledger():
 def _avisar(conversacion: Any):
     """The completion notice of a background job, in the conversation's stream.
 
-    It goes through `_on_event_with_state_lock` when the conversation has it
-    —the vendored door for an event emitted from a thread that is not the run
-    loop— and falls back to appending it to the event log. Without a
-    conversation there is no notice, which is the case of every call that did
-    not come from the agent.
+    Without a conversation there is no notice, which is the case of every call
+    that did not come from the agent.
     """
-    if conversacion is None:
-        return None
-
-    def avisar(texto: str) -> None:
-        # `importlib` and not a `from`: the vendor is not a dependency of the
-        # lock —it is the tree under `vendor/`, which the static analyser is
-        # told to exclude— and this module must load without it.
-        import importlib
-
-        message_event = importlib.import_module(
-            "openhands.sdk.event.llm_convertible.message"
-        ).MessageEvent
-        sdk_llm = importlib.import_module("openhands.sdk.llm")
-
-        aviso = message_event(
-            source="environment",
-            llm_message=sdk_llm.Message(
-                role="user", content=[sdk_llm.TextContent(text=texto)]
-            ),
-        )
-        con_cerrojo = getattr(conversacion, "_on_event_with_state_lock", None)
-        if callable(con_cerrojo):
-            con_cerrojo(aviso)
-            return
-        estado = getattr(conversacion, "state", None)
-        append = getattr(estado, "append_event", None)
-        if callable(append):
-            append(aviso)
-
-    return avisar
+    return background_events.notifier(conversacion)
 
 
 def _texto(respuesta: ImageAnswer) -> str:

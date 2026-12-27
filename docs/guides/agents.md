@@ -52,19 +52,92 @@ legacy `mode`. It narrows the agent and never widens it: a looser `execution`, `
 | Where | What happens with an unknown, disabled or `subagent` agent |
 |---|---|
 | `PUT /api/prefs` | 400, nothing written. It judges the state registry only: an agent that only a project declares is selected from that project's `.mag/prefs.toml` |
-| Starting a conversation (server, ACP) | 403 `agente_no_invocable` before anything is created, judged on the state and project layers merged |
+| Starting or forking a conversation (server, ACP) | 403 `agente_no_invocable` before anything is created, judged on the state and project layers merged |
 | `mag run --agent`, `mag acp --agent` | refused before a model is resolved |
 | The execution gate, in a conversation already open | everything is denied, with the reason |
 
-With no `agent.definition` nothing changes.
+With no `agent.definition`, the same check is made on the agent that governs by default (below).
 
 `hidden` removes an agent from the listings and from the catalog the model sees; it is not a
 permission, so a hidden agent is still callable by its id. `disabled` removes it from both.
 
+## The agents that ship with the product
+
+Four agents exist without being declared. They run on the default brain in force (`default_profile`
+of `brains.toml`), with its model, and all of them carry `permission = "preguntar"`:
+
+| Agent | `mode` | `execution` |
+|---|---|---|
+| `build` | `primary` | `build` |
+| `plan` | `primary` | `plan` |
+| `general` | `subagent` | `build` |
+| `explore` | `subagent` | `plan` |
+
+With no `agent.definition`, `build` or `plan` governs, by the global execution (`agent.mode`), and
+the global permission mode takes the place of its own; the server, `mag run` and the gate make the
+same choice. Selecting one of them by name uses the permission of the agent instead. Their rules are
+added after the rules in force (`permisos.toml`), while an agent you declare keeps only its own.
+
+An entry with one of these names overrides it, like any other override: `permission`, `model`,
+`tools`, `steps`, `hidden` or `disabled` replace, `request` merges and the rules are added.
+
+```toml
+[[agents]]
+name = "build"
+permission = "automatico"   # also when `build` governs without being selected
+```
+
+What their rules add, in the names a rule of `permisos.toml` uses:
+
+| Agent | Rules it adds |
+|---|---|
+| `build` | `pregunta` allowed; reading `*.env` and `*.env.*` asks, `*.env.example` is allowed |
+| `plan` | `pregunta` allowed; `edit` denied except inside `<state>/plan/` |
+| `general` | `pregunta` and `subagent` denied |
+| `explore` | everything denied except `bash`, `read`, `glob`, `grep`, `webfetch`, `websearch.use` and `external_directory`; the environment files as in `build` |
+
+- **What you deny stays denied.** A `deny` of the state's `permisos.toml`, of the project's
+  `.mag/permisos.toml` or of your own entry for the agent wins over these rules in every permission
+  mode, `bypass` included. Each file is checked on its own, so a project list that leaves out a
+  `deny` of the state does not remove it.
+- **Environment files.** The default denial of `*.env` applies until one of these agents governs:
+  `build` and `explore` ask instead, in `preguntar` and in `automatico`, for the file tools and for
+  what a shell command reads, and `bypass` reads them. To keep them closed, declare
+  `read *.env deny`. The `.env` of the state directory is denied always.
+- **`plan` writes its own files and no other.** The file tools may create and change files strictly
+  inside `<state>/plan/` (the state directory with links resolved); a shell command may not, nor may
+  any other agent whose execution is `plan`. Its system prompt gains one instruction: to write a
+  plan file only when the user asks for a plan, and to send whoever wants it done to `build`. A
+  `deny` of yours, the `pre_tool` hook and the protected paths still come first.
+  No formatter runs on a file of that folder: it would run the configuration files found there.
+- **`explore` only reads.** Its shell runs what the `plan` execution lets through, and it is the only
+  agent in that execution that may search the web.
+- **`general` and `explore` have nobody to confirm with**, so with their own `preguntar` whatever
+  would ask is refused; `permission = "automatico"` in an override lets `general` edit files.
+- Neither of them can call another subagent.
+
+- The brain cannot be changed. An override may repeat the default brain, and one that names another
+  is refused, also when it named the default and the default has changed since.
+- An override that does not hold, or that disables the agent in charge, makes the gate deny
+  everything with the reason. A mistake in some other agent does not.
+- Without a `brains.toml` that loads there are no such agents, and the global modes and rules decide.
+
+## Rules that name a tool, and `*`
+
+A rule names a tool as in `permisos.toml`. Two forms are worth knowing:
+
+- `herramienta = "*"` in a `deny` rule is every tool, those without a path or an argument included.
+  In an `allow` or an `ask` it matches nothing. `finish` and `think` cannot be denied.
+- `herramienta = "subagent"` is calling a subagent, with its name as the pattern:
+  `subagent explore allow` calls `explore` without asking.
+
 ## Subagent conversations at the gate
 
 A subagent's conversation carries three tags: `maginvocation=subagent`, `magagentid` (the declared
-agent) and `magparentid` (the conversation that asked for it). The gate, and every tool that reads
+agent) and `magparentid` (the conversation that asked for it). Only the server writes them: the API
+answers 400 `reserved_tags` to a request that creates, changes or forks a conversation with any of
+them, and a conversation that carries them without the server having opened it as a subagent runs
+nothing. The gate, and every tool that reads
 the gate again while it runs, decides it with that agent's own definition and never with the
 parent's. A conversation with some of the three tags and not all of them runs nothing.
 
@@ -72,12 +145,42 @@ A subagent has nobody to confirm with, so what would ask for a confirmation is r
 `permission = "preguntar"` a subagent can only do what needs none; `automatico` lets it act within
 its rules.
 
+## The `request` overlay on disk
+
+An overlay may carry a credential, so its values are only where you write them: in `agents.toml`. A
+conversation stores whose overlay its calls carry (the agent, its brain and the directory it is
+declared in), and each call reads the values again as it leaves.
+
+| Since the conversation was opened | Its next call |
+|---|---|
+| the values changed | carries the new ones |
+| the agent was removed, disabled or is no longer for that kind of call | is refused, and says why |
+| the agent is declared for another brain | is refused: the values are for that one |
+| its model was chosen again | carries what that model has, and nothing of the agent on a server without a port of its own |
+
+The reference is signed with a key of the state folder (`request-overlay.key`) and is taken out of
+everything a client sends, so it cannot be written or reused from outside. The values only leave
+towards the brain the agent is declared for: a call that goes anywhere else is refused.
+
+Conversations of older versions stored the values. They are cleaned when they are opened, their
+subagents and events included. If an agent still declares those same values, the conversation goes on
+as that agent. If none does, it needs its model chosen again. An older conversation whose model had
+extra headers that you wrote is in that case too, because nothing on disk says whose they were.
+
+An exported conversation has no values, and an imported one does not call as an agent of the same
+name in its new home. A provider may repeat in an error what it was sent: that text is stored without
+the values. Those of fewer than 8 characters are left in it, because they are ordinary words.
+
 ## Calling a subagent
 
 The `task` tool (the `task_tool_set` tool of a conversation) launches the declared agents whose
 `mode` is `subagent` or `all`. Only declarations of `agents.toml` run: the name is literal, so
-`default`, `explore`, `bash` or a built-in name of the tool library run nothing unless an agent is
-declared with that name. A conversation whose directory declares no subagent is offered none.
+`default`, `bash` or a built-in name of the tool library run nothing unless an agent is
+declared with that name. `general` and `explore` are the agents described above, never the tool
+library's.
+
+The `subagent` tool launches the same agents without holding the conversation, and is told in
+[subagents in the background](subagents.md). What follows holds for both.
 
 Each child takes from its own declaration, read again on every call:
 
@@ -87,6 +190,10 @@ Each child takes from its own declaration, read again on every call:
 | `tools` | those tools; with none declared, `terminal`, `file_editor` and `task_tracker` |
 | `permission`, `execution`, `reglas`, `steps` | the gate's decision, as above |
 | `name` | its own `monthly_agent` budget: its calls through `/v1` are not the primary agent's ([monthly budget](monthly-budget.md)) |
+
+The `request` overlay of any agent, primary or subagent, reaches the brain its call names. When that
+brain fails and another answers, the overlay stays behind: it may carry a credential of the first.
+What a conversation keeps of it on disk is told in [the overlay on disk](#the-request-overlay-on-disk).
 
 The parent's directory decides which project layer applies, so two projects may declare the same
 name differently. The child keeps the parent's run limits and security analyzer.
