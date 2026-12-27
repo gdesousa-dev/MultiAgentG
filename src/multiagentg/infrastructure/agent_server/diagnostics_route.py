@@ -1,0 +1,124 @@
+"""`POST /api/debug/heap-dump`.
+
+Layer: infrastructure. Authentication first, then the opt-in, then the residency
+check, and only then the filesystem and the producer. Errors say a bounded
+reason and never a value, a path or an exception's text.
+"""
+
+import asyncio
+import functools
+import logging
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from multiagentg.infrastructure.agent_server import diagnostics_sources, mag_api
+from multiagentg.infrastructure.diagnostics import heap, policy, publish
+
+_LOG = logging.getLogger("multiagentg.agent_server")
+
+#: The wall clock of the file names, replaced by the tests.
+clock: Callable[[], float] = time.time
+
+RUNNING = "capture-already-running"
+
+
+def admit(app) -> None:
+    """403 unless capture is opted into and no secret is resident."""
+    try:
+        if not policy.enabled_in_force(sections=mag_api.seccion_en_capas):
+            raise HTTPException(403, "diagnostics are not enabled")
+        policy.admit(diagnostics_sources.snapshot(app))
+    except policy.DiagnosticPolicyError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except policy.ResidencyRefused as exc:
+        raise HTTPException(403, f"residency refused: {exc}") from None
+
+
+def written(requested: str | None, name: str, produce: Callable[[], bytes]) -> Path:
+    """What `produce` gives, published as `name`, with the refusals as statuses."""
+    try:
+        directory = publish.prepare(requested)
+        return publish.publish(directory, name, produce())
+    except publish.DirectoryRefused as exc:
+        raise HTTPException(400, str(exc)) from None
+    except publish.Collision:
+        raise HTTPException(409, "a capture with this name already exists") from None
+    except Exception as exc:
+        _LOG.warning("diagnostic capture failed: %s", type(exc).__name__)
+        raise HTTPException(500, "the capture failed") from None
+
+
+class Captures:
+    """One capture of each kind at a time."""
+
+    def __init__(self) -> None:
+        self.running: set[str] = set()
+
+    async def run(
+        self,
+        app,
+        kind: str,
+        requested: str | None,
+        produce: Callable[[Callable[[], float]], bytes],
+        extension: str,
+    ) -> Path:
+        if kind in self.running:
+            raise HTTPException(409, RUNNING)
+        admit(app)
+        self.running.add(kind)
+        try:
+            now = clock
+            name = f"{kind}-{os.getpid()}-{int(now())}.{extension}"
+            return await asyncio.to_thread(
+                written, requested, name, lambda: produce(now)
+            )
+        finally:
+            self.running.discard(kind)
+
+
+def register(app, token: str) -> None:
+    from multiagentg.infrastructure.agent_server.agent_server import (
+        _check_bearer_or_401,
+    )
+
+    captures = Captures()
+
+    def guarded(handler):
+        # Returned, not raised: the mounted server's own handler rewrites a 5xx
+        # exception, and these errors are exactly `{detail}`.
+        @functools.wraps(handler)
+        async def wrapper(request: Request):
+            try:
+                return await handler(request)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, exc.status_code)
+
+        return wrapper
+
+    async def answer(request: Request, kind, produce, extension, file_format):
+        _check_bearer_or_401(request, token)
+        if await request.body():
+            raise HTTPException(400, "the request takes no body")
+        path = await captures.run(
+            request.app,
+            kind,
+            request.query_params.get("directory"),
+            produce,
+            extension,
+        )
+        return {
+            "path": str(path),
+            "format": file_format,
+            "pid": os.getpid(),
+            "size_bytes": path.stat().st_size,
+        }
+
+    @app.post("/api/debug/heap-dump")
+    @guarded
+    async def heap_dump(request: Request):
+        return await answer(request, "heap", heap.capture, "heap.json", heap.FORMAT)

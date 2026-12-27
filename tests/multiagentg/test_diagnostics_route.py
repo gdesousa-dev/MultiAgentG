@@ -1,0 +1,257 @@
+"""The diagnostic routes of a running server and the command that asks them."""
+
+import io
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from multiagentg.infrastructure import managed_config
+from multiagentg.infrastructure.agent_server import (
+    agent_server,
+    diagnostics_route,
+    diagnostics_sources,
+)
+from multiagentg.presentation import cli
+
+HEADERS = {"Authorization": "Bearer t", "host": "127.0.0.1"}
+SENTINEL = "sk-" + "s" * 24
+HEAP = "/api/debug/heap-dump"
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    system = tmp_path / "system"
+    state.mkdir()
+    system.mkdir()
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(state))
+    monkeypatch.setattr(managed_config, "current_system_directory", lambda: system)
+    environment: dict[str, str] = {}
+    monkeypatch.setattr(diagnostics_sources, "environment", lambda: environment)
+    monkeypatch.setattr(diagnostics_route, "clock", lambda: 1700000000.9)
+    (state / "prefs.toml").write_text(
+        "[diagnostics]\nenabled = true\n", encoding="utf-8"
+    )
+    app = agent_server.create_app(auth_token="t")
+    app.state.conversation_service = SimpleNamespace(
+        _event_services={}, _conversation_records={}
+    )
+    return SimpleNamespace(
+        app=app,
+        state=state,
+        environment=environment,
+        client=TestClient(app, client=("127.0.0.1", 50000)),
+    )
+
+
+def test_a_heap_capture_is_published_in_the_default_folder(server):
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert list(body) == ["path", "format", "pid", "size_bytes"]
+    name = f"heap-{os.getpid()}-1700000000.heap.json"
+    path = server.state / "diagnostics" / name
+    assert os.path.samefile(body["path"], path)
+    assert body["format"] == "heap-json-v1"
+    assert body["size_bytes"] == path.stat().st_size
+    assert json.loads(path.read_bytes())["pid"] == os.getpid()
+
+
+def test_the_same_second_collides_and_keeps_the_first(server):
+    first = server.client.post(HEAP, headers=HEADERS).json()["path"]
+    before = Path(first).read_bytes()
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 409
+    assert list(answer.json()) == ["detail"]
+    assert Path(first).read_bytes() == before
+
+
+@pytest.mark.parametrize("directory", ["relative", "~/x"])
+def test_a_refused_directory_is_400(server, directory):
+    answer = server.client.post(HEAP, headers=HEADERS, params={"directory": directory})
+
+    assert answer.status_code == 400
+    assert list(answer.json()) == ["detail"]
+
+
+def test_a_body_is_refused(server):
+    answer = server.client.post(HEAP, headers=HEADERS, json={"enabled": True})
+
+    assert answer.status_code == 400
+
+
+def test_a_failed_capture_is_500_and_says_nothing(server, monkeypatch):
+    def boom(*args):
+        raise RuntimeError(SENTINEL)
+
+    monkeypatch.setattr(diagnostics_route.heap.tracemalloc, "take_snapshot", boom)
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 500
+    assert answer.json() == {"detail": "the capture failed"}
+    assert os.listdir(server.state / "diagnostics") == []
+
+
+def untouchable(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("reached")
+
+    for owner, name in (
+        (diagnostics_route.policy, "enabled_in_force"),
+        (diagnostics_sources, "snapshot"),
+        (diagnostics_route.publish, "prepare"),
+        (diagnostics_route.heap, "capture"),
+    ):
+        monkeypatch.setattr(owner, name, fail)
+
+
+@pytest.mark.parametrize("vendor", [True, False])
+def test_no_credential_is_answered_before_anything(tmp_path, monkeypatch, vendor):
+    monkeypatch.setenv("MULTIAGENTG_HOME", str(tmp_path))
+    monkeypatch.setattr(agent_server, "VENDOR_AVAILABLE", vendor)
+    app = agent_server.create_app(auth_token="t", approval_token="approve")
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    untouchable(monkeypatch)
+
+    for headers in (
+        {"host": "127.0.0.1"},
+        {"host": "127.0.0.1", "Authorization": "Bearer wrong"},
+        {"host": "127.0.0.1", "Authorization": "Bearer approve"},
+    ):
+        answer = client.post(HEAP, headers=headers, content=b"{not json")
+        assert answer.status_code in (401, 403), answer.text
+    assert not (tmp_path / "diagnostics").exists()
+
+
+def test_without_the_opt_in_nothing_is_captured(server):
+    (server.state / "prefs.toml").write_text("", encoding="utf-8")
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 403
+    assert answer.json() == {"detail": "diagnostics are not enabled"}
+    assert not (server.state / "diagnostics").exists()
+
+
+def test_a_resident_secret_refuses_before_the_folder_exists(server):
+    server.environment["SOME_TOKEN"] = SENTINEL
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 403
+    assert "SOME_TOKEN" in answer.json()["detail"]
+    assert SENTINEL not in answer.text
+    assert not (server.state / "diagnostics").exists()
+
+
+def test_without_a_conversation_service_the_residency_is_unknown(server):
+    server.app.state.conversation_service = None
+
+    answer = server.client.post(HEAP, headers=HEADERS)
+
+    assert answer.status_code == 403
+    assert "residency-unknown" in answer.json()["detail"]
+
+
+def conversation(server, llm, secrets=()):
+    agent = SimpleNamespace(llm=llm, mcp_config={})
+    live = SimpleNamespace(
+        agent=agent,
+        workspace=SimpleNamespace(working_dir=None),
+        _state=SimpleNamespace(
+            secret_registry=SimpleNamespace(
+                secret_sources=dict.fromkeys(secrets), _exported_values={}
+            )
+        ),
+    )
+    stored = SimpleNamespace(agent=agent, secrets={}, workspace=None)
+    server.app.state.conversation_service._event_services["one"] = SimpleNamespace(
+        _conversation=live, stored=stored, credential_bindings={}
+    )
+
+
+class _Unreadable:
+    def get_secret_value(self):
+        raise AssertionError("the session token was read")
+
+
+def test_a_model_routed_to_the_server_is_admitted_unread(server):
+    conversation(
+        server,
+        SimpleNamespace(
+            model="openai/falso",
+            base_url="http://127.0.0.1:4321/v1",
+            api_key=_Unreadable(),
+            num_retries=0,
+        ),
+    )
+    server.app.state.__dict__["puerto_propio"] = 4321
+
+    assert server.client.post(HEAP, headers=HEADERS).status_code == 200
+
+
+def run_debug(monkeypatch, arguments, answer=(200, b""), token="t"):
+    """`(code, stdout, the requests sent)` of one `mag debug` command."""
+    import httpx
+
+    sent = []
+
+    def post(url, **options):
+        sent.append((url, options))
+        status, content = answer
+        return httpx.Response(status, content=content)
+
+    monkeypatch.setattr(httpx, "post", post)
+    if token:
+        monkeypatch.setenv("MAG_AUTH_TOKEN", token)
+    else:
+        monkeypatch.delenv("MAG_AUTH_TOKEN", raising=False)
+    out = io.StringIO()
+    parsed = cli.build_parser().parse_args(["debug", *arguments])
+    return cli._run_debug(parsed, out), out.getvalue(), sent
+
+
+@pytest.mark.parametrize(("kind", "route"), [("heap", HEAP)])
+def test_the_command_prints_the_path_and_takes_the_token(monkeypatch, kind, route):
+    body = {"path": "/s/x", "format": "f", "pid": 1, "size_bytes": 2}
+
+    reply = (200, json.dumps(body).encode())
+
+    code, out, sent = run_debug(monkeypatch, [kind, "--directory", "/s"], reply)
+
+    assert (code, out) == (0, '{"path":"/s/x","format":"f"}\n')
+    assert "MAG_AUTH_TOKEN" not in os.environ
+    url, options = sent[0]
+    assert url.startswith("http://127.0.0.1:") and url.endswith(route)
+    assert options["params"] == {"directory": "/s"}
+    assert options["headers"] == {"Authorization": "Bearer t"}
+    assert options["trust_env"] is False
+
+
+def test_the_command_says_a_refusal_on_stderr(monkeypatch, capsys):
+    refusal = (403, b'{"detail":"diagnostics are not enabled"}')
+
+    code, out, _ = run_debug(monkeypatch, ["heap"], answer=refusal)
+
+    assert (code, out) == (1, "")
+    assert "diagnostics are not enabled" in capsys.readouterr().err
+
+
+def test_the_command_refuses_another_machine_and_a_missing_token(monkeypatch):
+    for arguments, token in (
+        (["heap", "--server", "http://10.0.0.1:80"], "t"),
+        (["heap"], None),
+    ):
+        code, out, sent = run_debug(monkeypatch, arguments, token=token)
+        assert (code, out, sent) == (1, "", [])
+    with pytest.raises(SystemExit) as stop:
+        cli.build_parser().parse_args(["debug"])
+    assert stop.value.code == 2

@@ -333,6 +333,50 @@ Paste this, with your symptom in place of `<what you saw>`:
 > repository, run the steps in order, and paste here the commands and their real output with the
 > redaction checklist of section 5 applied first. Do not edit anything inside the state folder.
 
+## 7. Aggregate diagnostics (off unless you opt in)
+
+The running server can give numbers about itself: never memory contents, prompts, variables or
+paths of your code. Opt in with `[diagnostics]` in the state folder's `prefs.toml`:
+
+```toml
+[diagnostics]
+enabled = true
+```
+
+A project's `.mag/prefs.toml` can only switch it off, and `enabled = false` in the system file
+wins over everything.
+
+```text
+mag debug heap [--directory <absolute path on the server>] [--server http://127.0.0.1:<port>]
+```
+
+The session token is read from `MAG_AUTH_TOKEN`, removed from the command's environment and sent
+only as a header. The command starts no server and prints one line with `path` and `format`;
+`path` is a file of the server's machine, nothing is downloaded. The route behind it is
+`POST /api/debug/heap-dump`, with an optional `directory` query parameter and no body.
+
+| File | Format | Content |
+|---|---|---|
+| `heap-<pid>-<utc seconds>.heap.json` | `heap-json-v1` | collector counters, total size and count, and the 25 largest groups by `file.py:line` or `<redacted>` |
+
+The default folder is `diagnostics` in the state folder. A `directory` of your own has to be an
+absolute path under your home or the state folder, through no link, and only you may have access
+to it (mode `0700`; on Windows an access list with your account alone). A file is never
+overwritten.
+
+| Status | Meaning |
+|---|---|
+| 400 | the directory is refused, or the request has a body |
+| 401, 403 | no session token, or one that does not cover the route |
+| 403 `diagnostics are not enabled` | you have not opted in, or a layer switched it off |
+| 403 `residency refused: …` | a secret is resident, or that it is not cannot be shown; the reason names the store and the variable, never a value |
+| 409 | a capture of this kind is running, or the file name of this second is taken |
+| 500 | the capture or the publication failed; nothing was written |
+
+A capture is refused while a provider key, a conversation secret, a credential header or an
+unlocked vault is in the server's memory. The server's own key and its session and approval
+credentials are the only exceptions, and none of them is read.
+
 ## What this page does not ask you to do
 
 It does not ask you to open `mag.db`, `brains.toml`, `prefs.toml` or the vault in an editor, to

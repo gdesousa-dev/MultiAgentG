@@ -1213,6 +1213,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cabecera adicional de la petición (repetible).",
     )
 
+    debug_parser = subparsers.add_parser(
+        "debug",
+        help="Diagnósticos agregados del servidor local en marcha (opt-in).",
+    )
+    debug_sub = debug_parser.add_subparsers(dest="debug_cmd", required=True)
+    for kind, what in (("heap", "Cifras del montón de memoria."),):
+        one = debug_sub.add_parser(kind, help=what)
+        one.add_argument(
+            "--directory",
+            default=None,
+            help="Carpeta absoluta de la máquina del servidor donde queda el "
+            "fichero (por defecto, diagnostics en el estado).",
+        )
+        one.add_argument(
+            "--server",
+            default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
+            help="Dirección del servidor local. Solo loopback.",
+        )
+
     return parser
 
 
@@ -4137,6 +4156,53 @@ def _run_conversacion(args: argparse.Namespace, stream) -> int:
     return 1
 
 
+#: `mag debug <kind>` and the route that captures it.
+_DEBUG_ROUTES = {"heap": "/api/debug/heap-dump"}
+
+
+def _run_debug(args: argparse.Namespace, stream) -> int:
+    """Ask the running server for one aggregate capture. It starts no server.
+
+    The session token is taken out of this process's environment and travels only
+    in the header. The path printed is a file of the server's machine: nothing
+    is downloaded.
+    """
+    import httpx
+
+    from multiagentg.infrastructure.agent_server.tui_client import (
+        SinToken,
+        asegurar_loopback,
+        token_de_entorno,
+    )
+
+    try:
+        base = asegurar_loopback(args.server)
+        token = token_de_entorno()
+    except (ValueError, SinToken) as e:
+        sys.stderr.write(f"Error: {e}\n")
+        return 1
+    query = {} if args.directory is None else {"directory": args.directory}
+    try:
+        answer = httpx.post(
+            base + _DEBUG_ROUTES[args.debug_cmd],
+            params=query,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=120,
+            trust_env=False,
+        )
+        body = answer.json()
+        if answer.status_code != 200:
+            detail = body["detail"]
+            sys.stderr.write(f"Error {answer.status_code}: {detail}\n")
+            return 1
+        result = {"path": body["path"], "format": body["format"]}
+    except httpx.HTTPError, ValueError, KeyError, TypeError:
+        sys.stderr.write("Error: el servidor local no contestó como se esperaba\n")
+        return 1
+    stream.write(json.dumps(result, separators=(",", ":")) + "\n")
+    return 0
+
+
 def _run_logs(args: argparse.Namespace, stream) -> int:
     """Registros de la bitácora por arranque (B-22), filtrados por arranque y
     por ámbito; la exportación no lleva ninguna credencial.
@@ -5214,6 +5280,8 @@ def _ejecutar(argv: Sequence[str] | None) -> int:
         return _run_stats(args, sys.stdout)
     if args.command == "api":
         return _run_api(args, sys.stdout)
+    if args.command == "debug":
+        return _run_debug(args, sys.stdout)
 
     parser.print_help(sys.stdout)
     return 0
