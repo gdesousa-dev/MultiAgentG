@@ -1,7 +1,7 @@
 # Seven gates, on every pull request and on every commit of `main`:
 #
 #   suppressions, ruff-format, ruff-check, ty, pytest   the matrix of `quality`
-#   canvas                                              the vendored interface
+#   canvas                                              the interface and the desktop app
 #   dependencias                                        known vulnerabilities
 #
 # Those are also the names of the checks that a branch rule has to list. CLAUDE.md,
@@ -131,6 +131,17 @@ jobs:
       - run: npx vitest run
       - run: npx eslint src
       - run: npx prettier --check src
+      # The desktop app's diagnostics page and its Rust, with a pinned toolchain.
+      - run: npm ci
+        working-directory: desktop-tauri
+      - run: npm run typecheck
+        working-directory: desktop-tauri
+      - run: npx vitest run
+        working-directory: desktop-tauri
+      - name: Install Rust
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - run: cargo +1.98.1 test --locked
+        working-directory: desktop-tauri
 
   dependencias:
     name: dependencias
