@@ -34,6 +34,7 @@ package's own modules (`manifiesto`, `registro`, `recarga`, `config`), never
 """
 
 import os
+import re
 import stat
 import tempfile
 from collections.abc import Mapping
@@ -339,10 +340,18 @@ def _escribir(documento: Any, ruta: Path, bom: bool = False) -> None:
                 os.unlink(temporal)
 
 
+#: Characters of a plugin's version that are shown.
+TOPE_DE_VERSION = 64
+
+
 def _version(cargado: PluginCargado | None) -> str:
     if cargado is None or not cargado.version:
         return "sin versión"
-    return f"v{cargado.version}"
+    # A run of spaces would draw the columns that follow on a terminal.
+    version = re.sub(" {2,}", " ", cargado.version)
+    if len(version) > TOPE_DE_VERSION:
+        version = version[:TOPE_DE_VERSION] + "..."
+    return f"v{version}"
 
 
 #: What is said of a direct file in place of a load: nobody opened it.

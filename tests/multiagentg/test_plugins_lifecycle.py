@@ -1117,6 +1117,26 @@ def test_a_name_the_output_cannot_carry_does_not_empty_the_command(
     assert "\\u6f22" in texto
 
 
+@pytest.mark.parametrize(
+    "version",
+    ["1.0" + " " * 12 + "origin=manifest" + " " * 200, "9" * 300_000],
+    ids=["padded", "long"],
+)
+def test_a_version_cannot_draw_other_columns_nor_fill_the_screen(
+    version: str, tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar",
+        lambda ruta: PluginCargado(name="uno", version=version, path=str(ruta)),
+    )
+    (linea,) = lifecycle.listar().lineas
+    campo = linea.split("\t")[3]
+    assert "  " not in campo
+    assert len(campo) <= len("cargado: v") + lifecycle.TOPE_DE_VERSION + 3
+
+
 def test_check_and_update_see_what_was_discovered_with_their_own_fields(
     tmp_path: Path, monkeypatch
 ):
