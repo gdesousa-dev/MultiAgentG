@@ -5,10 +5,8 @@
 
 ## Context
 
-A project's `.mag/` layer (P-120) won per key over the user's state folder. A repository could then
-lift the user's own denials: turn `plan` into `build`, `preguntar` into `bypass`, a `pre_tool = "deny"`
-into `allow`, or replace the whole rule list. Two files of a cloned repository were enough, and only
-the system directory resisted them (audit of spec 023, A023-08).
+A project's `.mag/` layer (P-120) won per key over the user's state folder, so the configuration that
+comes with a repository could loosen what the user had set (audit of spec 023, A023-08).
 
 ## Decision
 
