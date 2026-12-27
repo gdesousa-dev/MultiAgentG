@@ -98,6 +98,7 @@ These refuse the whole plugin, declared or discovered. It never falls back to th
 next key or to the root files, and the reason names the key and not its text:
 
 - a `package.json` of more than 65,536 bytes, not in UTF-8 or that cannot be read;
+- a `package.json` nested more deeply than can be parsed, malformed or not;
 - with a `name`, an `exports` that is not a table of paths. Conditions
   (`import`, `default`) and arrays are not supported, and a pattern (`./*`) is
   ignored like any other key;

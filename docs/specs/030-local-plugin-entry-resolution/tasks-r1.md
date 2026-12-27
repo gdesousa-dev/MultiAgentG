@@ -96,6 +96,7 @@ None related: `PROBLEMS.md` was checked on 2026-12-26. P-124 is the aggregate pa
 - **Suffixes.** The live guide lists three inferred suffixes; the pinned 2.4.5 sources try eight. The pinned ones govern, as R2 says.
 - **Where the suffix is inferred.** The pinned host adds it to the specifier (`name/server`), so a target written without a suffix is not completed there. R2 and the design ask for the inference on the target, and that is what is built.
 - **Folders.** The pinned host accepts a target or root name that is a folder, which cannot run. R2 asks for a regular file, so a folder counts as `ERR_UNSUPPORTED_DIR_IMPORT`: no suffix is tried and the next key or name follows.
+- **Deep nesting.** R1 sends a malformed manifest under the cap to the root files, but one nested past what Python can parse refuses the package: whether it is malformed cannot be known, and the refusal is the safe side. Accepted difference (A030-07).
 - **Conditional `exports`.** Keys that do not start with `.` are refused, by the design's "unsupported forms fail explicitly"; R1 alone would leave every part absent in silence. Patterns (`./*`) stay ignored, as R1 says of unrecognized keys.
 - **A `null` target** is a present non-string value, so it refuses the package; the pinned host reads it as not exported.
 - **Declared direct files.** R3 keeps `cargador.cargar` directory-only, so a `plugins.toml` source that is a file is refused with its own reason. Specs 031 and 033 speak of declared direct files and have to say who admits them.
