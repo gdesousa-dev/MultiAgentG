@@ -11,15 +11,13 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from multiagentg.domain import tool_set
+from multiagentg.domain.tool_set import TAG
 from multiagentg.infrastructure.agent_server.websearch_route import (
     politica_de_busqueda,
 )
 from multiagentg.infrastructure.automatizaciones import politica
 from multiagentg.infrastructure.web.providers import PROVIDERS
 from multiagentg.infrastructure.web.search import key_of
-
-#: The conversation tag with the set its entry chose. It can only narrow.
-TAG = "magtools"
 
 _unanswerable: set[str] = set()
 _lock = threading.Lock()

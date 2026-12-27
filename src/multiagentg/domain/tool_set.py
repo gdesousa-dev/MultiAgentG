@@ -23,6 +23,9 @@ DEFAULT = (
 #: (delegation, client and MCP tools) is offered as before.
 NARROWABLE = frozenset(DEFAULT)
 
+#: The conversation tag with the set its entry chose. It can only narrow.
+TAG = "magtools"
+
 
 class UnknownTool(ValueError):
     """A name that is not one of the default set."""

@@ -1727,9 +1727,12 @@ class TuiApp(App):
         self._dar_por_dicho(texto)
 
 
-def run(base_url: str, token: str, carpeta: str = ".") -> int:
+def run(
+    base_url: str, token: str, carpeta: str = ".", tools: tuple[str, ...] = ()
+) -> int:
     """Open the terminal interface. It returns 0 when the user leaves it."""
     cliente = tui_client.ClienteTui(base_url, token)
+    cliente.tools = tools
     app = TuiApp(cliente, directorio=carpeta)
     try:
         app.run()

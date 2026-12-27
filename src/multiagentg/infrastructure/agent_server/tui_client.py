@@ -47,6 +47,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from multiagentg.domain.tool_set import TAG
 from multiagentg.infrastructure.api.security import host_allowed
 
 #: The header with which the vendored routes authenticate (the canvas's own).
@@ -221,6 +222,9 @@ class ClienteTui:
     headers the server admits and nothing else: no cookie, no second
     credential. Every method is one route of the same app the canvas talks to.
     """
+
+    #: The `--tools` of this run of the interface; empty keeps the default set.
+    tools: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -487,6 +491,9 @@ class ClienteTui:
                 "content": [{"type": "text", "text": primer_mensaje}],
                 "run": True,
             }
+        if self.tools:
+            # The server narrows the conversation to these (spec 043).
+            cuerpo["tags"] = {TAG: ",".join(self.tools)}
         datos = self._arrancar("/api/conversations", cuerpo)
         conversacion = str(datos.get("id", "")) if isinstance(datos, Mapping) else ""
         if not conversacion:
