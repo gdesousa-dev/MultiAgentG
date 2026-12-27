@@ -106,6 +106,7 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   any other agent whose execution is `plan`. Its system prompt gains one instruction: to write a
   plan file only when the user asks for a plan, and to send whoever wants it done to `build`. A
   `deny` of yours, the `pre_tool` hook and the protected paths still come first.
+  No formatter runs on a file of that folder: it would run the configuration files found there.
 - **`explore` only reads.** Its shell runs what the `plan` execution lets through, and it is the only
   agent in that execution that may search the web.
 - **`general` and `explore` have nobody to confirm with**, so with their own `preguntar` whatever
