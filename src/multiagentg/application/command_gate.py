@@ -1307,7 +1307,7 @@ def decidir_herramienta(
         return Decision(
             Accion.PERMITIR,
             riesgo,
-            "modo automatico: only dangerous commands are asked",
+            f"modo automatico: riesgo {riesgo}; only dangerous commands are asked",
         )
 
     if frontera is not None and frontera[0] == "ask":

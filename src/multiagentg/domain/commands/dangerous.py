@@ -29,6 +29,8 @@ class Danger:
     programs: tuple[str, ...]
     verbs: tuple[str, ...] = ()
     flags: tuple[tuple[str, ...], ...] = ()
+    #: Spellings that make it a rehearsal: with one of them it is not dangerous.
+    unless: tuple[str, ...] = ()
 
 
 _DELETE = "recursive or forced deletion"
@@ -45,6 +47,7 @@ _DESTROY = "bulk infrastructure destroy"
 _POWERSHELL = frozenset({"remove-item", "ri", "start-process", "saps"})
 
 _FORCE = ("-f", "--force")
+_DRY_RUN = ("-n", "--dry-run")
 
 DANGERS: tuple[Danger, ...] = (
     Danger(_DELETE, ("rm",), flags=(("-r", "-R", "--recursive", *_FORCE),)),
@@ -70,9 +73,10 @@ DANGERS: tuple[Danger, ...] = (
                 "=:",
             ),
         ),
+        unless=_DRY_RUN,
     ),
     Danger(_GIT, ("git",), ("reset",), (("--hard",),)),
-    Danger(_GIT, ("git",), ("clean",), (_FORCE,)),
+    Danger(_GIT, ("git",), ("clean",), (_FORCE,), unless=_DRY_RUN),
     Danger(_GIT, ("git",), ("branch",), (("-D",),)),
     Danger(_GIT, ("git",), ("branch",), (("-d", "--delete"), _FORCE)),
     Danger(_ELEVATION, ("sudo", "doas", "su", "pkexec", "runas", "gsudo")),
@@ -193,6 +197,8 @@ def _matches(danger: Danger, program: str, words: Sequence[str]) -> bool:
             operands[: len(verb.split())] == verb.split() for verb in danger.verbs
         ):
             return False
+    if any(_has(program, words, spelling) for spelling in danger.unless):
+        return False
     return all(
         any(_has(program, words, spelling) for spelling in group)
         for group in danger.flags

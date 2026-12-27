@@ -194,6 +194,7 @@ def test_the_server_creates_a_conversation_with_the_set(machine: Path) -> None:
         env=environment,
         capture_output=True,
         text=True,
+        errors="replace",
         timeout=PLAZO_PROCESO_S,
     )
 

@@ -98,6 +98,8 @@ HARMLESS = (
     "git push -u origin feature",
     "git reset --soft HEAD~1",
     "git clean -n",
+    "git clean --dry-run -fd",
+    "git push --dry-run --force",
     "git branch -d merged",
     "git log --format=%H",
     "systemctl status nginx",
