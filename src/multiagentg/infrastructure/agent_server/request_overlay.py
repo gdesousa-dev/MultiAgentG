@@ -8,23 +8,31 @@ the values are read from the declaration in force each time a call leaves:
 - **A reference that does not resolve stops the call.** The agent is gone, disabled, no
   longer for this kind of call, or declared for another brain. Calling without the
   overlay would be calling with something nobody declared.
-- **Only this server writes one.** A model that arrives from outside, in a request or in
-  a saved profile, loses any reference it brings.
+- **Only this server writes one.** It is signed with a key of the state folder, and a
+  model that arrives from outside, in a request or in a saved profile, loses any
+  reference it brings.
+- **The values only leave towards the brain the agent is declared for.** A call that
+  goes anywhere else is stopped. One to our own `/v1` carries none, because `/v1` adds
+  them itself.
 - **What older versions stored is cleaned when the conversation is opened**, its events
   and its children's too. Values that are still those of an agent become a reference to
   it. When no agent has them any more there is nothing to refer to, and that
   conversation needs its model chosen again.
 - **An error may repeat what the call carried**, because some providers do. The values
-  are covered in it where the call fails, before anybody logs it or stores it.
+  are covered in it in each attempt, before anybody logs it or stores it.
 
 `vendor/` is not edited: its seams are wrapped when the server mounts (`install`).
 """
 
 import contextlib
 import functools
+import hashlib
+import hmac
+import inspect
 import json
 import logging
 import os
+import secrets
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Final
@@ -38,7 +46,12 @@ from multiagentg.domain.agent_def import (
     can_be_invoked,
     child_identity,
 )
-from multiagentg.infrastructure.agent_server import callers, guardia, mag_api
+from multiagentg.infrastructure.agent_server import (
+    callers,
+    guardia,
+    llm_agente,
+    mag_api,
+)
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 #: In the place of a reference, for a model whose headers are the user's own.
@@ -50,6 +63,13 @@ LOST: Final = "lost"
 STAMP: Final = ".request-overlay-clean"
 
 _STATE: Final = "base_state.json"
+
+#: The file of the state folder with the key that signs the references.
+_KEY: Final = "request-overlay.key"
+_SIGNATURE: Final = "signature"
+
+#: The addresses of the `/v1` of the servers of this process.
+_OWN_V1: set[str] = set()
 
 #: What a file with the fields of an overlay has in it.
 _FIELDS: Final = (b"extra_headers", b"extra_body")
@@ -95,14 +115,55 @@ def reference_to(
     return OverlayReference(defn.name, defn.brain, kind, cwd or "")
 
 
-def resolve(stored: object) -> RequestOverlay:
-    """The overlay a stored reference names, as it is declared now."""
-    reference = OverlayReference.read(stored)
+def _key() -> bytes:
+    """The signing key of this state folder, made the first time it is asked for."""
+    path = Path(mag_api._base()) / _KEY
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{_KEY}.{os.getpid()}.{secrets.token_hex(8)}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        with os.fdopen(os.open(temporary, flags, 0o600), "wb") as file:
+            file.write(secrets.token_bytes(32))
+        # A link appears whole and never replaces the key somebody else just made.
+        with contextlib.suppress(FileExistsError):
+            os.link(temporary, path)
+        temporary.unlink()
+    return path.read_bytes()
+
+
+def _signature(reference: OverlayReference) -> str:
+    text = json.dumps(reference.stored(), sort_keys=True)
+    return hmac.new(_key(), text.encode(), hashlib.sha256).hexdigest()
+
+
+def sealed(reference: OverlayReference) -> dict[str, str]:
+    """The reference as a model stores it: signed by this server."""
+    return {**reference.stored(), _SIGNATURE: _signature(reference)}
+
+
+def own_v1(address: str) -> None:
+    """A `/v1` of this process: a call to it carries no overlay of ours."""
+    _OWN_V1.add(address.rstrip("/"))
+
+
+def _declared(stored: object) -> AgentDefinition:
+    """The agent a stored reference names, as it is declared now."""
+    reference, signature = None, ""
+    if isinstance(stored, dict):
+        signature = str(stored.get(_SIGNATURE, ""))
+        reference = OverlayReference.read(
+            {name: v for name, v in stored.items() if name != _SIGNATURE}
+        )
     if reference is None:
         raise OverlayRefused(
             "the request fields this conversation was opened with are no longer "
             "stored, and no declared agent has them: choose its model again, or "
             "start another conversation"
+        )
+    if not hmac.compare_digest(signature.encode(), _signature(reference).encode()):
+        raise OverlayRefused(
+            "this server did not write the reference to the request fields of this "
+            "model: choose its model again"
         )
     who = f"this conversation calls its brain as agent {reference.agent!r}"
     try:
@@ -117,10 +178,33 @@ def resolve(stored: object) -> RequestOverlay:
             f"are not sent to {reference.brain!r}"
         )
     remember(defn.request)
-    return defn.request
+    return defn
 
 
-def carried(call: dict[str, Any]) -> dict[str, Any]:
+def _check_destination(defn: AgentDefinition, llm: Any, call: dict[str, Any]) -> None:
+    """Stop a call that does not go to the brain the agent is declared for.
+
+    The provider, which the name of the model starts with, and the address are what
+    decide where a call goes.
+    """
+    profile = mag_api._almacen_de_cerebros(None).profiles[defn.brain]
+    model, address = llm_agente.destination_of(profile, defn.model)
+    expected = (address or "").rstrip("/")
+    declared = (
+        llm.model.split("/")[0] == model.split("/")[0]
+        and (llm.base_url or "").rstrip("/") == expected
+        and (call.get("api_base") or "").rstrip("/") == expected
+        and not call.get("base_url")
+        and not call.get("aws_bedrock_runtime_endpoint")
+    )
+    if not declared:
+        raise OverlayRefused(
+            f"agent {defn.name!r} is declared for the brain {defn.brain!r}, and this "
+            f"call of {llm.model!r} goes somewhere else: its request fields are not sent"
+        )
+
+
+def carried(llm: Any, call: dict[str, Any]) -> dict[str, Any]:
     """The arguments of a call as they leave, with the overlay they refer to."""
     body = call.get("extra_body")
     if not isinstance(body, dict) or OVERLAY_FIELD not in body:
@@ -129,10 +213,10 @@ def carried(call: dict[str, Any]) -> dict[str, Any]:
     sent = {name: value for name, value in body.items() if name != OVERLAY_FIELD}
     headers = dict(call.get("extra_headers") or {})
     if stored != OWN:
-        overlay = resolve(stored)
-        # A call with a ticket goes to our own `/v1`, which adds the overlay itself.
-        names = {name.lower() for name in headers}
-        if callers.TICKET_HEADER.lower() not in names:
+        defn = _declared(stored)
+        overlay = defn.request
+        if (call.get("api_base") or "").rstrip("/") not in _OWN_V1:
+            _check_destination(defn, llm, call)
             sent |= overlay.cuerpo()
             headers = _over(headers, overlay.cabeceras())
     rest = {k: v for k, v in call.items() if k not in ("extra_body", "extra_headers")}
@@ -300,7 +384,7 @@ def _reference_to(state: dict[str, Any], headers: dict, body: dict) -> object:
         same = defn.request.cabeceras() == headers and defn.request.cuerpo() == body
         if same and not defn.disabled and can_be_invoked(defn.mode, kind):
             reference = reference_to(defn, kind, cwd)
-            return LOST if reference is None else reference.stored()
+            return LOST if reference is None else sealed(reference)
     return LOST
 
 
@@ -423,6 +507,75 @@ def _replace(path: Path, content: object) -> None:
     os.replace(temporary, path)
 
 
+# --- What a client sends ---------------------------------------------------------------
+
+
+def _without_field(value: Any) -> Any:
+    if isinstance(value, dict):
+        kept = value.items()
+        return {n: _without_field(v) for n, v in kept if n != OVERLAY_FIELD}
+    if isinstance(value, list):
+        return [_without_field(inner) for inner in value]
+    return value
+
+
+def _stripped(body: bytes) -> bytes:
+    """A request body without any reference, or the same bytes when it has none."""
+    # A name may be written with escapes, so those bodies are read too.
+    if OVERLAY_FIELD.encode() not in body and b"\\u" not in body:
+        return body
+    try:
+        content = json.loads(body)
+        clean = _without_field(content)
+    except ValueError, RecursionError:
+        return body
+    return body if clean == content else json.dumps(clean).encode()
+
+
+class StripReferences:
+    """Take the reference out of every JSON body a client sends.
+
+    Only the server writes one, whatever route a model arrives by. It goes inside the
+    authentication and the size limit, which still see the request first.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        headers = dict(scope.get("headers") or [])
+        kind = headers.get(b"content-type", b"json")
+        if (
+            scope["type"] != "http"
+            or scope["method"] not in ("POST", "PUT", "PATCH")
+            or b"json" not in kind.lower()
+        ):
+            await self.app(scope, receive, send)
+            return
+        chunks: list[bytes] = []
+        cut: list[Any] = []
+        more = True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                cut.append(message)
+                break
+            chunks.append(message.get("body", b""))
+            more = message.get("more_body", False)
+        body = _stripped(b"".join(chunks))
+        if b"content-length" in headers:
+            length = str(len(body)).encode()
+            listed = [h for h in scope["headers"] if h[0] != b"content-length"]
+            scope = {**scope, "headers": [*listed, (b"content-length", length)]}
+        replayed = [{"type": "http.request", "body": body, "more_body": bool(cut)}]
+        waiting = replayed + cut
+
+        async def again():
+            return waiting.pop(0) if waiting else await receive()
+
+        await self.app(scope, again, send)
+
+
 # --- The seams of the vendor -----------------------------------------------------------
 
 
@@ -434,45 +587,46 @@ def _wrap_calls() -> None:
         original = getattr(LLM, name)
 
         def wrapper(self, *args, _original=original, **kwargs):
-            return carried(_original(self, *args, **kwargs))
+            return carried(self, _original(self, *args, **kwargs))
 
         setattr(LLM, name, functools.wraps(original)(wrapper))
     _wrap_errors(LLM)
 
 
+def _covering(attempt: Callable) -> Callable:
+    """One attempt of a call, whose errors leave it without the values."""
+    if inspect.iscoroutinefunction(attempt):
+
+        async def once(*args, **kwargs):
+            try:
+                return await attempt(*args, **kwargs)
+            except Exception as exc:
+                cover_error(exc)
+                raise
+
+    else:
+
+        def once(*args, **kwargs):
+            try:
+                return attempt(*args, **kwargs)
+            except Exception as exc:
+                cover_error(exc)
+                raise
+
+    return functools.wraps(attempt)(once)
+
+
 def _wrap_errors(LLM) -> None:
-    call, acall = LLM._transport_call, LLM._atransport_call
-    handle, ahandle = LLM._handle_error, LLM._ahandle_error
+    """Both kinds of call, streams included, make each attempt through their retry
+    decorator, which logs what failed before it tries again."""
+    decorator = LLM._make_retry_decorator
 
-    @functools.wraps(call)
-    def _transport_call(self, **kwargs):
-        try:
-            return call(self, **kwargs)
-        except Exception as exc:
-            cover_error(exc)
-            raise
+    @functools.wraps(decorator)
+    def _make_retry_decorator(self):
+        retrying = decorator(self)
+        return lambda attempt: retrying(_covering(attempt))
 
-    @functools.wraps(acall)
-    async def _atransport_call(self, **kwargs):
-        try:
-            return await acall(self, **kwargs)
-        except Exception as exc:
-            cover_error(exc)
-            raise
-
-    # The other kind of call has no transport of its own, and its errors end here.
-    @functools.wraps(handle)
-    def _handle_error(self, error, *args, **kwargs):
-        cover_error(error)
-        return handle(self, error, *args, **kwargs)
-
-    @functools.wraps(ahandle)
-    async def _ahandle_error(self, error, *args, **kwargs):
-        cover_error(error)
-        return await ahandle(self, error, *args, **kwargs)
-
-    LLM._transport_call, LLM._atransport_call = _transport_call, _atransport_call
-    LLM._handle_error, LLM._ahandle_error = _handle_error, _ahandle_error
+    LLM._make_retry_decorator = _make_retry_decorator
 
 
 def _wrap_outside_models() -> None:

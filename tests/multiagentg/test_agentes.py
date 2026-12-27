@@ -39,7 +39,6 @@ from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
     headless,
     mag_api,
-    request_overlay,
 )
 from multiagentg.infrastructure.agent_server.headless import (
     TOOLS,
@@ -52,6 +51,7 @@ from multiagentg.infrastructure.agent_server.headless import (
 )
 from multiagentg.infrastructure.brain_profiles.litellm_transport import NO_KEY_SENTINEL
 from multiagentg.infrastructure.brain_profiles.profiles import load_brain_profiles
+from tests.multiagentg.llamadas import as_it_leaves
 
 #: FAKE brain: `base_url` points at a port with nothing behind it. These tests
 #: only read the registry; no LLM call is ever made.
@@ -397,9 +397,7 @@ def test_la_corrida_usa_el_modelo_y_request_de_la_capa_del_proyecto(
         "resultado"
     )
     assert recibida["llm"]["model"] == "openai/modelo-dos"
-    llamada = request_overlay.carried(
-        {"extra_body": recibida["llm"]["litellm_extra_body"]}
-    )
+    llamada = as_it_leaves(recibida["llm"])
     assert llamada["extra_headers"] == {"X-Proyecto": "uno"}
     assert llamada["extra_body"] == {"temperature": 0.4}
 

@@ -13,6 +13,7 @@ import pytest
 
 from multiagentg.domain.agent_def import OVERLAY_FIELD
 from multiagentg.infrastructure.agent_server import exportacion, request_overlay
+from tests.multiagentg.llamadas import as_it_leaves
 
 ID = "3210c06baf2746868860decf109c7342"
 CLAVE = "CLAVE-REAL-Q113-abcdefghijklmnopqrstuvwxyz"
@@ -389,7 +390,7 @@ def test_una_referencia_de_otra_instalacion_no_vale_aqui(tmp_path):
     ]
     assert llm["litellm_extra_body"] == {OVERLAY_FIELD: request_overlay.LOST}
     with pytest.raises(request_overlay.OverlayRefused, match="no longer stored"):
-        request_overlay.carried({"extra_body": llm["litellm_extra_body"]})
+        as_it_leaves({"model": "openai/x", **llm})
 
 
 def _plantar(tmp_path, api_key, texto):

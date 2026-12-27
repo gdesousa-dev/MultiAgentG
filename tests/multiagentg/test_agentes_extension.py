@@ -38,7 +38,6 @@ from multiagentg.domain.agent_profiles import BUILTIN_IDS
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.infrastructure.agent_server import (
-    callers,
     gate_ejecucion,
     guardia,
     headless,
@@ -49,6 +48,7 @@ from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     leer_contexto,
     pasar_por_la_puerta,
 )
+from tests.multiagentg.llamadas import as_it_leaves
 
 #: FAKE brain: `base_url` points at a port with nothing behind it. These tests
 #: only read the registry; no LLM call is ever made. `modelo-dos` declares the
@@ -409,7 +409,7 @@ def test_la_superposicion_viaja_solo_con_las_llamadas_de_su_agente(estado):
     con = mag_api.modelo_de_agente("cortito", base=estado)
     assert "extra_headers" not in con
     assert "ruta-uno" not in str(con)
-    llamada = request_overlay.carried({"extra_body": con["litellm_extra_body"]})
+    llamada = as_it_leaves(con)
     assert llamada["extra_headers"] == {"X-Acme": "ruta-uno"}
     assert llamada["extra_body"] == {"temperature": 0.2}
 
@@ -423,7 +423,7 @@ def _llamada_de(estado, **campos):
     """A call of `cortito` as it leaves, with these headers of the client's own."""
     fields = mag_api.modelo_de_agente("cortito", base=estado)
     body = {**fields["litellm_extra_body"], "suyo": 1}
-    return request_overlay.carried({"extra_body": body, **campos})
+    return as_it_leaves(fields, body, **campos)
 
 
 def test_la_superposicion_se_suma_a_lo_que_la_llamada_ya_lleva(estado):
@@ -448,8 +448,9 @@ def test_la_superposicion_se_suma_a_lo_que_la_llamada_ya_lleva(estado):
 def test_una_llamada_a_nuestro_v1_no_lleva_la_superposicion(estado):
     _definir(estado, [{**CORTITO, "request": {"headers": {"X-A": CREDENCIAL}}}])
     # `/v1` adds it by the ticket: it does not have to travel twice.
-    ticket = {callers.TICKET_HEADER: "t"}
-    assert _llamada_de(estado, extra_headers=ticket)["extra_headers"] == ticket
+    own = "http://127.0.0.1:41999/v1"
+    request_overlay.own_v1(own)
+    assert "extra_headers" not in _llamada_de(estado, api_base=own)
 
 
 @pytest.mark.parametrize(
@@ -466,7 +467,7 @@ def test_una_referencia_que_ya_no_vale_para_la_llamada(estado, cambio, motivo):
     campos = mag_api.modelo_de_agente("cortito", base=estado)
     _definir(estado, [{**agente, **cambio}])
     with pytest.raises(request_overlay.OverlayRefused, match=motivo) as negada:
-        request_overlay.carried({"extra_body": campos["litellm_extra_body"]})
+        as_it_leaves(campos)
     assert CREDENCIAL not in str(negada.value)
 
 
@@ -562,7 +563,10 @@ def test_el_servidor_aplica_la_superposicion_al_llm_de_la_conversacion(
     llm = recibida.agent.llm
     assert llm.model == "openai/existente"
     assert llm.extra_headers is None
-    llamada = request_overlay.carried({"extra_body": llm.litellm_extra_body})
+    llamada = as_it_leaves(
+        {"model": llm.model, "base_url": "http://127.0.0.1:9/v1"},
+        llm.litellm_extra_body,
+    )
     assert llamada["extra_headers"] == {"X-Acme": "ruta-uno"}
     assert llamada["extra_body"] == {"temperature": 0.2}
 

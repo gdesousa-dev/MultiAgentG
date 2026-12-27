@@ -255,7 +255,13 @@ def sent(llm):
     return {
         "extra_headers": None,
         "extra_body": {},
-        **request_overlay.carried({"extra_body": llm.litellm_extra_body}),
+        **{
+            name: value
+            for name, value in request_overlay.carried(
+                llm, {"api_base": llm.base_url, "extra_body": llm.litellm_extra_body}
+            ).items()
+            if name != "api_base"
+        },
     }
 
 
@@ -353,6 +359,12 @@ barrier = threading.Barrier(2)
 seen = {"here": set(), "there": set()}
 
 
+def declared(llm):
+    # A routed call carries no values: `/v1` adds those of the agent referred to.
+    ref = llm.litellm_extra_body["mag_request_overlay"]
+    return mag_api.eligible_agent(ref["agent"], ref["invocation"], cwd=ref["cwd"])
+
+
 def parent(name, folder, destination):
     for _ in range(5):
         barrier.wait(timeout=60)
@@ -361,7 +373,7 @@ def parent(name, folder, destination):
             (
                 llm.base_url,
                 llm.api_key.get_secret_value(),
-                sent(llm)["extra_headers"]["X-Project"],
+                declared(llm).request.cabeceras()["X-Project"],
             )
         )
 

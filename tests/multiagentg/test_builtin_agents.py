@@ -26,9 +26,9 @@ from multiagentg.infrastructure.agent_server import (
     gate_ejecucion,
     headless,
     mag_api,
-    request_overlay,
     websearch_body,
 )
+from tests.multiagentg.llamadas import as_it_leaves
 
 _PROFILE = """
 [[profiles]]
@@ -292,9 +292,8 @@ def test_the_server_applies_the_overlay_of_the_implicit_profile(
     request = Copyable(agent=Copyable(llm=Copyable()))
     result = gate_ejecucion._aplicar_superposicion_al_llm(request, str(project))
     stored = result.agent.llm.litellm_extra_body
-    assert request_overlay.carried({"extra_body": stored})["extra_headers"] == {
-        "X-Mine": "1"
-    }
+    llm = {"model": "openai/m", "base_url": "http://127.0.0.1:9/v1"}
+    assert as_it_leaves(llm, stored)["extra_headers"] == {"X-Mine": "1"}
     _prefs(state, mode="plan")
     assert gate_ejecucion._aplicar_superposicion_al_llm(request, str(project)) is (
         request

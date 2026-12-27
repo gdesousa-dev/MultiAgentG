@@ -658,6 +658,8 @@ def instalar(app, destination: tuple[int, str] | str) -> None:
     from openhands.tools.task import manager as vendor_manager
 
     app.state.subagent_destination = destination
+    if _own_v1(destination):
+        request_overlay.own_v1(_own_v1(destination))
     if not getattr(vendor_manager.TaskManager, _MARK, False):
         _wrap_manager()
         _wrap_task_tool()

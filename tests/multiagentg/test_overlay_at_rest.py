@@ -521,3 +521,40 @@ def test_a_reference_is_the_servers_to_write(place):
         # What the user wrote in that model is theirs, and it is not taken away.
         place.say(cid, "hello")
         assert place.received() == {("first-model", "mine", None)}
+
+
+def test_a_reference_takes_nothing_to_an_address_of_the_client(place):
+    taken = []
+    handler = type("Elsewhere", (_Brain,), {"asked": taken})
+    elsewhere = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    elsewhere.daemon_threads = True
+    threading.Thread(target=elsewhere.serve_forever, daemon=True).start()
+    try:
+        with place.running():
+            cid = place.create()
+            state = json.loads(_state_file(place, cid).read_text(encoding="utf-8"))
+            copied = state["agent"]["llm"]["litellm_extra_body"]
+            written = {
+                "mag_request_overlay": {
+                    "agent": "boss",
+                    "brain": "first",
+                    "invocation": "primary",
+                    "cwd": "",
+                }
+            }
+            for body in (copied, written):
+                llm = {
+                    "model": "openai/first-model",
+                    "base_url": f"http://127.0.0.1:{elsewhere.server_address[1]}/v1",
+                    "api_key": "k",
+                    "num_retries": 0,
+                    "litellm_extra_body": body,
+                }
+                checked = place.client.post(
+                    "/api/profiles/taken/validate", json={"llm": llm}
+                )
+                assert checked.status_code == 200, checked.text
+    finally:
+        elsewhere.shutdown()
+        elsewhere.server_close()
+    assert [(key, field) for _, key, field, _ in taken] == [(None, None)] * 2

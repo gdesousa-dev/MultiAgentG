@@ -2038,7 +2038,7 @@ def _aplicar_superposicion_al_llm(request, carpeta):
         return request
     campos = {
         "extra_headers": None,
-        "litellm_extra_body": {OVERLAY_FIELD: referencia.stored()},
+        "litellm_extra_body": {OVERLAY_FIELD: request_overlay.sealed(referencia)},
     }
     agente = agente.model_copy(update={"llm": llm.model_copy(update=campos)})
     return request.model_copy(update={"agent": agente})

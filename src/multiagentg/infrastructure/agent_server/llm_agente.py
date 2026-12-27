@@ -116,8 +116,18 @@ def _con_referencia(
     (`request_overlay`). Without an overlay nothing is written.
     """
     if referencia is not None:
-        llm["litellm_extra_body"] = {OVERLAY_FIELD: referencia.stored()}
+        from multiagentg.infrastructure.agent_server.request_overlay import sealed
+
+        llm["litellm_extra_body"] = {OVERLAY_FIELD: sealed(referencia)}
     return llm
+
+
+def destination_of(
+    perfil: BrainProfile, modelo: str | None = None
+) -> tuple[str, str | None]:
+    """The model and address a direct LLM of this brain calls."""
+    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
+    return nombre if "/" in nombre else f"openai/{nombre}", perfil.base_url or None
 
 
 def llm_del_perfil(
@@ -142,16 +152,16 @@ def llm_del_perfil(
     app creada a mano, sin `mag server`), y lo que había antes de la decisión
     del owner de enrutar al agente (P-053).
     """
-    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
+    destino, base_url = destination_of(perfil, modelo)
     llm: dict[str, Any] = {
-        "model": nombre if "/" in nombre else f"openai/{nombre}",
+        "model": destino,
         "api_key": resolve_api_key(perfil) or NO_KEY_SENTINEL,
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
         **_ventana(perfil),
     }
-    if perfil.base_url:
-        llm["base_url"] = perfil.base_url
+    if base_url:
+        llm["base_url"] = base_url
     return _con_referencia(llm, referencia)
 
 
@@ -188,10 +198,15 @@ def llm_enrutado(
     """
     resuelto = _modelo_resuelto(perfil, modelo) if modelo else None
     nombre = resuelto if resuelto and resuelto != perfil.model else None
+    base_url = f"http://{LOOPBACK}:{puerto}/v1"
+    if referencia is not None:
+        from multiagentg.infrastructure.agent_server.request_overlay import own_v1
+
+        own_v1(base_url)
     llm: dict[str, Any] = {
         "model": f"openai/{perfil.name}" + (f"/{nombre}" if nombre else ""),
         "api_key": token,
-        "base_url": f"http://{LOOPBACK}:{puerto}/v1",
+        "base_url": base_url,
         "max_output_tokens": perfil.max_tokens,
         "timeout": max(1, round(perfil.timeout_s)),
         "num_retries": 0,

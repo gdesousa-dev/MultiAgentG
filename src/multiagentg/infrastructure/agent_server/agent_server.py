@@ -1871,6 +1871,11 @@ def create_app(
     app.state.__dict__["config"] = vendor_config
     app.state.__dict__["conversation_registry"] = _vendor_create_registry(vendor_config)
 
+    # No client writes a reference to an agent's `request` overlay. Added first, so
+    # it is inside the authentication and the size limit.
+    from multiagentg.infrastructure.agent_server.request_overlay import StripReferences
+
+    app.add_middleware(StripReferences)
     # Nuestras /v1 antes que las vendidas: FastAPI empareja por orden de
     # registro y las del vendor llegarían después con _vendor_add_api_routes.
     _registrar_rutas_propias(

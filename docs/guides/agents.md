@@ -154,6 +154,10 @@ declared in), and each call reads the values again as it leaves.
 | the agent is declared for another brain | is refused: the values are for that one |
 | its model was chosen again | carries what that model has, and nothing of the agent on a server without a port of its own |
 
+The reference is signed with a key of the state folder (`request-overlay.key`) and is taken out of
+everything a client sends, so it cannot be written or reused from outside. The values only leave
+towards the brain the agent is declared for: a call that goes anywhere else is refused.
+
 Conversations of older versions stored the values. They are cleaned when they are opened, their
 subagents and events included. If an agent still declares those same values, the conversation goes on
 as that agent. If none does, it needs its model chosen again. An older conversation whose model had
