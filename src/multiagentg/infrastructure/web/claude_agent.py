@@ -204,11 +204,12 @@ def _executable(environ: Mapping[str, str]) -> str:
 
     The folders of PATH are looked at one by one and only the absolute ones: on
     Windows a search by bare name starts in the current folder, which may be a
-    repository that brings its own `claude.exe`.
+    repository that brings its own `claude.exe`. For the same reason the explicit
+    path is a full one or it is nothing.
     """
     explicit = environ.get(EXECUTABLE_VARIABLE, "")
     if explicit:
-        candidates = [os.path.abspath(explicit)]
+        candidates = [explicit] if os.path.isabs(explicit) else []
     else:
         candidates = [
             os.path.join(folder, "claude")

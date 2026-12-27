@@ -226,12 +226,24 @@ def test_without_an_explicit_program_the_one_on_path_is_used(fake, tmp_path):
     assert len(fake.searches()) == 1
 
 
-def test_the_program_of_the_current_folder_is_never_picked(fake, monkeypatch):
-    """The current folder of the server may be a repository with its own `claude`."""
+@pytest.mark.parametrize(
+    "explicit",
+    ["", "claude", "./claude", "claude.cmd", os.path.join("..", "Claude Code ñ")],
+)
+def test_the_program_of_the_current_folder_is_never_picked(
+    explicit, fake, tmp_path, monkeypatch
+):
+    """The current folder of the server may be a repository with its own `claude`:
+    neither PATH nor a relative explicit path reaches it (A021-06)."""
     monkeypatch.chdir(fake.folder)
     path = os.pathsep.join(["", "."])
+    if explicit:
+        path = str(FakeClaude(tmp_path / "installed").folder)
+    if explicit.startswith(".."):
+        explicit = os.path.join(explicit, "claude")
+    environment = _environment(PATH=path, OPENCODE_CLAUDE_PATH=explicit)
     _refused(
-        lambda: claude_agent.answer_of("q", _environment(PATH=path)),
+        lambda: claude_agent.answer_of("q", environment),
         "Claude Agent: executable not found; install Claude Code",
     )
     assert fake.calls() == []

@@ -54,7 +54,7 @@ provider = "claude-agent"
 **What it needs.** Claude Code 2.1.248 or later, signed in with
 `claude auth login`. The program is the `claude` on your `PATH` (only its
 absolute folders are looked at, never the current one), or the one whose full
-path `OPENCODE_CLAUDE_PATH` holds.
+path `OPENCODE_CLAUDE_PATH` holds; a relative one is not used.
 
 **Who pays.** The account Claude Code is signed in to, normally your
 subscription: searches count against the usage of your plan. The credentials are
