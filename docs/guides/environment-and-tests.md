@@ -136,7 +136,7 @@ figure.
 10. **tree-sitter grammars pin = `tree-sitter-language-pack==0.13.0`**: it
     ships the grammars inside the wheel (no network); 1.x downloads them at
     runtime and the repo map has to work without network.
-11. **The vendor carries seven own patches on disk and twelve runtime
+11. **The vendor carries own patches on disk and twelve runtime
     hooks**; if the vendor is updated, all of it has to be reapplied.
     Patches (each with a test that fails if it is lost, and all listed in
     `PARCHEADOS` of `tests/multiagentg/test_vendor_manifiesto.py`, which
@@ -146,7 +146,9 @@ figure.
     `sdk/git/cached_repo.py` and `agent_server/skills_service.py` (no remote
     skill downloads: `REMOTE_FETCH_ENABLED = False`, P-039),
     `agent_server/tool_router.py`, `conversation_router.py` and
-    `sub_agents_router.py` (no agent browser, P-028). Hooks from `src/` (the
+    `sub_agents_router.py` (no agent browser, P-028),
+    `agent_server/event_service.py` (closing the server interrupts the turn that
+    is running instead of waiting for its command). Hooks from `src/` (the
     execution gate of P-021/P-040 and the tolerance of P-051):
     `BashEventService.start_bash_command`, `Agent._requires_user_confirmation`,
     `ConversationService.start_conversation` and `start_acp_conversation`
