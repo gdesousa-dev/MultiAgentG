@@ -641,7 +641,8 @@ def _registrar_rutas_propias(
     # Bearer-antes-del-cuerpo tampoco debe rechazar a quien llama con la clave
     # de sesión del vendor. No cuelgan de una conversación: viven en el
     # directorio de estado, así que no hace falta saber dónde están las
-    # conversaciones. La credencial se le pasa desde aquí porque el paquete de
+    # conversaciones. The session is passed for the workspace in use, whose
+    # `.opencode/plugins/` is discovered too. La credencial se le pasa desde aquí porque el paquete de
     # plugins cuelga de este componente: importarla al revés cerraría un ciclo
     # entre componentes (R5 de `mag capas`).
     from multiagentg.infrastructure.agent_server.gate_ejecucion import (
@@ -651,7 +652,7 @@ def _registrar_rutas_propias(
         registrar_rutas as _registrar_plugins,
     )
 
-    _registrar_plugins(app, token, autenticar_peticion)
+    _registrar_plugins(app, token, autenticar_peticion, sesion)
     # P-103: la superficie propia de las automatizaciones. El mismo sitio y la
     # misma credencial que la exportación, las referencias y los plugins: se
     # autentica sola (clave de sesión o Bearer, más loopback), así que el
@@ -1387,7 +1388,9 @@ def _mount_own_static(app, static_files_path: Path | None, sesion=None) -> bool:
 SERVER_TITLE = "MultiAgentG Agent Server"
 
 
-def _server_info_payload(vendor_disponible: bool, arranque: str = "") -> dict:
+def _server_info_payload(
+    vendor_disponible: bool, arranque: str = "", instancia: str = ""
+) -> dict:
     return {
         "title": SERVER_TITLE,
         "version": _get_version(),
@@ -1405,6 +1408,10 @@ def _server_info_payload(vendor_disponible: bool, arranque: str = "") -> dict:
         # que mide `mag server set` cuando reinicia el servidor, y lo que la
         # interfaz puede mirar para saber que el servidor se reconstruyó.
         "arranque": arranque,
+        # Spec 028: which per-user service this run belongs to, so `mag service`
+        # does not take another listener of the port for its worker. Not a
+        # secret, and empty in a foreground server.
+        "daemon_instance": instancia,
     }
 
 
@@ -1422,12 +1429,19 @@ def _arranque_de(registro: object) -> str:
     return str(getattr(registro, "arranque", "") or "")
 
 
-def _register_server_info(app, vendor_disponible: bool, arranque: str = ""):
+def _register_server_info(
+    app, vendor_disponible: bool, arranque: str = "", instancia: str = ""
+):
     """GET /api/server_info público en ambas ramas (stub y servidor completo)."""
+    # Whoever launches the server can ask it to publish a value of that launch,
+    # to tell it apart from anything else that answers on the port. It is taken
+    # out of the environment so no child inherits it.
+    proof = os.environ.pop("MAG_LAUNCH_PROOF", "")
 
     @app.get("/api/server_info")
     async def server_info():
-        return _server_info_payload(vendor_disponible, arranque)
+        payload = _server_info_payload(vendor_disponible, arranque, instancia)
+        return {**payload, "launch_proof": proof} if proof else payload
 
 
 def _register_vendor_server_info(
@@ -1691,7 +1705,10 @@ def create_app(
         # la puerta de un solo uso, y su ciclo de vida lo maneja `mag pair`.
         pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
         _register_server_info(
-            app, vendor_disponible=False, arranque=_arranque_de(registro_relevo)
+            app,
+            vendor_disponible=False,
+            arranque=_arranque_de(registro_relevo),
+            instancia=registro_relevo.instancia if registro_relevo else "",
         )
         relevo.instalar_ruta(app, token, aprobacion, registro_relevo)
 
@@ -1889,7 +1906,10 @@ def create_app(
     # the one-time door, and its lifecycle belongs to `mag pair`.
     pareja = _registrar_emparejamiento(app, token, emparejar=emparejar)
     _register_server_info(
-        app, vendor_disponible=True, arranque=_arranque_de(registro_relevo)
+        app,
+        vendor_disponible=True,
+        arranque=_arranque_de(registro_relevo),
+        instancia=registro_relevo.instancia if registro_relevo else "",
     )
     relevo.instalar_ruta(app, token, aprobacion, registro_relevo)
     # The accounting of the image generation tool (B-29) is THE one above: the

@@ -129,15 +129,14 @@ figure.
 8. **Actions minutes exhausted = jobs with 0 steps in 3-7 s** (P-012): it looks
    like a workflow bug and it is not. Before "fixing" CI: read the ANNOTATIONS
    of the check-run (`gh api repos/<o>/<r>/check-runs/<id>/annotations`) and
-   compare the history of the same code. Do not add workflows with hosted
-   runners: they spend the cap (`tests/scripts/test_runner_propio.py` watches
-   it).
+   compare the history of the same code. While the repository is private the
+   hosted runners spend the plan's quota.
 9. **The CLI tests run the module** (`test_cli.py` runs `python -m
    multiagentg.presentation.cli` and requires non-empty output).
 10. **tree-sitter grammars pin = `tree-sitter-language-pack==0.13.0`**: it
     ships the grammars inside the wheel (no network); 1.x downloads them at
     runtime and the repo map has to work without network.
-11. **The vendor carries seven own patches on disk and twelve runtime
+11. **The vendor carries own patches on disk and twelve runtime
     hooks**; if the vendor is updated, all of it has to be reapplied.
     Patches (each with a test that fails if it is lost, and all listed in
     `PARCHEADOS` of `tests/multiagentg/test_vendor_manifiesto.py`, which
@@ -147,7 +146,9 @@ figure.
     `sdk/git/cached_repo.py` and `agent_server/skills_service.py` (no remote
     skill downloads: `REMOTE_FETCH_ENABLED = False`, P-039),
     `agent_server/tool_router.py`, `conversation_router.py` and
-    `sub_agents_router.py` (no agent browser, P-028). Hooks from `src/` (the
+    `sub_agents_router.py` (no agent browser, P-028),
+    `agent_server/event_service.py` (closing the server interrupts the turn that
+    is running instead of waiting for its command). Hooks from `src/` (the
     execution gate of P-021/P-040 and the tolerance of P-051):
     `BashEventService.start_bash_command`, `Agent._requires_user_confirmation`,
     `ConversationService.start_conversation` and `start_acp_conversation`
@@ -185,7 +186,7 @@ figure.
     `~/.local/bin` is 0.8.17 and fails on `required-version`):
     `export PATH=/usr/local/bin:$PATH`. PowerShell 7 is installed from
     Microsoft's apt repository (`packages.microsoft.com`, allowed; GitHub
-    releases are not): without it, 4 tests of `test_ci_scripts.py` and the
+    releases are not): without it, the `ci.ps1` tests of `test_ci_scripts.py` and the
     PowerShell cache one skip. With the vendor already importable,
     `scripts/verify.py --rapido` gives 15 OK and 0 FAIL. Use
     `ty --python-platform linux`. Do not work on `main`.
@@ -240,6 +241,16 @@ figure.
     four) ended in `subprocess.TimeoutExpired` at setup. Run the suite on an
     idle machine: the timing tests are the first thing that breaks, and their
     red is not a code failure.
+24. **A tool never waits for the state of its conversation.** The server runs a
+    turn with `arun()`: its loop holds the state lock for the whole step and the
+    tools run in other threads, so a tool, or a hook around it, that takes
+    `with conversation.state` waits for itself, and so does one that waits for a
+    lock whose holder waits for the state. The synchronous `run()` hides it: the
+    tool runs there in the thread that holds the lock. What touches the state
+    from a tool is tested through the real server (`servidor_real.py`: `mag
+    server` in a process of its own with only the brain scripted, and the stacks
+    of the server in the failure). The rule the undo history follows is written
+    under "Locks" in `historial_agente.py`.
 
 ## The model ladder is a hypothesis, not a measurement
 

@@ -25,6 +25,7 @@ from multiagentg.infrastructure.plugins.registro import (
 from multiagentg.infrastructure.plugins.terminal import (
     ids_declarados,
     leer_manifiesto,
+    reclamados,
     resolver,
 )
 
@@ -284,16 +285,11 @@ def test_the_list_is_the_terminals_own_and_a_server_somewhere_else_keeps_its(
     ]
 
 
-# --- What the general family's sweep asks --------------------------------------
+# --- What the general family's discovery asks ----------------------------------
 
 
 def test_the_family_names_every_id_it_declares(tmp_path, monkeypatch):
-    """The sweep of the general family asks which ids this manifest claims.
-
-    A folder the terminal manifest names —including through a wildcard— is a
-    declared plugin, so the general sweep does not refuse it as undeclared: a
-    plugin can carry both families in one directory.
-    """
+    """Every folder the terminal manifest names, on or off, wildcards included."""
     estado = _estado(tmp_path, monkeypatch)
     _tres_plugins(estado)
     _manifiesto(estado, 'plugins = ["-equipo.estado", "a-uno"]\n')
@@ -312,16 +308,30 @@ def test_a_manifest_that_names_nothing_claims_nothing(tmp_path, monkeypatch):
     assert ids_declarados() == frozenset()
 
 
-def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declares(
-    tmp_path, monkeypatch
-):
+def test_the_names_are_the_callers_and_no_folder_is_looked_at(tmp_path, monkeypatch):
+    """`reclamados` answers about the names it is given, found or not."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "a-uno")
+    _manifiesto(estado, 'plugins = ["-equipo.*", "del-proyecto"]\n')
+    assert reclamados(("a-uno", "equipo.estado", "del-proyecto")) == {
+        "equipo.estado",
+        "del-proyecto",
+    }
+    _manifiesto(estado, 'plugins = ["\n')
+    assert reclamados(("a-uno",)) == frozenset()
+
+
+def test_a_folder_of_the_terminal_is_not_discovered_for_the_turn(tmp_path, monkeypatch):
     """One plugins folder, two families: a directory carries both entries together.
 
-    A folder declared only in the terminal manifest is not an undeclared
-    plugin for the general family, so the sweep of `plugins.toml` does not
-    report it —and it still runs no hook of the turn, because declaring it in
-    `plugins.toml` remains the only way to give it hooks.
+    A folder declared only in the terminal manifest is the terminal's, so the
+    discovery of the turn leaves it out without a word —and it still runs no
+    hook of the turn, because declaring it in `plugins.toml` remains the only
+    way to give it hooks.
     """
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar", _cargar_falso
+    )
     estado = _estado(tmp_path, monkeypatch)
     _plugin(estado / "plugins" / "falso-de-b33")
     _manifiesto(estado, 'plugins = ["falso-de-b33"]\n')
@@ -329,14 +339,11 @@ def test_the_general_sweep_does_not_refuse_a_folder_the_terminal_manifest_declar
     assert resultado.cargados == ()
     assert resultado.rechazados == ()
 
-    # Declared in NEITHER file, the same folder is refused with that fact:
+    # Declared in NEITHER file, the same folder is discovered, with no hooks:
     (estado / "plugins_terminal.toml").unlink()
-    assert cargar_declarados().rechazados == (
-        (
-            "falso-de-b33",
-            "no está declarado en plugins.toml: un plugin que no se declara no corre",
-        ),
-    )
+    (cargado,) = cargar_declarados().cargados
+    assert cargado.origin == "global-discovery"
+    assert cargado.declaracion.hooks == ()
 
 
 # --- The CLI surface, where the order stays visible ----------------------------
@@ -426,6 +433,24 @@ def test_the_cli_says_it_when_the_switch_is_off(capsys, estado_cli, monkeypatch)
     monkeypatch.setenv("MAG_PLUGINS", "0")
     assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
     assert "apagado" in capsys.readouterr().out
+
+
+def test_the_text_of_the_terminal_manifest_stays_on_its_line(capsys, tmp_path):
+    """An option name is any text the file quotes: it cannot write a line."""
+    from multiagentg.presentation import cli
+    from multiagentg.presentation.tui import _linea_de_terminal
+
+    _plugin(tmp_path / "plugins" / "uno")
+    _manifiesto(
+        tmp_path,
+        'plugins = [{ name = "uno", options = { "a\\nb\\u001b[2K" = 1 } }]\n',
+    )
+    assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
+    (linea,) = _lineas(capsys)
+    assert linea.replace("\t", "").isprintable()
+    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=1\t")
+    (plugin,) = resolver(entorno={"MULTIAGENTG_HOME": str(tmp_path)}).plugins
+    assert _linea_de_terminal(plugin).isprintable()
 
 
 def test_the_cli_lists_a_refusal_with_its_reason(capsys, tmp_path):
@@ -598,6 +623,57 @@ def test_the_plugin_cli_prints_the_validated_name(tmp_path, monkeypatch, capsys)
     assert "plugin uno quitado" in capsys.readouterr().out
 
 
+def test_the_plugin_cli_discovers_the_project_it_runs_in(tmp_path, monkeypatch, capsys):
+    """`list`, `check` and `update` read the current project; `add` loads nothing."""
+    from multiagentg.presentation import cli
+
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado / "plugins" / "declarado")
+    _plugin(estado / "plugins" / "global")
+    _declarar_plugins(estado, '[[plugins]]\nname = "declarado"\nsource = "declarado"\n')
+    proyecto = tmp_path / "proyecto"
+    _plugin(proyecto / ".opencode" / "plugins" / "propio")
+    ajeno = tmp_path / "ajeno"
+    ajeno.mkdir()
+    leidas: list[str] = []
+
+    def _cargar(ruta: Path) -> PluginCargado:
+        leidas.append(ruta.name)
+        return _cargar_falso(ruta)
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+
+    def _campos(*argv: str) -> list[list[str]]:
+        assert cli.main(["plugin", *argv]) == 0
+        return [linea.split("\t") for linea in _lineas(capsys)]
+
+    monkeypatch.chdir(proyecto)
+    assert [(c[0], c[-1]) for c in _campos("list")] == [
+        ("declarado", "origin=manifest"),
+        ("propio", "origin=project-discovery"),
+        ("global", "origin=global-discovery"),
+    ]
+    for orden in ("check", "update"):
+        assert [c[0] for c in _campos(orden)] == ["declarado", "propio", "global"]
+        leidas.clear()
+        ((nombre, *resto),) = _campos(orden, "propio")
+        assert nombre == "propio"
+        assert not any(campo.startswith("origin=") for campo in resto)
+        assert leidas == ["propio"]
+
+    monkeypatch.chdir(ajeno)
+    assert [c[0] for c in _campos("list")] == ["declarado", "global"]
+    for orden in ("check", "update"):
+        assert [c[0] for c in _campos(orden)] == ["declarado", "global"]
+        assert cli.main(["plugin", orden, "propio"]) == 1
+        assert "no está declarado" in capsys.readouterr().out
+
+    leidas.clear()
+    assert cli.main(["plugin", "add", "global", str(estado / "plugins/global")]) == 0
+    assert cli.main(["plugin", "remove", "global"]) == 0
+    assert leidas == []
+
+
 # --- The guides, and the two terminal descriptions (R10) ----------------------
 
 
@@ -641,3 +717,13 @@ def test_the_plugin_guides_document_the_lifecycle_and_cross_link():
     assert "plugins.md" in terminal
     assert "plugins_terminal.toml" in terminal
     assert "written by hand" in terminal
+
+
+def test_the_guides_say_that_discovery_authorizes_no_hook():
+    guias = Path(__file__).resolve().parents[2] / "docs" / "guides"
+    plugins = (guias / "plugins.md").read_text(encoding="utf-8")
+    terminal = (guias / "terminal-plugins.md").read_text(encoding="utf-8")
+    assert "Discovery never authorizes a hook" in " ".join(plugins.split())
+    assert ".opencode/plugins/" in plugins
+    assert "origin" in plugins
+    assert "not discovered for the turn" in " ".join(terminal.split())

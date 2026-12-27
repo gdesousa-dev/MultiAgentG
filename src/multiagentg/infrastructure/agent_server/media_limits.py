@@ -202,7 +202,8 @@ class _CappedExecutor:
     `close` is delegated and not invented: the vendored conversation closes the
     executor of every tool on shutdown, and an executor without one (a file
     editor) must keep closing nothing while one with a terminal behind it (the
-    shell tool) keeps closing it.
+    shell tool) keeps closing it. So is `interrupt`, which is how stopping a
+    conversation reaches the command its terminal is running.
     """
 
     def __init__(self, original, cwd: str) -> None:
@@ -222,6 +223,11 @@ class _CappedExecutor:
         cerrar = getattr(self._original, "close", None)
         if callable(cerrar):
             cerrar()
+
+    def interrupt(self) -> None:
+        interrumpir = getattr(self._original, "interrupt", None)
+        if callable(interrumpir):
+            interrumpir()
 
 
 def _messages_with_caps(modulo) -> None:

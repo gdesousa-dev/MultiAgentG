@@ -27,8 +27,8 @@ What this module does NOT do:
   one nor any it redirects to. A URL is a destination, and the ONE rule for that
   is `brain_health.destinos.motivo_de_bloqueo_web`
   (`infrastructure/agent_server/references.py` applies the very same one to a
-  reference, and `infrastructure/web/fetch.py` to the agent's `webfetch`): a
-  link-local address and loopback are refused here too, so the instruction layer
+  reference, and `infrastructure/web/fetch.py` to the agent's `webfetch`): only
+  public addresses, and what the user's own list opens, so the instruction layer
   has no more reach than the agent has. No second copy of that rule;
 - it does not accept a credential: `domain.secretos.hallazgos` (P-121), the rule the
   memories and the MCP writes obey, and it is applied before anything is read;
@@ -40,7 +40,6 @@ destination gate has accepted the address— so it lives here and not in the dom
 """
 
 import fnmatch
-import ipaddress
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -55,7 +54,8 @@ from multiagentg.domain.instrucciones import (
     declaraciones,
 )
 from multiagentg.domain.secretos import hallazgos
-from multiagentg.infrastructure.brain_health import sonda
+from multiagentg.infrastructure.agent_server import web_destinations
+from multiagentg.infrastructure.brain_health import destinos, sonda
 from multiagentg.infrastructure.web import guarded
 
 #: How much a single file read for an instruction may be. The header goes into the
@@ -121,9 +121,8 @@ def motivo_de_url(url: str) -> str:
     reference apply it (`brain_health.destinos.motivo_de_bloqueo_web`, P-117): the
     host is RESOLVED, not read from the text, so a name that points at this machine
     is refused like the address written out. Plus what an address cannot be: a
-    scheme that is not http(s), an address with credentials inside it —the gate
-    refuses it anyway, and saying it with its kind is better— and an IPv6 literal
-    that is this machine.
+    scheme that is not http(s) and an address with credentials inside it —the gate
+    refuses it anyway, and saying it with its kind is better.
     """
     visto = hallazgos(url)
     if visto:
@@ -145,33 +144,9 @@ def _motivo_de_destino(url: str) -> str:
         return "the address cannot be parsed"
     if partes.scheme not in ESQUEMAS:
         return f"the scheme is not http(s): {partes.scheme!r}"
-    anfitrion = partes.hostname or ""
-    if anfitrion.startswith("[") and anfitrion.endswith("]"):
-        anfitrion = anfitrion[1:-1]
-    if not anfitrion:
+    if not partes.hostname:
         return "the address names no host"
-    if _es_loopback_textual(anfitrion):
-        return (
-            "the address is this machine (loopback), the same destination "
-            "the agent cannot reach"
-        )
-    from multiagentg.infrastructure.brain_health import destinos
-
-    return destinos.motivo_de_bloqueo_web(url)
-
-
-def _es_loopback_textual(anfitrion: str) -> bool:
-    """True for a literal loopback address, the one `motivo_de_bloqueo_web` resolves.
-
-    The gate resolves the name, so a name that points here is refused anyway; a
-    literal that IS this machine is told apart by its text, so the reason names it
-    instead of leaving it to a failed resolution.
-    """
-    try:
-        direccion = ipaddress.ip_address(anfitrion)
-    except ValueError:
-        return False
-    return direccion.is_loopback
+    return destinos.motivo_de_bloqueo_web(url, web_destinations.of_the_user())
 
 
 def leer_globs(base: Path, patron: str) -> list[Path]:
@@ -253,7 +228,11 @@ def _leer_url(url: str, plazo: guarded.Deadline) -> str:
         return _no_leida(url, motivo)
     peticion = urllib.request.Request(url, headers={"Accept": "text/plain, */*"})
     try:
-        abridor = guarded.opener(_PuertaEnCadaSalto, deadline=plazo)
+        abridor = guarded.opener(
+            _PuertaEnCadaSalto,
+            deadline=plazo,
+            allowed=web_destinations.of_the_user(),
+        )
         restante = max(plazo.restante(), sonda._TIMEOUT_MINIMO_S)
         with abridor.open(peticion, timeout=restante) as respuesta:
             crudo = sonda._leer_acotado(respuesta, TOPE_RESPUESTA, plazo)

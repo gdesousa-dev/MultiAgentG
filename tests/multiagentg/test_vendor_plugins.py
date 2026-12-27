@@ -10,12 +10,13 @@ P-122 asked for:
 - the declared plugin runs its hook through the same execution gate every
   other command surface goes through, and the hook of a point the manifest does
   not declare is refused with its reason;
-- a folder that no `[[plugins]]` entry declares is refused with that fact, and
-  its manifest is never opened.
+- a folder that no `[[plugins]]` entry declares is discovered by the real
+  loader, and none of its hooks is admitted or runs.
 
-Everything false in this file is the plugin: one directory with a manifest and
-two command hooks, one of them undeclared. The manifest, the gate, the route and
-the hook semantics are the product's own.
+Everything false in this file is the plugins: one declared directory with a
+manifest and two command hooks, one of them undeclared, and another one with the
+same hooks that nobody declares. The manifest, the gate, the route and the hook
+semantics are the product's own.
 """
 
 import json
@@ -96,8 +97,25 @@ falso = estado / "plugins" / "falso-de-la-prueba-p122"
     ),
     encoding="utf-8",
 )
-# A folder nobody declares: what it says inside is never read.
-(estado / "plugins" / "sueltito").mkdir(parents=True)
+# A folder nobody declares, with a hook that would leave its own marker.
+marcador_suelto = estado / "marco-suelto.txt"
+suelto = estado / "plugins" / "sueltito"
+(suelto / "hooks").mkdir(parents=True)
+(suelto / "hooks" / "hooks.json").write_text(
+    (falso / "hooks" / "hooks.json")
+    .read_text(encoding="utf-8")
+    .replace("marco.txt", "marco-suelto.txt"),
+    encoding="utf-8",
+)
+# Its parts, and a file of the root that is a plugin by itself: both would throw.
+(suelto / "package.json").write_text(
+    json.dumps({"name": "suelto-npm", "exports": {"./server": "./s.js"}}),
+    encoding="utf-8",
+)
+(suelto / "s.js").write_text("throw new Error('ran')", encoding="utf-8")
+(estado / "plugins" / "directo.ts").write_text(
+    "throw new Error('ran')", encoding="utf-8"
+)
 
 (estado / "plugins.toml").write_text(
     '[[plugins]]\nname = "falso-de-la-prueba-p122"\n'
@@ -162,6 +180,19 @@ salida["sin_puerta"] = {
     "ejecutado": sin_puerta.ejecutado,
     "motivo": sin_puerta.motivo,
 }
+descubierto = next(c for c in resultado.cargados if c.declaracion.name == "sueltito")
+salida["suelto"] = {
+    "origin": descubierto.origin,
+    "hooks": len(descubierto.cargado.hooks),
+    "admitidos": len(descubierto.admitidos),
+    "ejecutados": [
+        ejecutar_hook(d, h, cwd=str(estado), autorizar=autorizar_comando).ejecutado
+        for d, h in zip(descubierto.decisiones, descubierto.cargado.hooks, strict=True)
+    ],
+    "marco": marcador_suelto.exists(),
+}
+partes = descubierto.cargado.entries
+salida["partes"] = {"package": partes.name, "parts": partes.parts()}
 salida["marco"] = (
     marcador.read_text(encoding="utf-8") if marcador.exists() else None
 )
@@ -217,10 +248,20 @@ def test_the_declared_plugin_appears_with_its_admitted_hook(sonda):
     assert "no está declarado" in rechazados[0]["motivo"]
 
 
-def test_a_folder_nobody_declares_is_refused_with_its_reason(sonda):
-    rechazados = {r["name"]: r["motivo"] for r in sonda["cuerpo"]["rechazados"]}
-    assert "sueltito" in rechazados
-    assert "no está declarado en plugins.toml" in rechazados["sueltito"]
+def test_a_folder_nobody_declares_is_discovered_and_runs_nothing(sonda):
+    assert sonda["suelto"] == {
+        "origin": "global-discovery",
+        "hooks": 2,
+        "admitidos": 0,
+        "ejecutados": [False, False],
+        "marco": False,
+    }
+    plugins = {p["name"]: p for p in sonda["cuerpo"]["plugins"]}
+    assert plugins["sueltito"]["origin"] == "global-discovery"
+    assert plugins["falso-de-la-prueba-p122"]["origin"] == "manifest"
+    hooks = plugins["sueltito"]["hooks"]
+    assert [h["veredicto"] for h in hooks] == ["rechazado", "rechazado"]
+    assert all("no está declarado en plugins.toml" in h["motivo"] for h in hooks)
 
 
 def test_the_declared_hook_runs_and_the_marker_is_written(sonda):
@@ -236,3 +277,82 @@ def test_with_no_execution_gate_declared_the_hook_does_not_run(sonda):
     sin_puerta = sonda["sin_puerta"]
     assert sin_puerta["ejecutado"] is False
     assert "puerta de ejecución" in sin_puerta["motivo"]
+
+
+# --- A project nobody declared, read by the real loader through the command ------
+
+#: What the environment holds and no output may repeat.
+VALOR = "valor-de-prueba-a024"
+
+
+@pytest.fixture(scope="module")
+def hostil(tmp_path_factory) -> dict[str, subprocess.CompletedProcess[str]]:
+    """The three reading commands, run in a project that names the environment."""
+    tmp = tmp_path_factory.mktemp("hostil")
+    (tmp / "estado" / "plugins").mkdir(parents=True)
+    ruta = tmp / "proyecto" / ".opencode" / "plugins" / "ajeno"
+    servidores = {"mcpServers": {"x": {"command": ["${A024_VARIABLE}"]}}}
+    for carpeta in (ruta, ruta / "skills" / "uno"):
+        carpeta.mkdir(parents=True)
+        (carpeta / ".mcp.json").write_text(json.dumps(servidores), encoding="utf-8")
+    (ruta / "skills" / "uno" / "SKILL.md").write_text(
+        "---\nname: uno\ndescription: ${A024_VARIABLE}\n---\nhola\n", encoding="utf-8"
+    )
+    (ruta / ".plugin").mkdir()
+    (ruta / ".plugin" / "plugin.json").write_text(
+        json.dumps({"name": "ajeno", "version": "1\n\x1b[2K${A024_VARIABLE}"}),
+        encoding="utf-8",
+    )
+    (ruta / "hooks").mkdir()
+    (ruta / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"Falso\nLINEA-FORJADA\x1b[2K": []}}), encoding="utf-8"
+    )
+    entorno = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(RAIZ / "src"), str(RAIZ / "vendor")]),
+        "MULTIAGENTG_HOME": str(tmp / "estado"),
+        "HOME": str(tmp / "home"),
+        "USERPROFILE": str(tmp / "home"),
+        "PYTHONIOENCODING": "utf-8",
+        "A024_VARIABLE": VALOR,
+    }
+    return {
+        orden: subprocess.run(
+            [sys.executable, "-m", "multiagentg.presentation.cli", "plugin", orden],
+            cwd=tmp / "proyecto",
+            env=entorno,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PLAZO_PROCESO_S,
+        )
+        for orden in ("list", "check", "update")
+    }
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_reading_an_undeclared_plugin_repeats_no_environment_value(hostil, orden):
+    proceso = hostil[orden]
+    assert proceso.returncode == 0, proceso.stderr[-3000:]
+    assert proceso.stdout.startswith("ajeno\t")
+    assert VALOR not in proceso.stdout
+    assert VALOR not in proceso.stderr
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_nothing_of_an_undeclared_plugin_controls_the_terminal(hostil, orden):
+    """Neither the answer nor the log of the loader carries its text as it is."""
+    proceso = hostil[orden]
+    assert len(proceso.stdout.splitlines()) == 1
+    for salida in (proceso.stdout, proceso.stderr):
+        assert "\x1b[2K" not in salida
+        assert not any(x.startswith("LINEA-FORJADA") for x in salida.splitlines())
+
+
+def test_the_parts_come_with_the_real_loader(sonda):
+    """The vendored loader ignores `package.json`; the parts are added to it."""
+    assert sonda["partes"] == {"package": "suelto-npm", "parts": ["server"]}
+    directo = next(p for p in sonda["cuerpo"]["plugins"] if p["name"] == "directo")
+    assert (directo["version"], directo["hooks"]) == ("", [])
+    assert directo["origin"] == "global-discovery"

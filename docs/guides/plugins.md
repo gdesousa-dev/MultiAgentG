@@ -11,7 +11,7 @@ the `plugins/` folder of that same directory.
 
 [[plugins]]
 name = "mi-plugin"          # a-z, 0-9, _ and -, at most 32
-source = "mi-plugin"        # relative to <state>/plugins, or absolute inside it
+source = "mi-plugin"        # relative to <state>/plugins, or absolute (see below)
 
 [plugins.hooks]             # only the four points of the turn
 pre_tool = "allow"          # allow | deny | ask
@@ -23,6 +23,93 @@ hook point that is not one of the four of the turn, a mode that is not one of
 the three, a repeated name, or a source that is not a local folder inside the
 plugins folder. Nothing is corrected on the way in.
 
+An absolute source may also be inside `.opencode/plugins/` of the project in
+use, which is how a plugin of that project gets its hooks. From any other
+project the same declaration is refused.
+
+## Discovery: found is not authorized
+
+A plugin does not need a declaration to be seen. These folders are discovered:
+
+| Folder | `origin` |
+|---|---|
+| each folder and each `.ts` or `.js` file of `.opencode/plugins/` of the project | `project-discovery` |
+| each folder and each `.ts` or `.js` file of the plugins folder (`<state>/plugins`, or `MAG_PLUGINS_CARPETA`) | `global-discovery` |
+
+**Discovery never authorizes a hook.** A discovered plugin is read and listed as
+a declaration with no hooks, so the gate refuses every hook its files declare.
+Nothing of it is executed or imported, and only its manifest, its
+`hooks/hooks.json` and its `package.json` are opened: not its skills, agents,
+commands, `.mcp.json` or code.
+To let a hook run, declare the plugin in
+`plugins.toml`; that entry replaces the discovered one of the same name, and its
+`origin` is `manifest`.
+
+The project is the directory `mag plugin list`, `check` or `update` runs in, and
+for `GET /api/plugins` the workspace of the live conversation. The route takes
+no folder from its caller, and without a workspace it reads only the plugins
+folder.
+
+- Only the immediate children count, with that exact spelling and case. A
+  `plugins/` folder next to the code, nested folders and files with any other
+  suffix (`.tsx`, `.mjs`, `.TS`) are not discovered. The folder name is the
+  plugin's name and follows the same rule, whatever name its manifest says.
+- The name of a file is its name without the suffix. It is only the key it is
+  listed by: its own id is inside the file, which nobody opens, so the list says
+  `id=pending`.
+- When a folder and a file of one place have the same name, the folder keeps it,
+  then the `.js` file, then the `.ts` one, and each later one is a refusal.
+- The order is `plugins.toml`, then the project, then the plugins folder, each
+  of the last two by name. The first one to use a name keeps it, and the cap of
+  active plugins (`MAG_PLUGINS_PLUGINS_ACTIVOS`) applies in that order.
+- One folder is loaded once. When two names lead to it, the first one keeps it
+  and each later name is a refusal.
+- A link is followed only while it stays inside the folder it was found in. A
+  discovered plugin is refused, without being read, when it is a link that
+  leaves or has one anywhere inside; so is a whole `.opencode/plugins/` that
+  leaves its project. Declare a plugin that needs such a link inside it.
+- A discovered plugin with more than 20,000 files and folders is refused.
+- A folder or file `plugins_terminal.toml` names, on or off, is the terminal's and is
+  not discovered. A declaration in `plugins.toml` still counts.
+
+## The parts of a plugin
+
+A plugin can have a server, a TUI and an RPC part, each one a file. Reading the
+plugins finds which files those are and does not open or run them: `parts=` in
+`mag plugin list` means "this file is there". No JavaScript runs in this version.
+
+| The folder has | The parts come from |
+|---|---|
+| a `package.json` with a non-empty `name` and `exports` | `exports`: the server is `./server`, or `.` when that leads to no file; the TUI is `./tui`; the RPC is `./rpc` |
+| anything else: no `package.json`, one that is not a JSON object, no `name` or no `exports` | the files of its root: the server is `server`, or else `index`; the TUI is `tui`; the RPC is `rpc` |
+
+- A name without a suffix is looked for as it is and then with `.ts`, `.tsx`,
+  `.js`, `.jsx`, `.mts`, `.mjs`, `.cts` and `.cjs`, in that order. A target with
+  a suffix is taken as written. The spelling is exact on every platform.
+- A folder is not a part. `server/` next to `server.ts` ends the search of
+  `server`, and `index` is next.
+- A direct file is the server of a plugin with no other part.
+- A plugin with a TUI and no server is for the terminal only
+  (`terminal_only=true`).
+- GUI parts are not detected: `./gui-experimental` and `gui-experimental.*` are
+  ignored.
+
+These refuse the whole plugin, declared or discovered. It never falls back to the
+next key or to the root files, and the reason names the key and not its text:
+
+- a `package.json` of more than 65,536 bytes, not in UTF-8 or that cannot be read;
+- a `package.json` nested more deeply than can be parsed, malformed or not;
+- with a `name`, an `exports` that is not a table of paths. Conditions
+  (`import`, `default`) and arrays are not supported, and a pattern (`./*`) is
+  ignored like any other key;
+- a target that is not a text starting with `./`, that has `..` or
+  `node_modules`, or one of the characters `\ % ? # :`;
+- a link that leaves the plugin's folder.
+
+Where the parts are is resolved again on every read. A plugin that stops resolving
+while the server runs keeps its last good hooks and version, with a notice, like any
+other broken declaration, but not a part that is no longer a file inside the folder.
+
 ## Local sources only
 
 A source is a path on this machine. The closed, case-sensitive list of remote
@@ -31,8 +118,11 @@ prefixes is refused before the path is resolved or anything could be fetched:
 `github:`, `git@`, `git://`, `ssh://`, `git+ssh://`, `git+http://`,
 `git+https://`, `http://`, `https://`, `file://`, `npm:`
 
+A source is a folder. A direct file is discovered and cannot be declared, so it
+has no way to get a hook in this version.
+
 Everything else is read as a filesystem path, and a path still has to exist and
-resolve inside the plugins folder: a bare package name is not a shorthand for a
+resolve inside one of the folders above: a bare package name is not a shorthand for a
 download, it is a folder name that either is there or is not. A link that
 points outside the folder is refused as an outside path, because the check
 resolves it first.
@@ -50,9 +140,9 @@ mag plugin remove NAME
 | Command | What it does |
 |---|---|
 | `add` | Validates NAME and PATH and appends one `[[plugins]]`. PATH may be relative to the current directory, absolute, or start with `~`; what is stored is always the resolved folder relative to the plugins folder, in posix form. It refuses an already-declared NAME, a resolved source another declaration already uses, an outside path and a remote source. It creates no copy of the plugin. |
-| `list` | Prints every declaration with its source, its declared hooks and its current load result, without running a hook. `--builtin` adds the built-in inventory, which is explicitly empty because no built-in plugin registry exists. A valid manifest exits 0 even when a plugin fails to load; an unreadable or invalid manifest or configuration exits 1. |
-| `check` | Inspects without saving anything. A source whose fingerprint matches the registry is reported unchanged without being read again; a changed or unknown one is trial-loaded and the answer is thrown away. A fresh CLI has no history, so it reports `baseline=unknown` instead of claiming changed or unchanged. Exits 0 only when every selected declaration is load-valid. |
-| `update` | The only command that mutates the registry of the process. It processes every selected declaration, one by one (not as a transaction), and exits 0 only when all are accepted, an unchanged no-op included. |
+| `list` | Prints every declared and discovered plugin with its source, its declared hooks, its current load result and its `origin`, without running a hook. A plugin with parts adds `parts=` after them, `terminal_only=true` when it only has a TUI, and `id=pending` when it is a direct file, whose result is `encontrado, sin ejecutar`. `--builtin` adds the built-in inventory, which is explicitly empty because no built-in plugin registry exists. A valid manifest exits 0 even when a plugin fails to load; an unreadable or invalid manifest or configuration exits 1. |
+| `check` | Inspects without saving anything. A source whose fingerprint matches the registry is reported unchanged without being read again; a changed or unknown one is trial-loaded and the answer is thrown away. A fresh CLI has no history, so it reports `baseline=unknown` instead of claiming changed or unchanged. Without NAME it covers the discovered plugins too. Exits 0 only when every selected plugin is load-valid. |
+| `update` | The only command that mutates the registry of the process. It processes every selected plugin, discovered ones included, one by one (not as a transaction), and exits 0 only when all are accepted, an unchanged no-op included. |
 | `remove` | Deletes only NAME's declaration. The plugin's folder and the other declarations are untouched, and an unknown NAME exits 1 with the manifest byte-identical (a missing manifest is not created to say it). |
 
 All other command and flag combinations are usage errors: `--builtin` is valid
@@ -76,12 +166,18 @@ process of its own: it has no server history, and it never contacts one.
 - A malformed manifest aborts before the registry is asked, so it never claims
   a last-good declaration.
 
+A change is noticed by the date and size of the plugin's files. One behind a link
+inside the plugin, or past its first 20,000 entries, is not.
+
+What `list`, `check` and `update` print of a plugin's files is escaped, so a
+version or a reason stays in its own field and carries no terminal sequence.
+
 ## The switch
 
 `MAG_PLUGINS=0` (also `false`, `no`, `off`) turns the whole plugin system off.
 It does not prevent `add` or `remove` from changing the file, and neither of
-them loads a source. `list` still prints the declarations, marked
-`disabled by MAG_PLUGINS`, without loading them. `check` and `update` print the
+them loads a source. Nothing is discovered. `list` still prints the
+declarations, marked `disabled by MAG_PLUGINS`, without loading them. `check` and `update` print the
 same mark, leave the registry and the sources unchanged, and exit 1. No command
 changes the switch.
 

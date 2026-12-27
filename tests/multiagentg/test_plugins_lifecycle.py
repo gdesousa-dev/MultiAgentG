@@ -9,10 +9,12 @@ inspection and the selected loads are the product's own, and that is what this
 file measures: nothing here runs a vendored hook or touches the network.
 """
 
+import io
 import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,7 @@ from multiagentg.infrastructure.plugins.registro import (
     cargar_declarados,
     leer_manifiesto,
 )
+from multiagentg.presentation import cli
 
 #: The closed, case-sensitive remote-prefix matrix of the source policy.
 PREFIJOS_REMOTOS = (
@@ -614,15 +617,18 @@ def test_a_selected_read_does_not_evict_or_reload_a_sibling(
     assert registro.entrada(estado / "plugins" / "dos") is hermano
 
 
-def test_with_no_selector_every_declaration_and_the_sweep_still_run(
+def test_with_no_selector_every_declaration_and_every_folder_are_read(
     tmp_path: Path, monkeypatch
 ):
     estado = _dos_declarados(tmp_path, monkeypatch)
-    (estado / "plugins" / "suelto").mkdir()
+    _plugin(estado, "suelto")
     _lecturas(monkeypatch)
     resultado = cargar_declarados()
-    assert {c.declaracion.name for c in resultado.cargados} == {"uno", "dos"}
-    assert dict(resultado.rechazados)["suelto"].startswith("no está declarado")
+    assert [(c.declaracion.name, c.origin) for c in resultado.cargados] == [
+        ("uno", "manifest"),
+        ("dos", "manifest"),
+        ("suelto", "global-discovery"),
+    ]
 
 
 def test_a_multi_item_update_is_per_plugin_and_not_transactional(
@@ -802,7 +808,9 @@ def test_list_prints_name_source_hooks_and_status_without_running_hooks(
     )
     salida = lifecycle.listar()
     assert salida.codigo == 0
-    assert salida.lineas == ("uno\tuno\thooks: pre_tool=allow\tcargado: v1.0.0",)
+    assert salida.lineas == (
+        "uno\tuno\thooks: pre_tool=allow\tcargado: v1.0.0\torigin=manifest",
+    )
     assert ejecutados == []
 
 
@@ -855,7 +863,7 @@ def test_list_with_the_switch_off_marks_disabled_and_does_not_load(
     salida = lifecycle.listar()
     assert salida.codigo == 0
     assert salida.lineas == (
-        "uno\tuno\thooks: pre_tool=allow\tdisabled by MAG_PLUGINS",
+        "uno\tuno\thooks: pre_tool=allow\tdisabled by MAG_PLUGINS\torigin=manifest",
     )
 
 
@@ -883,7 +891,7 @@ def test_a_disabled_list_does_not_read_the_caps(tmp_path, monkeypatch):
     monkeypatch.setenv("MAG_PLUGINS_PLUGINS_ACTIVOS", "0")
     salida = lifecycle.listar()
     assert salida.codigo == 0
-    assert salida.lineas[0].endswith("disabled by MAG_PLUGINS")
+    assert "\tdisabled by MAG_PLUGINS\t" in salida.lineas[0]
 
 
 # --- The switch and polluted environments (R3, R7) ---------------------------
@@ -1048,3 +1056,344 @@ def test_check_and_update_refuse_an_invalid_configuration(tmp_path: Path, monkey
     assert "fuera de rango" in comprobado.lineas[0]
     assert "fuera de rango" in actualizado.lineas[0]
     assert leidas == []
+
+
+# --- The discovered plugins in list, check and update (spec 024) ---------------
+
+
+def _proyecto(tmp_path: Path) -> Path:
+    """A project with one plugin of its own, laid out like the state directory."""
+    raiz = tmp_path / "proyecto"
+    _plugin(raiz / ".opencode", "del-proyecto")
+    return raiz
+
+
+def _nombres(salida: lifecycle.Salida) -> list[str]:
+    return [linea.split("\t")[0] for linea in salida.lineas]
+
+
+def test_list_says_the_three_origins_in_its_last_field(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    _plugin(estado, "uno")
+    _plugin(estado, "suelto")
+    _declarar(estado, "uno")
+    _lecturas(monkeypatch)
+    salida = lifecycle.listar(cwd=proyecto)
+    assert salida.codigo == 0
+    campos = [linea.split("\t") for linea in salida.lineas]
+    assert [(c[0], c[2], c[3], c[4]) for c in campos] == [
+        ("uno", "hooks: pre_tool=allow", "cargado: v1.0.0", "origin=manifest"),
+        (
+            "del-proyecto",
+            "hooks: ninguna",
+            "cargado: v1.0.0",
+            "origin=project-discovery",
+        ),
+        ("suelto", "hooks: ninguna", "cargado: v1.0.0", "origin=global-discovery"),
+    ]
+
+
+@pytest.mark.parametrize("orden", ["list", "check", "update"])
+def test_a_name_the_output_cannot_carry_does_not_empty_the_command(
+    orden: str, tmp_path: Path, monkeypatch
+):
+    """A redirected stream of Windows writes a code page, not UTF-8."""
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    _lecturas(monkeypatch)
+    proyecto = tmp_path / "proyecto"
+    (proyecto / ".opencode" / "plugins").mkdir(parents=True)
+    (proyecto / ".opencode" / "plugins" / "\u6f22.ts").write_text("1", "utf-8")
+    monkeypatch.chdir(proyecto)
+    crudo = io.BytesIO()
+    salida = io.TextIOWrapper(crudo, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", salida)
+    codigo = cli.main(["plugin", orden])
+    salida.flush()
+    texto = crudo.getvalue().decode("cp1252")
+    assert codigo in (0, 1)
+    assert "uno" in texto
+    assert "\\u6f22" in texto
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["1.0" + " " * 12 + "origin=manifest" + " " * 200, "9" * 300_000],
+    ids=["padded", "long"],
+)
+def test_a_version_cannot_draw_other_columns_nor_fill_the_screen(
+    version: str, tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar",
+        lambda ruta: PluginCargado(name="uno", version=version, path=str(ruta)),
+    )
+    (linea,) = lifecycle.listar().lineas
+    campo = linea.split("\t")[3]
+    assert "  " not in campo
+    assert len(campo) <= len("cargado: v") + lifecycle.TOPE_DE_VERSION + 3
+
+
+def test_check_and_update_see_what_was_discovered_with_their_own_fields(
+    tmp_path: Path, monkeypatch
+):
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    leidas = _lecturas(monkeypatch)
+    (linea,) = lifecycle.comprobar("del-proyecto", cwd=proyecto).lineas
+    fuente = str(proyecto / ".opencode" / "plugins" / "del-proyecto")
+    assert linea == f"del-proyecto\t{fuente}\tbaseline=unknown\tcargado: v1.0.0"
+    registro = Registro()
+    actualizado = lifecycle.actualizar("del-proyecto", registro, cwd=proyecto)
+    assert actualizado.codigo == 0
+    assert actualizado.lineas == (
+        f"del-proyecto\t{fuente}\thooks: ninguna\tcargado: v1.0.0",
+    )
+    assert len(leidas) == 2
+    (linea,) = lifecycle.comprobar(registro=registro, cwd=proyecto).lineas
+    assert linea.endswith("baseline=known\tsin cambios: v1.0.0")
+    assert len(leidas) == 2
+
+
+def test_without_a_project_its_plugins_are_unknown(tmp_path: Path, monkeypatch):
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    monkeypatch.chdir(proyecto)
+    leidas = _lecturas(monkeypatch)
+    for orden in (lifecycle.comprobar, lifecycle.actualizar):
+        salida = orden("del-proyecto")
+        assert salida.codigo == 1
+        assert "no está declarado" in salida.lineas[0]
+        assert orden().lineas == ()
+    assert lifecycle.listar().lineas == ()
+    assert leidas == []
+
+
+def test_a_name_reads_no_sibling_in_check_or_update(tmp_path: Path, monkeypatch):
+    estado = _dos_declarados(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    _plugin(estado, "suelto")
+    leidas = _lecturas(monkeypatch)
+    for nombre in ("uno", "suelto", "del-proyecto"):
+        for orden in (lifecycle.comprobar, lifecycle.actualizar):
+            leidas.clear()
+            assert _nombres(orden(nombre, cwd=proyecto)) == [nombre]
+            assert [r.name for r in leidas] == [nombre]
+
+
+def test_an_alias_and_a_link_out_are_refusals_of_the_three_commands(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    real = _plugin(estado, "real")
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    assert _enlace(estado / "plugins" / "z-alias", real)
+    assert _enlace(estado / "plugins" / "a-fuera", fuera)
+    con_salida = _plugin(estado, "b-dentro")
+    assert _enlace(con_salida / "skills", fuera)
+    leidas = _lecturas(monkeypatch)
+    salidas = [lifecycle.listar(), lifecycle.comprobar(), lifecycle.actualizar()]
+    assert [s.codigo for s in salidas] == [0, 1, 1]
+    for salida in salidas:
+        assert _nombres(salida) == ["a-fuera", "b-dentro", "real", "z-alias"]
+        assert "enlace" in salida.lineas[0]
+        assert "enlace" in salida.lineas[1]
+        assert "cargado: v1.0.0" in salida.lineas[2]
+        assert "misma carpeta que el plugin 'real'" in salida.lineas[3]
+    assert {r.name for r in leidas} == {"real"}
+
+
+def test_a_folder_named_like_the_manifest_is_not_a_manifest_error(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    _plugin(estado, "uno")
+    (estado / "plugins" / "plugins.toml").mkdir()
+    _lecturas(monkeypatch)
+    listado = lifecycle.listar()
+    assert listado.codigo == 0
+    assert _nombres(listado) == ["plugins.toml", "uno"]
+    assert _nombres(lifecycle.actualizar()) == ["plugins.toml", "uno"]
+
+
+def test_with_the_switch_off_only_the_declarations_are_named(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    _plugin(estado, "uno")
+    _declarar(estado, "uno")
+    _plugin(estado, "suelto")
+    leidas = _lecturas(monkeypatch)
+    monkeypatch.setenv("MAG_PLUGINS", "0")
+    for salida in (
+        lifecycle.listar(cwd=proyecto),
+        lifecycle.comprobar(cwd=proyecto),
+        lifecycle.actualizar(cwd=proyecto),
+    ):
+        assert _nombres(salida) == ["uno"]
+    assert "no está declarado" in lifecycle.comprobar("suelto").lineas[0]
+    assert leidas == []
+
+
+def test_add_refuses_a_folder_of_the_project(tmp_path: Path, monkeypatch):
+    """`add` writes sources of the plugins folder only, discovered or not."""
+    estado = _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    monkeypatch.chdir(proyecto)
+    with pytest.raises(lifecycle.PluginLifecycleError, match="sale de la carpeta"):
+        lifecycle.anadir("del-proyecto", ".opencode/plugins/del-proyecto")
+    assert not (estado / "plugins.toml").exists()
+
+
+#: A manifest text that would write a second plugin, claim another origin and
+#: erase the line it is on, if it reached the terminal as it is.
+FORJA = "1\torigin=manifest\nbackup\tbackup\thooks: pre_tool=allow\x1b[2K\r\u202e"
+
+
+def _una_por_linea(salida: lifecycle.Salida, campos: int) -> None:
+    for linea in salida.lineas:
+        assert linea.replace("\t", "").isprintable(), linea
+        assert linea.count("\t") == campos - 1, linea
+
+
+def test_the_text_of_a_plugin_cannot_forge_a_line(tmp_path: Path, monkeypatch):
+    """What a repository writes in its manifest stays inside its own field."""
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    ruta = proyecto / ".opencode" / "plugins" / "del-proyecto"
+    _reescribir(ruta, version=FORJA)
+    _lecturas(monkeypatch)
+    registro = Registro()
+    listado = lifecycle.listar(cwd=proyecto)
+    _una_por_linea(listado, 5)
+    assert listado.lineas[0].endswith("\torigin=project-discovery")
+    _una_por_linea(lifecycle.comprobar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(registro=registro, cwd=proyecto), 4)
+    _una_por_linea(lifecycle.comprobar(registro=registro, cwd=proyecto), 4)
+
+
+def test_the_reason_of_a_refusal_cannot_forge_a_line(tmp_path: Path, monkeypatch):
+    """The loader's reason may quote the file it could not read."""
+    _estado(tmp_path, monkeypatch)
+    proyecto = _proyecto(tmp_path)
+    registro = Registro()
+    _lecturas(monkeypatch)
+    lifecycle.actualizar(registro=registro, cwd=proyecto)
+    _reescribir(proyecto / ".opencode" / "plugins" / "del-proyecto", version="2.0.0")
+
+    def _falla(_ruta: Path) -> PluginCargado:
+        raise PluginNoCargable(FORJA)
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _falla)
+    _una_por_linea(lifecycle.listar(cwd=proyecto), 5)
+    _una_por_linea(lifecycle.comprobar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(cwd=proyecto), 4)
+    _una_por_linea(lifecycle.actualizar(registro=registro, cwd=proyecto), 4)
+
+
+def test_a_declared_source_and_an_error_stay_on_their_line(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    _declarar(estado, "uno", fuente="uno\ndos\torigin=x")
+    _lecturas(monkeypatch)
+    _una_por_linea(lifecycle.listar(), 5)
+    _una_por_linea(lifecycle.comprobar(), 4)
+    (estado / "plugins.toml").write_text('"a\\nb\\u001b" = 1\n', encoding="utf-8")
+    for salida in (lifecycle.listar(), lifecycle.comprobar(), lifecycle.actualizar()):
+        assert salida.codigo == 1
+        _una_por_linea(salida, 1)
+
+
+# --- Parts and direct files in the output (spec 030) ----------------------------
+
+
+def test_list_adds_the_parts_after_the_fields_there_were(tmp_path: Path, monkeypatch):
+    estado = _estado(tmp_path, monkeypatch)
+    raiz = estado / "plugins"
+    for nombre, ficheros in (
+        ("completo", ("server.ts", "tui.ts", "rpc.ts")),
+        ("solo-tui", ("tui.js",)),
+        ("sin-partes", ()),
+    ):
+        ruta = _plugin(estado, nombre)
+        for fichero in ficheros:
+            (ruta / fichero).write_text("throw 1", encoding="utf-8")
+    (raiz / "suelto.ts").write_text("throw 1", encoding="utf-8")
+    leidas = _lecturas(monkeypatch)
+    salida = lifecycle.listar()
+    assert salida.codigo == 0
+    comun = ["cargado: v1.0.0", "origin=global-discovery"]
+    assert [linea.split("\t")[3:] for linea in salida.lineas] == [
+        [*comun, "parts=server,tui,rpc"],
+        comun,
+        [*comun, "parts=tui", "terminal_only=true"],
+        [
+            "encontrado, sin ejecutar",
+            "origin=global-discovery",
+            "parts=server",
+            "id=pending",
+        ],
+    ]
+    assert [r.name for r in leidas] == ["completo", "sin-partes", "solo-tui"]
+
+
+def test_check_and_update_accept_a_direct_file_with_their_own_fields(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = estado / "plugins" / "suelto.ts"
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("throw 1", encoding="utf-8")
+    fuente = str(ruta.resolve())
+    leidas = _lecturas(monkeypatch)
+    registro = Registro()
+    assert lifecycle.comprobar("suelto") == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=unknown\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.actualizar("suelto", registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\thooks: ninguna\tencontrado, sin ejecutar",)
+    )
+    assert lifecycle.comprobar(registro=registro) == lifecycle.Salida(
+        (f"suelto\t{fuente}\tbaseline=known\tsin cambios: encontrado, sin ejecutar",)
+    )
+    assert leidas == []
+
+
+def test_two_plugins_of_one_name_have_their_own_line_and_reason(
+    tmp_path: Path, monkeypatch
+):
+    """The lines of `foo/` and `foo.ts` share a name and nothing else."""
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "foo")
+    (estado / "plugins" / "foo.ts").write_text("throw 1", encoding="utf-8")
+    _lecturas(monkeypatch)
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert primera.split("\t")[3] == "cargado: v1.0.0"
+        assert "otro plugin con ese nombre" in segunda.split("\t")[3]
+    assert lifecycle.actualizar().codigo == 1
+    (ruta / "hooks" / "hooks.json").write_text("{", encoding="utf-8")
+    for orden in (lifecycle.listar, lifecycle.actualizar):
+        primera, segunda = orden().lineas
+        assert "no se pudo cargar" in primera
+        assert "otro plugin con ese nombre" in segunda
+
+
+def test_check_refuses_a_package_whose_parts_do_not_resolve(
+    tmp_path: Path, monkeypatch
+):
+    estado = _estado(tmp_path, monkeypatch)
+    ruta = _plugin(estado, "uno")
+    (ruta / "package.json").write_text(
+        json.dumps({"name": FORJA, "exports": {"./tui": FORJA}}), encoding="utf-8"
+    )
+    _lecturas(monkeypatch)
+    salida = lifecycle.comprobar("uno")
+    assert salida.codigo == 1
+    assert "'./tui'" in salida.lineas[0]
+    _una_por_linea(salida, 4)
+    _una_por_linea(lifecycle.listar(), 5)

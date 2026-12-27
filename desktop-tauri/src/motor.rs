@@ -8,7 +8,7 @@
 //! línea de órdenes, por el entorno del hijo ni por lo que el servidor imprime.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -115,30 +115,46 @@ pub fn script_de_inicio(session: &str, approval: &str, origen: &str) -> String {
     )
 }
 
-/// ¿Responde el motor con un 200 en `/api/server_info`?
-pub fn responde(puerto: u16) -> bool {
+const PLAZO_RESPUESTA: Duration = Duration::from_secs(5);
+/// La respuesta de verdad son unos cientos de bytes.
+const TOPE_RESPUESTA: u64 = 16_384;
+
+/// Lo que publica en `/api/server_info` quien contesta en ese puerto, si
+/// contesta un 200 con JSON.
+pub fn server_info(puerto: u16) -> Option<serde_json::Value> {
     let direccion = SocketAddr::from((Ipv4Addr::LOCALHOST, puerto));
-    let Ok(mut flujo) = TcpStream::connect_timeout(&direccion, Duration::from_secs(2)) else {
-        return false;
-    };
-    let _ = flujo.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = flujo.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut flujo = TcpStream::connect_timeout(&direccion, Duration::from_secs(2)).ok()?;
+    flujo.set_read_timeout(Some(PLAZO_RESPUESTA)).ok()?;
+    flujo.set_write_timeout(Some(PLAZO_RESPUESTA)).ok()?;
     let peticion = format!(
-        "GET /api/server_info HTTP/1.1\r\nHost: {HOST}:{puerto}\r\nConnection: close\r\n\r\n"
+        "GET /api/server_info HTTP/1.0\r\nHost: {HOST}:{puerto}\r\nConnection: close\r\n\r\n"
     );
-    if flujo.write_all(peticion.as_bytes()).is_err() {
-        return false;
-    }
-    let mut inicio = [0u8; 16];
-    let mut leidos = 0;
-    while leidos < inicio.len() {
-        match flujo.read(&mut inicio[leidos..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => leidos += n,
+    flujo.write_all(peticion.as_bytes()).ok()?;
+    // El plazo es de toda la respuesta: el del flujo es de cada lectura.
+    let inicio = Instant::now();
+    let mut respuesta = Vec::new();
+    let mut trozo = [0u8; 4096];
+    while inicio.elapsed() < PLAZO_RESPUESTA && (respuesta.len() as u64) < TOPE_RESPUESTA {
+        match flujo.read(&mut trozo) {
+            Ok(0) => break,
+            Ok(n) => respuesta.extend_from_slice(&trozo[..n]),
+            Err(_) => return None,
         }
     }
-    let linea = String::from_utf8_lossy(&inicio[..leidos]);
-    linea.starts_with("HTTP/1.1 200") || linea.starts_with("HTTP/1.0 200")
+    let texto = String::from_utf8_lossy(&respuesta);
+    let (cabecera, cuerpo) = texto.split_once("\r\n\r\n")?;
+    if cabecera.split(' ').nth(1) != Some("200") {
+        return None;
+    }
+    serde_json::from_str(cuerpo).ok()
+}
+
+/// ¿Quien contesta en el puerto es el motor de este arranque? Lo es si publica
+/// la prueba que solo ese hijo recibió.
+pub fn responde(puerto: u16, prueba: &str) -> bool {
+    server_info(puerto)
+        .and_then(|datos| Some(datos.get("launch_proof")?.as_str()? == prueba))
+        .unwrap_or(false)
 }
 
 /// Cómo acabó la espera del arranque.
@@ -157,15 +173,40 @@ pub fn describir_salida(codigo: Option<i32>) -> String {
     }
 }
 
-/// Espera a que el motor responda, a que muera o a que se acabe el plazo.
-pub fn esperar_listo(hijo: &mut Child, puerto: u16, plazo: Duration) -> Espera {
+/// Lo que el motor dijo antes de cerrarse: la última línea `Error: …` que dejó en
+/// su registro a partir de `desde`, que es donde empezó este arranque.
+pub fn motivo_del_cierre(registro: &Path, desde: u64) -> Option<String> {
+    let mut fichero = File::open(registro).ok()?;
+    fichero.seek(SeekFrom::Start(desde)).ok()?;
+    let mut contenido = Vec::new();
+    fichero.take(1_000_000).read_to_end(&mut contenido).ok()?;
+    let texto = String::from_utf8_lossy(&contenido);
+    let linea = texto
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("Error: "))?;
+    Some(
+        linea
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(500)
+            .collect(),
+    )
+}
+
+/// Espera a que el motor responda, a que muera o a que se acabe el plazo. Solo
+/// está listo si, además de contestar con su prueba, sigue vivo.
+pub fn esperar_listo(hijo: &mut Child, puerto: u16, prueba: &str, plazo: Duration) -> Espera {
     let inicio = Instant::now();
     while inicio.elapsed() < plazo {
         if let Ok(Some(estado)) = hijo.try_wait() {
             return Espera::Murio(estado.code());
         }
-        if responde(puerto) {
-            return Espera::Listo;
+        if responde(puerto, prueba) {
+            return match hijo.try_wait() {
+                Ok(Some(estado)) => Espera::Murio(estado.code()),
+                _ => Espera::Listo,
+            };
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -192,6 +233,7 @@ pub fn lanzar(
     puerto: u16,
     token: &str,
     aprobacion: &str,
+    prueba: &str,
     registro: &Path,
 ) -> std::io::Result<Child> {
     let salida: File = OpenOptions::new()
@@ -211,6 +253,9 @@ pub fn lanzar(
         .env("DO_NOT_TRACK", "1")
         .env("PYTHONUTF8", "1")
         .env("PYTHONUNBUFFERED", "1")
+        // No es una credencial: el motor la publica, y así se sabe que quien
+        // contesta en el puerto es este hijo.
+        .env("MAG_LAUNCH_PROOF", prueba)
         .env(
             "NO_PROXY",
             sin_proxy_en_loopback(std::env::var("NO_PROXY").ok()),
@@ -442,10 +487,7 @@ mod pruebas {
         // del canal, no una tubería que queda abierta).
         let mut destino: Vec<u8> = Vec::new();
         escribir_marco(&mut destino, "sesion", "aprobacion").unwrap();
-        assert_eq!(
-            destino,
-            marco_del_canal("sesion", "aprobacion").as_bytes()
-        );
+        assert_eq!(destino, marco_del_canal("sesion", "aprobacion").as_bytes());
     }
 
     /// Un servidor mínimo que contesta una vez con `respuesta`.
@@ -462,28 +504,83 @@ mod pruebas {
         puerto
     }
 
+    const PRUEBA: &str = "la-de-este-arranque";
+
+    const CON_LA_PRUEBA: &str = "HTTP/1.1 200 OK\r\n\r\n{\"launch_proof\":\"la-de-este-arranque\"}";
+
     #[test]
-    fn responde_con_un_200() {
-        let puerto = servidor_de_una_respuesta("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
-        assert!(responde(puerto));
+    fn responde_quien_publica_la_prueba_de_este_arranque() {
+        let puerto = servidor_de_una_respuesta(CON_LA_PRUEBA);
+        assert!(responde(puerto, PRUEBA));
+    }
+
+    #[test]
+    fn un_200_sin_esa_prueba_no_cuenta_como_listo() {
+        for ajena in [
+            "HTTP/1.1 200 OK\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\n\r\n{\"launch_proof\":\"de-otro\"}",
+            "HTTP/1.1 200 OK\r\n\r\nok",
+        ] {
+            assert!(!responde(servidor_de_una_respuesta(ajena), PRUEBA));
+        }
     }
 
     #[test]
     fn un_500_no_cuenta_como_listo() {
-        let puerto = servidor_de_una_respuesta("HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n");
-        assert!(!responde(puerto));
+        let puerto = servidor_de_una_respuesta(
+            "HTTP/1.1 500 Error\r\n\r\n{\"launch_proof\":\"la-de-este-arranque\"}",
+        );
+        assert!(!responde(puerto, PRUEBA));
     }
 
     #[test]
     fn un_puerto_cerrado_no_responde() {
         let puerto = puerto_libre().unwrap();
-        assert!(!responde(puerto));
+        assert!(!responde(puerto, PRUEBA));
+    }
+
+    #[test]
+    fn un_hijo_que_muere_mientras_se_pregunta_no_esta_listo() {
+        let (programa, args): (&str, &[&str]) = if cfg!(windows) {
+            ("cmd", &["/C", "ping -n 2 127.0.0.1 >NUL"])
+        } else {
+            ("sh", &["-c", "sleep 1"])
+        };
+        let oyente = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let puerto = oyente.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut flujo, _)) = oyente.accept() {
+                let mut buffer = [0u8; 512];
+                let _ = flujo.read(&mut buffer);
+                std::thread::sleep(Duration::from_millis(2500));
+                let _ = flujo.write_all(CON_LA_PRUEBA.as_bytes());
+            }
+        });
+        let mut hijo = Command::new(programa).args(args).spawn().unwrap();
+        let espera = esperar_listo(&mut hijo, puerto, PRUEBA, Duration::from_secs(20));
+        assert_eq!(espera, Espera::Murio(Some(0)));
     }
 
     #[test]
     fn la_salida_del_motor_se_cuenta_en_castellano() {
         assert_eq!(describir_salida(Some(1)), "código 1");
         assert_eq!(describir_salida(None), "sin código de salida");
+    }
+
+    #[test]
+    fn el_motivo_del_cierre_es_el_de_este_arranque() {
+        let registro = carpeta_temporal("motivo").join("motor.log");
+        std::fs::write(&registro, "Error: de otro dia\n").unwrap();
+        let desde = std::fs::metadata(&registro).unwrap().len();
+        assert_eq!(motivo_del_cierre(&registro, desde), None);
+        let mut f = OpenOptions::new().append(true).open(&registro).unwrap();
+        f.write_all(b"Aviso: algo\r\nError: another server is using it\r\nadios\r\n")
+            .unwrap();
+        assert_eq!(
+            motivo_del_cierre(&registro, desde).as_deref(),
+            Some("another server is using it")
+        );
+        assert_eq!(motivo_del_cierre(Path::new("no-existe"), 0), None);
     }
 
     #[test]
@@ -505,7 +602,7 @@ mod pruebas {
         };
         let mut hijo = Command::new(python).args(args).spawn().unwrap();
         let puerto = puerto_libre().unwrap();
-        let espera = esperar_listo(&mut hijo, puerto, Duration::from_secs(20));
+        let espera = esperar_listo(&mut hijo, puerto, PRUEBA, Duration::from_secs(20));
         assert_eq!(espera, Espera::Murio(Some(3)));
     }
 
@@ -519,7 +616,7 @@ mod pruebas {
         };
         let mut hijo = Command::new(python).args(args).spawn().unwrap();
         let puerto = puerto_libre().unwrap();
-        let espera = esperar_listo(&mut hijo, puerto, Duration::from_secs(2));
+        let espera = esperar_listo(&mut hijo, puerto, PRUEBA, Duration::from_secs(2));
         let _ = hijo.kill();
         let _ = hijo.wait();
         assert_eq!(espera, Espera::SinRespuesta);

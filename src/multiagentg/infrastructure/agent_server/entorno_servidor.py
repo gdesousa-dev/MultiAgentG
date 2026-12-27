@@ -50,7 +50,6 @@ from multiagentg.domain.server_env import (
     ServerEnv,
     ServerEnvError,
 )
-from multiagentg.infrastructure import managed_config
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 _REGISTRO = logging.getLogger("multiagentg.agent_server")
@@ -80,16 +79,24 @@ def _ruta_del_estado(carpeta: str | Path | None) -> Path:
 def _leer_documento(ruta: Path):
     """The TOML document of one file, empty when there is no file.
 
-    A file that cannot be parsed raises naming it: a configuration file the
-    product points the user at is repaired by the person who broke it, and
-    silence would leave the knobs unreadable with no reason on screen.
+    A file that cannot be read or parsed raises naming it: a configuration file
+    the product points the user at is repaired by the person who broke it, and
+    a write that started from an empty document would erase the rest of it.
     """
     import tomlkit
 
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
-    except OSError:
+    except FileNotFoundError, NotADirectoryError:
         return tomlkit.document()
+    except UnicodeDecodeError as exc:
+        raise EntornoServidorError(
+            f"{ruta.name} cannot be read: it is not UTF-8 text"
+        ) from exc
+    except OSError as exc:
+        raise EntornoServidorError(
+            f"{ruta.name} cannot be read: {exc.strerror or type(exc).__name__}"
+        ) from exc
     try:
         return tomlkit.parse(texto)
     except ValueError as exc:
@@ -162,12 +169,12 @@ def leer(cwd: str | None = None, carpeta: str | Path | None = None) -> ServerEnv
     from multiagentg.infrastructure.agent_server import mag_api
 
     capas = mag_api.seccion_en_capas(SECCION, cwd, base=_carpeta_de_estado(carpeta))
-    _exigir_politica_del_sistema(capas.sistema)
+    exigir_politica_del_sistema(capas.sistema)
     estado = capas.modelo(from_dict, ServerEnvError, ServerEnv)
     return _sin_credenciales(estado, "prefs.toml")
 
 
-def _exigir_politica_del_sistema(declarado: Mapping[str, Any]) -> None:
+def exigir_politica_del_sistema(declarado: Mapping[str, Any]) -> None:
     """A hostname or origin of the system that this product refuses is an error,
     not a knob quietly left out."""
     if not declarado:
@@ -196,14 +203,11 @@ def _leer_del_estado(carpeta: str | Path | None) -> ServerEnv:
     """The state file's own knobs: what a write starts from.
 
     A write stores in the state file, so it must not start from what another
-    layer declares.
+    layer declares, nor from nothing when the file cannot be read.
     """
     from multiagentg.domain.server_env import from_dict
-    from multiagentg.infrastructure.agent_server import mag_api
 
-    declarado = mag_api.seccion_de_fichero(
-        managed_config.STATE, _ruta_del_estado(carpeta), SECCION
-    )
+    declarado = _leer_documento(_ruta_del_estado(carpeta)).get(SECCION)
     try:
         estado = from_dict(declarado)
     except ServerEnvError as exc:

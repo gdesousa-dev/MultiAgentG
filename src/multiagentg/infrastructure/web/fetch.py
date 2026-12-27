@@ -6,11 +6,11 @@ second client of anything: it does the GET that the brain probe does, over a URL
 the model chooses, and it reuses what that probe already decided:
 
 - **where it may go**: `brain_health.destinos.motivo_de_bloqueo_web`. One place
-  decides to which addresses an outgoing request may go (P-055, P-083). For the
-  web the loopback is forbidden too: what listens on this machine talks to
-  whoever is sitting at it, and a port left open by another application —the
-  project's database— is not the web. The connection applies the same judgement
-  to the address it is about to reach (`web.guarded`).
+  decides to which addresses an outgoing request may go (P-055, P-083). The web
+  goes to public addresses only: what listens on this machine or on the user's
+  network —the project's database, the router— is not the web, and only the
+  user's own list opens it. The connection applies the same judgement to the
+  address it is about to reach (`web.guarded`).
 - **the deadline and the size cap**: the wall deadline of `web.guarded`
   (`run_within`), which cuts the sockets it opened. A socket timeout is per read
   and a server that drips one byte every few seconds never trips it; the deadline
@@ -34,6 +34,7 @@ import urllib.request
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
 from multiagentg.infrastructure.brain_health import destinos, sonda
 from multiagentg.infrastructure.web import guarded
 
@@ -235,14 +236,22 @@ def _status_reason(status: int) -> str:
     return f"the page answered {status}: there is nothing to read"
 
 
-def _get(url: str, form: str, cap: int, deadline: guarded.Deadline) -> Page:
+def _get(
+    url: str,
+    form: str,
+    cap: int,
+    deadline: guarded.Deadline,
+    allowed: PrivateDestinations,
+) -> Page:
     """The gate, the GET and what it answered, all inside the deadline."""
-    motivo = destinos.motivo_de_bloqueo_web(url)
+    motivo = destinos.motivo_de_bloqueo_web(url, allowed)
     if motivo:
         raise FetchError(motivo)
     request = urllib.request.Request(url, headers=HEADERS)
     try:
-        open_with = guarded.opener(sonda._SinRedirecciones, deadline=deadline).open
+        open_with = guarded.opener(
+            sonda._SinRedirecciones, deadline=deadline, allowed=allowed
+        ).open
         with open_with(
             request, timeout=max(deadline.restante(), _MIN_TIMEOUT_S)
         ) as response:
@@ -281,11 +290,14 @@ def read(
     format: str = "markdown",
     timeout_s: float = TIMEOUT_S,
     max_bytes: int = MAX_BYTES,
+    allowed: PrivateDestinations = NOTHING,
 ) -> Page:
     """The page at `url`, or `FetchError` with why it could not be read.
 
     `format` is one of `FORMATS`. `timeout_s` is a wall deadline for the whole
     read and `max_bytes` the size cap: past it the answer says that it was cut.
+    `allowed` is what the user opens of the private addresses
+    (`agent_server.web_destinations.of_the_user`); without it none is read.
     """
     text_url = (url or "").strip()
     if not text_url:
@@ -305,7 +317,7 @@ def read(
     try:
         return guarded.run_within(
             seconds,
-            lambda deadline: _get(text_url, form, cap, deadline),
+            lambda deadline: _get(text_url, form, cap, deadline, allowed),
             name=TOOL_NAME,
         )
     except guarded.DeadlineReached:

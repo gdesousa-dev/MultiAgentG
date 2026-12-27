@@ -73,7 +73,8 @@ everything else forbids, so it does not become it.
 ## The caps
 
 Read from `prefs.toml`, state layer first and a project's `.mag/` layer over it
-(P-120), the same two files and the same precedence every other knob uses:
+(P-120), which only lowers the caps and raises the price
+([managed-config.md](managed-config.md#a-project-only-adds-limits)):
 
 ```toml
 [code_mode]

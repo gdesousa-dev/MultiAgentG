@@ -1,10 +1,15 @@
 """The manifest on disk and what it authorizes, end to end (P-122).
 
 This is the entry point of the plugin system: it reads `plugins.toml` of the
-state directory, loads every declared plugin from the plugins folder with the
-vendored SDK and asks the gate about each one. What comes out is the only thing
-an admitted plugin gets —its admitted hooks, with the effect each would have—
-and a list of refusals with their reasons.
+state directory, adds the plugin folders nobody declared (`descubrimiento`),
+loads them with the vendored SDK and asks the gate about each one. What comes
+out is the only thing an admitted plugin gets —its admitted hooks, with the
+effect each would have— and a list of refusals with their reasons.
+
+Finding a plugin is not declaring it. A discovered folder is read and listed
+as a declaration with no hooks, so the gate refuses every hook it exposes; the
+manifest is still the only place that gives a hook to a plugin, and its entry
+replaces the discovered one of the same name.
 
 The manifest is read the way the rest of the state directory is read: TOML with
 tomlkit, the same shape as `mag_api.leer_agentes` for `agents.toml`. With no
@@ -13,9 +18,8 @@ nothing runs, which is the safe side.
 
 This is the turn's side of the plugin system. The terminal's own side is
 `terminal` (B-33), which reads its own manifest from the same state directory;
-the only thing the two families share here is the sweep of undeclared
-folders, which asks the terminal manifest what it declares so a folder is not
-reported as undeclared twice.
+the only thing the two families share here is the discovery, which leaves out
+the folders the terminal manifest names: they are the terminal's.
 
 What a read keeps between calls is `recarga` (K-7), and it is given to it and
 not taken from it: `cargar_declarados` receives a `Registro` or nothing at all,
@@ -23,8 +27,8 @@ so the manifest is read on every call and the cache only decides which plugin
 was read from disk again.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,31 +36,60 @@ from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
     PluginNoCargable,
     cargar,
+    tomar_fichero,
 )
 from multiagentg.infrastructure.plugins.config import (
+    CARPETA,
     activado,
     desde_entorno,
+    estado,
     ruta_del_manifiesto,
 )
 from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
+from multiagentg.infrastructure.plugins.descubrimiento import (
+    CAMBIADA,
+    CARPETA_DE_PROYECTO,
+    ENLACE_FUERA,
+    Hallazgo,
+    Raiz,
+    buscar,
+    destino_dentro,
+    impedimento,
+    legible,
+    listar,
+    raiz_de_proyecto,
+    raiz_global,
+)
+from multiagentg.infrastructure.plugins.entries import (
+    EntriesRefused,
+    Origin,
+    resolve_entries,
+)
 from multiagentg.infrastructure.plugins.manifiesto import (
     PluginDeclarado,
     PluginNoDeclarado,
     declarado,
     es_fuente_local,
+    validar_nombre,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
-from multiagentg.infrastructure.plugins.recarga import Registro
-from multiagentg.infrastructure.plugins.terminal import ids_declarados
+from multiagentg.infrastructure.plugins.recarga import Partes, Registro
+from multiagentg.infrastructure.plugins.terminal import reclamados
+
+#: Where a plugin came from: its declaration, or the folder it was found in.
+MANIFIESTO: Origin = "manifest"
+PROYECTO: Origin = "project-discovery"
+GLOBAL: Origin = "global-discovery"
 
 
 @dataclass(frozen=True, slots=True)
 class Cargado:
-    """A declared plugin that loaded, with the decision of each of its hooks."""
+    """A plugin that loaded, with the decision of each of its hooks."""
 
     declaracion: PluginDeclarado
     cargado: PluginCargado
     decisiones: tuple[Decision, ...]
+    origin: Origin = MANIFIESTO
 
     @property
     def admitidos(self) -> tuple[Decision, ...]:
@@ -69,24 +102,29 @@ class Cargado:
 
 @dataclass(frozen=True, slots=True)
 class Resultado:
-    """Everything the manifest authorized, and everything it refused.
+    """Everything that was read, and everything that was refused.
 
-    `rechazados` carries `(name, reason)`: a plugin that is not declared, one
-    declared with a source that is not local, one whose folder escapes the
-    plugins folder, one that does not load and one that does not fit the cap.
-    The name is the declared one when there is one, and the folder's when the
-    plugin never got that far.
+    `rechazados` carries `(name, reason)`: a plugin declared with a source that
+    is not local, one whose folder escapes the folders it may be in, one that
+    shares its folder with an earlier one, one that does not load and one that
+    does not fit the cap. The name is the declared one, or the folder's when the
+    plugin was discovered.
 
     `avisos` carries `(name, reason)` for what is NOT a refusal: a plugin whose
     declaration changed on disk and cannot be read keeps running with the last
     good one (K-7), and this is where that is said. It is apart from
     `rechazados` because it is not one: nothing of that plugin stopped running.
+
+    `candidatos` is everything the read considered, in order, whatever became
+    of it: a refused plugin has its declaration and its origin only there. It is
+    empty when the manifest could not be read or a selected name is unknown.
     """
 
     cargados: tuple[Cargado, ...] = ()
     rechazados: tuple[tuple[str, str], ...] = ()
     avisos: tuple[tuple[str, str], ...] = ()
     encendido: bool = True
+    candidatos: tuple[Candidato, ...] = ()
 
 
 def validar_documento(
@@ -158,8 +196,15 @@ def dentro(ruta: Path, carpeta: Path) -> bool:
     return True
 
 
-def resolver_origen(declaracion: PluginDeclarado, carpeta: Path) -> Path:
-    """The folder of a declared plugin, or the reason it is not admissible."""
+def resolver_origen(
+    declaracion: PluginDeclarado, carpeta: Path, proyecto: Path | None = None
+) -> Path:
+    """The folder of a declared plugin, or the reason it is not admissible.
+
+    `proyecto` is the discovery folder of the project in use, when there is one:
+    an absolute source may also be inside it. A relative one is always read
+    under the plugins folder and stays in it.
+    """
     fuente = declaracion.source.strip()
     if not es_fuente_local(fuente):
         raise PluginNoDeclarado(
@@ -167,59 +212,267 @@ def resolver_origen(declaracion: PluginDeclarado, carpeta: Path) -> Path:
             "su carpeta, no de un repositorio ni de un mercado"
         )
     ruta = Path(fuente).expanduser()
-    ruta = ruta if ruta.is_absolute() else carpeta / ruta
-    if not dentro(ruta, carpeta):
+    if ruta.is_absolute():
+        admitida = dentro(ruta, carpeta) or (
+            proyecto is not None and dentro(ruta, proyecto)
+        )
+    else:
+        ruta = carpeta / ruta
+        admitida = dentro(ruta, carpeta)
+    if not admitida:
         raise PluginNoDeclarado(
             f"la fuente {fuente!r} sale de la carpeta de plugins ({carpeta})"
         )
     return ruta
 
 
-def _sin_declarar(
-    carpeta: Path, usadas: list[Path], tambien_de: frozenset[str] = frozenset()
-) -> tuple[tuple[str, str], ...]:
-    """Every folder of the plugins folder that no declaration names.
+@dataclass(frozen=True, slots=True)
+class Candidato:
+    """One plugin a read would load, with where it came from.
 
-    The reason is the declaration itself: a directory that nobody wrote in
-    `plugins.toml` is refused with that fact, and only its name is read —the
-    manifest of an undeclared plugin is never opened, so nothing of it runs.
-
-    `tambien_de` is the set of ids the terminal manifest declares (B-33): a
-    folder claimed there is a declared plugin too, so refusing it here would
-    report the same directory as undeclared twice. It still runs no hook of
-    the turn, which is the only thing an adoption would mean: declaring it in
-    `plugins.toml` remains the only way to give it hooks.
+    `ruta` is the folder to load, or the direct file when `fichero` says so. It
+    is None for the ones refused before anything of them is read, and then
+    `motivo` says why. `raiz` is the discovery folder of an automatic candidate,
+    and None for a declaration of `plugins.toml`.
     """
-    if not carpeta.is_dir():
-        return ()
+
+    declaracion: PluginDeclarado
+    origin: Origin = MANIFIESTO
+    ruta: Path | None = None
+    motivo: str = ""
+    raiz: Path | None = None
+    fichero: bool = False
+
+    def impedimento(self) -> str:
+        """Why the inside of a discovered folder must not be read, or ''.
+
+        It walks the folder, so it is asked right before loading and not for a
+        candidate that is not going to be loaded.
+        """
+        if self.ruta is None or self.raiz is None:
+            return ""
+        return impedimento(self.ruta, self.raiz)
+
+
+def _raices(
+    carpeta: Path, proyecto: Raiz | None, entorno: Mapping[str, str] | None
+) -> tuple[tuple[Origin, Path], ...]:
+    """The discovery folders that can be read, in order of precedence."""
+    comun = raiz_global(carpeta, exacta=carpeta == estado(entorno) / CARPETA)
+    raices = ((PROYECTO, proyecto), (GLOBAL, comun))
+    return tuple(
+        (origen, raiz.ruta)
+        for origen, raiz in raices
+        if raiz is not None and raiz.ruta is not None
+    )
+
+
+def _explicito(
+    declaracion: PluginDeclarado, carpeta: Path, proyecto: Path | None
+) -> Candidato:
     try:
-        candidatas = sorted(hijo for hijo in carpeta.iterdir() if hijo.is_dir())
-    except OSError:
-        return ()
-    resolutas: list[Path] = []
-    for usada in usadas:
-        try:
-            resolutas.append(usada.resolve())
-        except OSError:  # pragma: no cover — a path the OS cannot resolve
-            continue
-    rechazos: list[tuple[str, str]] = []
-    for hijo in candidatas:
-        try:
-            resuelto = hijo.resolve()
-        except OSError:  # pragma: no cover
-            continue
-        if any(resuelto == usada for usada in resolutas):
-            continue
-        if hijo.name in tambien_de:
-            continue
-        rechazos.append(
-            (
-                hijo.name,
-                "no está declarado en plugins.toml: un plugin que no se "
-                "declara no corre",
-            )
+        ruta = resolver_origen(declaracion, carpeta, proyecto)
+    except PluginNoDeclarado as exc:
+        return Candidato(declaracion, motivo=str(exc))
+    if ruta.is_file():
+        return Candidato(
+            declaracion,
+            motivo=f"la fuente {declaracion.source!r} es un fichero, y solo se "
+            "declara una carpeta: un fichero suelto se descubre, sin hooks",
         )
-    return tuple(rechazos)
+    return Candidato(declaracion, ruta=ruta)
+
+
+def _descubierto(hallazgo: Hallazgo, origen: Origin, raiz: Path) -> Candidato:
+    """A found folder or file as a declaration that authorizes no hook."""
+    declaracion = PluginDeclarado(
+        name=legible(hallazgo.nombre), source=legible(str(hallazgo.ruta)), hooks=()
+    )
+    motivo = ""
+    try:
+        if validar_nombre(hallazgo.nombre) != hallazgo.nombre:
+            motivo = f"name {declaracion.name!r} no válido: lleva espacios alrededor"
+    except PluginNoDeclarado as exc:
+        motivo = str(exc)
+    if not motivo and hallazgo.destino is None:
+        motivo = ENLACE_FUERA
+    ruta = None if motivo else hallazgo.destino
+    return Candidato(declaracion, origen, ruta, motivo, raiz, hallazgo.fichero)
+
+
+def _repetido(hallazgo: Hallazgo, origen: Origin, raiz: Path, gana: str) -> Candidato:
+    """A second plugin with the name another one of the same folder has."""
+    return replace(
+        _descubierto(hallazgo, origen, raiz),
+        ruta=None,
+        motivo=f"en la misma carpeta hay otro plugin con ese nombre, {legible(gana)!r}, "
+        "que va antes",
+    )
+
+
+def _sin_alias(lista: list[Candidato]) -> tuple[Candidato, ...]:
+    """The same candidates, with every later name of a folder refused.
+
+    The first one keeps the folder. Only an admitted candidate takes one: a
+    refused source was never going to be loaded.
+    """
+    duenos: dict[Path, str] = {}
+    salida: list[Candidato] = []
+    for candidato in lista:
+        if candidato.ruta is not None:
+            nombre = candidato.declaracion.name
+            dueno = duenos.setdefault(candidato.ruta.resolve(), nombre)
+            if dueno != nombre:
+                que, uno = (
+                    ("el mismo fichero", "un fichero")
+                    if candidato.fichero
+                    else ("la misma carpeta", "una carpeta")
+                )
+                candidato = replace(
+                    candidato,
+                    ruta=None,
+                    motivo=f"es {que} que el plugin {dueno!r}, que va "
+                    f"antes: {uno} no se carga dos veces",
+                )
+        salida.append(candidato)
+    return tuple(salida)
+
+
+def candidatos(
+    declaraciones: tuple[PluginDeclarado, ...],
+    entorno: Mapping[str, str] | None = None,
+    cwd: Path | str | None = None,
+    nombre: str | None = None,
+) -> tuple[Candidato, ...]:
+    """What a read would load, in order, with nothing loaded yet.
+
+    The order is the precedence: the declarations as `plugins.toml` lists them,
+    then the ones of the project `cwd`, then the ones of the plugins folder,
+    each by name. A name already taken drops the later one in silence, because
+    overriding is what the order is for; inside one folder nobody overrides
+    anybody, so there the later one is a refusal. Only then a folder that two
+    names share is given to the first and refused to the rest.
+
+    `nombre` answers with that one candidate, or with none when nobody has it.
+    Its siblings are not listed, so nothing is said about them either.
+    """
+    carpeta = carpeta_de_plugins(entorno)
+    proyecto = raiz_de_proyecto(cwd)
+    propia = proyecto.ruta if proyecto is not None else None
+    raices = _raices(carpeta, proyecto, entorno)
+    if nombre is not None:
+        for declaracion in declaraciones:
+            if declaracion.name == nombre:
+                return (_explicito(declaracion, carpeta, propia),)
+        return _elegido(nombre, raices, entorno)
+    lista = [_explicito(d, carpeta, propia) for d in declaraciones]
+    if proyecto is not None and proyecto.ruta is None:
+        donde = "/".join(CARPETA_DE_PROYECTO)
+        lista.append(
+            Candidato(PluginDeclarado(donde, donde), PROYECTO, motivo=ENLACE_FUERA)
+        )
+    hallazgos = [(h, o, raiz) for o, raiz in raices for h in listar(raiz)]
+    del_terminal = reclamados((h.nombre for h, _, _ in hallazgos), entorno=entorno)
+    duenos = {d.name: (MANIFIESTO, d.name) for d in declaraciones}
+    for hallazgo, origen, raiz in hallazgos:
+        if hallazgo.nombre in del_terminal:
+            continue
+        if hallazgo.nombre not in duenos:
+            duenos[hallazgo.nombre] = (origen, hallazgo.ruta.name)
+            lista.append(_descubierto(hallazgo, origen, raiz))
+            continue
+        origen_que_gana, gana = duenos[hallazgo.nombre]
+        if origen_que_gana == origen:
+            lista.append(_repetido(hallazgo, origen, raiz, gana))
+    return _sin_alias(lista)
+
+
+def _elegido(
+    nombre: str,
+    raices: tuple[tuple[Origin, Path], ...],
+    entorno: Mapping[str, str] | None,
+) -> tuple[Candidato, ...]:
+    """The discovered plugin called `nombre`, from the first folder that has it."""
+    try:
+        if validar_nombre(nombre) != nombre:
+            return ()
+    except PluginNoDeclarado:
+        return ()
+    if reclamados((nombre,), entorno=entorno):
+        return ()
+    for origen, raiz in raices:
+        hallazgo = buscar(raiz, nombre)
+        if hallazgo is not None:
+            return (_descubierto(hallazgo, origen, raiz),)
+    return ()
+
+
+def sin_declarar(nombre: str) -> str:
+    """The reason of a NAME that neither the manifest nor the discovery has."""
+    return f"el plugin {nombre!r} no está declarado en plugins.toml"
+
+
+def partes_de(candidato: Candidato) -> Partes | None:
+    """What puts on a loaded plugin of `candidato` where its parts are now.
+
+    None for a direct file, which is its own part. A discovered folder has to be
+    the one that was checked also after the load: the parts are paths, and they
+    would be somebody else's.
+    """
+    if candidato.fichero:
+        return None
+    origin, raiz = candidato.origin, candidato.raiz
+
+    def _partes(ruta: Path, plugin: PluginCargado) -> PluginCargado:
+        # The one of a cached plugin stays: `_al_dia` says the one it has now.
+        de = origin if plugin.entries is None else plugin.entries.origin
+        try:
+            partes = resolve_entries(ruta.resolve() if raiz is None else ruta, de)
+        except EntriesRefused as exc:
+            raise PluginNoCargable(
+                f"las partes del plugin {ruta.name!r} no se pudieron resolver: {exc}"
+            ) from exc
+        if raiz is not None and destino_dentro(ruta, raiz) != ruta:
+            raise PluginNoCargable(CAMBIADA)
+        return replace(plugin, entries=partes)
+
+    return _partes
+
+
+def cargador_de(candidato: Candidato) -> Callable[[Path], PluginCargado]:
+    """The loader of `candidato`: what is read of it, plus where its parts are.
+
+    It is the one the registry is given, so parts that stop resolving keep the
+    last good plugin like any other broken declaration. A direct file is taken
+    as it is.
+    """
+    nombre, origin = candidato.declaracion.name, candidato.origin
+    partes = partes_de(candidato)
+
+    def _fichero(ruta: Path) -> PluginCargado:
+        return tomar_fichero(ruta, nombre, origin)
+
+    if partes is None:
+        return _fichero
+
+    def _carpeta(ruta: Path) -> PluginCargado:
+        return partes(ruta, cargar(ruta))
+
+    return _carpeta
+
+
+def _al_dia(plugin: PluginCargado, candidato: Candidato) -> PluginCargado:
+    """`plugin` with what depends on how it was found and not on its files.
+
+    The registry answers by the path and the files, and neither changes when a
+    plugin is declared, or when a direct file is reached by another name.
+    """
+    if plugin.entries is not None and plugin.entries.origin != candidato.origin:
+        entries = replace(plugin.entries, origin=candidato.origin)
+        plugin = replace(plugin, entries=entries)
+    if candidato.fichero and plugin.name != candidato.declaracion.name:
+        plugin = replace(plugin, name=candidato.declaracion.name)
+    return plugin
 
 
 def cargar_declarados(
@@ -227,14 +480,18 @@ def cargar_declarados(
     entorno: Mapping[str, str] | None = None,
     registro: Registro | None = None,
     nombre: str | None = None,
+    cwd: Path | str | None = None,
 ) -> Resultado:
-    """Load and verify everything `plugins.toml` declares, or only `nombre`.
+    """Load and verify what is declared and what is discovered, or only `nombre`.
 
     One plugin failing never takes the others down: its refusal is recorded with
     its reason and the rest are still loaded. With the switch off
-    (`MAG_PLUGINS=0`) nothing is even read. A folder of the plugins folder that
-    no declaration names is refused with that fact at the end: the name is read,
-    the manifest of an undeclared plugin is never opened.
+    (`MAG_PLUGINS=0`) nothing is even read. The order, and which of two plugins
+    with one name or one folder stays, is `candidatos`'.
+
+    `cwd` is the project whose `.opencode/plugins/` is discovered too. Without
+    one only the plugins folder is: the directory of this process never takes
+    its place.
 
     `registro` is the reload cache of K-7 (`recarga.Registro`), and it is a
     parameter so that this function stays one reader: with none, every call
@@ -245,36 +502,29 @@ def cargar_declarados(
     whichever it is: what stops being declared stops running here, cache or no
     cache.
 
-    `nombre` selects one declaration: the whole manifest is still validated,
-    an unknown name is refused before anything is loaded, only the match is
-    loaded, and the sweep of undeclared folders is skipped (a selected read is
-    not the read of the folder, and it must not evict or report siblings).
+    `nombre` selects one plugin: the whole manifest is still validated, an
+    unknown name is refused before anything is loaded, and only the match is
+    loaded (a selected read is not the read of the folder, and it must not evict
+    or report siblings).
     """
     if not activado(entorno):
         return Resultado(encendido=False)
     topes = desde_entorno(entorno)
-    carpeta = carpeta_de_plugins(entorno)
     cargados: list[Cargado] = []
     rechazados: list[tuple[str, str]] = []
     avisos: list[tuple[str, str]] = []
-    usadas: list[Path] = []
     try:
         declaraciones = leer_manifiesto(ruta)
     except PluginNoDeclarado as exc:
         return Resultado(rechazados=(("plugins.toml", str(exc)),))
-    if nombre is not None:
-        seleccionadas = tuple(d for d in declaraciones if d.name == nombre)
-        if not seleccionadas:
-            return Resultado(
-                rechazados=(
-                    (
-                        nombre,
-                        f"el plugin {nombre!r} no está declarado en plugins.toml",
-                    ),
-                )
-            )
-        declaraciones = seleccionadas
-    for declaracion in declaraciones:
+    lista = candidatos(declaraciones, entorno, cwd, nombre)
+    if nombre is not None and not lista:
+        return Resultado(rechazados=((nombre, sin_declarar(nombre)),))
+    for candidato in lista:
+        declaracion, origen = candidato.declaracion, candidato.ruta
+        if origen is None:
+            rechazados.append((declaracion.name, candidato.motivo))
+            continue
         if len(cargados) >= topes.plugins_activos:
             rechazados.append(
                 (
@@ -284,24 +534,24 @@ def cargar_declarados(
                 )
             )
             continue
-        try:
-            origen = resolver_origen(declaracion, carpeta)
-        except PluginNoDeclarado as exc:
-            rechazados.append((declaracion.name, str(exc)))
+        motivo = candidato.impedimento()
+        if motivo:
+            rechazados.append((declaracion.name, motivo))
             continue
-        usadas.append(origen)
         if registro is None:
             try:
-                plugin = cargar(origen)
+                plugin = cargador_de(candidato)(origen)
             except PluginNoCargable as exc:
                 rechazados.append((declaracion.name, str(exc)))
                 continue
         else:
-            vigente = registro.cargar(origen, cargar)
+            vigente = registro.cargar(
+                origen, cargador_de(candidato), partes_de(candidato)
+            )
             if vigente.cargado is None:
                 rechazados.append((declaracion.name, vigente.motivo))
                 continue
-            plugin = vigente.cargado
+            plugin = _al_dia(vigente.cargado, candidato)
             if vigente.motivo:
                 avisos.append(
                     (
@@ -315,18 +565,13 @@ def cargar_declarados(
                 declaracion=declaracion,
                 cargado=plugin,
                 decisiones=verificar_plugin(declaracion, plugin, topes),
+                origin=candidato.origin,
             )
-        )
-    del_terminal: frozenset[str] = frozenset()
-    rechazos_finales = list(rechazados)
-    if nombre is None:
-        del_terminal = ids_declarados(entorno=entorno)
-        rechazos_finales += list(
-            _sin_declarar(carpeta, usadas, tambien_de=del_terminal)
         )
     return Resultado(
         cargados=tuple(cargados),
-        rechazados=tuple(rechazos_finales),
+        rechazados=tuple(rechazados),
         avisos=tuple(avisos),
         encendido=True,
+        candidatos=lista,
     )

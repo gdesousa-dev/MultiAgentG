@@ -5,8 +5,9 @@ commands, MCP servers and executable hooks— and nothing in this product loaded
 it: a plugin dropped anywhere simply never ran. This package loads it, and
 loads it *behind the gate*, which is the whole difference:
 
-- nothing runs unless `plugins.toml` of the state directory declares it, so a
-  stray directory is refused with its reason instead of being adopted;
+- nothing runs unless `plugins.toml` of the state directory declares it: a
+  directory nobody declared is discovered and listed, and every hook it exposes
+  is refused with its reason;
 - the declaration says which hooks the plugin exposes and in which mode, so a
   plugin never gets more than it declares: a hook the manifest omits does not
   run, and the refusal says why;

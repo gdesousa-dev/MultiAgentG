@@ -1,6 +1,6 @@
 # Spec 041 · Own code for the modules that carry a third-party notice
 
-- **Status:** draft, written from the behaviour measured on `0849624e` (version 6.2.233)
+- **Status:** r1 merged into the migration branch and audited; r2 developed (2026-12-27), pending its audit. Written from the behaviour measured on `0849624e` (version 6.2.233)
 - **Approval:** pending (orchestrator, under ADR-0078)
 - **Topic:** new implementations of sixteen modules and of the tag queries, so that their notices can go.
 - **Decisions:** the owner, 2026-12-26: «la idea es que termine siendo todo codigo propio», «se escribe parte por parte». Uses ADR-0001, ADR-0002, ADR-0008, ADR-0009, ADR-0013 and ADR-0026. Creates none.
@@ -11,7 +11,8 @@
 
 | Rev | Date | What it delivers | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-26 | The modules and queries below, and the notices removed | `tasks-r1.md` | not opened |
+| r1 | 2026-12-26 | The modules and queries below, and the notices removed | `tasks-r1.md` | developed and audited (`fix/041-audit`, `43503b64`) |
+| r2 | 2026-12-26 | The two check scripts, three test files, and a new design of the domain records and ports (section "Revision 2") | `tasks-r2.md` | developed, pending its audit |
 
 ## The clean-room rule
 
@@ -268,7 +269,7 @@ Callers: `classify.py`, `analisis.py`, `escrituras.py`, `git_riesgo.py`, `applic
 | `ParseResult` | frozen dataclass: `tree` (tree-sitter `Tree`), `has_error: bool` |
 | `parse` | `(command: str) -> ParseResult` |
 
-**F1.** Parses the UTF-8 bytes with the bash grammar of `tree-sitter-language-pack`, offline, with no parser state shared between calls. Wrong syntax never raises: `has_error` is the root node's flag. A lone surrogate raises `UnicodeEncodeError`.
+**F1.** Parses the UTF-8 bytes with the bash grammar of `tree-sitter-language-pack`, offline, with no parser state shared between calls. Wrong syntax never raises: `has_error` is the root node's flag, and is also true when the text holds a NUL, which the grammar can read as part of a word. A lone surrogate raises `UnicodeEncodeError`.
 
 `views.py`, all frozen dataclasses; `node` and `parse_result` take part neither in equality nor in `repr`:
 
@@ -321,6 +322,7 @@ Callers: the execution gate, `classify.py`, `modes.py`, and the bodies of codemo
 
 `FailureKind` is used by the router, the ladder and the transports, and its values are stored and sent. The records serve the code store. The ports have one implementor, `SqliteStore` for `CodeStore`; the rest have none and are kept by the P-034 verdict of spec 013.
 
+**H1 · `FailureKind`**, a string enum whose members are the upper case of their values, in this order: `invalid_request`, `context_window_exceeded`, `authentication`, `permission`, `rate_limit`, `quota_exhausted`, `overloaded`, `timeout`, `upstream`, `unavailable`. `rate_limit` is worth a retry shortly after; `quota_exhausted` is not, until the provider renews it.
 
 **H2 · Records.** `test_contract_domain_records.py` holds the complete table of fields and defaults; it is the specification of `CodeSession`, `CodeRun`, `CodeItem`, `CodePrompt` and `CodeModel` (pydantic, sharing the base `Record`, frozen, unknown fields refused) and of `CodeDetail`, `CodeItemPage`, `CodeCatalog`, `CodePage`, `ItemUpdate`, `PromptRequest`, `HarnessEvent`, `NativeTurn` and `NativeThread` (frozen dataclasses with slots, field order kept). Types that the table does not show:
 
@@ -449,6 +451,30 @@ A revision that is not the expected one is `CodeConflictError`, and a missing se
 - **K-D2.** `%` and `_` in a `query` were wildcards. They are ordinary characters.
 
 ---
+
+## Revision 2
+
+Everything the author needs is in [`tasks-r2.md`](tasks-r2.md): requirements (S, T, D), migration (M) and tasks. This section says what
+the revision covers and what it changes in the text above.
+
+**Scope.** `scripts/ci.ps1`, `scripts/ci.sh`, `tests/scripts/conftest.py`, `tests/scripts/test_ci_scripts.py`, `tests/scripts/test_powershell_cache.py`,
+`domain/harness.py` and `domain/models.py`.
+
+**R2-1 · Scripts and their tests.** Written anew from observable behaviour. Check ids, order, commands and option names stay; the tests become black box. Eight measured defects are not carried (S-D1 to S-D8).
+
+**R2-2 · Domain.** The interface is designed again from what its users need, so G1 and sections H2 and H3 **no longer apply**. Three modules replace the two, one per boundary: `domain/dialogue.py` (what is stored, and the store ports), `domain/driving.py` (the agent program) and `domain/dialogue_service.py` (the clients). H1 stays.
+
+**R2-3 · Nothing is lost.** Every public name of the two modules has a replacement in table M1. The few changes of behaviour are listed in M3; there are no others.
+
+**R2-4 · The file format stays.** K1 and K2 hold unchanged, without a migration: installed databases open, and an older version opens ours. In K3 and K4 the behaviour holds under the new names, with the changes of M3. A test with raw SQL proves every column in both directions (M5).
+
+**R2-5 · Callers.** The runner's output (J4) goes out as the new `Report`. `SqliteStore`, `start`, `close`, `epoch`, `cursor` and `spawn_process` keep their names.
+
+**R2-6 · Notices.** The change of L1 to `THIRD_PARTY_NOTICES.md` counts on this revision too: until it is merged, the tree is not published without the notices that `8bc415a5` removed.
+
+**Order.** After `fix/041-audit` is merged, because both touch `spawn.py` and `sqlite.py`.
+
+**Validation.** Pending.
 
 ## Closing requirement
 

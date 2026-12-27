@@ -289,9 +289,17 @@ def test_autorizar_con_bypass_no_pregunta(estado):
 # El `.env` del estado lleva el token: la puerta lo protege pase lo que pase (P-041)
 
 
-def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(estado):
+def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(
+    estado, monkeypatch
+):
+    monkeypatch.delenv("OH_PERSISTENCE_DIR", raising=False)
     contexto = leer_contexto()
-    assert contexto.rutas_protegidas == (str(estado / ".env"), *RUTAS_DE_PROCESO)
+    assert contexto.rutas_protegidas == (
+        str(estado / ".env"),
+        str(estado / "prefs.toml"),
+        str(estado / "agente" / "settings.json"),
+        *RUTAS_DE_PROCESO,
+    )
     variables = dict(contexto.variables)
     assert variables["MULTIAGENTG_HOME"] == str(estado)
     assert variables["HOME"] == str(Path.home())

@@ -1,4 +1,4 @@
-"""Starting child programs and turning what they print into harness events."""
+"""Starting child programs and turning what they print into reports."""
 
 import asyncio
 import json
@@ -11,9 +11,9 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from multiagentg.domain.harness import EventSink
+from multiagentg.domain.dialogue import Content, Origin, fresh_id
+from multiagentg.domain.driving import Body, Listener, Noted, Report, Wrote
 from multiagentg.domain.json_types import JsonObject
-from multiagentg.domain.models import HarnessEvent, ItemUpdate, new_id
 from multiagentg.infrastructure.runner.registry import (
     kill_pid_tree_best_effort,
     register_pid,
@@ -68,7 +68,7 @@ def build_managed_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
 
 
 async def spawn_process(
-    config: SpawnConfig, sink: EventSink, generation: str
+    config: SpawnConfig, sink: Listener, generation: str
 ) -> ManagedProcess:
     """Starts the program and returns at once; its output goes on to `sink`.
 
@@ -169,21 +169,25 @@ def _json_object(line: str) -> JsonObject | None:
     return value if isinstance(value, dict) else None
 
 
-def _item_of(payload: JsonObject) -> ItemUpdate:
+def _written_in(payload: JsonObject) -> Wrote:
     # An empty text says nothing, so what the object does say is shown instead.
     bodies = (payload.get("text"), payload.get("content"))
     body = next((each for each in bodies if each not in (None, "", [], {})), payload)
-    return ItemUpdate(
-        turn_id=_as_text(payload.get("turn_id")) or "turn-0",
-        item_id=_as_text(payload.get("item_id")) or new_id(),
-        kind=_as_text(payload.get("type")) or "item",
-        title=_as_text(payload.get("title")),
-        text=_as_text(body),
-        raw=payload,
+    return Wrote(
+        content=Content(
+            kind=_as_text(payload.get("type")) or "item",
+            title=_as_text(payload.get("title")),
+            text=_as_text(body),
+            raw=payload,
+        ),
+        origin=Origin(
+            item=_as_text(payload.get("item_id")) or fresh_id(),
+            turn=_as_text(payload.get("turn_id")) or "turn-0",
+        ),
     )
 
 
-async def _relay(managed: ManagedProcess, sink: EventSink, generation: str) -> None:
+async def _relay(managed: ManagedProcess, sink: Listener, generation: str) -> None:
     """Reads the output to its end, handing each line to `sink` in order."""
     stream = managed.process.stdout
     assert stream is not None
@@ -198,23 +202,12 @@ async def _relay(managed: ManagedProcess, sink: EventSink, generation: str) -> N
             payload = _json_object(line)
         if payload is not None and managed.session_id is None:
             managed.session_id = _as_text(payload.get("session_id")) or None
-        if payload is None:
-            event = HarnessEvent(
-                generation=generation,
-                thread_id=managed.session_id,
-                kind="notice",
-                message=line,
-            )
-        else:
-            event = HarnessEvent(
-                generation=generation,
-                thread_id=managed.session_id,
-                kind="item",
-                item=_item_of(payload),
-                raw=payload,
-            )
+        body: Body = Noted(text=line) if payload is None else _written_in(payload)
+        report = Report(
+            link=generation, thread=managed.session_id, body=body, raw=payload or {}
+        )
         try:
-            await sink(event)
+            await sink(report)
         except Exception:
             # Reading goes on: a child left with a full pipe would hang.
-            _LOG.exception("the event sink failed for process %s", managed.pid)
+            _LOG.exception("the listener failed for process %s", managed.pid)

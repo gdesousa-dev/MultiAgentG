@@ -4,10 +4,12 @@ The manifest declares what runs in the turn and the loader admits only folders
 inside the plugins folder, but there was no writer: the owner edited
 `plugins.toml` by hand or not at all. This module is that writer, and the read
 side of the same family: it never copies, downloads or deletes a source, it
-never executes a hook, and it never invents a registry. What it does is read the
-manifest strictly, validate a path and a name, write the document back
-atomically, and orchestrate the five commands over the existing loader
-(`cargador`), gate (`puerta`) and reload registry (`recarga`).
+never executes a hook, and it never invents a registry. `list`, `check` and
+`update` also see the plugins found in the plugins folder and in the project
+their caller names (`registro.candidatos`); none of them declares one. What it
+does is read the manifest strictly, validate a path and a name, write the
+document back atomically, and orchestrate the five commands over the existing
+loader (`cargador`), gate (`puerta`) and reload registry (`recarga`).
 
 Three boundaries are worth stating because they are the whole design:
 
@@ -32,6 +34,7 @@ package's own modules (`manifiesto`, `registro`, `recarga`, `config`), never
 """
 
 import os
+import re
 import stat
 import tempfile
 from collections.abc import Mapping
@@ -51,6 +54,7 @@ from multiagentg.infrastructure.plugins.config import (
     activado,
     desde_entorno,
 )
+from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.manifiesto import (
     PluginDeclarado,
     PluginNoDeclarado,
@@ -336,10 +340,56 @@ def _escribir(documento: Any, ruta: Path, bom: bool = False) -> None:
                 os.unlink(temporal)
 
 
+#: Characters of a plugin's version that are shown.
+TOPE_DE_VERSION = 64
+
+
 def _version(cargado: PluginCargado | None) -> str:
     if cargado is None or not cargado.version:
         return "sin versión"
-    return f"v{cargado.version}"
+    # A run of spaces would draw the columns that follow on a terminal.
+    version = re.sub(" {2,}", " ", cargado.version)
+    if len(version) > TOPE_DE_VERSION:
+        version = version[:TOPE_DE_VERSION] + "..."
+    return f"v{version}"
+
+
+#: What is said of a direct file in place of a load: nobody opened it.
+ENCONTRADO = "encontrado, sin ejecutar"
+
+
+def _directo(cargado: PluginCargado | None) -> bool:
+    entries = cargado.entries if cargado is not None else None
+    return entries is not None and entries.direct
+
+
+def _cargado(cargado: PluginCargado | None) -> str:
+    return ENCONTRADO if _directo(cargado) else f"cargado: {_version(cargado)}"
+
+
+def _partes(cargado: PluginCargado) -> tuple[str, ...]:
+    """The fields that say which parts there are; none for a plugin without them."""
+    entries = cargado.entries
+    if entries is None or not entries.parts():
+        return ()
+    campos = [f"parts={','.join(entries.parts())}"]
+    if entries.terminal_only:
+        campos.append("terminal_only=true")
+    if entries.direct:
+        campos.append("id=pending")
+    return tuple(campos)
+
+
+def _rechazos(resultado: registro_declarado.Resultado) -> dict[str, str]:
+    """The refusals of the plugins that got to be loaded, by name.
+
+    Two plugins of one folder can have one name. Only the first one gets there,
+    and the later ones carry their own reason (`Candidato.motivo`).
+    """
+    rechazos: dict[str, str] = {}
+    for nombre, motivo in resultado.rechazados:
+        rechazos.setdefault(nombre, motivo)
+    return rechazos
 
 
 def _hooks_texto(declaracion: PluginDeclarado) -> str:
@@ -348,16 +398,34 @@ def _hooks_texto(declaracion: PluginDeclarado) -> str:
     return ", ".join(f"{hook}={modo}" for hook, modo in declaracion.hooks)
 
 
-def _linea_base(declaracion: PluginDeclarado) -> str:
+def _linea(*campos: str) -> str:
+    """One output line: its fields, none of which can add a field or a line.
+
+    A version, a source or a reason carries text of the plugin's files, and a
+    discovered plugin's files are a repository's.
+    """
+    return "\t".join(legible(campo) for campo in campos)
+
+
+def _fallo(motivo: object) -> Salida:
+    return Salida((_linea(f"Error: {motivo}"),), 1)
+
+
+def _campos_base(declaracion: PluginDeclarado) -> tuple[str, str, str]:
     return (
-        f"{declaracion.name}\t{declaracion.source}\thooks: {_hooks_texto(declaracion)}"
+        declaracion.name,
+        declaracion.source,
+        f"hooks: {_hooks_texto(declaracion)}",
     )
 
 
 def _desactivadas(
-    declaraciones: tuple[PluginDeclarado, ...],
+    declaraciones: tuple[PluginDeclarado, ...], *resto: str
 ) -> tuple[str, ...]:
-    return tuple(f"{_linea_base(d)}\tdisabled by MAG_PLUGINS" for d in declaraciones)
+    return tuple(
+        _linea(*_campos_base(d), "disabled by MAG_PLUGINS", *resto)
+        for d in declaraciones
+    )
 
 
 def _seleccion(
@@ -367,9 +435,7 @@ def _seleccion(
         return declaraciones
     elegidas = tuple(d for d in declaraciones if d.name == nombre)
     if not elegidas:
-        raise PluginLifecycleError(
-            f"el plugin {nombre!r} no está declarado en plugins.toml"
-        )
+        raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
     return elegidas
 
 
@@ -386,18 +452,36 @@ def _declaraciones(
     return leer_manifiesto(ruta).declaraciones
 
 
+def _error_del_manifiesto(resultado: registro_declarado.Resultado) -> str:
+    """The reason the loader's own read of the manifest failed, or ''.
+
+    It only counts with no candidate: a discovered folder may be called
+    `plugins.toml` too, and its refusal is not the manifest's.
+    """
+    if resultado.candidatos:
+        return ""
+    return dict(resultado.rechazados).get("plugins.toml", "")
+
+
+def _origen(candidato: registro_declarado.Candidato) -> str:
+    return f"origin={candidato.origin}"
+
+
 def listar(
     entorno: Mapping[str, str] | None = None,
     ruta_manifiesto: Path | None = None,
     con_builtin: bool = False,
     registro: Registro | None = None,
+    cwd: Path | None = None,
 ) -> Salida:
-    """Every declaration with its hooks and its current load result.
+    """Every plugin, declared or discovered, with its hooks and its load result.
 
     A valid manifest exits 0 even when some plugin does not load: the status of
     each one is printed and the refusal is data, not a failure of the list. An
     invalid manifest or configuration exits 1. With the switch off nothing is
-    loaded and each declaration is marked `disabled by MAG_PLUGINS`.
+    loaded or discovered and each declaration is marked `disabled by
+    MAG_PLUGINS`. The origin is the fifth field of every plugin, and the parts it
+    has, if any, come after it.
     """
     lineas: list[str] = []
     if con_builtin:
@@ -407,29 +491,41 @@ def listar(
     try:
         declaraciones = _declaraciones(entorno, ruta_manifiesto)
     except PluginLifecycleError as exc:
-        return Salida((f"Error: {exc}",), 1)
+        return _fallo(exc)
     if not activado(entorno):
-        lineas.extend(_desactivadas(declaraciones))
+        lineas.extend(
+            _desactivadas(declaraciones, f"origin={registro_declarado.MANIFIESTO}")
+        )
         return Salida(tuple(lineas), 0)
     try:
         desde_entorno(entorno)
     except PluginsConfigInvalida as exc:
-        return Salida((f"Error: {exc}",), 1)
-    resultado = registro_declarado.cargar_declarados(ruta_manifiesto, entorno, registro)
-    rechazados = dict(resultado.rechazados)
-    if "plugins.toml" in rechazados:
-        return Salida((f"Error: {rechazados['plugins.toml']}",), 1)
+        return _fallo(exc)
+    resultado = registro_declarado.cargar_declarados(
+        ruta_manifiesto, entorno, registro, cwd=cwd
+    )
+    error = _error_del_manifiesto(resultado)
+    if error:
+        return _fallo(error)
+    rechazados = _rechazos(resultado)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
-    for declaracion in declaraciones:
-        if declaracion.name in cargados:
-            estado = f"cargado: {_version(cargados[declaracion.name].cargado)}"
+    for candidato in resultado.candidatos:
+        declaracion = candidato.declaracion
+        partes: tuple[str, ...] = ()
+        if candidato.motivo:
+            estado = f"rechazado: {candidato.motivo}"
+        elif declaracion.name in cargados:
+            cargado = cargados[declaracion.name].cargado
+            estado, partes = _cargado(cargado), _partes(cargado)
         elif declaracion.name in avisos:
             estado = f"aviso: {avisos[declaracion.name]}"
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
             estado = f"rechazado: {motivo}"
-        lineas.append(f"{_linea_base(declaracion)}\t{estado}")
+        lineas.append(
+            _linea(*_campos_base(declaracion), estado, _origen(candidato), *partes)
+        )
     return Salida(tuple(lineas), 0)
 
 
@@ -438,52 +534,65 @@ def comprobar(
     registro: Registro | None = None,
     entorno: Mapping[str, str] | None = None,
     ruta_manifiesto: Path | None = None,
+    cwd: Path | None = None,
 ) -> Salida:
-    """Inspect the selected declarations without saving or removing anything.
+    """Inspect the selected plugins without saving or removing anything.
 
     The registry is caller-owned: with a warm one, a matching fingerprint is
     reported unchanged without reloading; a changed or unknown source is
     trial-loaded and the answer is thrown away. A fresh CLI registry has no
     baseline and says `baseline=unknown`. It exits 0 only when every selected
-    declaration is load-valid, 1 otherwise (unknown name, invalid source,
-    failed trial, or the switch off).
+    plugin is load-valid, 1 otherwise (unknown name, invalid source, failed
+    trial, or the switch off).
     """
     try:
         declaraciones = _declaraciones(entorno, ruta_manifiesto)
-        seleccion = _seleccion(declaraciones, nombre)
-    except PluginLifecycleError as exc:
-        return Salida((f"Error: {exc}",), 1)
-    if not activado(entorno):
-        return Salida(_desactivadas(seleccion), 1)
-    try:
+        if not activado(entorno):
+            return Salida(_desactivadas(_seleccion(declaraciones, nombre)), 1)
         desde_entorno(entorno)
-        carpeta = config.carpeta(entorno)
-    except PluginsConfigInvalida as exc:
-        return Salida((f"Error: {exc}",), 1)
+        candidatos = registro_declarado.candidatos(declaraciones, entorno, cwd, nombre)
+        if nombre is not None and not candidatos:
+            raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
+    except (PluginLifecycleError, PluginsConfigInvalida) as exc:
+        return _fallo(exc)
     registro = Registro() if registro is None else registro
     lineas: list[str] = []
     codigo = 0
-    for declaracion in seleccion:
-        try:
-            origen = registro_declarado.resolver_origen(declaracion, carpeta)
-        except PluginNoDeclarado as exc:
+    for candidato in candidatos:
+        declaracion = candidato.declaracion
+        motivo = candidato.motivo or candidato.impedimento()
+        if candidato.ruta is None or motivo:
             lineas.append(
-                f"{declaracion.name}\t{declaracion.source}\t"
-                f"baseline=unknown\terror: {exc}"
+                _linea(
+                    declaracion.name,
+                    declaracion.source,
+                    "baseline=unknown",
+                    f"error: {motivo}",
+                )
             )
             codigo = 1
             continue
-        inspeccion = registro.inspeccionar(origen, registro_declarado.cargar)
+        inspeccion = registro.inspeccionar(
+            candidato.ruta,
+            registro_declarado.cargador_de(candidato),
+            registro_declarado.partes_de(candidato),
+        )
         if inspeccion.estado == "sin-cambio":
-            detalle = f"sin cambios: {_version(inspeccion.cargado)}"
+            cargado = inspeccion.cargado
+            que = ENCONTRADO if _directo(cargado) else _version(cargado)
+            detalle = f"sin cambios: {que}"
         elif inspeccion.estado == "cargado":
-            detalle = f"cargado: {_version(inspeccion.cargado)}"
+            detalle = _cargado(inspeccion.cargado)
         else:
             detalle = f"error: {inspeccion.motivo}"
             codigo = 1
         lineas.append(
-            f"{declaracion.name}\t{declaracion.source}\t"
-            f"baseline={inspeccion.base}\t{detalle}"
+            _linea(
+                declaracion.name,
+                declaracion.source,
+                f"baseline={inspeccion.base}",
+                detalle,
+            )
         )
     return Salida(tuple(lineas), codigo)
 
@@ -493,50 +602,49 @@ def actualizar(
     registro: Registro | None = None,
     entorno: Mapping[str, str] | None = None,
     ruta_manifiesto: Path | None = None,
+    cwd: Path | None = None,
 ) -> Salida:
-    """Reload the selected declarations into the caller-owned registry.
+    """Reload the selected plugins into the caller-owned registry.
 
     It is the only command that mutates a `Registro`. Every selected
-    declaration is processed (per-plugin, not transactional) and the command
+    plugin is processed (per-plugin, not transactional) and the command
     exits 0 only when all of them are accepted, unchanged no-ops included. A
     failed load with a last good cached object is reported as kept and exits 1;
     a failed first load says there is no previous version.
     """
     try:
         declaraciones = _declaraciones(entorno, ruta_manifiesto)
-        seleccion = _seleccion(declaraciones, nombre)
-    except PluginLifecycleError as exc:
-        return Salida((f"Error: {exc}",), 1)
-    if not activado(entorno):
-        return Salida(_desactivadas(seleccion), 1)
-    registro = Registro() if registro is None else registro
-    try:
+        if not activado(entorno):
+            return Salida(_desactivadas(_seleccion(declaraciones, nombre)), 1)
+        registro = Registro() if registro is None else registro
         resultado = registro_declarado.cargar_declarados(
-            ruta_manifiesto, entorno, registro, nombre=nombre
+            ruta_manifiesto, entorno, registro, nombre=nombre, cwd=cwd
         )
-    except PluginsConfigInvalida as exc:
-        return Salida((f"Error: {exc}",), 1)
-    rechazados = dict(resultado.rechazados)
-    if "plugins.toml" in rechazados:
-        return Salida((f"Error: {rechazados['plugins.toml']}",), 1)
+        error = _error_del_manifiesto(resultado)
+        if error:
+            raise PluginLifecycleError(error)
+        if nombre is not None and not resultado.candidatos:
+            raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
+    except (PluginLifecycleError, PluginsConfigInvalida) as exc:
+        return _fallo(exc)
+    rechazados = _rechazos(resultado)
     avisos = dict(resultado.avisos)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
     lineas: list[str] = []
     codigo = 0
-    for declaracion in seleccion:
-        if declaracion.name in avisos:
-            lineas.append(
-                f"{_linea_base(declaracion)}\t"
-                f"última versión válida mantenida: {avisos[declaracion.name]}"
-            )
+    for candidato in resultado.candidatos:
+        declaracion = candidato.declaracion
+        if candidato.motivo:
+            detalle = f"sin versión anterior: {candidato.motivo}"
+            codigo = 1
+        elif declaracion.name in avisos:
+            detalle = f"última versión válida mantenida: {avisos[declaracion.name]}"
             codigo = 1
         elif declaracion.name in cargados:
-            lineas.append(
-                f"{_linea_base(declaracion)}\t"
-                f"cargado: {_version(cargados[declaracion.name].cargado)}"
-            )
+            detalle = _cargado(cargados[declaracion.name].cargado)
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
-            lineas.append(f"{_linea_base(declaracion)}\tsin versión anterior: {motivo}")
+            detalle = f"sin versión anterior: {motivo}"
             codigo = 1
+        lineas.append(_linea(*_campos_base(declaracion), detalle))
     return Salida(tuple(lineas), codigo)

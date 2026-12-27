@@ -94,6 +94,7 @@ from textual.widgets import Footer, Header, Input, OptionList, RichLog, Static
 from multiagentg.infrastructure.agent_server import tui_client
 from multiagentg.infrastructure.mcp import configuracion
 from multiagentg.infrastructure.plugins import terminal
+from multiagentg.infrastructure.plugins.descubrimiento import legible
 from multiagentg.infrastructure.plugins.terminal import PluginTerminal
 
 #: How often the screen is refreshed from the server, in seconds. The agent's
@@ -191,7 +192,7 @@ def _linea_de_terminal(plugin: PluginTerminal) -> str:
         opciones = ", ".join(
             f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
         )
-        return f"{plugin.nombre} [{situacion}] {opciones}"
+        return f"{plugin.nombre} [{situacion}] {legible(opciones)}"
     return f"{plugin.nombre} [{situacion}]"
 
 

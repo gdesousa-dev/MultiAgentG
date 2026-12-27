@@ -7,10 +7,9 @@ gate and the hook semantics it runs under are the product's own —`HOOKS`,
 `MODOS` and `sentido_de_hook` of `application.hooks`—, and this module does not
 run the vendored SDK: loading one for real is
 `tests/multiagentg/test_vendor_plugins.py`, in its own process. Where a loaded
-plugin makes no difference (the sweep of undeclared folders, a declaration that
-is refused before loading), the loader is stopped with the reason it already
-gives when the vendored tree is not there, so nothing of a plugin nobody
-declared is ever read.
+plugin makes no difference (a declaration that is refused before loading), the
+loader is stopped with the reason it already gives when the vendored tree is not
+there. The discovery of undeclared folders is `test_plugins_discovery.py`.
 """
 
 import json
@@ -408,21 +407,38 @@ def test_with_the_switch_off_nothing_is_read(tmp_path: Path, monkeypatch):
     assert resultado.rechazados == ()
 
 
-def test_a_folder_that_nobody_declares_is_refused_with_that_fact(
+def test_a_folder_that_nobody_declares_is_discovered_with_no_hook(
     tmp_path: Path, monkeypatch
 ):
     carpeta_estado = _estado(tmp_path, monkeypatch)
-    _plugin_en_disco(carpeta_estado / "plugins" / "falso")
+    (carpeta_estado / "plugins" / "falso").mkdir()
     (carpeta_estado / "plugins" / "sueltito").mkdir()
+    (carpeta_estado / "plugins.toml").write_text(
+        '[[plugins]]\nname = "falso"\nsource = "falso"\n\n'
+        '[plugins.hooks]\npre_tool = "allow"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "multiagentg.infrastructure.plugins.registro.cargar",
+        lambda ruta: _plugin(ruta.name),
+    )
+    declarado_, suelto = cargar_declarados().cargados
+    assert (declarado_.origin, suelto.origin) == ("manifest", "global-discovery")
+    assert len(declarado_.admitidos) == 1
+    assert suelto.admitidos == ()
+    assert "no está declarado en plugins.toml" in suelto.rechazados[0].motivo
+
+
+def test_a_plugin_that_cannot_load_runs_nothing(tmp_path: Path, monkeypatch):
+    carpeta_estado = _estado(tmp_path, monkeypatch)
+    _plugin_en_disco(carpeta_estado / "plugins" / "falso")
     (carpeta_estado / "plugins.toml").write_text(
         '[[plugins]]\nname = "falso"\nsource = "falso"\n', encoding="utf-8"
     )
     _sin_vendido(monkeypatch)
     resultado = cargar_declarados()
-    assert resultado.cargados == ()  # a declared plugin that cannot load runs nothing
-    rechazos = dict(resultado.rechazados)
-    assert "falso" in rechazos
-    assert "no está declarado en plugins.toml" in rechazos["sueltito"]
+    assert resultado.cargados == ()
+    assert "falso" in dict(resultado.rechazados)
 
 
 def test_a_source_that_leaves_the_plugins_folder_is_refused(
@@ -464,3 +480,10 @@ def test_a_corrupt_manifest_stops_everything_with_its_reason(
     resultado = cargar_declarados()
     assert resultado.cargados == ()
     assert "corrupto" in dict(resultado.rechazados)["plugins.toml"]
+
+
+def test_a_loaded_plugin_built_as_before_has_no_parts():
+    """`entries` came after the four fields there were, positional ones included."""
+    plugin = PluginCargado("falso", "1.0.0", ".", ())
+    assert plugin == PluginCargado(name="falso", version="1.0.0", path=".", hooks=())
+    assert plugin.entries is None

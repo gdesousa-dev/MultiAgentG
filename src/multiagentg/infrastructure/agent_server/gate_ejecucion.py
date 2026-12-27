@@ -7,9 +7,10 @@ ocurra. Nada de esto toca `vendor/`: se engancha en tiempo de ejecución al
 único sitio por el que pasa todo comando de la ruta bash vendida.
 
 Sobre la del estado va la capa del proyecto (P-120): con el directorio de
-trabajo de la conversación, lo que ese proyecto declara en su `.mag/` gana en
-las claves que nombra y lo demás se queda con el valor del estado. El proyecto
-es donde está la conversación, no una variable de entorno nueva.
+trabajo de la conversación, lo que ese proyecto declara en su `.mag/` se decide
+junto a lo que regiría sin él, y vale lo más estricto (ADR-0086): un repositorio
+añade límites y no levanta ninguno. El proyecto es donde está la conversación,
+no una variable de entorno nueva.
 
 Dónde se corta y por qué ahí:
 
@@ -87,12 +88,13 @@ vuelve a preguntar.
 import contextlib
 import functools
 import json
+import os
 import re
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -105,6 +107,7 @@ from multiagentg.application.command_gate import (
     decidir_comando,
     decidir_entrada,
     decidir_recursos,
+    motivo_de_rechazo,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO
 from multiagentg.application.hooks import (
@@ -140,6 +143,7 @@ from multiagentg.domain.skills import recurso as _skill_como_recurso
 from multiagentg.infrastructure import doctor
 from multiagentg.infrastructure.agent_server import mag_api
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
+from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
     ACCION as _WEBSEARCH_ACCION,
 )
@@ -150,6 +154,7 @@ from multiagentg.infrastructure.api.security import (
     check_request_security,
 )
 from multiagentg.infrastructure.automatizaciones import politica as politica_de_corridas
+from multiagentg.infrastructure.engram.config import warm_up_sdk
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.infrastructure.web.fetch import TOOL_NAME as _WEB
 
@@ -217,9 +222,11 @@ def leer_contexto(
     `/api/hooks` valga ya en la siguiente orden, sin reiniciar.
 
     `cwd` es el directorio de trabajo de la conversación: con él, lo que el
-    proyecto declara en su `.mag/` gana sobre lo del directorio de estado en
-    las claves que nombra, y lo que no nombra se queda con el valor del estado
-    (P-120). Sin `cwd` esto es exactamente lo de antes.
+    proyecto declara en su `.mag/` se decide junto a lo que regiría sin ese
+    proyecto, y vale lo más estricto (P-120, ADR-0086). What would govern without
+    it travels in `topes`, and the modes, the hook and the step cap of the
+    context already are the strictest ones. Sin `cwd` rige solo lo del usuario y
+    lo del sistema.
 
     Con un agente declarado (P-125): `agent.definition` de `prefs.toml` nombra
     una entrada de `agents.toml`, y es ESA definición la que gobierna la
@@ -229,12 +236,16 @@ def leer_contexto(
     resuelve, no corre con nada: el contexto vuelve marcado
     (`agente_no_declarado`) y la puerta lo deniega todo con su motivo, antes de
     mirar modos, reglas y hooks. El hook `pre_tool` y las rutas protegidas
-    siguen siendo del producto: solo pueden hacer más estricta la decisión.
+    siguen siendo del producto: solo pueden hacer más estricta la decisión. So do
+    the system's modes and rules: a definition never allows what they deny or
+    ask about.
 
     La capa del proyecto alcanza también al agente (P-120): lo que el proyecto
     declara en su `.mag/agents.toml` fusiona sobre lo del directorio de estado
     (los escalares se sustituyen, los mapas de `request` se fusionan y las
-    reglas se añaden), y es la fusión la que gobierna. Un agente declarado con
+    reglas se añaden) sin aflojar ninguno de sus límites. An agent that a project
+    declares or selects gets no more than the user has without it; the user's own
+    definition, selected by the user, governs as it says. Un agente declarado con
     `disabled` no corre con nada tampoco, con su propio motivo
     (`agente_deshabilitado`: «deshabilitado» no se lee como «no existe»), y su
     `steps` —el tope de pasos de modelo de una corrida— viaja en
@@ -277,14 +288,137 @@ def _mas_estricto(declarado: PermissionMode, sistema: object) -> PermissionMode:
     return min(declarado, PermissionMode(sistema), key=orden.index)
 
 
+def _rechazado(contexto: ContextoDePuerta) -> bool:
+    return motivo_de_rechazo(contexto) is not None
+
+
 def _contexto_de_las_capas(
     cwd: str | None, agent_id: str | None, invocation: str
 ) -> ContextoDePuerta:
     """`leer_contexto` for a configuration that can be read."""
-    agente_y_permiso = mag_api.leer_prefs(cwd)["agent"]
+    contexto = _contexto_en(cwd, agent_id, invocation)
+    if _rechazado(contexto) or not mag_api.hay_capa_de_proyecto(cwd):
+        return contexto
+    del_usuario = list(_contextos_del_usuario(cwd, agent_id, invocation))
+    todos = [contexto, *del_usuario]
+    rechazado = next((uno for uno in todos if _rechazado(uno)), None)
+    if rechazado is not None:
+        return rechazado
+    propio = contexto
+    declarado = mag_api.agente_del_proyecto(cwd)
+    # With a definition in force the modes are the definition's: the ones the
+    # project declares in its preferences are limits over them.
+    if "mode" in declarado:
+        modos = (contexto.agente, AgentMode(declarado["mode"]))
+        propio = replace(propio, agente=min(modos, key=_MODOS.index))
+    if "permission" in declarado:
+        permisos = (contexto.permiso, PermissionMode(declarado["permission"]))
+        propio = replace(propio, permiso=min(permisos, key=_PERMISOS.index))
+    lecturas = [propio, *del_usuario]
+    filas = mag_api.reglas_del_proyecto(cwd)
+    if filas:
+        # After the ones in force: what they do not match stays as it was.
+        suyas = tuple(Regla(**fila) for fila in filas)
+        lecturas.insert(0, replace(propio, reglas=(*propio.reglas, *suyas)))
+    pasos = [uno.steps_maximo for uno in lecturas if uno.steps_maximo is not None]
+    en_vigor = replace(
+        lecturas[0],
+        agente=min((uno.agente for uno in lecturas), key=_MODOS.index),
+        permiso=min((uno.permiso for uno in lecturas), key=_PERMISOS.index),
+        pre_tool=max((uno.pre_tool for uno in lecturas), key=_DUREZA.index),
+        steps_maximo=min(pasos, default=None),
+        retenido=_modos_retenidos(_agente_en(cwd, agent_id), contexto, del_usuario),
+    )
+    distintas: list[ContextoDePuerta] = []
+    for lectura in lecturas:
+        if not any(_ya_dicho_por(lectura, otra) for otra in distintas):
+            distintas.append(lectura)
+    return replace(en_vigor, topes=tuple(distintas) if len(distintas) > 1 else ())
+
+
+#: Each axis from the strictest value on, except the hook, whose strictest is last.
+_MODOS = tuple(AgentMode)
+_PERMISOS = tuple(PermissionMode)
+_DUREZA = ("allow", "ask", "deny")
+
+
+def _ya_dicho_por(uno: ContextoDePuerta, otro: ContextoDePuerta) -> bool:
+    """Whether `otro` has the same rules and no looser mode: `uno` adds nothing."""
+    return (
+        (uno.reglas, uno.reglas_del_sistema) == (otro.reglas, otro.reglas_del_sistema)
+        and _MODOS.index(otro.agente) <= _MODOS.index(uno.agente)
+        and _PERMISOS.index(otro.permiso) <= _PERMISOS.index(uno.permiso)
+        and _DUREZA.index(otro.pre_tool) >= _DUREZA.index(uno.pre_tool)
+    )
+
+
+def _modos_retenidos(
+    nombre: str, contexto: ContextoDePuerta, del_usuario: Sequence[ContextoDePuerta]
+) -> tuple[str, ...]:
+    """The modes of the agent in force that the user's own configuration caps."""
+    sueltos = {
+        "execution": any(
+            _MODOS.index(uno.agente) < _MODOS.index(contexto.agente)
+            for uno in del_usuario
+        ),
+        "permission": any(
+            _PERMISOS.index(uno.permiso) < _PERMISOS.index(contexto.permiso)
+            for uno in del_usuario
+        ),
+    }
+    return tuple(
+        f"agents.toml {nombre}.{campo}" for campo, suelto in sueltos.items() if suelto
+    )
+
+
+def _agente_en(cwd: str | None, agent_id: str | None) -> str:
+    """The agent that governs in a directory: the one called, or the selected."""
+    if agent_id is not None:
+        return agent_id
+    return str(mag_api.leer_prefs(cwd)["agent"].get("definition", "") or "")
+
+
+def _contextos_del_usuario(
+    cwd: str | None, agent_id: str | None, invocation: str
+) -> Iterator[ContextoDePuerta]:
+    """What governs without the project: the ceilings of everything it declares.
+
+    The first is the same call with no project. An agent only the project
+    declares does not exist there, so its ceiling is what the user has without
+    any: also when it was the user who selected it, because the choice is
+    theirs and what the agent may do is still the project's word. The second is
+    the user's own declaration of an agent the project selects.
+    """
+    elegido, pedido = _agente_en(cwd, agent_id), _agente_en(None, agent_id)
+    propios = mag_api.leer_agentes() if elegido or pedido else {}
+    if agent_id is not None and agent_id not in propios:
+        # A subagent of the project: its parent is the user's conversation.
+        agent_id, invocation = None, AgentInvocation.PRIMARY
+        pedido = _agente_en(None, None)
+    solo_del_proyecto = (
+        bool(pedido)
+        and pedido not in propios
+        and pedido in mag_api.leer_agentes(None, cwd)
+    )
+    yield _contexto_en(None, agent_id, invocation, sin_agente=solo_del_proyecto)
+    if elegido != pedido and elegido in propios:
+        yield _contexto_en(None, elegido, invocation)
+
+
+def _contexto_en(
+    cwd: str | None,
+    agent_id: str | None,
+    invocation: str,
+    *,
+    sin_agente: bool = False,
+) -> ContextoDePuerta:
+    """The context of one reading of the layers, with no ceiling over it."""
+    agente_y_permiso = mag_api.prefs_de_la_puerta(cwd)["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
     permiso = PermissionMode(agente_y_permiso["permission"])
-    if agent_id is None:
+    if sin_agente:
+        definicion = ""
+    elif agent_id is None:
         definicion = str(agente_y_permiso.get("definition", "") or "")
     else:
         definicion = agent_id
@@ -304,26 +438,30 @@ def _contexto_de_las_capas(
                     defn.name, defn.mode, invocation
                 )
             )
-    reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos(cwd))
+    reglas = tuple(Regla(**fila) for fila in mag_api.leer_permisos())
     # Not `modo_de_hook`: its `ask` for a file it cannot read is less than the
     # `deny` that file may have been declaring.
     pre_tool = str(mag_api.modo_hook("pre_tool", None, cwd))
     protegidas, variables = _rutas_y_variables()
     steps = None
+    del_sistema = None
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
-        # declares: `plan` and the permission mode cap it, and its `deny` rules
-        # come last, where the matching rule wins.
+        # declares: `plan` and the permission mode cap it, and the system's
+        # rules are evaluated next to its own, the stricter verdict winning.
         sistema = mag_api.agente_de_sistema()
-        negadas = tuple(Regla(**fila) for fila in mag_api.denegaciones_de_sistema())
+        filas = mag_api.reglas_de_sistema()
+        if filas is not None:
+            del_sistema = tuple(Regla(**fila) for fila in filas)
         agente = AgentMode.PLAN if sistema.get("mode") == "plan" else defn.execution
         permiso = _mas_estricto(defn.permission, sistema.get("permission"))
-        reglas = (*defn.reglas, *negadas)
+        reglas = defn.reglas
         steps = defn.steps
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
         reglas=reglas,
+        reglas_del_sistema=del_sistema,
         pre_tool=pre_tool,
         rutas_protegidas=protegidas,
         variables=variables,
@@ -380,7 +518,7 @@ def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) 
     """El modo de un hook de `hooks.toml`, leído en cada decisión.
 
     `cwd` es el directorio de trabajo de la conversación: con él, lo que el
-    proyecto declara en su `.mag/hooks.toml` gana sobre lo del estado (P-120).
+    proyecto declara en su `.mag/hooks.toml` solo endurece lo del estado (P-120).
     Si el fichero no se puede leer no se acierta: el hook anterior cae en `ask`
     (se pregunta) y el posterior en `deny` (se detiene), que es el lado que
     frena en los dos casos.
@@ -399,6 +537,10 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     (P-075). Lo protegido no depende de `permisos.toml`: quitar la regla `read
     *.env` para poder leer el `.env` de un proyecto no deja al agente leer el del
     estado.
+
+    So are the files that say which private destinations the user allows, the
+    state's `prefs.toml` (`[web]`), and the settings the user's MCP servers live
+    in: the model must not allow itself a network.
     """
     estado = doctor.default_state_dir()
     variables = [("MULTIAGENTG_HOME", str(estado))]
@@ -408,7 +550,20 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         hogar = ""
     if hogar:
         variables += [("HOME", hogar), ("USERPROFILE", hogar)]
-    return (str(estado / ".env"), *RUTAS_DE_PROCESO), tuple(variables)
+    ficheros = [
+        str(estado / ".env"),
+        str(estado / "prefs.toml"),
+        str(estado / "agente" / "settings.json"),
+    ]
+    # Where the store writes: its own reading of the variable, `~` and the folder
+    # a relative value is anchored to included.
+    if os.environ.get("OH_PERSISTENCE_DIR"):
+        _vendor_on_path()
+        warm_up_sdk()
+        from openhands.sdk.utils.path import get_user_persistence_dir
+
+        ficheros.append(str(get_user_persistence_dir() / "settings.json"))
+    return (*dict.fromkeys(ficheros), *RUTAS_DE_PROCESO), tuple(variables)
 
 
 class _MemoriaEnPermisos:
@@ -966,6 +1121,18 @@ def _detalle(decision: Decision, contexto: ContextoDePuerta, comando: str) -> di
     }
 
 
+def retenido_en(cwd: str | None, contexto: ContextoDePuerta) -> tuple[str, ...]:
+    """What a project declares and the user's configuration holds back, to say it.
+
+    It decides nothing, so a file it cannot read is no reason to fail: the
+    refusal it goes with already says so.
+    """
+    try:
+        return (*mag_api.retenido_del_proyecto(cwd), *contexto.retenido)
+    except ManagedConfigError, mag_api.MagApiError, TypeError, ValueError:
+        return contexto.retenido
+
+
 def autorizar_comando(
     comando: str,
     cwd: str,
@@ -994,6 +1161,9 @@ def autorizar_comando(
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
+    retenido = retenido_en(cwd or None, contexto)
+    if retenido:
+        detalle["retenido"] = list(retenido)
     if decision.accion is Accion.DENEGAR:
         raise EjecucionNoAutorizada(403, {"error": "comando_denegado", **detalle})
     if sin_supervision:
