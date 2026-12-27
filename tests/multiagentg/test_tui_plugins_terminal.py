@@ -95,7 +95,7 @@ def test_the_list_is_painted_even_when_the_server_does_not_answer(estado):
                     break
             return _lineas_de(app)
 
-    assert asyncio.run(caso()) == [
+    assert [linea.split(" (")[0] for linea in asyncio.run(caso())] == [
         "equipo.aviso [apagado]",
         "falso-de-b33 [activo] compacto=True",
     ]
@@ -105,11 +105,11 @@ def test_one_line_carries_the_state_and_the_options():
     """The line of a plugin says its state and its options, in that order."""
     assert (
         _linea_de_terminal(PluginTerminal(nombre="x", activo=True, motivo=""))
-        == "x [activo]"
+        == "x [activo] enabled=true origin=global-discovery options={}"
     )
     assert (
         _linea_de_terminal(
             PluginTerminal(nombre="x", activo=False, motivo="", opciones={"a": 1})
         )
-        == "x [apagado] a=1"
+        == 'x [apagado] a=1 enabled=false origin=global-discovery options={"a":1}'
     )

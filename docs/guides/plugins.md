@@ -10,7 +10,7 @@ the `plugins/` folder of that same directory.
 # <state>/plugins.toml
 
 [[plugins]]
-name = "mi-plugin"          # a-z, 0-9, _ and -, at most 32
+name = "mi-plugin"          # a plugin id, see "Turning plugins on and off"
 source = "mi-plugin"        # relative to <state>/plugins, or absolute (see below)
 
 [plugins.hooks]             # only the four points of the turn
@@ -171,6 +171,44 @@ inside the plugin, or past its first 20,000 entries, is not.
 
 What `list`, `check` and `update` print of a plugin's files is escaped, so a
 version or a reason stays in its own field and carries no terminal sequence.
+
+## Turning plugins on and off
+
+A `control` array turns plugins on and off without touching their declaration.
+Each entry is an id, `*` or a prefix wildcard (`team.*`, every id that starts
+with `team.`), with one leading `-` to turn off. Nothing is trimmed: no spaces,
+no uppercase. An id is 1 to 64 of `a-z 0-9 _ . -`, starting with a letter or a
+digit. The last entry that matches a plugin decides it; a plugin nothing matches
+is on.
+
+| Layer, lowest first | Document | May hold |
+|---|---|---|
+| state | `<state>/plugins.toml` | `control` (before the first `[[plugins]]`) and `[[plugins]]` |
+| project | `<project>/.mag/plugins.toml` or `.jsonc` | `control` only; it can only turn off |
+| system | `plugins.toml` or `.jsonc` in the system directory (`managed-config.md`) | `control` only |
+
+```toml
+control = ["-team.*", "team.status"]
+```
+
+The arrays are read one after another, so the system layer has the last word.
+The project layer never turns on what the state layer turned off (ADR-0087).
+There is no macOS managed-preferences layer for plugins yet. An invalid project
+document is ignored with a warning; an invalid system document stops the read.
+
+A plugin that is off is listed with `enabled=false` and is not loaded, so it
+takes no place under the cap. No entry creates a plugin, a hook or a source. An
+entry that matches no loadable plugin gets a warning:
+`aviso: <entry> — ningún plugin del inventario se nombra así (inventario: ...)`.
+Folders found by discovery keep the names of before (no dots), and an older
+declared name such as `_x` is still accepted, although only `*` can name it.
+
+A declaration may also carry `options`, a table of strings, booleans, integers,
+finite numbers, arrays and tables, and `runtime = "javascript"`, a grant that is
+recorded and shown and runs nothing yet. Turning a plugin off keeps both.
+Outputs hide the value of any option whose name reads as a credential (token,
+secret, password, key, authorization and the like, in any casing) and any value
+shaped like one.
 
 ## The switch
 

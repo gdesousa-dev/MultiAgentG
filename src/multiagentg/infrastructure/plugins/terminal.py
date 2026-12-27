@@ -52,6 +52,7 @@ from multiagentg.infrastructure.plugins.config import activado
 from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
 from multiagentg.infrastructure.plugins.config import estado as estado_del_producto
 from multiagentg.infrastructure.plugins.manifiesto import PluginNoDeclarado
+from multiagentg.infrastructure.plugins.selection import etiquetas, redacted_options
 
 #: The manifest of this family, in the state directory and apart from
 #: `plugins.toml`: the configuration of the terminal is the terminal's own.
@@ -99,6 +100,28 @@ class PluginTerminal:
     deciding_control: str | None = None
     control_origin: Literal["terminal"] | None = None
     runtime_grant: None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.activo
+
+    def opciones_a_la_vista(self) -> str:
+        """`k=v` of the options as they may be shown, or '' without any."""
+        visibles = redacted_options(dict(self.opciones))
+        return ", ".join(f"{clave}={valor!r}" for clave, valor in visibles.items())
+
+    def etiquetas(self) -> tuple[str, ...]:
+        """The selection fields of a text view."""
+        return etiquetas(
+            {
+                "enabled": self.enabled,
+                "origin": self.origin,
+                "deciding_control": self.deciding_control,
+                "control_origin": self.control_origin,
+                "options": redacted_options(dict(self.opciones)),
+                "runtime_grant": self.runtime_grant,
+            }
+        )
 
 
 @dataclass(frozen=True, slots=True)

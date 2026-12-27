@@ -4025,11 +4025,9 @@ def _run_plugins_terminal(args: argparse.Namespace, stream) -> int:
         situacion = "activo" if plugin.activo else "apagado"
         linea = f"{plugin.nombre}\t{situacion}"
         if plugin.opciones:
-            opciones = ", ".join(
-                f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
-            )
-            linea += f"\topciones: {legible(opciones)}"
+            linea += f"\topciones: {legible(plugin.opciones_a_la_vista())}"
         linea += f"\t({legible(plugin.motivo)})"
+        linea += "".join(f"\t{legible(campo)}" for campo in plugin.etiquetas())
         stream.write(_cabe_en(linea + "\n", stream))
     for entrada, motivo in resultado.rechazados:
         rechazo = f"rechazado: {legible(entrada)} — {legible(motivo)}\n"

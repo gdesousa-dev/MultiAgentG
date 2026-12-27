@@ -392,6 +392,7 @@ def test_the_cli_lists_the_order_the_state_and_the_options(capsys, estado_cli):
 
     assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
     salida = _lineas(capsys)
+    salida = [linea.split("\tenabled=")[0] for linea in salida]
     assert salida[0] == "a-uno\tactivo\t(activado por '*')"
     assert salida[1] == "equipo.aviso\tapagado\t(apagado por '-equipo.aviso')"
     assert salida[2] == "equipo.estado\tactivo\t(activado por '*')"
@@ -648,7 +649,7 @@ def test_the_plugin_cli_discovers_the_project_it_runs_in(tmp_path, monkeypatch, 
         return [linea.split("\t") for linea in _lineas(capsys)]
 
     monkeypatch.chdir(proyecto)
-    assert [(c[0], c[-1]) for c in _campos("list")] == [
+    assert [(c[0], c[4]) for c in _campos("list")] == [
         ("declarado", "origin=manifest"),
         ("propio", "origin=project-discovery"),
         ("global", "origin=global-discovery"),

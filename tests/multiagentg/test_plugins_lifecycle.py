@@ -809,7 +809,8 @@ def test_list_prints_name_source_hooks_and_status_without_running_hooks(
     salida = lifecycle.listar()
     assert salida.codigo == 0
     assert salida.lineas == (
-        "uno\tuno\thooks: pre_tool=allow\tcargado: v1.0.0\torigin=manifest",
+        "uno\tuno\thooks: pre_tool=allow\tcargado: v1.0.0\torigin=manifest"
+        "\tenabled=true\tmotivo=activado por defecto\toptions={}",
     )
     assert ejecutados == []
 
@@ -1258,7 +1259,9 @@ FORJA = "1\torigin=manifest\nbackup\tbackup\thooks: pre_tool=allow\x1b[2K\r\u202
 def _una_por_linea(salida: lifecycle.Salida, campos: int) -> None:
     for linea in salida.lineas:
         assert linea.replace("\t", "").isprintable(), linea
-        assert linea.count("\t") == campos - 1, linea
+        propio, marca, seleccion = linea.partition("\tenabled=")
+        assert propio.count("\t") == campos - 1, linea
+        assert not marca or seleccion.count("\t") == 2, linea
 
 
 def test_the_text_of_a_plugin_cannot_forge_a_line(tmp_path: Path, monkeypatch):
@@ -1271,7 +1274,7 @@ def test_the_text_of_a_plugin_cannot_forge_a_line(tmp_path: Path, monkeypatch):
     registro = Registro()
     listado = lifecycle.listar(cwd=proyecto)
     _una_por_linea(listado, 5)
-    assert listado.lineas[0].endswith("\torigin=project-discovery")
+    assert "\torigin=project-discovery\tenabled=true\t" in listado.lineas[0]
     _una_por_linea(lifecycle.comprobar(cwd=proyecto), 4)
     _una_por_linea(lifecycle.actualizar(registro=registro, cwd=proyecto), 4)
     _una_por_linea(lifecycle.comprobar(registro=registro, cwd=proyecto), 4)
@@ -1327,7 +1330,8 @@ def test_list_adds_the_parts_after_the_fields_there_were(tmp_path: Path, monkeyp
     salida = lifecycle.listar()
     assert salida.codigo == 0
     comun = ["cargado: v1.0.0", "origin=global-discovery"]
-    assert [linea.split("\t")[3:] for linea in salida.lineas] == [
+    antes = [linea.partition("\tenabled=")[0] for linea in salida.lineas]
+    assert [linea.split("\t")[3:] for linea in antes] == [
         [*comun, "parts=server,tui,rpc"],
         comun,
         [*comun, "parts=tui", "terminal_only=true"],

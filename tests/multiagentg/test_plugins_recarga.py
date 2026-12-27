@@ -429,6 +429,12 @@ def test_the_route_follows_the_declaration_without_a_restart(
         "source": "falso",
         "hooks": [decision],
         "origin": "manifest",
+        "enabled": True,
+        "deciding_control": None,
+        "control_origin": None,
+        "motivo": "activado por defecto",
+        "options": {},
+        "runtime_grant": None,
     }
 
     # Out of the manifest, the same folder is discovered and keeps no hook.

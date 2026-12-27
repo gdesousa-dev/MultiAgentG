@@ -74,6 +74,11 @@ mechanism and not an approximation of it.
   rechazado: falso-de-b3 — ningún plugin descubierto se nombra así (...)
   ```
 
+  Each line, here and in `mag tui`, ends with `enabled`, `origin`,
+  `deciding_control`, `control_origin` and `options`, with credential values
+  hidden. The layered `control` arrays of `plugins.md` do not apply to this
+  family.
+
   It reads the `--state-dir` given and writes nothing: `plugins_terminal.toml`
   is written by hand. The separate `plugins.toml` manifest may be written by
   hand or changed with `mag plugin add` and `mag plugin remove`; see

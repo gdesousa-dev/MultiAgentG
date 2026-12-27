@@ -16,13 +16,19 @@ from multiagentg.domain.plugin_selection import (
     select,
 )
 from multiagentg.infrastructure import managed_config
-from multiagentg.infrastructure.plugins import lifecycle, registro
+from multiagentg.infrastructure.plugins import lifecycle, registro, superficie
+from multiagentg.infrastructure.plugins.cargador import (
+    PluginCargado,
+    PluginNoCargable,
+)
 from multiagentg.infrastructure.plugins.manifiesto import (
     PluginDeclarado,
     PluginNoDeclarado,
     declarado,
 )
 from multiagentg.infrastructure.plugins.registro import cargar_declarados
+from multiagentg.infrastructure.plugins.selection import redacted_options
+from multiagentg.presentation import cli
 
 
 def _controls(*texts: str) -> list[Control]:
@@ -329,3 +335,163 @@ def test_removing_keeps_the_controls_and_adding_writes_name_and_source(capas):
     )
     lifecycle.quitar("a", manifest, capas.env)
     assert '# mine\ncontrol = ["-a"]\n' in manifest.read_text(encoding="utf-8")
+
+
+def _declare(read, rows: str, *names: str) -> None:
+    for name in names:
+        (read.root / "state/plugins" / name).mkdir(exist_ok=True)
+    (read.root / "state/plugins.toml").write_text(rows, encoding="utf-8")
+
+
+def _row(name: str, more: str = "") -> str:
+    return f'[[plugins]]\nname = "{name}"\nsource = "{name}"\n{more}'
+
+
+@pytest.fixture
+def loaded(monkeypatch) -> list[str]:
+    """A loader that records the names it loads; `broken` does not load."""
+    names: list[str] = []
+
+    def loader(candidato):
+        def load(path):
+            if path.name == "broken":
+                raise PluginNoCargable("broken")
+            names.append(candidato.declaracion.name)
+            return PluginCargado(
+                name=candidato.declaracion.name,
+                version="1",
+                path=str(path),
+                hooks=(),
+            )
+
+        return load
+
+    monkeypatch.setattr(registro, "cargador_de", loader)
+    return names
+
+
+def test_a_disabled_candidate_is_not_loaded_and_takes_no_slot(capas, loaded):
+    rows = 'control = ["-a"]\n' + "".join(map(_row, ("a", "broken", "b", "c")))
+    _declare(capas, rows, "a", "broken", "b", "c")
+    capas.env["MAG_PLUGINS_PLUGINS_ACTIVOS"] = "1"
+    result = capas(None)
+    assert loaded == ["b"]
+    assert [name for name, _ in result.rechazados] == ["broken", "c"]
+    assert result.avisos == ()
+    assert result.seleccion["c"].enabled and not result.seleccion["a"].enabled
+    loaded.clear()
+    _declare(capas, rows.replace('["-a"]', '["-a", "a"]'))
+    assert [c.declaracion.name for c in capas(None).cargados] == ["a"]
+    assert loaded == ["a"]
+
+
+def test_controls_match_loadable_candidates_and_the_rest_warn(capas, loaded):
+    rows = 'control = ["-zz", "bad.d", "-a"]\n' + _row("a")
+    _declare(capas, rows, "a")
+    _found(capas, "bad.d")
+    result = capas(None, 'control = ["-zz", "a"]\n')
+    reason = "ningún plugin del inventario se nombra así (inventario: a)"
+    assert result.avisos == (("-zz", reason), ("bad.d", reason), ("-zz", reason))
+    assert capas(None, "", nombre="a").avisos == (("-zz", reason), ("bad.d", reason))
+    (capas.root / "state/plugins.toml").write_text('control = ["x"]\n')
+    (capas.root / "state/plugins/a").rmdir()
+    (capas.root / "state/plugins/bad.d.js").unlink()
+    assert capas(None).avisos == (("x", "ningún plugin del inventario se nombra así"),)
+
+
+def test_off_reads_no_document(capas, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("a document was read")
+
+    monkeypatch.setattr(managed_config, "read_source", fail)
+    monkeypatch.setattr(registro, "leer_estado", fail)
+    monkeypatch.setattr(registro, "candidatos", fail)
+    capas.env["MAG_PLUGINS"] = "0"
+    assert capas.read() == registro.Resultado(encendido=False)
+
+
+SENTINEL = "s3ntinel-value"
+
+
+def test_every_output_says_the_selection_and_hides_credentials(
+    capas, loaded, monkeypatch
+):
+    token = "ghp_" + "a1" * 10
+    options = (
+        f'options = {{api-key = "{SENTINEL}", n = [{{pw_password = "x"}}], '
+        f't = "{token}", ok = "plain\\n\\u001b", on = true}}\n'
+    )
+    _declare(capas, _row("a", options) + _row("b", options), "a", "b")
+    project = capas.root / "project"
+    (project / ".mag/plugins.toml").write_text('control = ["-a"]\n')
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    status = superficie.estado_de_plugins(project)
+    off, on = status["plugins"]
+    assert (off["enabled"], off["version"], off["hooks"]) == (False, "", [])
+    assert (off["deciding_control"], off["control_origin"]) == ("-a", "project")
+    assert off["motivo"] == "apagado por '-a'" and off["origin"] == "manifest"
+    assert (on["enabled"], on["deciding_control"], on["control_origin"]) == (
+        True,
+        None,
+        None,
+    )
+    assert on["motivo"] == "activado por defecto" and on["runtime_grant"] is None
+    assert on["options"]["ok"] == "plain\\n\\x1b" and on["options"]["on"] is True
+    assert on["options"]["api-key"] == "<hidden value: credential option>"
+    listed = lifecycle.listar(capas.env, cwd=project)
+    assert "\tdisabled\torigin=manifest\tenabled=false\t" in listed.lineas[0]
+    assert "\tdeciding_control=-a\tcontrol_origin=project\t" in listed.lineas[0]
+    assert "enabled=true\tmotivo=activado por defecto\toptions={" in listed.lineas[1]
+    checked = lifecycle.comprobar(entorno=capas.env, cwd=project)
+    updated = lifecycle.actualizar("a", entorno=capas.env, cwd=project)
+    assert checked.codigo == updated.codigo == 0
+    assert checked.lineas[0].endswith("\tdisabled")
+    assert updated.lineas[0].endswith("\tdisabled")
+    everything = str((status, listed, checked, updated))
+    for secret in (SENTINEL, token, "pw_password': 'x"):
+        assert secret not in everything
+
+
+def test_the_commands_warn_and_report_a_refused_system_document(capas, loaded):
+    _declare(capas, 'control = ["zz"]\n' + _row("a"), "a")
+    warning = "aviso: zz — ningún plugin del inventario se nombra así (inventario: a)"
+    for command in (lifecycle.listar, lifecycle.comprobar, lifecycle.actualizar):
+        assert command(entorno=capas.env).lineas[-1] == warning
+    (capas.root / "system/plugins.toml").write_text("plugins = []\n")
+    for command in (lifecycle.listar, lifecycle.comprobar, lifecycle.actualizar):
+        refused = command(entorno=capas.env)
+        assert refused.codigo == 1 and "plugins.toml" in refused.lineas[0]
+
+
+def test_the_terminal_view_hides_credentials_and_says_the_selection(tmp_path, capsys):
+    (tmp_path / "plugins/a").mkdir(parents=True)
+    (tmp_path / "plugins_terminal.toml").write_text(
+        f'plugins = [{{name = "a", options = {{token = "{SENTINEL}", on = true}}}}]\n'
+    )
+    assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
+    printed = capsys.readouterr().out
+    assert SENTINEL not in printed and "runtime_grant" not in printed
+    assert "\tenabled=true\torigin=global-discovery\t" in printed
+    assert "\tcontrol_origin=terminal\toptions={" in printed
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        *["accessToken", "clientSecret", "openaiApiKey", "APIKey", "apikeys"],
+        *["API-KEY", "x.api.key", "private_key", "privateKey", "access_key"],
+        *["secretAccessKey", "signing_key", "ssh_key", "Authorization", "auth"],
+        *["basicAuth", "bearer", "credential", "Credentials", "passphrase"],
+        *["pwd", "db_pwd", "tokens", "secrets", "passwords", "cookie", "claves"],
+    ],
+)
+def test_a_credential_key_hides_its_whole_value(key):
+    for value in (SENTINEL, 7, [SENTINEL], {"inner": SENTINEL}):
+        assert redacted_options({"a": [{key: value}]}) == {
+            "a": [{key: "<hidden value: credential option>"}]
+        }
+
+
+@pytest.mark.parametrize("key", ["author", "keyboard", "key", "monkey", "path", "url"])
+def test_an_ordinary_key_keeps_its_value(key):
+    assert redacted_options({key: "plain"}) == {key: "plain"}

@@ -85,6 +85,7 @@ from pathlib import Path
 from shlex import split as separar
 from typing import Any, ClassVar
 
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingsMap
 from textual.containers import Horizontal, Vertical
@@ -188,12 +189,13 @@ def _linea_de_terminal(plugin: PluginTerminal) -> str:
     it receives the entry, not only the name.
     """
     situacion = "activo" if plugin.activo else "apagado"
+    partes = [f"{plugin.nombre} [{situacion}]"]
     if plugin.opciones:
-        opciones = ", ".join(
-            f"{clave}={valor!r}" for clave, valor in plugin.opciones.items()
-        )
-        return f"{plugin.nombre} [{situacion}] {legible(opciones)}"
-    return f"{plugin.nombre} [{situacion}]"
+        partes.append(legible(plugin.opciones_a_la_vista()))
+    if plugin.motivo:
+        partes.append(f"({legible(plugin.motivo)})")
+    partes.extend(legible(campo) for campo in plugin.etiquetas())
+    return " ".join(partes)
 
 
 def _visible(texto: str) -> str:
@@ -836,8 +838,12 @@ class TuiApp(App):
         """
         lista = self.query_one("#plugins", OptionList)
         lista.clear_options()
-        for plugin in terminal.resolver().plugins:
-            lista.add_option(_linea_de_terminal(plugin))
+        resultado = terminal.resolver()
+        # `Text`: a line carries brackets, which markup would take for tags.
+        for plugin in resultado.plugins:
+            lista.add_option(Text(_linea_de_terminal(plugin)))
+        for entrada, motivo in resultado.rechazados:
+            lista.add_option(Text(f"rechazado: {legible(entrada)} — {legible(motivo)}"))
 
     def on_option_list_option_selected(self, evento: OptionList.OptionSelected) -> None:
         """Open the conversation the person chose from the list.

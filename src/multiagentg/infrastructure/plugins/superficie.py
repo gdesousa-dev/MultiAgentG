@@ -34,12 +34,15 @@ from pathlib import Path
 from typing import Protocol
 
 from multiagentg.infrastructure.plugins.descubrimiento import legible
+from multiagentg.infrastructure.plugins.manifiesto import PluginDeclarado
 from multiagentg.infrastructure.plugins.recarga import registro_del_proceso
 from multiagentg.infrastructure.plugins.registro import (
     MANIFIESTO,
     Cargado,
+    Resultado,
     cargar_declarados,
 )
+from multiagentg.infrastructure.plugins.selection import SelectionDecision, campos
 
 #: One read at a time: the registry of the process is not shared between threads.
 _LECTURA = threading.Lock()
@@ -71,6 +74,40 @@ def _nombre(cargado: Cargado) -> str:
     return cargado.declaracion.name
 
 
+def _seleccion(decision: SelectionDecision, declaracion: PluginDeclarado) -> dict:
+    return campos(decision, declaracion.options, declaracion.runtime)
+
+
+def _plugins(resultado: Resultado) -> list[dict]:
+    """The loaded and the disabled ones, in the order of the inventory."""
+    cargados = {c.declaracion.name: c for c in resultado.cargados}
+    salida: list[dict] = []
+    for candidato in resultado.candidatos:
+        declaracion = candidato.declaracion
+        if candidato.ruta is None:
+            continue
+        decision = resultado.seleccion[declaracion.name]
+        cargado = cargados.get(declaracion.name)
+        if not decision.enabled:
+            nombre, version, decisiones = declaracion.name, "", []
+        elif cargado is not None:
+            nombre, version = _nombre(cargado), legible(cargado.cargado.version)
+            decisiones = [_decision(d) for d in cargado.decisiones]
+        else:
+            continue
+        salida.append(
+            {
+                "name": nombre,
+                "version": version,
+                "source": legible(declaracion.source),
+                "hooks": decisiones,
+                "origin": candidato.origin,
+                **_seleccion(decision, declaracion),
+            }
+        )
+    return salida
+
+
 def estado_de_plugins(cwd: Path | str | None = None) -> dict:
     """The plugin system as it is right now: found, admitted and refused.
 
@@ -94,16 +131,7 @@ def estado_de_plugins(cwd: Path | str | None = None) -> dict:
         resultado = cargar_declarados(registro=registro_del_proceso(), cwd=cwd)
     if not resultado.encendido:
         return {"on": False}
-    plugins = [
-        {
-            "name": _nombre(cargado),
-            "version": legible(cargado.cargado.version),
-            "source": legible(cargado.declaracion.source),
-            "hooks": [_decision(d) for d in cargado.decisiones],
-            "origin": cargado.origin,
-        }
-        for cargado in resultado.cargados
-    ]
+    plugins = _plugins(resultado)
     return {
         "on": True,
         "plugins": plugins,

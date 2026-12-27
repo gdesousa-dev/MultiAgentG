@@ -46,6 +46,7 @@ from typing import Any
 import tomlkit
 from tomlkit.items import AoT
 
+from multiagentg.infrastructure.managed_config import ManagedConfigError
 from multiagentg.infrastructure.plugins import config
 from multiagentg.infrastructure.plugins import registro as registro_declarado
 from multiagentg.infrastructure.plugins.cargador import PluginCargado
@@ -62,6 +63,13 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     validar_nombre,
 )
 from multiagentg.infrastructure.plugins.recarga import Registro
+from multiagentg.infrastructure.plugins.selection import (
+    campos,
+    decidir,
+    etiquetas,
+    leer_capas,
+    sin_coincidencia,
+)
 
 
 class PluginLifecycleError(ValueError):
@@ -463,6 +471,14 @@ def _error_del_manifiesto(resultado: registro_declarado.Resultado) -> str:
     return dict(resultado.rechazados).get("plugins.toml", "")
 
 
+#: What is said of a plugin a control turned off.
+APAGADO = "disabled"
+
+
+def _advertencias(avisos: tuple[tuple[str, str], ...]) -> list[str]:
+    return [_linea(f"aviso: {texto} — {motivo}") for texto, motivo in avisos]
+
+
 def _origen(candidato: registro_declarado.Candidato) -> str:
     return f"origin={candidato.origin}"
 
@@ -501,20 +517,28 @@ def listar(
         desde_entorno(entorno)
     except PluginsConfigInvalida as exc:
         return _fallo(exc)
-    resultado = registro_declarado.cargar_declarados(
-        ruta_manifiesto, entorno, registro, cwd=cwd
-    )
+    try:
+        resultado = registro_declarado.cargar_declarados(
+            ruta_manifiesto, entorno, registro, cwd=cwd
+        )
+    except ManagedConfigError as exc:
+        return _fallo(exc)
     error = _error_del_manifiesto(resultado)
     if error:
         return _fallo(error)
     rechazados = _rechazos(resultado)
-    avisos = dict(resultado.avisos)
+    avisos = dict(resultado.recargas)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
     for candidato in resultado.candidatos:
         declaracion = candidato.declaracion
         partes: tuple[str, ...] = ()
+        decision = None
+        if not candidato.motivo:
+            decision = resultado.seleccion[declaracion.name]
         if candidato.motivo:
             estado = f"rechazado: {candidato.motivo}"
+        elif decision is not None and not decision.enabled:
+            estado = APAGADO
         elif declaracion.name in cargados:
             cargado = cargados[declaracion.name].cargado
             estado, partes = _cargado(cargado), _partes(cargado)
@@ -523,9 +547,14 @@ def listar(
         else:
             motivo = rechazados.get(declaracion.name, "sin resultado")
             estado = f"rechazado: {motivo}"
+        if decision is not None:
+            partes += etiquetas(
+                campos(decision, declaracion.options, declaracion.runtime)
+            )
         lineas.append(
             _linea(*_campos_base(declaracion), estado, _origen(candidato), *partes)
         )
+    lineas += _advertencias(resultado.avisos[len(resultado.recargas) :])
     return Salida(tuple(lineas), 0)
 
 
@@ -546,14 +575,23 @@ def comprobar(
     trial, or the switch off).
     """
     try:
-        declaraciones = _declaraciones(entorno, ruta_manifiesto)
+        ruta = _ruta_del_manifiesto(ruta_manifiesto, entorno)
+        manifiesto = leer_manifiesto(ruta)
+        declaraciones = manifiesto.declaraciones
         if not activado(entorno):
             return Salida(_desactivadas(_seleccion(declaraciones, nombre)), 1)
         desde_entorno(entorno)
         candidatos = registro_declarado.candidatos(declaraciones, entorno, cwd, nombre)
         if nombre is not None and not candidatos:
             raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
-    except (PluginLifecycleError, PluginsConfigInvalida) as exc:
+        controles = registro_declarado.controles_de(manifiesto.documento, ruta.name)
+        capas = leer_capas(controles, cwd, ruta)
+        todos = (
+            candidatos
+            if nombre is None
+            else registro_declarado.candidatos(declaraciones, entorno, cwd)
+        )
+    except (PluginLifecycleError, PluginsConfigInvalida, ManagedConfigError) as exc:
         return _fallo(exc)
     registro = Registro() if registro is None else registro
     lineas: list[str] = []
@@ -571,6 +609,13 @@ def comprobar(
                 )
             )
             codigo = 1
+            continue
+        if not decidir(declaracion.name, capas).enabled:
+            lineas.append(
+                _linea(
+                    declaracion.name, declaracion.source, "baseline=unknown", APAGADO
+                )
+            )
             continue
         inspeccion = registro.inspeccionar(
             candidato.ruta,
@@ -594,6 +639,8 @@ def comprobar(
                 detalle,
             )
         )
+    ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
+    lineas += _advertencias((*capas.avisos, *sin_coincidencia(capas, ids)))
     return Salida(tuple(lineas), codigo)
 
 
@@ -625,10 +672,10 @@ def actualizar(
             raise PluginLifecycleError(error)
         if nombre is not None and not resultado.candidatos:
             raise PluginLifecycleError(registro_declarado.sin_declarar(nombre))
-    except (PluginLifecycleError, PluginsConfigInvalida) as exc:
+    except (PluginLifecycleError, PluginsConfigInvalida, ManagedConfigError) as exc:
         return _fallo(exc)
     rechazados = _rechazos(resultado)
-    avisos = dict(resultado.avisos)
+    avisos = dict(resultado.recargas)
     cargados = {c.declaracion.name: c for c in resultado.cargados}
     lineas: list[str] = []
     codigo = 0
@@ -637,6 +684,8 @@ def actualizar(
         if candidato.motivo:
             detalle = f"sin versión anterior: {candidato.motivo}"
             codigo = 1
+        elif not resultado.seleccion[declaracion.name].enabled:
+            detalle = APAGADO
         elif declaracion.name in avisos:
             detalle = f"última versión válida mantenida: {avisos[declaracion.name]}"
             codigo = 1
@@ -647,4 +696,5 @@ def actualizar(
             detalle = f"sin versión anterior: {motivo}"
             codigo = 1
         lineas.append(_linea(*_campos_base(declaracion), detalle))
+    lineas += _advertencias(resultado.avisos[len(resultado.recargas) :])
     return Salida(tuple(lineas), codigo)

@@ -9,8 +9,9 @@ A project may only disable (ADR-0087): its entries never turn on what the state
 layer turned off.
 """
 
+import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,8 +33,13 @@ FICHERO = "plugins.toml"
 #: The folder of a project that holds its configuration.
 CARPETA_DEL_PROYECTO = ".mag"
 
+#: Searched in the key once lowercased and without separators, so `accessToken`,
+#: `access_token` and plurals are one name. It hides too much rather than too
+#: little (`max_tokens` is hidden).
 _CREDENCIAL = re.compile(
-    r"(^|_)(api_key|apikey|token|secret|password|passwd|clave)(_|$)"
+    "token|secret|password|passwd|passphrase|pwd|clave|bearer|credential|cookie"
+    "|authorization|auth(header)?$"
+    "|(api|private|access|signing|encryption|ssh|master|client)key"
 )
 _OCULTO = "<hidden value: credential option>"
 
@@ -155,6 +161,10 @@ def motivo_de(decision: SelectionDecision) -> str:
     return f"{verbo} por '{decision.deciding.text}'"
 
 
+def _es_credencial(clave: str) -> bool:
+    return _CREDENCIAL.search(re.sub(r"[\W_]", "", clave.casefold())) is not None
+
+
 def redacted_options(value: Any) -> Any:
     """`value` as it may be shown: credentials hidden, nothing that breaks a line."""
     desenvolver = getattr(value, "unwrap", None)
@@ -162,9 +172,7 @@ def redacted_options(value: Any) -> Any:
         value = desenvolver()
     if isinstance(value, dict):
         return {
-            legible(str(k)): _OCULTO
-            if _CREDENCIAL.search(str(k).casefold().replace("-", "_"))
-            else redacted_options(v)
+            legible(str(k)): _OCULTO if _es_credencial(str(k)) else redacted_options(v)
             for k, v in value.items()
         }
     if isinstance(value, list):
@@ -173,3 +181,32 @@ def redacted_options(value: Any) -> Any:
         clases = hallazgos(value)
         return f"<hidden value: {', '.join(clases)}>" if clases else legible(value)
     return value
+
+
+def campos(
+    decision: SelectionDecision, options: Mapping[str, Any], runtime: str | None
+) -> dict[str, Any]:
+    """What a status says of the selection of one plugin, ready to be shown."""
+    control = decision.deciding
+    return {
+        "enabled": decision.enabled,
+        "deciding_control": None if control is None else control.text,
+        "control_origin": None if control is None else control.origin,
+        "motivo": motivo_de(decision),
+        "options": redacted_options(dict(options)),
+        "runtime_grant": runtime,
+    }
+
+
+def etiquetas(valores: Mapping[str, Any]) -> tuple[str, ...]:
+    """`key=value` for a text output: no nulls, booleans in lowercase, compact JSON."""
+    salida: list[str] = []
+    for clave, valor in valores.items():
+        if valor is None:
+            continue
+        if not isinstance(valor, str):
+            valor = json.dumps(
+                valor, ensure_ascii=False, separators=(",", ":"), default=str
+            )
+        salida.append(f"{clave}={valor}")
+    return tuple(salida)
