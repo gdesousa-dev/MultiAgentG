@@ -25,6 +25,7 @@ from multiagentg.domain.brain import (
     TRANSPORTE_WEBSOCKET,
     VarianteDesconocida,
     partir_variante,
+    reasoning_effort_of,
     resolver_variante,
     transport_of,
     variants_of,
@@ -100,7 +101,11 @@ class LiteLLMTransport(LLMTransport):
             # que nadie pidió.
             raise TransportFailure(FailureKind.INVALID_REQUEST, str(e)) from e
         destino = perfil if modelo == perfil.model else replace(perfil, model=modelo)
+        reasoning_effort = reasoning_effort_of(perfil, base)
         if transport_of(perfil, base) == TRANSPORTE_WEBSOCKET:
+            # The selected model and its override are now one destination. A
+            # resolved variant id must not hide the source model's declaration.
+            destino = replace(destino, models=(), reasoning_effort=reasoning_effort)
             websocket = self._websocket()
             if options is None:
                 # No options: the legacy call, without even the argument, so a
@@ -119,6 +124,13 @@ class LiteLLMTransport(LLMTransport):
                 "max_tokens": perfil.max_tokens,
                 "max_retries": REINTENTOS_DEL_CLIENTE,
             }
+            if reasoning_effort is not None:
+                kwargs["reasoning_effort"] = reasoning_effort
+                # The library refuses the option, before calling, for a model
+                # name it knows as one without reasoning, and a local server
+                # may publish its model under such a name. This only lifts
+                # that check: it does not travel in the body.
+                kwargs["allowed_openai_params"] = ["reasoning_effort"]
             if perfil.base_url:
                 kwargs["api_base"] = perfil.base_url
             if tools:
@@ -126,6 +138,7 @@ class LiteLLMTransport(LLMTransport):
                 # error en varias APIs, y la petición de siempre no cambia.
                 kwargs["tools"] = tools
             if options is not None:
+                # After the brain's own value: what the request asks for wins.
                 _aplicar_opciones(kwargs, perfil, options)
             response = self.complete_fn(**kwargs)
         except openai.APIError as e:

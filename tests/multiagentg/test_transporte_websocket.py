@@ -401,3 +401,87 @@ def test_servidor_que_no_contesta_agota_el_timeout_del_perfil():
         with pytest.raises(TransportFailure) as caught:
             LiteLLMTransport().complete(perfil, [], None)
     assert caught.value.kind is FailureKind.TIMEOUT
+
+
+def test_websocket_local_manda_none_y_conserva_las_herramientas():
+    conexion = ConexionFalsa(json.dumps(_RESPUESTA))
+    mensajes = [{"role": "user", "content": "hi"}]
+    herramientas = [
+        {
+            "type": "function",
+            "function": {"name": "clock", "parameters": {"type": "object"}},
+        }
+    ]
+    perfil = BrainProfile(
+        "l",
+        "local",
+        "http://127.0.0.1:11434/v1",
+        "m",
+        "A",
+        "",
+        transport="websocket",
+        max_tokens=256,
+    )
+    TransporteWebsocket(
+        conectar=lambda uri, *, cabeceras, timeout_s: conexion
+    ).complete(perfil, mensajes, None, tools=herramientas)
+    assert json.loads(conexion.enviado[0]) == {
+        "model": "m",
+        "messages": mensajes,
+        "max_tokens": 256,
+        "tools": herramientas,
+        "reasoning_effort": "none",
+    }
+
+
+def test_websocket_no_local_manda_el_reasoning_explicito():
+    conexion = ConexionFalsa(json.dumps(_RESPUESTA))
+    perfil = BrainProfile(
+        "r",
+        "openai_compatible",
+        "https://x.example/v1",
+        "m",
+        "B",
+        "K",
+        transport="websocket",
+        reasoning_effort="future-provider-value",
+    )
+    _websocket(perfil, conexion)
+    peticion = json.loads(conexion.enviado[0])
+    assert peticion["reasoning_effort"] == "future-provider-value"
+    assert peticion["model"] == "m"
+
+
+def test_websocket_una_variante_usa_el_reasoning_de_su_modelo():
+    conexion = ConexionFalsa(json.dumps(_RESPUESTA))
+    perfil = BrainProfile(
+        "g",
+        "openai_compatible",
+        "https://x.example/v1",
+        "gpt-5#high",
+        "A",
+        "",
+        models=(
+            BrainModel(
+                "gpt-5",
+                True,
+                "active",
+                "manual",
+                variants=(ModelVariant("high", "-high"),),
+                transport="websocket",
+                reasoning_effort="model-choice",
+            ),
+        ),
+        transport="websocket",
+        reasoning_effort="profile-ignored",
+    )
+    LiteLLMTransport(
+        transporte_websocket=TransporteWebsocket(
+            conectar=lambda uri, *, cabeceras, timeout_s: conexion
+        )
+    ).complete(perfil, [{"role": "user", "content": "hi"}], None)
+    peticion = json.loads(conexion.enviado[0])
+    assert peticion["model"] == "gpt-5-high"
+    assert peticion["reasoning_effort"] == "model-choice"
+    assert peticion["messages"] == [{"role": "user", "content": "hi"}]
+    assert peticion["max_tokens"] == 4096

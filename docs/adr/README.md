@@ -139,3 +139,4 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0081](0081-managed-node-runtime-for-local-javascript-plugins.md) | Product-managed Node runtime for local JavaScript plugins | accepted | 2026-12-12 |
 | [0082](0082-pair-qr-with-independent-decoding.md) | Pairing QR with independent decoding evidence | accepted | 2026-12-12 |
 | [0083](0083-stateless-local-harness-protocols-and-raycast-extension.md) | Stateless local harness protocols and a local Raycast extension | accepted | 2026-12-12 |
+| [0085](0085-local-brains-without-thinking-use-no-reasoning-effort.md) | Local brains without thinking use no reasoning effort | accepted | 2026-12-15 |

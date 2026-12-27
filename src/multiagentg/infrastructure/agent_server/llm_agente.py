@@ -23,6 +23,11 @@ La traducción perfil → LLM es la misma que usa el transporte de mag
 proveedor, la dirección es la del perfil y, sin clave, vale la convención inerte
 `NO_KEY_SENTINEL` (Ollama y los compatibles sin clave la ignoran).
 
+For a direct agent, `llm_del_perfil` also resolves the profile/model
+`reasoning_effort`. A routed agent deliberately does not carry that option:
+it is not a public `/v1` field, and the existing provider transport resolves it
+from the selected profile after routing (P-103).
+
 Desde la decisión del owner (P-053) el perfil que se siembra apunta a `/v1` de
 mag cuando el servidor tiene puerto propio (lo tiene con `mag server`): el
 agente nombra a su cerebro y quien encamina, vuelca de banda, cuenta y topa es
@@ -49,7 +54,11 @@ tarde: la sesión muere contra la pared del modelo. Por eso el perfil declara
 import logging
 from pathlib import Path
 
-from multiagentg.domain.brain import BrainProfile
+from multiagentg.domain.brain import (
+    BrainProfile,
+    partir_variante,
+    reasoning_effort_of,
+)
 from multiagentg.infrastructure.brain_profiles.litellm_transport import (
     NO_KEY_SENTINEL,
 )
@@ -94,11 +103,7 @@ def _modelo_resuelto(perfil: BrainProfile, modelo: str) -> str:
     model does not declare is a `VarianteDesconocida`, never a fallback to the
     base id: that would run an agent against a model nobody asked for.
     """
-    from multiagentg.domain.brain import (
-        partir_variante,
-        resolver_variante,
-        variants_of,
-    )
+    from multiagentg.domain.brain import resolver_variante, variants_of
 
     base, _nombre = partir_variante(modelo)
     return resolver_variante(modelo, variants_of(perfil, base))
@@ -154,7 +159,10 @@ def llm_del_perfil(
     app creada a mano, sin `mag server`), y lo que había antes de la decisión
     del owner de enrutar al agente (P-053).
     """
-    nombre = _modelo_resuelto(perfil, modelo or perfil.model)
+    solicitado = modelo or perfil.model
+    nombre = _modelo_resuelto(perfil, solicitado)
+    base, _ = partir_variante(solicitado)
+    reasoning_effort = reasoning_effort_of(perfil, base)
     llm: dict[str, str | int | None] = {
         "model": nombre if "/" in nombre else f"openai/{nombre}",
         "api_key": resolve_api_key(perfil) or NO_KEY_SENTINEL,
@@ -162,6 +170,8 @@ def llm_del_perfil(
         "timeout": max(1, round(perfil.timeout_s)),
         **_ventana(perfil),
     }
+    if reasoning_effort is not None:
+        llm["reasoning_effort"] = reasoning_effort
     if perfil.base_url:
         llm["base_url"] = perfil.base_url
     return _aplicar_superposicion(llm, superposicion)
@@ -302,6 +312,14 @@ def _aplicar(
         if solo_sin_llm and _ya_configurado(ajustes):
             return ajustes
         campos = {**llm, "api_key": SecretStr(str(llm["api_key"]))}
+        if "reasoning_effort" not in campos:
+            # model_copy retains omitted values. Restore this field's declared
+            # default on a profile transition without changing the pure mapping.
+            campos["reasoning_effort"] = (
+                type(ajustes.agent_settings.llm)
+                .model_fields["reasoning_effort"]
+                .default
+            )
         nuevo = ajustes.agent_settings.llm.model_copy(update=campos)
         get_llm_profile_store().save(
             nombre, nuevo, include_secrets=True, cipher=cifrado
