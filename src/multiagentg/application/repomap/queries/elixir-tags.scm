@@ -33,7 +33,5 @@
 (binary_operator operator: "|>" right: (identifier) @name.reference.call)
 (alias) @name.reference.module
 
-; A module attribute is not a call.
-(unary_operator
-  operator: "@"
-  operand: (call target: (identifier) @ignore))
+; `@doc "…"` reads as a call of `doc`, and only names an attribute.
+(unary_operator "@" (call . (identifier) @name.unused))

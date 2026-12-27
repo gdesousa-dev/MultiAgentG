@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from multiagentg.domain.models import HarnessEvent
+from multiagentg.domain.driving import Report
 from multiagentg.infrastructure.runner import (
     InterprocessFileLock,
     SpawnConfig,
@@ -20,11 +20,11 @@ from multiagentg.infrastructure.runner import (
 
 
 @pytest.mark.asyncio
-async def test_spawn_process_receives_ordered_events():
-    events = []
+async def test_spawn_process_sends_ordered_reports():
+    reports = []
 
-    async def sink(event: HarnessEvent):
-        events.append(event)
+    async def sink(report: Report):
+        reports.append(report)
 
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)
@@ -47,23 +47,20 @@ for i in range(3):
         # Give reader time to process
         await asyncio.sleep(0.1)
 
-        # Should have 3 events in order
-        assert len(events) == 3
-        assert events[0].item.text == "event-0"
-        assert events[1].item.text == "event-1"
-        assert events[2].item.text == "event-2"
-        # All should have same generation
-        assert all(e.generation == "test-gen" for e in events)
+        # One report for each line, in order and from the same link.
+        texts = [report.body.content.text for report in reports]
+        assert texts == ["event-0", "event-1", "event-2"]
+        assert {report.link for report in reports} == {"test-gen"}
 
         unregister_pid(managed.pid)
 
 
 @pytest.mark.asyncio
 async def test_terminate_process_cleans_up():
-    events = []
+    reports = []
 
-    async def sink(event: HarnessEvent):
-        events.append(event)
+    async def sink(report: Report):
+        reports.append(report)
 
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)

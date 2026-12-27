@@ -17,10 +17,12 @@ class ParseResult:
 def parse(command: str) -> ParseResult:
     """Parse `command` as bash.
 
-    Bad syntax does not raise, it sets `has_error`. Text that has no UTF-8 form
-    (a lone surrogate) raises `UnicodeEncodeError` before anything is parsed.
+    Bad syntax does not raise, it sets `has_error`, and so does a NUL anywhere:
+    shells drop it or stop at it, so the text read is not the text run. Text that
+    has no UTF-8 form (a lone surrogate) raises `UnicodeEncodeError` before
+    anything is parsed.
     """
     encoded = command.encode("utf-8")
     # A parser per call: a shared one would keep state from one caller to the next.
     tree = Parser(get_language("bash")).parse(encoded)
-    return ParseResult(tree=tree, has_error=tree.root_node.has_error)
+    return ParseResult(tree=tree, has_error=tree.root_node.has_error or "\0" in command)

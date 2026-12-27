@@ -91,6 +91,16 @@ def test_an_update_places_its_hunks(hunk: list[str], result: str, fuzz: int):
     assert not change.move_path
 
 
+@pytest.mark.parametrize(
+    ("before", "after"), [("a\n", "a\nb\n"), ("a", "a\nb"), ("", "b\n")]
+)
+def test_lines_added_at_the_end_go_before_the_final_newline(before: str, after: str):
+    disk, fuzz, _ = _apply(
+        {"n": before}, "*** Update File: n", "@@", "+b", "*** End of File"
+    )
+    assert (disk.tree["n"], fuzz) == (after, 0)
+
+
 def test_a_header_moves_the_search_past_its_line():
     files = {"a": "def f\n x\ndef g\n x\n"}
     disk, _, _ = _apply(files, "*** Update File: a", "@@ def g", "- x", "+ y")
@@ -292,6 +302,12 @@ def test_a_block_that_does_not_fit(whole: str, search: str, replace: str):
     assert replace_most_similar_chunk(whole, search, replace) is None
 
 
+def test_an_excess_that_the_replacement_does_not_share_is_no_match():
+    whole, search = "x\ny\n", "  x\n  y\n"
+    assert replace_most_similar_chunk(whole, search, "  X\n  Y\n") == "X\nY\n"
+    assert replace_most_similar_chunk(whole, search, "  X\nY\n") is None
+
+
 def test_deleting_the_whole_content_leaves_it_empty():
     assert replace_most_similar_chunk("a\n", "a\n", "") == ""
     assert apply_search_replace("a\n", "a\n", "") == ""
@@ -398,6 +414,18 @@ def test_a_shell_fence_around_a_block_is_the_block():
 
 def test_another_fence_is_not_a_command():
     assert _blocks("```python\nprint()\n```\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a.py\n<<<<<<< SEARCH\nold\n>>>>>>> REPLACE\n=======\nnew\n>>>>>>> REPLACE\n",
+        "a.py\n<<<<<<< SEARCH\nold\n=======\nnew\n<<<<<<< SEARCH\nmore\n",
+    ],
+)
+def test_a_marker_in_the_wrong_part_is_an_error(text: str):
+    with pytest.raises(ValueError, match="Expected `"):
+        _blocks(text)
 
 
 def test_the_good_blocks_come_out_before_the_error():

@@ -51,6 +51,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from multiagentg.domain.imagegen import ImageGenPolicy, ImageProvider
+from multiagentg.domain.private_destinations import NOTHING, PrivateDestinations
 from multiagentg.infrastructure.brain_health import destinos
 
 #: The NAME the tool is registered under in the vendor's registry, the one the
@@ -181,13 +182,15 @@ def reason_if_off(policy: ImageGenPolicy) -> str:
     return "la generación de imágenes está apagada (image_gen.enabled = false)"
 
 
-def destination_reason(provider: ImageProvider) -> str:
+def destination_reason(
+    provider: ImageProvider, allowed: PrivateDestinations = NOTHING
+) -> str:
     """Why this provider's address is not gone out to, or '' if it is (P-117).
 
     The rule is the one `webfetch` already applies, so a generation and a page
     read cannot disagree about which addresses are the web.
     """
-    return destinos.motivo_de_bloqueo_web(provider.endpoint)
+    return destinos.motivo_de_bloqueo_web(provider.endpoint, allowed)
 
 
 def key_of(provider: ImageProvider, environ: Mapping[str, str] | None = None) -> str:
@@ -211,6 +214,7 @@ def run(
     provider: ImageProvider | None = None,
     references: Sequence[str] = (),
     ledger: Ledger | None = None,
+    allowed: PrivateDestinations = NOTHING,
     environ: Mapping[str, str] | None = None,
     cwd: str | None = None,
     background: bool = False,
@@ -236,7 +240,7 @@ def run(
     if off:
         raise ImageGenOff(off)
     resuelto = provider if provider is not None else provider_for(policy)
-    motivo = destination_reason(resuelto)
+    motivo = destination_reason(resuelto, allowed)
     if motivo:
         raise ImageBlocked(f"{resuelto.label}: {motivo}")
     texto = (prompt or "").strip()

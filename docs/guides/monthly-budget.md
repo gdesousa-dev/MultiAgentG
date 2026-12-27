@@ -8,7 +8,7 @@ to stop it.
 
 The caps are the product's own configuration, like every other knob: the
 `presupuesto` section of `prefs.toml`, with a project's `.mag/prefs.toml` layer
-over it for the keys it names (P-120). No second configuration file, no
+over it, which only lowers them (P-120). No second configuration file, no
 environment variable, and **no default: without a declared cap there is no
 budget**, which is the state the product ships in.
 
@@ -18,7 +18,7 @@ budget**, which is the state the product ships in.
 |---|---|---|
 | `monthly_workspace` | the workspace the product works in | the directory `mag server` was started with; the state folder when there is none |
 | `monthly_user` | the user of this product | the user. The server listens on loopback and authenticates one bearer token, so there is exactly one per machine |
-| `monthly_agent` | one declared agent | `agent.definition` of `prefs.toml` (P-125); `no-agent` when none is in force. A subagent's calls count against the subagent itself ([declared agents](agents.md)) |
+| `monthly_agent` | one declared agent | `agent.definition` of `prefs.toml` (P-125); `no-agent` when none is in force. A subagent's calls count against the subagent itself ([declared agents](agents.md)). Where a project's `.mag/` selects another agent than yours, the money counts against both, the stricter cap cuts, and `prefs.toml agent.definition` is reported as held back |
 
 ```toml
 # The state folder of the product (where 'mag doctor' says prefs.toml lives),
@@ -30,8 +30,8 @@ monthly_agent = 5.0
 ```
 
 ```toml
-# A project's own layer, .mag/prefs.toml next to its working tree (P-120): what
-# the project declares wins for the keys it names.
+# A project's own layer, .mag/prefs.toml next to its working tree (P-120): it
+# lowers a cap, or adds one where there is none, and never raises it.
 [presupuesto]
 monthly_workspace = 2.5
 ```
@@ -44,7 +44,8 @@ zero money already spent is already at zero.
 A value that is not a non-negative number, or that carries a credential
 (`domain.secretos.hallazgos`: a cap never holds one), leaves NO caps in force
 and says so in the log. A budget that cannot be read must not stop the product
-from working, so it never falls back to a number nobody wrote.
+from working, so it never falls back to a number nobody wrote. One a project
+declares wrong drops the project's caps only: yours stay.
 
 ## What counts
 

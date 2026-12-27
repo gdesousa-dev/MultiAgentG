@@ -1,98 +1,92 @@
-# Contributing to MultiAgentG
+# Contributing
 
-Thanks for helping improve MultiAgentG. MultiAgentG follows a **layered architecture** (Presentation → Infrastructure → Application → Domain).
+Bugs and proposals go in the [issues](https://github.com/gdesousa-dev/MultiAgentG/issues). Open one
+before a large change, so the approach is agreed before the code is written.
 
-## Before Opening A Pull Request
+For a security problem, do not publish the details, a key or a working exploit in an issue. Open one
+that only asks for a private contact.
 
-- Open an issue before proposing significant changes.
-- Follow the layered architecture principles documented in [`docs/architecture/layers.md`](docs/architecture/layers.md).
-- For bugs, include the relevant layer, complete error, and reproducible steps.
-- Add focused tests for behavior changes and relevant edge cases.
+## Set up
 
-## Development Setup
-
-Install [uv](https://docs.astral.sh/uv/) and Python 3.14, then run directly from the checkout:
+You need Git, [uv](https://docs.astral.sh/uv/) 0.12.13 or later, and Node 24.14.1 for the web canvas.
 
 ```bash
 git clone https://github.com/gdesousa-dev/MultiAgentG.git
 cd MultiAgentG
-uv sync
-uv run mag server
+uv sync --locked
+uv run --locked mag doctor
 ```
 
-Use `uv run` for Python commands. Do not run the project with a global Python interpreter.
+The tests also need `sh` (it comes with Git for Windows) and PowerShell 7. Outside Windows they need
+`tmux`. The [environment guide](docs/guides/environment-and-tests.md) lists the known traps.
 
-## Quality Checks
+## The gates
 
-Run the seven gates before opening a pull request. All exit 0, except the suppressions
-gate, which passes on exit 1 (no match):
+Run these from the root before you open a pull request. Each one exits with 0, except the first: it
+passes when it finds nothing and exits with 1.
 
 ```bash
-git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'  # 1 suppressions
-uv run --locked ruff format --check                     # 2 ruff-format
-uv run --locked ruff check                              # 3 ruff-check
-uv run --locked ty check --python-platform linux        # 4 ty
-uv run --locked python -m pytest tests/multiagentg tests/scripts -o addopts="" -q --noconftest -p no:cacheprovider  # 5 pytest
-cd vendor/agent-canvas && npm ci && npm run typecheck && npx vitest run   # 6 canvas
-uv run --locked python scripts/auditar_dependencias.py  # 7 dependencias
+git grep -nE '# type: ignore|# ty: ignore|from __future__ import annotations' -- '*.py' ':(exclude)vendor'
+uv run --locked ruff format --check
+uv run --locked ruff check
+uv run --locked ty check --python-platform linux
+uv run --locked pytest
+uv run --locked python scripts/auditar_dependencias.py
+uv run --locked mag capas --check
 ```
 
-Details and environments: [`docs/guides/environment-and-tests.md`](docs/guides/environment-and-tests.md).
+For a change in the web canvas, run these in `vendor/agent-canvas`:
 
-## Layered Architecture Guidelines
+```bash
+npm ci
+npm run typecheck
+npx vitest run
+npx eslint src
+npx prettier --check src
+```
 
-- **Presentation Layer:** UI Web, Tauri desktop window, CLI - Keep dependencies minimal
-- **Infrastructure Layer:** API, storage, processes - Technical implementation only
-- **Application Layer:** Business logic, session management - Test without infrastructure
-- **Domain Layer:** Core models, contracts - Pure logic, no infrastructure dependencies
+CI does not run on pull requests from forks. The maintainer runs the gates on them before merging.
 
-See [`docs/architecture/layers.md`](docs/architecture/layers.md) for detailed guidelines.
+## Code
 
-## Project Standards
+- **Layers.** An import never goes up: `domain`, then `application`, `infrastructure` and
+  `presentation`. Decide the layer of a module before you write it. See
+  [the layers](docs/architecture/layers.md).
+- **Tests.** A fix or a new behaviour comes with a test that fails without it. Do not skip or disable
+  a test. If a behaviour depends on the system, write the test for both systems.
+- **Types.** Fix the type instead of silencing the checker.
+- **Language.** Write documents, commits and new comments in English. Existing Spanish identifiers
+  stay as they are.
+- **Third-party code.** `vendor/` is checked against a manifest of hashes. A change there must be
+  declared in `tests/multiagentg/test_vendor_manifiesto.py`. Keep every copyright notice, and add new
+  ones to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Security.** Never commit a key, a token or an `.env` file. Do not add telemetry.
 
-- Target Python 3.14 and rely on native lazy annotations; do not add `from __future__ import annotations`.
-- The Python floor is declared once and repeated the same way in `pyproject.toml`
-  (`requires-python`), `.python-version`, CI, `ruff.target-version` and
-  `doctor.MIN_PYTHON`; `tests/multiagentg/test_doctor.py` fails if they disagree.
-- Python 3.14 supports multiple exception types without parentheses, such as `except TypeError, ValueError:`.
-- Keep layer dependencies clear: upper layers depend on lower layers, never the reverse.
-- Remove dead compatibility code when completing migrations unless preserving a published interface is explicitly required.
+## Commits and pull requests
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): sentence`.
+- Keep one unit of work per commit, with its tests. Explain the reason in the body.
+- Work on a branch. Do not rewrite commits that are already pushed.
+- In the pull request, say what changed, what you ran and what you could not check.
 
 ## Versioning
 
-Changes to runtime code, packaging, dependencies, or install/CI scripts require a semantic version bump in `pyproject.toml` and a matching `uv lock` update in the same commit. Documentation, tests, smoke coverage, and repository configuration do not require a version bump by themselves.
+Raise the version when you change runtime code, packaging, dependencies, or the installation or CI
+scripts. Changes only to documents or tests do not need it.
 
-## Layers
+The version is in several files and a test compares them. Change them in one commit:
 
-The code lives in four layers and dependencies **only point downwards**:
-`domain` < `application` < `infrastructure` < `presentation`.
+| File | Where |
+|---|---|
+| `pyproject.toml` | `version`, the source of the others |
+| `uv.lock` | run `uv lock`, then `uv lock --check` |
+| `installer/install-mag-online.iss` | `AppVersion` |
+| `desktop-tauri/tauri.conf.json` | `version` |
+| `desktop-tauri/Cargo.toml` | `version` |
+| `desktop-tauri/Cargo.lock` | the `multiagentg-desktop` package |
+| `.github/ISSUE_TEMPLATE/bug-report.yml` | the example of the version field |
+| `tests/scripts/test_release_manifest.py` | `ARTIFACT_NAME` |
 
-- `domain` touches no disk, network, processes or clock.
-- `application` orchestrates and decides; it asks `infrastructure` for the dirty work.
-- `infrastructure` talks to the world and is the only layer that can be mocked.
-- `presentation` translates; it has no business rules.
-- `tooling/` (`layers`) is a development tool: `presentation` and the tests
-  may import it, nobody else.
+## Licence
 
-Two more rules that are checked the same way (`mag capas --check`, R1..R6):
-
-- **the core does not touch the edge**: `domain` and `application` do not import processes,
-  network, persistent disk, servers or service SDKs. That comes in through a
-  **port** (a `Protocol` next to whoever consumes it; adapter in `infrastructure`), and
-  the port is declared in `layers.PORTS` when it has its real adapter.
-- **no cycles** between components: a crossing within a layer is normal (the
-  domain uses its models, the CLI assembles its interface); a cycle is not.
-
-In CI everything runs on Python 3.14. What runs in each environment and why some tests
-are skipped: `docs/guides/environment-and-tests.md`.
-
-Before pushing a change:
-
-```bash
-uv run mag capas --check
-uv run pytest tests/multiagentg/test_capas.py -q
-```
-
-If your change needs to import upwards, **do not do it**: pass the data as a
-parameter (that is how the server that served the interface was solved, see
-`docs/architecture/layers.md` §6).
+Contributions are published under the [MIT licence](LICENSE) of the project.

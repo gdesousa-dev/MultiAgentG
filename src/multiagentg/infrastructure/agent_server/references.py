@@ -65,6 +65,7 @@ from multiagentg.domain.references import (
 from multiagentg.domain.references import (
     URL as KIND_URL,
 )
+from multiagentg.infrastructure.agent_server import web_destinations
 from multiagentg.infrastructure.agent_server.exportacion import _carpeta, id_valido
 from multiagentg.infrastructure.brain_health import destinos, sonda
 
@@ -132,7 +133,7 @@ def _refuse_web_target(target: str) -> None:
     Both halves are the ones that reader already applies (`web.fetch.read`):
     the schemes it accepts (`brain_health.sonda.ESQUEMAS_PERMITIDOS`) and the
     destination gate (`brain_health.destinos.motivo_de_bloqueo_web`, P-117).
-    Loopback and link-local are refused here with the very reason the gate
+    What is not a public address is refused here with the very reason the gate
     gives, so a reference the agent could never read is not stored.
     """
     scheme = _scheme_of(target)
@@ -140,7 +141,7 @@ def _refuse_web_target(target: str) -> None:
         raise InvalidReference(
             f"unsupported scheme (only http or https): {scheme or 'no scheme'}"
         )
-    motivo = destinos.motivo_de_bloqueo_web(target)
+    motivo = destinos.motivo_de_bloqueo_web(target, web_destinations.of_the_user())
     if motivo:
         raise InvalidReference(motivo)
 

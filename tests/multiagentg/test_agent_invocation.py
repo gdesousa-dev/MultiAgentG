@@ -162,7 +162,7 @@ def test_a_legacy_override_of_a_canonical_execution_is_refused():
 
 
 def test_a_project_layer_is_merged_raw_and_judged_once(state, tmp_path):
-    _manifest(state, {**BASE, "mode": "plan"})
+    _manifest(state, {**BASE, "mode": "all"})
     project = tmp_path / "project"
     _manifest(project / ".mag", {"name": "writer", "mode": "subagent"})
 
@@ -170,6 +170,21 @@ def test_a_project_layer_is_merged_raw_and_judged_once(state, tmp_path):
 
     assert defn.mode is AgentInvocation.SUBAGENT
     assert defn.execution is AgentMode.BUILD
+
+
+def test_a_project_does_not_open_a_primary_agent_to_other_calls(state, tmp_path):
+    """The alias of the state is `primary` with `plan`; neither is lifted."""
+    _manifest(state, {**BASE, "mode": "plan"})
+    project = tmp_path / "project"
+    _manifest(project / ".mag", {"name": "writer", "mode": "all"})
+
+    defn = mag_api.leer_agentes(state, str(project))["writer"]
+
+    assert defn.mode is AgentInvocation.PRIMARY
+    assert defn.execution is AgentMode.PLAN
+    # Nothing left in common: it takes no call at all.
+    _manifest(project / ".mag", {"name": "writer", "mode": "subagent"})
+    assert mag_api.leer_agentes(state, str(project))["writer"].disabled is True
 
 
 # --- Canonical writes ---------------------------------------------------------

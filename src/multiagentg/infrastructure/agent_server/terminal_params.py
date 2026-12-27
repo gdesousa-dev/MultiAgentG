@@ -368,7 +368,8 @@ class EjecutorDeParametros:
     hands it the command the shell has to see, with the timeout already in the
     unit the vendored field takes and, for a background job, without waiting for
     it. `close` is delegated and not invented: the vendored conversation closes
-    the executor of every tool on shutdown.
+    the executor of every tool on shutdown. So is `interrupt`, which is how
+    stopping a conversation reaches the command that is running.
     """
 
     def __init__(self, original, conv_state) -> None:
@@ -396,6 +397,7 @@ class EjecutorDeParametros:
                 _directorio_pedido(parametros, contexto, cwd),
                 conversation,
             )
+        _cerrar_si_la_shell_acabo(self._original)
         return self._original(
             _traducida(
                 action,
@@ -440,6 +442,29 @@ class EjecutorDeParametros:
         cerrar = getattr(self._original, "close", None)
         if callable(cerrar):
             cerrar()
+
+    def interrupt(self) -> None:
+        interrumpir = getattr(self._original, "interrupt", None)
+        if callable(interrumpir):
+            interrumpir()
+
+
+def _cerrar_si_la_shell_acabo(ejecutor) -> None:
+    """Close the session whose shell has ended, so that the next one is new.
+
+    The vendored executor starts again a session that is closed, and says so to
+    the agent, but not one whose shell is gone: it refuses every command from
+    there on. PowerShell ends with the interrupt that stops its command, and any
+    shell with an `exit` of the agent. The session belongs to the innermost
+    executor: ours are layers around it, each with the next one inside.
+    """
+
+    while (dentro := getattr(ejecutor, "_original", None)) is not None:
+        ejecutor = dentro
+    sesion = getattr(ejecutor, "_session", None)
+    proceso = getattr(getattr(sesion, "terminal", None), "process", None)
+    if sesion is not None and proceso is not None and proceso.poll() is not None:
+        sesion.close()
 
 
 def _directorio_pedido(parametros, contexto, cwd) -> str | None:

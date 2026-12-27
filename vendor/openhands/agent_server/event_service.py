@@ -1804,7 +1804,13 @@ class EventService:
         # Drain in-flight run before teardown so MCP close doesn't race
         # with a tool call mid-step.
         if self._run_task is not None and not self._run_task.done():
-            if self._conversation is not None:
+            if self._conversation is not None and self._conversation._arun_task:
+                # An async run holds the state lock for its whole step: asking it
+                # to pause would wait for the tool that is running, for as long as
+                # it runs. Interrupting it does not wait, tells the tool to stop
+                # and leaves the conversation paused.
+                self._conversation.interrupt()
+            elif self._conversation is not None:
                 loop = asyncio.get_running_loop()
                 try:
                     await loop.run_in_executor(None, self._conversation.pause)

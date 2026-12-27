@@ -18,7 +18,8 @@ What is reused, and what is deliberately NOT built:
   same place where the gate writes its decisions (`state.block_action`,
   `state.execution_status`, see `pasar_por_la_puerta`). A step lives in
   `state.agent_state["mag_undo"]`, persisted with the conversation, so the
-  conversation reflects every undo and redo.
+  conversation reflects every undo and redo. It gets there when the state is
+  free, never by waiting for it: see "Locks" below.
 - a write the gate denied never reaches the execution seam (the vendor
   partitions blocked actions out before executing, `_ActionBatch.prepare`), so
   a denied write leaves no step to undo. The seam itself is the one
@@ -43,6 +44,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,14 +88,13 @@ class SinNadaQueRehacer(ValueError):
 # --- The record of one conversation -----------------------------------------
 
 
-def _paso_valido(paso, incluir_en_curso: bool) -> bool:
+def _paso_valido(paso) -> bool:
     """True if this dict has the shape of a step of this history."""
     if not isinstance(paso, dict):
         return False
     if not isinstance(paso.get("id"), str) or not paso["id"]:
         return False
-    estados = (HECHO, DESHECHO, EN_CURSO) if incluir_en_curso else (HECHO, DESHECHO)
-    if paso.get("estado") not in estados:
+    if paso.get("estado") not in (HECHO, DESHECHO):
         # A step left `EN_CURSO` never finished: its write has no closing
         # snapshot, so it is not a point of the history (no ghost states).
         return False
@@ -115,21 +116,18 @@ class HistorialDePasos:
         self.descartados: list[dict] = list(descartados or [])
 
     @classmethod
-    def de_registro(
-        cls, registro, incluir_en_curso: bool = False
-    ) -> "HistorialDePasos":
+    def de_registro(cls, registro) -> "HistorialDePasos":
         """The history a record describes, read back without guessing at it.
 
         A step left `EN_CURSO` —a turn that ended before closing it— is a
-        ghost: it is dropped, because its write has no closing snapshot. Only
-        the step that is being closed right now loads with them, which is how
-        it is found to be closed.
+        ghost: it is dropped, because its write has no closing snapshot. The
+        steps are copies: the record belongs to the state, and changing it in
+        place would hide the change from the comparison that decides whether to
+        save it.
         """
         if not isinstance(registro, dict):
             return cls()
-        pasos = [
-            p for p in registro.get("pasos", []) if _paso_valido(p, incluir_en_curso)
-        ]
+        pasos = [dict(p) for p in registro.get("pasos", []) if _paso_valido(p)]
         punto = registro.get("punto", len(pasos))
         if not isinstance(punto, int) or isinstance(punto, bool):
             punto = len(pasos)
@@ -269,23 +267,38 @@ class Resultado:
 
 # --- Locks -------------------------------------------------------------------
 
-#: One lock per conversation (keyed by its conversation id) and one per repo
-#: (keyed by its path). The conversation lock is the outer one everywhere —the
-#: hook holds it across the whole write, a route across its whole operation— so
-#: two threads never read-modify-write the same record, and the repo lock, taken
-#: only while inside the conversation one, serializes the git snapshots. Nothing
-#: takes the conversation lock while holding the repo one, so the order never
-#: inverts.
+# The run loop of the server holds the state of the conversation (the vendored
+# FIFO lock) for a whole step, and the tools of that step run in other threads
+# while it waits for them. So a tool that waits for the state waits for itself:
+# the first edit of a conversation never ended. The same happens one lock away,
+# when a tool waits for something held by whoever waits for the state. And a tool
+# outlives its step when the turn is interrupted, so having been called from a
+# step is no proof that the step still holds the state.
+#
+# The rule that leaves no such circle: NOBODY WAITS FOR THE STATE WHILE HOLDING
+# ANYTHING. What happens to the history is noted down in memory (`_SIN_ANOTAR`)
+# and goes from there to the state when the state is free: at once if it is, and
+# if not from a thread that holds nothing (`_asentar`). Whoever reads the history
+# reads the record plus what is noted down, so what waits is never missed.
+#
+# In the order in which they are taken:
+#
+# - the state, only to write the record;
+# - one lock per conversation, held by the hook across the whole write and by a
+#   route across its whole operation, so that two threads never move the tree
+#   and the history of a conversation at once;
+# - one lock per repository, taken inside that one, which serializes the git
+#   snapshots;
+# - one lock per record, for the moment of reading it or changing it.
 _CERROJOS: dict[str, threading.RLock] = {}
 _CERROJO_DE_CERROJOS = threading.Lock()
 
 
 def _cerrojo(clave: str) -> threading.RLock:
-    """Un cerrojo reentrante: el mismo hilo puede volver a tomarlo.
+    """A reentrant lock: the same thread can take it again.
 
-    El envoltorio del agente mantiene el de la conversación sobre toda la
-    escritura y, dentro, abre y cierra el paso, que lo toman otra vez; entre
-    hilos sigue excluyendo, que es lo que se busca.
+    Writing a record reads it with its lock already taken; between threads it
+    still excludes, which is what it is for.
     """
     with _CERROJO_DE_CERROJOS:
         existente = _CERROJOS.get(clave)
@@ -303,32 +316,99 @@ def _cerrojo_de_repo(repo: str) -> threading.RLock:
     return _cerrojo("repo:" + str(repo))
 
 
+def _cerrojo_de_registro(estado) -> threading.RLock:
+    return _cerrojo("registro:" + str(estado.id))
+
+
 # --- Reading and writing the record in the conversation state ----------------
 
 
-def _registro_de(estado) -> dict:
-    """The record this conversation carries, read under its own state lock."""
-    with estado as bloque:
-        actual = bloque.agent_state if isinstance(bloque.agent_state, dict) else {}
-        registro = actual.get(CLAVE)
-    return registro if isinstance(registro, dict) else {}
+#: Something that happened to a history: closing a step, undoing it, redoing it.
+type Cambio = Callable[[HistorialDePasos], None]
+
+#: What happened to the history of each conversation and its state does not have
+#: yet, in order.
+_SIN_ANOTAR: dict[str, list[Cambio]] = {}
+#: The conversations with a thread waiting for their state to write it.
+_ESPERANDO: set[str] = set()
 
 
-def _fijar_registro(estado, registro: dict) -> None:
-    """Write the record back, under the state lock: the write persists on exit.
+def _historial_de(estado) -> HistorialDePasos:
+    """The history of this conversation as it is now, without waiting for its state.
+
+    The record needs no lock of the state to be read: `agent_state` is replaced
+    whole, never changed in place. What is noted down goes on top of it.
+    """
+    with _cerrojo_de_registro(estado):
+        actual = estado.agent_state if isinstance(estado.agent_state, dict) else {}
+        historial = HistorialDePasos.de_registro(actual.get(CLAVE))
+        for cambio in _SIN_ANOTAR.get(str(estado.id), ()):
+            cambio(historial)
+        return historial
+
+
+def _apuntar(estado, cambio: Cambio) -> None:
+    """Note down what happened: from here on the history has it."""
+    with _cerrojo_de_registro(estado):
+        _SIN_ANOTAR.setdefault(str(estado.id), []).append(cambio)
+
+
+def _asentar(estado) -> None:
+    """Take what is noted down to the state: now, or as soon as it is free.
+
+    The caller may be a tool of the step that holds the state, so the state is
+    asked for and never waited for here. One thread waits per conversation,
+    whatever arrives in the meantime. It is not a daemon: a server that closes
+    lets it write what it was waiting to write.
+    """
+    if estado.acquire(blocking=False):
+        try:
+            _anotar(estado)
+        finally:
+            estado.release()
+        return
+    with _cerrojo_de_registro(estado):
+        if str(estado.id) not in _ESPERANDO:
+            threading.Thread(
+                target=_anotar_cuando_este_libre,
+                args=(estado,),
+                name=f"mag-undo-{estado.id}",
+            ).start()
+            _ESPERANDO.add(str(estado.id))
+
+
+def _anotar_cuando_este_libre(estado) -> None:
+    """Wait for the state, holding nothing, and write what is noted down."""
+    try:
+        with estado:
+            with _cerrojo_de_registro(estado):
+                _ESPERANDO.discard(str(estado.id))
+            _anotar(estado)
+    except Exception:
+        logger.exception("the undo history could not be written to the conversation")
+
+
+def _anotar(estado) -> None:
+    """Write the history with what is noted down; the state persists on exit."""
+    with estado as bloque, _cerrojo_de_registro(estado):
+        if str(estado.id) in _SIN_ANOTAR:
+            _fijar_registro(bloque, _historial_de(bloque).como_registro())
+            del _SIN_ANOTAR[str(estado.id)]
+
+
+def _fijar_registro(bloque, registro: dict) -> None:
+    """Put the record in the state, which the caller holds.
 
     `agent_state` is reassigned, never mutated in place, which is how the
     vendored state asks for its autosave to notice. A conversation with
     nothing to say —no steps, nothing discarded— carries no record at all:
     an empty history is not a state to keep.
     """
-    with estado as bloque:
-        actual = bloque.agent_state if isinstance(bloque.agent_state, dict) else {}
-        if not registro.get("pasos") and not registro.get("descartados"):
-            if CLAVE in actual:
-                bloque.agent_state = {k: v for k, v in actual.items() if k != CLAVE}
-            return
+    actual = bloque.agent_state if isinstance(bloque.agent_state, dict) else {}
+    if registro.get("pasos") or registro.get("descartados"):
         bloque.agent_state = {**actual, CLAVE: registro}
+    elif CLAVE in actual:
+        bloque.agent_state = {k: v for k, v in actual.items() if k != CLAVE}
 
 
 # --- The seam: before and after a gated write --------------------------------
@@ -361,33 +441,32 @@ def _repo_del_estado(estado) -> str:
     return str(repo)
 
 
-def _abrir_paso(estado, action_event, rutas: tuple[str, ...], pre: str) -> dict:
-    """Open the step: its `pre` snapshot in, pointer moved over it."""
-    paso = {
-        "id": uuid.uuid4().hex[:12],
-        "etiqueta": _etiqueta(action_event, rutas),
-        "rutas": list(rutas),
-        "pre": pre,
-        "post": "",
-        "estado": EN_CURSO,
-        "ts": time.time(),
-    }
-    with _cerrojo_de_conversacion(estado):
-        historial = HistorialDePasos.de_registro(_registro_de(estado))
-        historial.abrir(paso)
-        _fijar_registro(estado, historial.como_registro())
-    return paso
+def _fotografiar(repo: str, mensaje: str) -> str | None:
+    """The snapshot of the tree, or None if git could not take it.
 
-
-def _cerrar_paso(estado, paso_id: str, post: str) -> None:
-    """Close the step with its `post` snapshot, or remove it if nothing changed.
-
-    It loads with the step in progress included: that is the one being closed.
+    Nothing here may break the agent's loop: a git that fails is logged and the
+    write runs without a step, the same way formatting runs best-effort (P-116).
     """
-    with _cerrojo_de_conversacion(estado):
-        historial = HistorialDePasos.de_registro(_registro_de(estado), True)
-        historial.cerrar(paso_id, post)
-        _fijar_registro(estado, historial.como_registro())
+    try:
+        with _cerrojo_de_repo(repo):
+            return ops_historial.captura(repo, mensaje)
+    except Exception:
+        logger.exception("the snapshot failed: %s", mensaje)
+        return None
+
+
+def _paso_dado(paso: dict, post: str) -> Cambio:
+    """A write that ended: its step enters the history and is closed at once.
+
+    A step whose write changed nothing, or whose second snapshot failed, does
+    not stay (`HistorialDePasos.cerrar`); what it invalidated stays said.
+    """
+
+    def cambio(historial: HistorialDePasos) -> None:
+        historial.abrir(dict(paso))
+        historial.cerrar(paso["id"], post)
+
+    return cambio
 
 
 def _ejecutar_con_historial(original, self, conversation, action_event):
@@ -395,9 +474,8 @@ def _ejecutar_con_historial(original, self, conversation, action_event):
 
     The conversation lock is held across the whole thing —snapshot before,
     the write itself, snapshot after— so two writes of the same conversation
-    cannot interleave and blur which step owns which change. Nothing here may
-    break the agent's loop: a git that fails is logged and the write simply
-    runs without a step, the same way formatting runs best-effort (P-116).
+    cannot interleave and blur which step owns which change. The tool runs
+    once, and what it raises is for the agent to read.
     """
     estado = getattr(conversation, "state", None)
     repo = _repo_del_estado(estado) if estado is not None else ""
@@ -406,32 +484,31 @@ def _ejecutar_con_historial(original, self, conversation, action_event):
     rutas = _rutas_seguras(action_event)
     if not rutas:
         return original(self, conversation, action_event)
+    etiqueta = _etiqueta(action_event, rutas)
     try:
         with _cerrojo_de_conversacion(estado):
-            try:
-                with _cerrojo_de_repo(repo):
-                    pre = ops_historial.captura(
-                        repo, f"step {_etiqueta(action_event, rutas)} before"
-                    )
-            except Exception:
-                logger.exception("the snapshot before the write failed")
+            pre = _fotografiar(repo, f"step {etiqueta} before")
+            if pre is None:
                 return original(self, conversation, action_event)
-            paso = _abrir_paso(estado, action_event, rutas, pre)
+            paso = {
+                "id": uuid.uuid4().hex[:12],
+                "etiqueta": etiqueta,
+                "rutas": list(rutas),
+                "pre": pre,
+                "post": "",
+                "estado": EN_CURSO,
+                "ts": time.time(),
+            }
             try:
-                eventos = original(self, conversation, action_event)
+                return original(self, conversation, action_event)
             finally:
-                try:
-                    with _cerrojo_de_repo(repo):
-                        post = ops_historial.captura(repo, f"step {paso['id']} after")
-                    _cerrar_paso(estado, paso["id"], post)
-                except Exception:
-                    logger.exception("the snapshot after the write failed")
-            return eventos
-    except Exception:
-        # The write itself did not happen: nothing was captured that needs
-        # closing, so the tool runs once, plainly.
-        logger.exception("the undo history could not follow this write")
-        return original(self, conversation, action_event)
+                post = _fotografiar(repo, f"step {paso['id']} after")
+                _apuntar(estado, _paso_dado(paso, post or ""))
+    finally:
+        try:
+            _asentar(estado)
+        except Exception:
+            logger.exception("the undo history could not follow this write")
 
 
 def _envolver_ejecucion(clase) -> None:
@@ -461,28 +538,27 @@ def _envolver_ejecucion(clase) -> None:
 def _operar(estado, repo: str, sentido: str) -> Resultado:
     """Undo or redo one step of this conversation, record and tree together.
 
-    The whole thing runs under the conversation lock —read the record, move the
-    tree, write the record— so no agent write can slip in between. Before the
+    The whole thing runs under the conversation lock —read the history, move
+    the tree, note it down— so no agent write can slip in between. Before the
     tree is touched, whatever is in it right now is captured: undoing never
     loses what was there without saying where it went.
     """
     with _cerrojo_de_conversacion(estado):
-        historial = HistorialDePasos.de_registro(_registro_de(estado))
+        historial = _historial_de(estado)
         if sentido == "deshacer":
             paso = historial.paso_para_deshacer()
+            marcar = HistorialDePasos.marcar_deshecho
         else:
             paso = historial.paso_para_rehacer()
+            marcar = HistorialDePasos.marcar_hecho
         with _cerrojo_de_repo(repo):
             resguardo = ops_historial.captura(repo, f"resguardo {paso['id']}")
             destino = paso["pre"] if sentido == "deshacer" else paso["post"]
             ops_historial.restaurar(repo, destino)
-        if sentido == "deshacer":
-            historial.marcar_deshecho(paso["id"])
-        else:
-            historial.marcar_hecho(paso["id"])
-        registro = historial.como_registro()
-        _fijar_registro(estado, registro)
-    return Resultado(sentido, paso, resguardo, registro)
+        marcar(historial, paso["id"])
+        _apuntar(estado, lambda actual: marcar(actual, paso["id"]))
+    _asentar(estado)
+    return Resultado(sentido, paso, resguardo, historial.como_registro())
 
 
 # --- Routes ------------------------------------------------------------------
@@ -574,7 +650,7 @@ def registrar_rutas(app, token: str) -> None:
         autenticar_peticion(request, token, _credencial_de_aprobacion(request))
         conversacion = request.query_params.get("conversation") or ""
         estado = await _estado_de_la_conversacion(request, conversacion)
-        return HistorialDePasos.de_registro(_registro_de(estado)).payload()
+        return (await asyncio.to_thread(_historial_de, estado)).payload()
 
     @app.post("/api/deshacer/deshacer")
     async def deshacer_un_paso(request: Request, body: dict):
