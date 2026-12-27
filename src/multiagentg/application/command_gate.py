@@ -1058,6 +1058,52 @@ def _plan_refusal(contexto: ContextoDePuerta) -> str:
     return f"{motivo}; the plan files go in {contexto.plan_directory}"
 
 
+def readable_unasked(
+    ruta: str, contexto: ContextoDePuerta, cwd: str | None, searched: str
+) -> bool:
+    """Whether the agent would read this file without being asked, in this context.
+
+    It is for what a search shows of files nobody named. What the permission mode
+    would ask of every read does not count —the search itself was decided—; a
+    `deny` or `ask` rule about the file, a protected path and the external
+    boundary do. A searched folder outside the project was approved by the call
+    that named it, so it is the boundary for its files. In `bypass` what an `ask`
+    rule covers is read, as everywhere.
+    """
+
+    def without_mode(uno: ContextoDePuerta) -> ContextoDePuerta:
+        return replace(
+            uno,
+            permiso=PermissionMode.BYPASS
+            if uno.permiso == PermissionMode.BYPASS
+            else PermissionMode.AUTOMATICO,
+            pre_tool="deny" if uno.pre_tool == "deny" else "allow",
+            topes=tuple(without_mode(tope) for tope in uno.topes),
+        )
+
+    def decided(base: str | None) -> Accion:
+        return decidir_herramienta(
+            solo_lectura=True,
+            riesgo=SecurityRisk.LOW,
+            contexto=without_mode(contexto),
+            recurso=("read", ruta),
+            cwd=base,
+        ).accion
+
+    if decided(cwd) is Accion.DENEGAR:
+        return False
+    outside = fuera_del_proyecto(searched, cwd)
+    if decided(searched if outside else cwd) is not Accion.PERMITIR:
+        return False
+    if contexto.permiso == PermissionMode.BYPASS:
+        return True
+    for reglas in contexto.rule_lists():
+        regla = regla_de_ruta("read", ruta, reglas, contexto.variables, cwd)
+        if regla is not None and regla.veredicto == "ask":
+            return False
+    return True
+
+
 def refused_by_name(nombre: str, contexto: ContextoDePuerta) -> Decision | None:
     """The denial of a tool by its name alone, or None.
 
