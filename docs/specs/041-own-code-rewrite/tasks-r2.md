@@ -390,6 +390,7 @@ New files, names of the author's choice, in `tests/multiagentg/`:
 5. The family of the errors.
 6. The ports: methods, which are awaited, which parameters are keyword-only; `SqliteStore` has all of `DialogueReads` and `DialogueWrites`, with the same parameters.
 7. A report keeps the exact type of each kind of body.
+8. The words and order of `FailureKind` (H1 of `spec.md`, quoted here because its test lives in a file that goes): `invalid_request`, `context_window_exceeded`, `authentication`, `permission`, `rate_limit`, `quota_exhausted`, `overloaded`, `timeout`, `upstream`, `unavailable`; members in upper case; `str()` gives the word.
 
 ---
 
@@ -511,7 +512,7 @@ Everything else in section K that is not a name stays: order, paging, search as 
 | `tests/multiagentg/test_safety_risk.py` | a comment that names `domain/models.py` |
 | `tests/multiagentg/test_contract_domain_records.py` | removed; D8 replaces it |
 | `docs/architecture/layers.md` | the store port, the crossings between domain modules (count again with `mag capas --grafo`), the question of the gate, and the contracts without an adapter: now `AgentDriver`, `ThreadArchive`, `AgentLink`, `DialogueQueries` and `DialogueCommands` |
-| `docs/specs/001-orchestration/spec.md` | one dated note in English at the head of sections 3 and 4 that sends to D and M1. Its body stays as written |
+| `docs/specs/001-orchestration/spec.md` | one dated note in English at the head of sections 3 and 4 that sends to D and M1. Its body stays as written, except, since 2026-12-27, the two interface listings of section 3 and the line of access levels of section 4, which give a summary of what is in force, with a dated note in section 3 |
 
 ADR-0071, ADR-0072 and the dated reports keep the old names: they are records of their day.
 
