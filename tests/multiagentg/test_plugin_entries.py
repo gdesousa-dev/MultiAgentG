@@ -435,6 +435,36 @@ def test_a_target_that_cannot_be_looked_at_refuses_the_package(package, monkeypa
         resolve_entries(package)
 
 
+@pytest.mark.parametrize("folder", ["dist", "."])
+def test_a_folder_that_cannot_be_listed_is_not_a_missing_file(
+    folder, package, monkeypatch
+):
+    """Choosing the next key would run a file the package did not ask for."""
+    _write(package, "dist/server.js", "fallback.js")
+    _exports(package, server="./dist/server.js", root="./fallback.js")
+    denied = package / folder
+    real = descubrimiento._nombre_en_disco
+
+    def _nombre(path: Path) -> str:
+        if path.parent == denied:
+            raise PermissionError("denied")
+        return real(path)
+
+    if os.name != "nt":
+        monkeypatch.setattr(descubrimiento, "_nombre_en_disco", _nombre)
+        with pytest.raises(EntriesRefused, match="PermissionError"):
+            resolve_entries(package)
+        return
+    user = os.environ["USERNAME"]
+    icacls = ["icacls", str(denied)]
+    subprocess.run([*icacls, "/deny", f"{user}:(RD)"], capture_output=True, check=True)
+    try:
+        with pytest.raises(EntriesRefused, match="PermissionError"):
+            resolve_entries(package)
+    finally:
+        subprocess.run([*icacls, "/remove:d", user], capture_output=True, check=True)
+
+
 def test_a_target_that_is_not_a_regular_file_refuses_the_package(package, monkeypatch):
     _write(package, "s.js", "raiz.js")
     _exports(package, server="./s.js", root="./raiz.js")

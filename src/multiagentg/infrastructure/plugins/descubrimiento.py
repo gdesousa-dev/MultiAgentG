@@ -135,10 +135,18 @@ def _sin_prefijo(objetivo: str) -> str:
     return objetivo
 
 
+#: The codes of Windows that say there is no such name: no file, no path, a name
+#: that cannot be one, and a file where a folder was.
+SIN_NOMBRE = (2, 3, 123, 267)
+
+
 def _hijo_exacto(base: Path, nombre: str) -> Path | None:
     """The child of `base` spelled exactly `nombre`, without listing its siblings."""
     ruta = base / nombre
-    if not os.path.lexists(ruta) or _nombre_en_disco(ruta) != nombre:
+    try:
+        if not os.path.lexists(ruta) or _nombre_en_disco(ruta) != nombre:
+            return None
+    except OSError:  # a folder that cannot be listed names nothing
         return None
     return ruta
 
@@ -148,7 +156,8 @@ def _nombre_en_disco(ruta: Path) -> str:
 
     Windows finds a name in any case, so it is asked for the entry it found: the
     entry of a link is the link's, and nothing is followed to read it. Elsewhere
-    the name that was found is the name that was asked for.
+    the name that was found is the name that was asked for. A folder that cannot
+    be asked is an `OSError`, not a name that is missing.
     """
     if sys.platform != "win32":
         return ruta.name
@@ -165,7 +174,10 @@ def _nombre_en_disco(ruta: Path) -> str:
     datos = wintypes.WIN32_FIND_DATAW()
     manija = kernel32.FindFirstFileW(str(ruta), ctypes.byref(datos))
     if manija == wintypes.HANDLE(-1).value:
-        return ""
+        codigo = ctypes.get_last_error()
+        if codigo in SIN_NOMBRE:
+            return ""
+        raise ctypes.WinError(codigo)
     kernel32.FindClose(manija)
     return datos.cFileName
 
