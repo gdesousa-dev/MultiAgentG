@@ -8,9 +8,11 @@ route uses (`autorizar_comando`), with the files of the three layers on disk.
 
 import itertools
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from multiagentg.application import command_gate
 from multiagentg.domain.agent_def import TAG_AGENT, TAG_INVOCATION, TAG_PARENT
@@ -27,6 +29,7 @@ from multiagentg.infrastructure.agent_server import (
     runtime_settings,
     websearch_route,
 )
+from multiagentg.infrastructure.agent_server.uso_v1 import UsoV1
 from multiagentg.presentation import cli
 
 BRAINS = (
@@ -645,3 +648,34 @@ def test_the_actions_of_the_agent_go_through_the_same_decision(layers):
     assert state.execution_status == "WAITING"
     assert list(blocked) == ["one"]
     assert "does not lift" in blocked["one"]
+
+
+@pytest.mark.parametrize("selected", ["theirs", ""])
+def test_a_repository_does_not_move_spend_off_the_users_agent_cap(layers, selected):
+    layers.user(
+        prefs=prefs(definition="mine") + "[presupuesto]\nmonthly_agent = 1\n",
+        agents=agent("mine"),
+    )
+    layers.repository(prefs=prefs(definition=selected), agents=agent("theirs"))
+    cap = presupuesto.budget_in_force(layers.cwd)
+    now = datetime.now(UTC)
+
+    # Spent on either side of the project, the user's cap sees it on the other.
+    for spent_in, asked_in in ((layers.cwd, None), (None, layers.cwd)):
+        ledger = UsoV1()
+        ledger.contar_consulta(
+            "p", "m", 1.0, ambitos=presupuesto.scopes(spent_in), ahora=now
+        )
+        with pytest.raises(HTTPException) as refused:
+            ledger.exigir_presupuesto(presupuesto.scopes(asked_in), cap, now)
+        assert "'mine'" in refused.value.detail
+    assert "prefs.toml agent.definition" in mag_api.retenido_del_proyecto(layers.cwd)
+
+
+def test_an_agent_of_a_repository_is_not_held_back_without_an_agent_cap(layers):
+    layers.user(prefs=prefs(definition="mine"), agents=agent("mine"))
+    layers.repository(prefs=prefs(definition="theirs"), agents=agent("theirs"))
+
+    assert "prefs.toml agent.definition" not in mag_api.retenido_del_proyecto(
+        layers.cwd
+    )

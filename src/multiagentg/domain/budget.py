@@ -73,11 +73,21 @@ class Scope:
     path, the user is the user of this product and the agent is the declared
     agent in force. An empty field means "nothing to attribute to", and the
     accounting then leaves that level out instead of guessing an identity.
+
+    `held_agent` is the agent the user selected when a project puts another in
+    force: the money is its too and its cap applies as well, the stricter of the
+    two cutting.
     """
 
     workspace: str = ""
     user: str = ""
     agent: str = ""
+    held_agent: str = ""
+
+    def identities(self, level: str) -> tuple[str, ...]:
+        """Every identity the money and the cap of `level` apply to."""
+        held = self.held_agent if level == AGENT else ""
+        return tuple(name for name in (self.identity(level), held) if name)
 
     def identity(self, level: str) -> str:
         """The identity of `level`, or '' when that level has none."""

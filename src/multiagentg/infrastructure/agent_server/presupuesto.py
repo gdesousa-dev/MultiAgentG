@@ -104,14 +104,21 @@ def scopes(
     `no-agent`: an undeclared agent still spends, and its money belongs to that
     level rather than to none. A caller that knows which agent is calling —a
     subagent— passes it, and it takes the place of the one in force.
+
+    When a project's `.mag/` puts another agent in force than the user's own
+    selection, that one stays in the scope too (`Scope.held_agent`): a project
+    does not move the money off the user's agent cap (ADR-0086).
     """
     from multiagentg.infrastructure import doctor
 
     espacio = str(workspace or cwd or doctor.default_state_dir())
+    en_vigor = agent or _agent_in_force(cwd) or AGENT_NONE
+    propio = (_agent_in_force(None) or AGENT_NONE) if cwd and not agent else en_vigor
     return Scope(
         workspace=espacio,
         user=USER,
-        agent=agent or _agent_in_force(cwd) or AGENT_NONE,
+        agent=en_vigor,
+        held_agent=propio if propio != en_vigor else "",
     )
 
 

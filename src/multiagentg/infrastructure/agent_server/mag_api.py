@@ -34,6 +34,7 @@ from multiagentg.domain.agent_def import (
 from multiagentg.domain.brain import PROFILE_NAME
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.infrastructure import managed_config
+from multiagentg.infrastructure.agent_server import presupuesto
 from multiagentg.infrastructure.agent_server.limite_intentos import LimiteIntentos
 from multiagentg.infrastructure.git_seguro import endurecer
 from multiagentg.infrastructure.managed_config import ManagedConfigError
@@ -968,7 +969,16 @@ def retenido_del_proyecto(cwd: str | None) -> tuple[str, ...]:
     """
     if not hay_capa_de_proyecto(cwd):
         return ()
-    entradas = [f"prefs.toml {clave}" for clave in _prefs_en_capas(cwd)[2]]
+    _, parche, retenidas = _prefs_en_capas(cwd)
+    entradas = [f"prefs.toml {clave}" for clave in retenidas]
+    # Another agent governs, but the cap of the user's selected one still does.
+    selected = parche.get("agent", {}).get("definition")
+    if (
+        selected is not None
+        and selected != leer_prefs()["agent"].get("definition", "")
+        and presupuesto.budget_in_force(cwd).monthly_agent is not None
+    ):
+        entradas.append("prefs.toml agent.definition")
     for seccion in config.SECCIONES_EXTERNAS:
         entradas += [
             f"prefs.toml {seccion}.{clave}"

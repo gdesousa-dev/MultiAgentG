@@ -18,7 +18,7 @@ budget**, which is the state the product ships in.
 |---|---|---|
 | `monthly_workspace` | the workspace the product works in | the directory `mag server` was started with; the state folder when there is none |
 | `monthly_user` | the user of this product | the user. The server listens on loopback and authenticates one bearer token, so there is exactly one per machine |
-| `monthly_agent` | one declared agent | `agent.definition` of `prefs.toml` (P-125); `no-agent` when none is in force. A subagent's calls count against the subagent itself ([declared agents](agents.md)) |
+| `monthly_agent` | one declared agent | `agent.definition` of `prefs.toml` (P-125); `no-agent` when none is in force. A subagent's calls count against the subagent itself ([declared agents](agents.md)). Where a project's `.mag/` selects another agent than yours, the money counts against both, the stricter cap cuts, and `prefs.toml agent.definition` is reported as held back |
 
 ```toml
 # The state folder of the product (where 'mag doctor' says prefs.toml lives),
