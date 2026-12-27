@@ -163,3 +163,31 @@ def test_a_well_known_user_is_recognised_by_its_alias(tmp_path, monkeypatch):
         assert publish.owner_only(folder)
     finally:
         publish._set_dacl(folder, f"D:P(A;OICI;FA;;;{mine})")
+
+
+def test_a_conditional_entry_is_not_owner_only(tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    if sys.platform == "win32":
+        publish._set_dacl(
+            folder,
+            f"D:P(A;OICI;FA;;;{publish.current_user_sid()})"
+            "(XA;OICI;FA;;;WD;(Member_of {SID(BA)}))",
+        )
+    else:
+        os.chmod(folder, 0o750)
+    try:
+        assert not publish.owner_only(folder)
+    finally:
+        publish.restrict(folder)
+
+
+def test_a_folder_opened_to_others_after_it_was_checked_gets_nothing(tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    broaden(folder)
+
+    with pytest.raises(publish.DirectoryRefused):
+        publish.publish(folder, "a.bin", b"x")
+
+    assert os.listdir(folder) == []

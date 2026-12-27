@@ -144,7 +144,11 @@ def owner_only(path: Path) -> bool:
     mine = _as_written(current_user_sid())
     entries = _dacl(path).split("(")[1:]
     allowed = [e.rstrip(")").split(";") for e in entries]
-    return bool(allowed) and all(e[0] != "A" or e[5] == mine for e in allowed)
+    # Only a denial or the user's own entry: any other kind of entry
+    # (conditional, per object) may let somebody else in.
+    return bool(allowed) and all(
+        e[0] == "D" or (e[0] == "A" and e[5] == mine) for e in allowed
+    )
 
 
 def _as_written(sid: str) -> str:
