@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,14 +48,15 @@ def _current_host() -> str:
 def _is_pid_alive(pid: int) -> bool:
     """Best-effort check for whether ``pid`` is a live process on this host.
 
-    Uses ``os.kill(pid, 0)`` which is portable across POSIX platforms and
-    available on Windows since Python 3.2. When liveness cannot be
+    Uses ``os.kill(pid, 0)`` on POSIX. When liveness cannot be
     determined (permission errors, unsupported platforms, etc.) we
     conservatively report the process as alive so we never steal a lease
     that might still be in use.
     """
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        return _is_windows_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -66,6 +68,34 @@ def _is_pid_alive(pid: int) -> bool:
         # Unknown error - be conservative and assume the process is alive.
         return True
     return True
+
+
+def _is_windows_pid_alive(pid: int) -> bool:
+    """The same question on Windows, where signal 0 is not one.
+
+    There ``os.kill(pid, 0)`` sends a console event, and for a process that is
+    gone it fails with an error that says nothing about it. A handle that may
+    only wait answers it: the system signals it when the process ends.
+    """
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    synchronize, invalid_parameter, wait_object_0 = 0x0010_0000, 87, 0
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(synchronize, False, pid)
+    if not handle:
+        return ctypes.get_last_error() != invalid_parameter
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) != wait_object_0
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class ConversationLeaseHeldError(RuntimeError):

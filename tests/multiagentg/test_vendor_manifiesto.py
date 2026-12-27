@@ -82,6 +82,11 @@ PARCHEADOS = frozenset(
         # con lo que la corrida de una automatizacion se cae al final. Su
         # prueba es test_vendor_estado_utf8.py.
         "agent_server/conversation_service.py",
+        # Un servidor que murió sin despedirse deja la conversación arrendada
+        # 45 s; en Windows no se reconocía su pid muerto y abrirla daba 404
+        # (spec 028, A028-behaviour-02). Su prueba es
+        # test_vendor_arrendamiento.py.
+        "agent_server/conversation_lease.py",
     }
 )
 
