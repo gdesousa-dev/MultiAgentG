@@ -95,6 +95,10 @@ PARCHEADOS = frozenset(
         # up for as long as the agent's command ran. Its test is
         # test_vendor_humo.py.
         "agent_server/event_service.py",
+        # The search pattern goes to ripgrep and grep as an operand, never as an
+        # option. Its test is test_vendor_argumentos.py, which also covers
+        # `sdk/git/cached_repo.py`.
+        "tools/grep/impl.py",
     }
 )
 
