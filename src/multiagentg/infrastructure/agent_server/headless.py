@@ -215,9 +215,11 @@ def _prepare_environment(state_dir: Path) -> None:
         asegurar_en_entorno,
         cargar_claves,
     )
+    from multiagentg.infrastructure.launch_environment import recording
 
-    asegurar_en_entorno(state_dir, os.environ)
-    cargar_claves(state_dir, os.environ)
+    with recording(os.environ):
+        asegurar_en_entorno(state_dir, os.environ)
+        cargar_claves(state_dir, os.environ)
     os.environ.setdefault("OH_PERSISTENCE_DIR", str(state_dir / "agente"))
 
 
@@ -622,14 +624,16 @@ def _aplicar_cuentas(estado: Path, trabajo: Path, perfiles: dict) -> None:
         autorizar_comando_de_cuenta,
     )
     from multiagentg.infrastructure.cerebros import cuentas
+    from multiagentg.infrastructure.launch_environment import recording
 
-    cuentas.aplicar_a_entorno(
-        estado,
-        os.environ,
-        perfiles,
-        cwd=str(trabajo),
-        autorizar=autorizar_comando_de_cuenta,
-    )
+    with recording(os.environ):
+        cuentas.aplicar_a_entorno(
+            estado,
+            os.environ,
+            perfiles,
+            cwd=str(trabajo),
+            autorizar=autorizar_comando_de_cuenta,
+        )
 
 
 def _run_conversation(

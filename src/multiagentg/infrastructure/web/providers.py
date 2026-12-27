@@ -3,7 +3,8 @@
 One registry and one client per provider: `investigar.py` already speaks to
 Tavily over HTTPS with the key from the protected store, and `providers_http.py`
 speaks the four direct ones (Exa, Firecrawl, Parallel, TinyFish) with the same
-key rule. What a provider IS —where it answers, which secret names its key, how many
+key rule; `claude_agent.py` runs the Claude Code of this machine, which has an
+account instead of a key. What a provider IS —where it answers, which secret names its key, how many
 results a query returns— is `domain.websearch.SearchProvider`, pure data, and
 this module is the closed list of them: a policy names one by name and this is
 the only place that says what that name means.
@@ -19,7 +20,7 @@ any provider's name.
 
 from collections.abc import Callable
 
-from multiagentg.domain.websearch import MAX_RESULTS, SearchProvider
+from multiagentg.domain.websearch import MAX_RESULTS, ProviderAnswer, SearchProvider
 
 #: Tavily: the search API the product already speaks, with the endpoint and the
 #: secret name `investigar.py` and the search route already use.
@@ -67,9 +68,22 @@ TINYFISH = SearchProvider(
     max_results=MAX_RESULTS,
 )
 
+#: Claude Agent: the WebSearch of the Claude Code installed on this machine, with
+#: the account it is signed in to. It has no address and no search key here, and
+#: it is used only when the policy names it: it is nobody's fallback.
+CLAUDE_AGENT = SearchProvider(
+    name="claude-agent",
+    label="Claude Agent",
+    endpoint="",
+    secret_name="",
+    max_results=MAX_RESULTS,
+    transport="claude-process",
+)
+
 #: Every provider a policy may name, by the name a policy writes. A new provider
 #: is a new entry here plus its own client, never a change to the pipeline.
 PROVIDERS: dict[str, SearchProvider] = {
+    "claude-agent": CLAUDE_AGENT,
     "exa": EXA,
     "firecrawl": FIRECRAWL,
     "parallel": PARALLEL,
@@ -93,12 +107,14 @@ def has(name: str) -> bool:
     return provider_of(name) is not None
 
 
-def ask_of(provider: SearchProvider) -> Callable[[str, str], list[dict[str, str]]]:
+def ask_of(
+    provider: SearchProvider,
+) -> Callable[[str, str], list[dict[str, str]] | ProviderAnswer]:
     """The call that puts one query to `provider`, with its key.
 
     It is the client the product already has for that provider —`investigar`
-    for Tavily, `providers_http` for the four direct ones, each speaking its
-    protocol, its timeout and its answer shape— so the pipeline never learns a
+    for Tavily, `providers_http` for the four direct ones, `claude_agent` for the
+    local program, each speaking its protocol, its timeout and its answer shape— so the pipeline never learns a
     provider's URL or its JSON. A provider without a client here is not a
     provider the product can use yet.
     """
@@ -106,6 +122,10 @@ def ask_of(provider: SearchProvider) -> Callable[[str, str], list[dict[str, str]
         from multiagentg.infrastructure.web.investigar import investigar
 
         return lambda consulta, clave: investigar(consulta, clave, provider.max_results)
+    if provider.name == "claude-agent":
+        from multiagentg.infrastructure.web import claude_agent
+
+        return lambda consulta, clave: claude_agent.search(consulta)
     from multiagentg.infrastructure.web import providers_http
 
     cliente = {

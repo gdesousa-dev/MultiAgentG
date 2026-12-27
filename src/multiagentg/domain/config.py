@@ -106,7 +106,8 @@ SECCIONES_EXTERNAS = (
 )
 
 #: The limits of the sections other modules model. A key that is not here is a
-#: choice and not a limit, as the provider of a search is.
+#: choice and not a limit. A provider spends the user's credentials or money, so
+#: a project does not choose it.
 LIMITES_EXTERNOS: dict[str, dict[str, str]] = {
     "presupuesto": {
         "monthly_workspace": LIMITE_MENOR,
@@ -115,6 +116,7 @@ LIMITES_EXTERNOS: dict[str, dict[str, str]] = {
     },
     "websearch": {
         "enabled": LIMITE_APAGADO,
+        "provider": LIMITE_PROPIO,
         "max_per_minute": LIMITE_MENOR,
         "cost_per_query": LIMITE_MAYOR,
     },
@@ -125,6 +127,7 @@ LIMITES_EXTERNOS: dict[str, dict[str, str]] = {
     },
     "image_gen": {
         "enabled": LIMITE_APAGADO,
+        "provider": LIMITE_PROPIO,
         "max_references": LIMITE_MENOR,
         "cost_per_image": LIMITE_MAYOR,
     },
