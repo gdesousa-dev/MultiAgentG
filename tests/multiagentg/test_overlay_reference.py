@@ -8,6 +8,7 @@ in each attempt, before anybody logs it.
 The vendor is not a dependency of the suite, so this runs in a process of its own.
 """
 
+import asyncio
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from multiagentg.infrastructure.agent_server.request_overlay import StripReferences
 from tests.multiagentg.plazos import PLAZO_PROCESO_S
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -196,3 +198,67 @@ def test_no_attempt_of_the_responses_path_logs_a_value(result):
     assert result["failed"] == [2, 2]
     assert result["retries logged"]
     assert result["leaked"] == []
+
+
+def _sent_to_the_app(kind, chunks, limit=1000):
+    """What the app behind the stripper reads, what was answered and what was read."""
+    read, answered, seen = [], [], []
+    messages = [
+        {"type": "http.request", "body": chunk, "more_body": i + 1 < len(chunks)}
+        for i, chunk in enumerate(chunks)
+    ]
+
+    async def receive():
+        read.append(1)
+        return messages.pop(0)
+
+    async def send(message):
+        answered.append(message)
+
+    async def app(scope, receive, send):
+        more = True
+        while more:
+            message = await receive()
+            seen.append((message["body"], len(read)))
+            more = message["more_body"]
+
+    headers = [(b"content-type", kind.encode())]
+    scope = {"type": "http", "method": "POST", "headers": headers}
+    asyncio.run(StripReferences(app, limit)(scope, receive, send))
+    return seen, answered, len(read)
+
+
+_CHUNKS = [b'{"a": 1, "mag_request', b'_overlay": {}}']
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "multipart/form-data; boundary=json",
+        "application/octet-stream; name=json",
+        "application/jsonl",
+        "text/json",
+    ],
+)
+def test_a_body_that_is_not_json_goes_through_as_it_arrives(kind):
+    seen, answered, _ = _sent_to_the_app(kind, _CHUNKS, limit=4)
+    # Each part reaches the app before the next one is read.
+    assert seen == [(_CHUNKS[0], 1), (_CHUNKS[1], 2)]
+    assert answered == []
+
+
+@pytest.mark.parametrize(
+    "kind", ["application/json", "Application/Merge-Patch+JSON; charset=utf-8"]
+)
+def test_a_json_body_reaches_the_app_without_a_reference(kind):
+    seen, _, _ = _sent_to_the_app(kind, _CHUNKS)
+    assert [json.loads(body) for body, _ in seen] == [{"a": 1}]
+
+
+def test_a_json_body_over_the_limit_is_refused_before_it_is_read_whole():
+    seen, answered, read = _sent_to_the_app(
+        "application/json", [b"12345678"] * 5, limit=10
+    )
+    assert seen == []
+    assert answered[0]["status"] == 413
+    assert read == 2

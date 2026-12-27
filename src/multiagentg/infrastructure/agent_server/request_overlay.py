@@ -52,6 +52,10 @@ from multiagentg.infrastructure.agent_server import (
     llm_agente,
     mag_api,
 )
+from multiagentg.infrastructure.agent_server.limite_cuerpo import (
+    MAX_BYTES_CUERPO,
+    responder_413,
+)
 from multiagentg.infrastructure.managed_config import ManagedConfigError
 
 #: In the place of a reference, for a model whose headers are the user's own.
@@ -532,37 +536,55 @@ def _stripped(body: bytes) -> bytes:
     return body if clean == content else json.dumps(clean).encode()
 
 
+def _is_json(content_type: bytes) -> bool:
+    """Whether FastAPI reads a body of this type as JSON."""
+    media = content_type.split(b";")[0].strip().lower()
+    kind, _, subtype = media.partition(b"/")
+    return kind == b"application" and (subtype == b"json" or subtype.endswith(b"+json"))
+
+
+async def _whole(receive: Any, limit: int) -> tuple[bytes, list[Any]] | None:
+    """The body and what else arrived while it was read, or None when over `limit`."""
+    chunks: list[bytes] = []
+    size = 0
+    more = True
+    while more:
+        message = await receive()
+        if message["type"] != "http.request":
+            return b"".join(chunks), [message]
+        chunks.append(message.get("body", b""))
+        size += len(chunks[-1])
+        if size > limit:
+            return None
+        more = message.get("more_body", False)
+    return b"".join(chunks), []
+
+
 class StripReferences:
     """Take the reference out of every JSON body a client sends.
 
-    Only the server writes one, whatever route a model arrives by. It goes inside the
-    authentication and the size limit, which still see the request first.
+    Only the server writes one, whatever route a model arrives by. Only a JSON body
+    is held whole, and never more of it than any route accepts.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, limit: int = MAX_BYTES_CUERPO) -> None:
         self.app = app
+        self.limit = limit
 
     async def __call__(self, scope, receive, send) -> None:
         headers = dict(scope.get("headers") or [])
-        kind = headers.get(b"content-type", b"json")
         if (
             scope["type"] != "http"
             or scope["method"] not in ("POST", "PUT", "PATCH")
-            or b"json" not in kind.lower()
+            or not _is_json(headers.get(b"content-type", b""))
         ):
             await self.app(scope, receive, send)
             return
-        chunks: list[bytes] = []
-        cut: list[Any] = []
-        more = True
-        while more:
-            message = await receive()
-            if message["type"] != "http.request":
-                cut.append(message)
-                break
-            chunks.append(message.get("body", b""))
-            more = message.get("more_body", False)
-        body = _stripped(b"".join(chunks))
+        read = await _whole(receive, self.limit)
+        if read is None:
+            await responder_413(send)
+            return
+        body, cut = _stripped(read[0]), read[1]
         if b"content-length" in headers:
             length = str(len(body)).encode()
             listed = [h for h in scope["headers"] if h[0] != b"content-length"]
