@@ -113,3 +113,9 @@ def test_a_deleted_conversation_does_not_come_back_to_disk(tmp_path, scenario):
     result = _run(tmp_path, scenario)
     assert result["deleted"] == 200
     assert result["folder"] is False
+
+
+def test_a_conversation_with_a_child_at_work_is_not_evicted_as_idle(tmp_path):
+    result = _run(tmp_path, "eviction")
+    assert result["while_working"] is False
+    assert result["after"] is True

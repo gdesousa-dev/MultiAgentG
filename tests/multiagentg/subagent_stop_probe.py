@@ -11,6 +11,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import UUID
 
 from fastapi.testclient import TestClient
 
@@ -358,6 +359,19 @@ def follow_up_of_an_asking_child():
     out.update(notices=notices(cid))
 
 
+def eviction():
+    cid = conversation()
+    call(cid, prompt="HOLD one")
+    assert held["one"].wait(LIMIT)
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    service = server.state.conversation_service._event_services[UUID(cid)]
+    out["while_working"] = service.is_idle_evictable()
+    gates["one"].set()
+    until(lambda: notices(cid), "the notice")
+    settle()
+    out["after"] = service.is_idle_evictable()
+
+
 def delete(background, agent="aide"):
     cid = conversation()
     call(cid, agent=agent, prompt="STEPS one", background=background)
@@ -381,6 +395,7 @@ SCENARIOS = {
     "notice-rejected": lambda: notice_while_confirming(False),
     "delete-background": lambda: delete(True),
     "delete-asking": lambda: delete(True, "asker"),
+    "eviction": eviction,
     "limit-asking": limit_of_an_asking_child,
     "follow-up-asking": follow_up_of_an_asking_child,
 }

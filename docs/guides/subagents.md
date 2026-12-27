@@ -65,6 +65,7 @@ A child is continued while its conversation is open in the server; after a resta
   ends with a message, since the answer of a call that was waiting for it is lost.
   A call that waits for a child still in its model call stops waiting after 5 seconds, so that
   stopping and deleting the conversation do not hang on it; a message tells when the child ends.
+- **Idle.** The server does not close as idle a conversation with a subagent at work.
 - **Closing.** When the conversation closes, its children are stopped and waited for, 10 seconds in
   all. One that is waiting for its model may take longer: it stops when that answer arrives, and
   closes itself then.

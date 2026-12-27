@@ -138,6 +138,9 @@ class SubagentTaskManager(TaskManager):
     def close(self) -> None:
         self.rounds.close()
 
+    def busy(self) -> bool:
+        return self.rounds.busy()
+
     def stop_children(self, tell: bool) -> None:
         self.rounds.stop(tell)
 

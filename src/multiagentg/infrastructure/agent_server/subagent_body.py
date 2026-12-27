@@ -415,6 +415,11 @@ class SubagentRounds:
                 "the parent of subagent %s was not told it ended", child.session_id
             )
 
+    def busy(self) -> bool:
+        """Whether a child is at work, or its end is still being told."""
+        with self._lock:
+            return bool(self._threads)
+
     # --- The end --------------------------------------------------------------
 
     def stop(self, tell: bool = False) -> None:

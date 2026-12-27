@@ -710,8 +710,20 @@ def _wrap_listing() -> None:
 
 def _wrap_service() -> None:
     from openhands.agent_server.conversation_service import ConversationService
+    from openhands.agent_server.event_service import EventService
 
     start = ConversationService._start_event_service
+    evictable = EventService.is_idle_evictable
+
+    @functools.wraps(evictable)
+    def is_idle_evictable(self):
+        # Only the parent's own run is counted, and closing it stops its children.
+        managers = _managers_of(getattr(self, "_conversation", None))
+        if any(getattr(manager, "busy", bool)() for manager in managers):
+            return False
+        return evictable(self)
+
+    EventService.is_idle_evictable = is_idle_evictable
 
     async def _start_event_service(self, stored, **kwargs):
         event_service = await start(self, stored, **kwargs)
