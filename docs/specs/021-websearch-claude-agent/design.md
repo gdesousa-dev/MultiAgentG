@@ -108,7 +108,9 @@ The adapter always sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_A
 
 ## Process bounds and closed errors
 
-One reader per search output stream drains continuously while retaining at most 2 MiB of stdout and 64 KiB of stderr, so a full pipe cannot deadlock the child and retained memory remains bounded. The search waits at most 120 seconds. Timeout or oversize terminates the whole process tree and joins both readers before cwd cleanup. There is no automatic retry.
+One reader per search output stream drains continuously while retaining at most 2 MiB of stdout and 64 KiB of stderr, so a full pipe cannot deadlock the child and retained memory remains bounded. The search waits at most 120 seconds. Timeout or oversize terminates the whole process tree and joins both readers, with one shared wait of at most 5 seconds, before cwd cleanup.
+
+`infrastructure/web/bounded_process.py` owns the process and the end of its tree. On Windows the child is created suspended, put in a job object that ends with its last handle, and resumed; without a job it never runs. On Linux the program runs under `linux_supervisor.py`, a script that is the subreaper of everything below it: it gives the program its exact environment and streams, ends all that is left when the program exits or when it gets `SIGTERM`, and the system sends it that signal if the thread that launched it dies. A process group alone does not reach a descendant that calls `setsid`, and one whose parent has exited cannot be found from outside. On any other system only the process group is ended. There is no automatic retry.
 
 Every adapter failure raises `ProviderSearchError(ValueError)` with `raise ... from None`. Messages contain at most 256 characters and are limited to this exact closed set:
 

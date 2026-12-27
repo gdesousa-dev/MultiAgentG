@@ -1,6 +1,6 @@
 # Tasks r1 · Spec 021 · Claude Agent websearch provider
 
-- **Status:** T1–T3, T5 and T6 done; audits pending
+- **Status:** T1–T3 and T5–T11 done; audits pending
 - **Spec:** `spec.md`, revision r1; design in `design.md`
 - **Developer:** one; registry, process adapter and normalization share the same provider contract
 - **Branch:** `feat/021-agent-websearch`, base the local `migration/public`, which already has specs 015 and 020; worktree `.claude/worktrees/agent-websearch`
@@ -15,7 +15,12 @@
 | T3 | Complete structured-output normalization, integrate adapter/pipeline behavior, document prerequisites and synchronize all eight release surfaces | `src/multiagentg/infrastructure/web/claude_agent.py`, `src/multiagentg/infrastructure/web/search.py`, `tests/multiagentg/test_web_claude_agent.py`, `tests/multiagentg/test_web_search.py`, `tests/multiagentg/test_websearch_tool.py`, `docs/guides/web-search.md`, `pyproject.toml`, `uv.lock`, `installer/install-mag-online.iss`, `desktop-tauri/Cargo.toml`, `desktop-tauri/Cargo.lock`, `desktop-tauri/tauri.conf.json`, `.github/ISSUE_TEMPLATE/bug-report.yml`, `tests/scripts/test_release_manifest.py` | API contract, Dependencies, Cross-cutting configuration | R6, R9 and final R1–R8 integration | test-driven-development, work-unit-commits | done | `a6a60eb0` |
 | T4 | Rounds 1 and 2: audits 1 and 2. **The auditor does it** | — | — | all | — | pending | — |
 | T5 | An unknown option is an incompatible Claude Code whatever its nonzero exit code (R2 as amended) | `claude_agent.py`, its test, `spec.md`, `design.md`, release surfaces | API contract | R2 | test-driven-development | done | `af7d4e6e` |
-| T6 | Only what the user started `mag` with chooses the account of a search (R4 as amended) | `infrastructure/launch_environment.py`, `claude_agent.py`, `presentation/cli.py`, `agent_server/headless.py`, their tests, the guide, `spec.md`, `design.md`, release surfaces | Auth or security | R4, R9 | test-driven-development | done | this commit |
+| T6 | Only what the user started `mag` with chooses the account of a search (R4 as amended) | `infrastructure/launch_environment.py`, `claude_agent.py`, `presentation/cli.py`, `agent_server/headless.py`, their tests, the guide, `spec.md`, `design.md`, release surfaces | Auth or security | R4, R9 | test-driven-development | done | `d0bb16bd` |
+| T7 | A021-01: a query is never run as a command of Claude Code | `claude_agent.py`, the guide, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R3 | test-driven-development | done | `60c616e4` |
+| T8 | A021-02: the list of what `mag` added reaches the agent's terminal | `launch_environment.py`, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R4 | test-driven-development | done | `e52dcf53` |
+| T9 | A021-06: a relative `OPENCODE_CLAUDE_PATH` is refused | `claude_agent.py`, the guide, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R2 | test-driven-development | done | `dc285819` |
+| T10 | A021-03 and A021-04: no descendant escapes, on Windows or Linux | `bounded_process.py`, `linux_supervisor.py`, their tests, `spec.md`, `design.md`, release surfaces | Auth or security | R5 | test-driven-development | done | see the log |
+| T11 | A021-07: a batch file in a folder with signs is launched | `bounded_process.py`, their tests, `spec.md`, `design.md`, release surfaces | API contract | R2 | test-driven-development | done | see the log |
 
 Skills for the brief: `test-driven-development`, `systematic-debugging`, `work-unit-commits`.
 
@@ -98,3 +103,4 @@ No findings yet. Independent spec-review findings B-1–B-4, I-1–I-6 and M-1 w
 
 - 2026-12-14 · Independent review returned 4 blocks, 6 important and 1 minor; every proposal was applied and spec approved autonomously under ADR-0078. Tasks r1 opened; implementation/branch/worktree remain blocked until specs 015 and 020 merge.
 - 2026-12-26 · T1 `887b9490`, T2 `4941cc54`, T3 `a6a60eb0`. Outside the listed files, `web/bounded_process.py` and its test hold the process wall, caps and tree end. The program is looked for only in the absolute folders of PATH, because a bare `shutil.which` starts in the current folder on Windows.
+- 2026-12-27 · Audit 1 (`audit-021.md`): seven findings, six real. A021-01 `60c616e4`, A021-02 `e52dcf53`, A021-06 `dc285819`; A021-03 and A021-04 in the commit that cites them, and A021-07 in the next one. A021-05 was refuted: the message layer already cuts what reaches the model.

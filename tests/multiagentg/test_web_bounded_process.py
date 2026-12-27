@@ -7,8 +7,11 @@ it dies, the system closes it. No process list is consulted and nothing sleeps.
 import os
 import select
 import socket
+import subprocess
 import sys
+import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,20 +24,26 @@ from multiagentg.infrastructure.web.bounded_process import (
 )
 from tests.multiagentg.plazos import PLAZO_PROCESO_S, RETENCION_S
 
-#: A process that connects to the test, says so and then stays for ever.
+#: A process that connects to the test, says so and then stays until the test
+#: lets go of the line: one that escapes does not outlive the test either.
 STAYS = """
-import socket, sys, time
+import socket, sys
 line = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
 print("x", flush=True)
-time.sleep(100000)
+line.recv(1)
 """
 
 #: A process that launches `STAYS` with its own error output, waits for it to be
-#: up, answers, and then does what it was asked: exit, or stay too.
+#: up, answers, and then does what it was asked: exit, or stay too. `detached`
+#: gives it a session (or a console) of its own, as a helper that means to stay.
 LAUNCHES = """
 import subprocess, sys, time
+apart = sys.argv[4] == "detached"
 nested = subprocess.Popen(
-    [sys.executable, "-I", "-c", sys.argv[2], sys.argv[1]], stdout=subprocess.PIPE
+    [sys.executable, "-I", "-c", sys.argv[2], sys.argv[1]],
+    stdout=subprocess.PIPE,
+    start_new_session=apart,
+    creationflags=0x8 if apart and sys.platform == "win32" else 0,
 )
 nested.stdout.read(1)
 print("answer", flush=True)
@@ -82,6 +91,22 @@ def test_the_child_has_the_environment_it_was_given_and_no_other(monkeypatch):
         environment=environment | {"MAG_GIVEN": "yes"},
     )
     assert finished.stdout.split() == [b"None", b"yes"]
+
+
+@pytest.mark.parametrize("given", [{}, {"LC_ALL": "C", "ODD": "a=b\nc", "EMPTY": ""}])
+def test_nothing_is_added_to_the_environment_on_the_way(given):
+    """Python adds a locale to its own environment, and one may be in between."""
+    system = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
+    reads = (
+        "import os\n"
+        "print(sorted(x.decode() for x in open('/proc/self/environ', 'rb').read()"
+        ".split(b'\\0') if x) if os.path.exists('/proc/self/environ') else "
+        "sorted(f'{k}={v}' for k, v in os.environ.items() if k != '__PYVENV_LAUNCHER__'))"
+    )
+    finished = _run(reads, environment=system | given)
+    assert finished.stdout.decode().strip() == str(
+        sorted(f"{name}={value}" for name, value in (system | given).items())
+    )
 
 
 def test_an_input_nobody_reads_and_full_pipes_block_nobody():
@@ -159,15 +184,101 @@ def nested():
     one.close()
 
 
-def test_what_the_child_leaves_behind_ends_with_it(nested):
+@pytest.fixture(params=["attached", "detached"])
+def bond(request) -> str:
+    return request.param
+
+
+def test_what_the_child_leaves_behind_ends_with_it(nested, bond):
     """The child answers and exits; its own child still holds its error output."""
-    finished = _run(LAUNCHES, nested.port, STAYS, "exit")
+    finished = _run(LAUNCHES, nested.port, STAYS, "exit", bond)
     assert finished.code == 0
     assert finished.stdout.strip() == b"answer"
     assert nested.is_gone()
 
 
-def test_past_the_wall_the_whole_tree_ends(nested, monkeypatch):
+def test_the_child_runs_nothing_before_it_is_held(nested, monkeypatch):
+    """However late it is held, what it launches cannot escape (A021-03)."""
+    real = bounded_process._hold
+
+    def late(process):
+        if sys.platform == "win32":
+            time.sleep(3)
+            assert not nested.is_up()
+        return real(process)
+
+    monkeypatch.setattr(bounded_process, "_hold", late)
+    finished = _run(LAUNCHES, nested.port, STAYS, "exit", "detached")
+    assert finished.stdout.strip() == b"answer"
+    assert nested.is_gone()
+
+
+def test_a_child_that_cannot_be_held_does_not_run(tmp_path, monkeypatch):
+    started = []
+
+    def refused(process):
+        started.append(process)
+        raise OSError("no job")
+
+    monkeypatch.setattr(bounded_process, "_hold", refused)
+    with pytest.raises(OSError, match="no job"):
+        _run("import time; time.sleep(100000)")
+    assert started[0].poll() is not None
+
+
+def test_what_a_killed_mag_was_running_ends_with_it(nested):
+    """The process that calls `run` dies without a chance to clean up."""
+    caller = (
+        "import os, sys\n"
+        "from multiagentg.infrastructure.web import bounded_process\n"
+        "bounded_process.run([sys.executable, '-I', '-c', *sys.argv[1:]], stdin=b'',\n"
+        "    env=dict(os.environ), cwd=os.getcwd(), seconds=100000.0,\n"
+        "    max_stdout=9, max_stderr=9)\n"
+    )
+    arguments = [LAUNCHES, nested.port, STAYS, "stay", "detached"]
+    source = Path(bounded_process.__file__).parents[3]
+    with subprocess.Popen(
+        [sys.executable, "-c", caller, *arguments],
+        env=os.environ | {"PYTHONPATH": str(source)},
+    ) as mag:
+        until = time.monotonic() + PLAZO_PROCESO_S
+        while not nested.is_up() and time.monotonic() < until:
+            time.sleep(0.05)
+        mag.kill()
+    assert nested.is_gone()
+
+
+def test_an_output_somebody_else_holds_does_not_lose_the_answer(monkeypatch):
+    """Both readers share one short wait, and what was read is the answer."""
+    waited: list[float] = []
+    readers: list[Stuck] = []
+    let_go = threading.Event()
+
+    class Stuck(bounded_process._Reader):
+        def run(self) -> None:
+            readers.append(self)
+            super().run()
+            let_go.wait()
+
+        def join(self, timeout: float | None = None) -> None:
+            assert timeout is not None
+            waited.append(timeout)
+            super().join(timeout)
+
+    monkeypatch.setattr(bounded_process, "_Reader", Stuck)
+    monkeypatch.setattr(bounded_process, "_GRACE_S", 1.0)
+    finished = _run("print('answer')")
+    let_go.set()
+    for reader in readers:
+        threading.Thread.join(reader)
+        reader._pipe.close()
+    assert finished.stdout.strip() == b"answer"
+    first, second = waited
+    assert first > 0
+    assert second == 0
+
+
+def test_past_the_wall_the_whole_tree_ends(nested, bond, monkeypatch):
     """The clock jumps past the deadline once the whole tree is up."""
     started = time.monotonic()
 
@@ -178,5 +289,5 @@ def test_past_the_wall_the_whole_tree_ends(nested, monkeypatch):
 
     monkeypatch.setattr(bounded_process, "time", SimpleNamespace(monotonic=clock))
     with pytest.raises(ProcessTimedOut):
-        _run(LAUNCHES, nested.port, STAYS, "stay", seconds=100.0)
+        _run(LAUNCHES, nested.port, STAYS, "stay", bond, seconds=100.0)
     assert nested.is_gone()

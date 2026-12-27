@@ -353,21 +353,25 @@ def test_a_program_that_cannot_disable_its_commands_never_runs_without_it(fake):
 
 
 def test_no_shell_parses_the_call(fake, monkeypatch):
-    launched = []
-    real = subprocess.Popen
+    asked, shells = [], []
+    real_run, real_popen = bounded_process.run, subprocess.Popen
 
-    def spy(argv, **options):
-        launched.append((argv, options))
-        return real(argv, **options)
+    def run_seen(argv, **options):
+        asked.append(argv)
+        return real_run(argv, **options)
 
-    monkeypatch.setattr(bounded_process.subprocess, "Popen", spy)
+    def popen_seen(command, **options):
+        shells.append(options["shell"])
+        return real_popen(command, **options)
+
+    monkeypatch.setattr(bounded_process, "run", run_seen)
+    monkeypatch.setattr(bounded_process.subprocess, "Popen", popen_seen)
     _answer(fake)
-    searches = [(a, o) for a, o in launched if a[0] == str(fake.path)]
-    assert [argv for argv, _ in searches] == [
+    assert asked == [
         [str(fake.path), "--version"],
         [str(fake.path), *EXPECTED_ARGUMENTS],
     ]
-    assert all(options["shell"] is False for _, options in searches)
+    assert shells == [False, False]
 
 
 def _folder_is_its_own_and_gone(call) -> None:
