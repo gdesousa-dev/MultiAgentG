@@ -30,6 +30,7 @@ from multiagentg.infrastructure.web.providers_http import ProviderSearchError
 from multiagentg.infrastructure.web.search import provider_for, run
 from tests.multiagentg.destinos_falsos import PUBLICO, resolver_nombres
 from tests.multiagentg.plazos import MARGEN_S, PLAZO_PROCESO_S
+from tests.multiagentg.test_vendor_entorno import _cargar
 
 #: What no error, argument or environment of the program may carry.
 SENTINEL = "sentinel-that-never-travels-021"
@@ -607,6 +608,23 @@ def test_what_mag_added_to_its_environment_chooses_no_account(monkeypatch):
     with recording(environ):
         environ |= dict.fromkeys(CHOICES, SENTINEL)
     assert _launched_with(monkeypatch, environ) == {"HOME": "/h"} | FORCED
+
+
+def test_a_mag_started_from_the_agents_terminal_does_not_take_the_key_as_chosen(
+    monkeypatch,
+):
+    """The terminal's environment loses every `MAG_` variable and keeps the key:
+    the list of what `mag` added has to travel with it (A021-02)."""
+    environ = {"HOME": "/h", "MAG_AUTH_TOKEN": SENTINEL}
+    with recording(environ):
+        environ |= dict.fromkeys(CHOICES, SENTINEL)
+    terminal = _cargar(monkeypatch).sanitized_env(environ)
+    assert terminal["ANTHROPIC_API_KEY"] == SENTINEL
+    assert "MAG_AUTH_TOKEN" not in terminal
+    # The second `mag` loads the same store: the value it finds does not change.
+    with recording(terminal):
+        terminal |= dict.fromkeys(CHOICES, SENTINEL)
+    assert _launched_with(monkeypatch, terminal) == {"HOME": "/h"} | FORCED
 
 
 #: `mag server` as it is typed, up to where it finds no session token and stops:

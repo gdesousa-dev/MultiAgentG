@@ -10,7 +10,8 @@ choice, and the same key read from the store for a brain is not.
 
 The names of what was added travel in the environment itself, in `ADDED`. That
 is why a server that replaces itself (`agent_server/relevo.py`) does not lose
-them: its child inherits the variables and, with them, the list. Names only, no
+them, nor a `mag` started from the terminal of a conversation: the child
+inherits the variables and, with them, the list. Names only, no
 value: the list says nothing a process that reads the environment did not know.
 """
 
@@ -18,7 +19,10 @@ import contextlib
 from collections.abc import Iterator, Mapping, MutableMapping
 
 #: The names `mag` added or changed after it was started, separated by commas.
-ADDED = "MAG_ADDED_VARIABLES"
+#: It does not start with `MAG_`: the agent's commands lose every variable that
+#: does and keep the others, so a `mag` started from a conversation's terminal
+#: would find the keys without the list that says whose they are.
+ADDED = "MULTIAGENTG_ADDED_VARIABLES"
 
 
 def _added(environ: Mapping[str, str]) -> set[str]:
