@@ -1,6 +1,6 @@
 # Spec 030 · Local plugin entry resolution
 
-- **Status:** approved; r1 opening waits for the declared dependencies to merge
+- **Status:** in progress
 - **Approval:** orchestrator, 2026-12-26 (autonomous approval under ADR-0078 after applying every review-r1 finding); I-1 decided by the owner on 2026-12-26 (option A)
 - **Topic:** Resolve local plugin server/TUI/RPC parts from package.json exports and root file conventions, including direct root files. GUI detection waits for spec 036's redraft.
 - **Ticket:** K-3 / prerequisite of K-9
@@ -12,7 +12,7 @@
 
 | Rev | Date | What it delivers or changes | Tasks | Status |
 |---|---|---|---|---|
-| r1 | 2026-12-06 | Package/root entry resolver, direct-file discovery and normalized part metadata | `tasks-r1.md` | not opened |
+| r1 | 2026-12-06 | Package/root entry resolver, direct-file discovery and normalized part metadata | `tasks-r1.md` | open |
 
 ## Why
 

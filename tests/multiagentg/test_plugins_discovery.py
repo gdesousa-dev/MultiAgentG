@@ -11,6 +11,8 @@ folder it was asked for, so "refused before loading" is a fact and not a claim.
 The real loader reads the same discovery in `test_vendor_plugins.py`.
 """
 
+import builtins
+import io
 import json
 import os
 import socket
@@ -26,6 +28,7 @@ from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
     PluginNoCargable,
 )
+from multiagentg.infrastructure.plugins.entries import PluginEntries
 from multiagentg.infrastructure.plugins.manifiesto import PluginDeclarado
 from multiagentg.infrastructure.plugins.puerta import ejecutar_hook
 from multiagentg.infrastructure.plugins.recarga import Registro, huella_de
@@ -204,9 +207,7 @@ def test_the_default_global_folder_is_matched_by_its_exact_name(
     assert leidas == []
 
 
-def test_only_immediate_folders_count_and_root_files_are_inert(
-    estado, proyecto, leidas
-):
+def test_only_immediate_folders_and_direct_files_are_found(estado, proyecto, leidas):
     raiz = proyecto / ".opencode" / "plugins"
     _plugin(raiz / "grupo", "anidado")
     (raiz / "suelto.ts").write_text("throw new Error('ran')", encoding="utf-8")
@@ -214,6 +215,7 @@ def test_only_immediate_folders_count_and_root_files_are_inert(
     resultado = cargar_declarados(cwd=proyecto)
     assert [r.name for r in leidas] == ["grupo"]
     assert [n for n, _ in resultado.rechazados] == ["grupo"]
+    assert _origenes(resultado) == [("suelto", "project-discovery")]
 
 
 @pytest.mark.parametrize("cwd", [None, "", ".", "relativo"])
@@ -894,3 +896,289 @@ def test_the_registry_keeps_two_folders_of_the_same_name_apart(
         assert (con.cargado.version, sin.cargado.version) == ("proyecto", "global")
     assert len(leidas) == 2
     assert registro.entrada(propia) is not registro.entrada(comun)
+
+
+# --- Direct files and the parts of a package (spec 030) ---------------------------
+
+
+def _fichero(ruta: Path) -> Path:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text("throw new Error('ran')", encoding="utf-8")
+    return ruta
+
+
+def _enlace_a_fichero(monkeypatch, enlace: Path, objetivo: str) -> None:
+    """`enlace` read as a symbolic link, which Windows asks a privilege to make."""
+    monkeypatch.setattr(descubrimiento, "es_enlace", lambda ruta: ruta == enlace)
+    monkeypatch.setattr(os, "readlink", lambda _ruta: objetivo)
+
+
+@pytest.mark.parametrize("sufijo", [".ts", ".js"])
+def test_a_direct_file_is_a_server_entry_that_nobody_opened(
+    sufijo, estado, proyecto, leidas, monkeypatch
+):
+    ruta = _fichero(proyecto / ".opencode" / "plugins" / f"suelto{sufijo}").resolve()
+    abrir, abrir_fd = io.open, os.open
+
+    def _vigilado(original):
+        def _abrir(fichero, *args, **kwargs):
+            assert not str(fichero).endswith((".ts", ".js")), "a plugin was opened"
+            return original(fichero, *args, **kwargs)
+
+        return _abrir
+
+    monkeypatch.setattr(io, "open", _vigilado(abrir))
+    monkeypatch.setattr(builtins, "open", _vigilado(abrir))
+    monkeypatch.setattr(os, "open", _vigilado(abrir_fd))
+    for nombre in (None, "suelto"):
+        (cargado,) = cargar_declarados(cwd=proyecto, nombre=nombre).cargados
+        assert cargado.cargado == PluginCargado(
+            name="suelto",
+            version="",
+            path=str(ruta),
+            hooks=(),
+            entries=PluginEntries(
+                package=ruta, server=ruta, origin="project-discovery"
+            ),
+        )
+        assert cargado.declaracion == PluginDeclarado("suelto", str(ruta))
+        assert cargado.decisiones == ()
+    assert leidas == []
+
+
+def test_other_files_of_the_root_are_not_plugins(estado, leidas):
+    raiz = estado / "plugins"
+    for nombre in ("a.tsx", "b.mjs", "c.TS", "d.Js", "e.ts.bak", "f", ".ts", ".js"):
+        _fichero(raiz / nombre)
+    resultado = cargar_declarados()
+    assert (resultado.cargados, resultado.rechazados) == ((), ())
+    for nombre in ("a", "b", "c", "d", "e", "f"):
+        assert cargar_declarados(nombre=nombre).candidatos == ()
+
+
+def test_a_folder_named_like_a_file_is_not_a_direct_file(estado, leidas):
+    """It stays what it was: a folder whose name is not a plugin name."""
+    _plugin(estado / "plugins", "falso.ts")
+    ((nombre, motivo),) = cargar_declarados().rechazados
+    assert (nombre, "no válido" in motivo) == ("falso.ts", True)
+    assert cargar_declarados(nombre="falso").candidatos == ()
+    assert leidas == []
+
+
+@pytest.mark.parametrize("fichero", ["Malo.ts", "con espacio.js", "a.d.ts"])
+def test_a_direct_file_with_an_invalid_name_is_refused(fichero, estado, leidas):
+    _fichero(estado / "plugins" / fichero)
+    resultado = cargar_declarados()
+    ((nombre, motivo),) = resultado.rechazados
+    assert nombre == fichero.rsplit(".", 1)[0]
+    assert "no válido" in motivo
+    assert resultado.cargados == ()
+
+
+def test_a_direct_file_that_links_out_of_the_root_is_refused(
+    estado, tmp_path, leidas, monkeypatch
+):
+    enlace = _fichero(estado / "plugins" / "uno.ts").resolve()
+    _fichero(tmp_path / "ajeno.ts")
+    _enlace_a_fichero(monkeypatch, enlace, "../../ajeno.ts")
+    for nombre in (None, "uno"):
+        resultado = cargar_declarados(nombre=nombre)
+        ((rechazado, motivo),) = resultado.rechazados
+        assert (rechazado, motivo) == ("uno", descubrimiento.ENLACE_FUERA)
+        assert resultado.cargados == ()
+
+
+def test_a_direct_file_that_links_inside_the_root_is_the_real_file(
+    estado, leidas, monkeypatch
+):
+    raiz = (estado / "plugins").resolve()
+    enlace = _fichero(raiz / "uno.ts")
+    real = _fichero(raiz / "comun" / "impl.mts")
+    _enlace_a_fichero(monkeypatch, enlace, "comun/impl.mts")
+    (cargado,) = cargar_declarados(nombre="uno").cargados
+    assert cargado.cargado.path == str(real)
+    assert cargado.cargado.entries == PluginEntries(
+        package=real, server=real, origin="global-discovery"
+    )
+
+
+def test_two_direct_files_that_are_one_are_loaded_once(estado, leidas, monkeypatch):
+    raiz = (estado / "plugins").resolve()
+    enlace = _fichero(raiz / "dos.ts")
+    _fichero(raiz / "uno.ts")
+    _enlace_a_fichero(monkeypatch, enlace, "uno.ts")
+    resultado = cargar_declarados()
+    assert _origenes(resultado) == [("dos", "global-discovery")]
+    ((nombre, motivo),) = resultado.rechazados
+    assert nombre == "uno"
+    assert "mismo fichero" in motivo
+
+
+def test_one_name_in_one_root_is_the_first_entry_and_a_refusal_for_the_rest(
+    estado, leidas, monkeypatch
+):
+    """The folder, then `.js`, then `.ts`; the later ones take no cap slot."""
+    raiz = estado / "plugins"
+    _fichero(raiz / "foo.ts")
+    _fichero(raiz / "foo.js")
+    _plugin(raiz, "foo")
+    _fichero(raiz / "bar.ts")
+    _fichero(raiz / "bar.js")
+    _fichero(raiz / "zeta.ts")
+    monkeypatch.setenv("MAG_PLUGINS_PLUGINS_ACTIVOS", "3")
+    resultado = cargar_declarados()
+    assert [Path(c.cargado.path).name for c in resultado.cargados] == [
+        "bar.js",
+        "foo",
+        "zeta.ts",
+    ]
+    assert [r.name for r in leidas] == ["foo"]
+    assert [n for n, _ in resultado.rechazados] == ["bar", "foo", "foo"]
+    assert "'bar.js'" in resultado.rechazados[0][1]
+    assert all("'foo'" in m for _, m in resultado.rechazados[1:])
+    (elegido,) = cargar_declarados(nombre="bar").candidatos
+    assert elegido.declaracion.source.endswith("bar.js")
+    assert cargar_declarados(nombre="foo").rechazados == ()
+
+
+def test_one_folder_that_is_both_roots_gives_each_plugin_once(
+    estado, proyecto, leidas, monkeypatch
+):
+    """The plugins folder can be the project's: that repeats a root, not a name."""
+    raiz = proyecto / ".opencode" / "plugins"
+    monkeypatch.setenv("MAG_PLUGINS_CARPETA", str(raiz))
+    _plugin(raiz, "uno")
+    _fichero(raiz / "dos.ts")
+    _fichero(raiz / "uno.ts")
+    resultado = cargar_declarados(cwd=proyecto)
+    assert _origenes(resultado) == [
+        ("dos", "project-discovery"),
+        ("uno", "project-discovery"),
+    ]
+    assert [n for n, _ in resultado.rechazados] == ["uno"]
+
+
+def test_candidates_are_ordered_by_name_and_not_by_file(estado, leidas):
+    """`a.ts` sorts after `a-b` as a file name and before it as a plugin name."""
+    raiz = estado / "plugins"
+    _fichero(raiz / "a.ts")
+    _plugin(raiz, "a-b")
+    assert [n for n, _ in _origenes(cargar_declarados())] == ["a", "a-b"]
+
+
+def test_across_roots_a_direct_file_follows_the_same_precedence(
+    estado, proyecto, leidas
+):
+    _fichero(proyecto / ".opencode" / "plugins" / "uno.ts")
+    _plugin(estado / "plugins", "uno")
+    _fichero(estado / "plugins" / "uno.js")
+    resultado = cargar_declarados(cwd=proyecto)
+    assert _origenes(resultado) == [("uno", "project-discovery")]
+    assert (resultado.rechazados, leidas) == ((), [])
+
+
+def test_the_cap_counts_direct_files(estado, leidas, monkeypatch):
+    for nombre in ("a.ts", "b.ts"):
+        _fichero(estado / "plugins" / nombre)
+    monkeypatch.setenv("MAG_PLUGINS_PLUGINS_ACTIVOS", "1")
+    resultado = cargar_declarados()
+    assert [n for n, _ in _origenes(resultado)] == ["a"]
+    assert "tope" in resultado.rechazados[0][1]
+
+
+def test_the_terminal_keeps_the_names_it_declares_also_for_files(estado, leidas):
+    _fichero(estado / "plugins" / "mio.ts")
+    (estado / "plugins_terminal.toml").write_text(
+        'plugins = ["mio"]\n', encoding="utf-8"
+    )
+    assert cargar_declarados().candidatos == ()
+
+
+def test_a_declaration_cannot_point_at_a_direct_file(estado, leidas):
+    """Declared or cached, the answer is the same: only a folder is declared."""
+    _fichero(estado / "plugins" / "uno.ts")
+    registro = Registro()
+    assert cargar_declarados(registro=registro).cargados
+    _declarar(estado, ("uno", "uno.ts"), hooks='pre_tool = "allow"')
+    for con in (registro, None):
+        resultado = cargar_declarados(registro=con)
+        ((nombre, motivo),) = resultado.rechazados
+        assert (nombre, "fichero" in motivo) == ("uno", True)
+        assert resultado.cargados == ()
+
+
+def test_a_direct_file_swapped_during_the_read_is_not_loaded(
+    estado, tmp_path, leidas, monkeypatch
+):
+    """The kind and the place are looked at again right before it is taken."""
+    raiz = (estado / "plugins").resolve()
+    ruta = _fichero(raiz / "b.ts")
+    _plugin(raiz, "a")
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+
+    def _cargar(carpeta: Path) -> PluginCargado:
+        ruta.unlink()
+        _enlazar(ruta, fuera)
+        return PluginCargado(name=carpeta.name, version="", path=str(carpeta))
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+    resultado = cargar_declarados()
+    assert [n for n, _ in _origenes(resultado)] == ["a"]
+    assert [n for n, _ in resultado.rechazados] == ["b"]
+
+
+def test_a_package_carries_its_parts_with_the_origin_of_the_candidate(
+    estado, proyecto, leidas
+):
+    propio = _plugin(proyecto / ".opencode" / "plugins", "propio").resolve()
+    _fichero(propio / "tui.ts")
+    declarado = _plugin(estado / "plugins", "declarado").resolve()
+    _fichero(declarado / "dist" / "s.js")
+    (declarado / "package.json").write_text(
+        json.dumps({"name": "otro", "exports": {"./server": "./dist/s.js"}}),
+        encoding="utf-8",
+    )
+    _declarar(estado, ("declarado", "declarado"))
+    uno, dos = cargar_declarados(cwd=proyecto).cargados
+    assert uno.cargado.entries == PluginEntries(
+        package=declarado, name="otro", server=declarado / "dist" / "s.js"
+    )
+    assert dos.cargado.entries == PluginEntries(
+        package=propio,
+        tui=propio / "tui.ts",
+        origin="project-discovery",
+        terminal_only=True,
+    )
+    assert [d.veredicto.value for d in uno.decisiones] == ["rechazado"] * 2
+
+
+def test_a_package_whose_parts_are_refused_does_not_load(estado, leidas):
+    ruta = _plugin(estado / "plugins", "uno")
+    (ruta / "package.json").write_text(
+        json.dumps({"name": "uno", "exports": {"./server": "../dos/s.js"}}),
+        encoding="utf-8",
+    )
+    _plugin(estado / "plugins", "dos")
+    resultado = cargar_declarados()
+    assert [n for n, _ in _origenes(resultado)] == ["dos"]
+    ((nombre, motivo),) = resultado.rechazados
+    assert (nombre, "'./server'" in motivo) == ("uno", True)
+
+
+def test_a_package_swapped_while_it_loads_does_not_give_the_parts_of_another(
+    estado, tmp_path, leidas, monkeypatch
+):
+    ruta = _plugin(estado / "plugins", "uno")
+    fuera = tmp_path / "fuera"
+    _fichero(fuera / "server.ts")
+
+    def _cargar(carpeta: Path) -> PluginCargado:
+        ruta.rename(tmp_path / "apartado")
+        _enlazar(ruta, fuera)
+        return PluginCargado(name="uno", version="", path=str(carpeta))
+
+    monkeypatch.setattr("multiagentg.infrastructure.plugins.registro.cargar", _cargar)
+    resultado = cargar_declarados()
+    assert resultado.cargados == ()
+    assert resultado.rechazados == (("uno", descubrimiento.CAMBIADA),)

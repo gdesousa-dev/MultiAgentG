@@ -480,3 +480,10 @@ def test_a_corrupt_manifest_stops_everything_with_its_reason(
     resultado = cargar_declarados()
     assert resultado.cargados == ()
     assert "corrupto" in dict(resultado.rechazados)["plugins.toml"]
+
+
+def test_a_loaded_plugin_built_as_before_has_no_parts():
+    """`entries` came after the four fields there were, positional ones included."""
+    plugin = PluginCargado("falso", "1.0.0", ".", ())
+    assert plugin == PluginCargado(name="falso", version="1.0.0", path=".", hooks=())
+    assert plugin.entries is None
