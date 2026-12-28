@@ -105,6 +105,7 @@ def server(mag: str):
         )
     failed = True
     try:
+        assert child.stdin
         frame = json.dumps({"token": token, "approval": ""})
         child.stdin.write(f"mag-canal-v1 {frame}\n".encode())
         child.stdin.close()
