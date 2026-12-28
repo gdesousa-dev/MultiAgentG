@@ -2,6 +2,23 @@ import { useEffect, useRef } from "react";
 import { AgentState } from "#/types/agent-state";
 import { useSettings } from "#/hooks/query/use-settings";
 import notificationSound from "#/assets/notification.mp3";
+import { magLlamada } from "#/routes/mag-api";
+
+/** A desktop notification, if the Notifications preference is on. */
+async function showDesktopNotification() {
+  if (!document.hidden || typeof window.Notification === "undefined") return;
+  const prefs = (await magLlamada("/api/prefs")) as {
+    notifications: { enabled: boolean };
+  };
+  if (!prefs.notifications.enabled) return;
+  if (window.Notification.permission === "default") {
+    await window.Notification.requestPermission();
+  }
+  if (window.Notification.permission === "granted") {
+    // The tab title already names the state the agent is in.
+    new window.Notification("MultiAgentG", { body: document.title });
+  }
+}
 
 const NOTIFICATION_STATES: AgentState[] = [
   AgentState.AWAITING_USER_INPUT,
@@ -38,6 +55,9 @@ export function useAgentNotification(curAgentState: AgentState) {
     prevStateRef.current = curAgentState;
 
     if (!NOTIFICATION_STATES.includes(curAgentState)) return;
+
+    // A notification that cannot be shown leaves the title and the sound.
+    showDesktopNotification().catch(() => {});
 
     if (isSoundEnabled && audioRef.current) {
       audioRef.current.currentTime = 0;
