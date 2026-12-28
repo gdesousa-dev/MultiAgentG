@@ -13,7 +13,39 @@ SECRET = "secret-file"
 FOLDER = "outside-folder"
 #: A command the project brings: a hook, a skill command, an MCP server.
 PROJECT = "project-command"
-KINDS = (SECRET, FOLDER, PROJECT)
+#: A file of the project that runs code by itself or instructs the agent.
+PROTECTED = "protected-file"
+KINDS = (SECRET, FOLDER, PROJECT, PROTECTED)
+
+#: What `automatico` asks before touching, as paths relative to the project: a
+#: file, or a folder and what is below it, at any depth.
+_PROTECTED_PATHS = (
+    # git runs these.
+    ".git/config",
+    ".git/config.worktree",
+    ".git/hooks",
+    # The editor runs these.
+    ".vscode/tasks.json",
+    ".vscode/settings.json",
+    # Servers, agents, hooks and plugins the product loads.
+    ".mcp.json",
+    ".mag",
+    ".agents",
+    ".openhands",
+    ".opencode",
+    ".plugin",
+    ".claude-plugin",
+    ".claude/agents",
+    ".claude/commands",
+    ".claude/hooks",
+    ".claude/plugins",
+    ".claude/skills",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    # CI runs these.
+    ".github/workflows",
+    ".gitlab-ci.yml",
+)
 
 _SECRET_NAMES = frozenset(
     {".gitcredentials", "gitcredentials", "oh_secret_key", "oh_secret_key.bin"}
@@ -26,6 +58,16 @@ _SECRET_ENDINGS = (".env", ".gitcredentials", ".pem", ".key", ".p12", ".pfx")
 _SECRET_FOLDERS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 #: Words of code that look like an environment file and name none.
 _NOT_FILES = frozenset({"process.env", "import.meta.env"})
+
+
+def is_protected_file(path: str) -> bool:
+    """Whether a path relative to the project names a protected file or folder."""
+    parts = path.replace("\\", "/").split("/")
+    # Windows opens `.git.` and `.git ` as `.git`.
+    names = "/".join(
+        part.rstrip(". ").lower() for part in parts if part not in ("", ".")
+    )
+    return any(f"/{entry}/" in f"/{names}/" for entry in _PROTECTED_PATHS)
 
 
 def is_secret_file(path: str) -> bool:
@@ -71,6 +113,8 @@ class Grant:
             return f"read or change the secret file {self.target}"
         if self.kind == PROJECT:
             return f"run what the project brings: {self.target}"
+        if self.kind == PROTECTED:
+            return f"change what runs code or instructs the agent: {self.target}"
         return f"write outside the project in {self.target}"
 
 

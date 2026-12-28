@@ -138,7 +138,14 @@ from multiagentg.domain.risk.reglas import (
     names_tool,
     regla_ganadora,
 )
-from multiagentg.domain.secret_files import FOLDER, SECRET, Grant, is_secret_file
+from multiagentg.domain.secret_files import (
+    FOLDER,
+    PROTECTED,
+    SECRET,
+    Grant,
+    is_protected_file,
+    is_secret_file,
+)
 
 __all__ = [
     "TOPE_DE_TIMEOUT_MS",
@@ -1050,7 +1057,9 @@ _PIECES = re.compile(r"""[\s'"`()\[\]{}=,;|<>@]+""")
 _WILDCARD = re.compile(r"[*?\[]")
 
 
-def _secret_words(guion: Analisis) -> Iterator[tuple[str, bool]]:
+def _secret_words(
+    guion: Analisis, wanted: Callable[[str], bool] = is_secret_file
+) -> Iterator[tuple[str, bool]]:
     """The words of a script that name a secret file, quoted code included, and
     the patterns that may expand to one, flagged as such."""
     words: list[Palabra] = [*guion.lecturas, *guion.escrituras]
@@ -1069,7 +1078,7 @@ def _secret_words(guion: Analisis) -> Iterator[tuple[str, bool]]:
                 before, colon, after = piece.partition(":")
                 if colon and len(before) > 1:
                     piece = after
-                if is_secret_file(piece):
+                if wanted(piece):
                     yield piece, False
             if not word.literal and _WILDCARD.search(form):
                 yield form, True
@@ -1090,6 +1099,17 @@ def _secret_files_of(
                     yield forma_canonica(match, contexto.variables, directory)
 
 
+def _protected(path: str, contexto: ContextoDePuerta, project: str | None) -> bool:
+    """Whether a canonical path is a protected file inside the project."""
+    if project:
+        if fuera_del_proyecto(path, project):
+            return False
+        root = forma_canonica(project, contexto.variables, None).rstrip("/") + "/"
+        if path.casefold().startswith(root.casefold()):
+            path = path[len(root) :]
+    return is_protected_file(path)
+
+
 def _folder_of(path: str) -> str:
     return path if os.path.isdir(path) else path.rsplit("/", 1)[0]
 
@@ -1103,6 +1123,10 @@ def _grants_of_command(
         Grant(SECRET, path)
         for path in _secret_files_of(guion, contexto, directories[-1])
     ]
+    for word, _ in _secret_words(guion, lambda piece: bool(piece)):
+        path = forma_canonica(word, contexto.variables, directories[-1])
+        if _protected(path, contexto, project):
+            needed.append(Grant(PROTECTED, path))
     if project:
         for directory in directories:
             for word in _palabras_de_escritura(guion):
@@ -1136,6 +1160,12 @@ def _grants_of_resource(
     for path in formas_canonicas(recurso[1], contexto.variables, cwd, literal=True):
         if is_secret_file(path):
             needed.append(Grant(SECRET, path))
+        if (
+            recurso[0] == "edit"
+            and plan_file is None
+            and _protected(path, contexto, cwd)
+        ):
+            needed.append(Grant(PROTECTED, path))
         if (
             recurso[0] == "edit"
             and plan_file is None
