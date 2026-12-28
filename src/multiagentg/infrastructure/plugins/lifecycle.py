@@ -643,9 +643,7 @@ def comprobar(
         )
     ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
     propios = tuple(
-        c.declaracion.name
-        for c in todos
-        if c.origin == registro_declarado.PROYECTO
+        c.declaracion.name for c in todos if c.origin == registro_declarado.PROYECTO
     )
     avisos = (*capas.avisos, *sin_coincidencia(capas, ids, propios))
     lineas += _advertencias(avisos)
