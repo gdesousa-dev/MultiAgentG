@@ -766,6 +766,7 @@ def test_auto_accept_reaches_the_agent_a_conversation_runs_as(layers):
 
     primary = gate_ejecucion.primary_in_force(layers.cwd)
 
+    assert primary is not None
     assert primary.permission == "automatico"
 
 
