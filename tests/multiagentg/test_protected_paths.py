@@ -228,3 +228,24 @@ def test_every_folder_a_path_may_reach_is_asked(tmp_path: Path, repo: str) -> No
     asked = _asked(decision, FOLDER)
     for folder in ("first", "second"):
         assert any(named.endswith(folder) for named in asked)
+
+
+def test_an_outside_link_is_asked_along_with_its_target(
+    tmp_path: Path, repo: str
+) -> None:
+    Path(tmp_path, "away").mkdir()
+    _link(tmp_path / "away" / "link", tmp_path / "target")
+    path = "../away/link/x"
+    for decision in (
+        _edit(repo, path, _context()),
+        decidir_comando(f"echo x > {path}", _context(), repo),
+    ):
+        asked = _asked(decision, FOLDER)
+        for folder in ("away/link", "target"):
+            assert any(named.endswith(folder) for named in asked)
+
+
+def test_a_resolved_folder_with_brackets_is_asked(tmp_path: Path, repo: str) -> None:
+    _link(Path(repo, "way"), tmp_path / "odd[1]")
+    decision = decidir_comando("echo x > way/x", _context(), repo)
+    assert any(named.endswith("odd[1]") for named in _asked(decision, FOLDER))

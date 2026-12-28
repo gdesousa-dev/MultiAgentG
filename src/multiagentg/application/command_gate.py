@@ -1167,17 +1167,18 @@ def _outside_folders(
     form: str, contexto: ContextoDePuerta, directory: str | None, project: str
 ) -> Iterator[str]:
     """Each folder outside the project that writing `form` would reach and that
-    no rule allows. What a link leads to replaces the text."""
+    no rule allows: the text and what a link leads to."""
     canonical, outside = forma_fuera(form, contexto.variables, directory, project)
     followed = [
         path
         for path in formas_resueltas(form, contexto.variables, directory)
         if fuera_del_proyecto(_real(path), _real(project))
     ]
-    for path in followed or ([canonical] if outside else []):
+    # A resolved path is literal: only the text may still hold an expansion.
+    textual = [canonical] if outside and not es_incierta(canonical) else []
+    for path in (*followed, *textual):
         if (
-            not es_incierta(path)
-            and path.casefold() not in _DISPOSITIVOS
+            path.casefold() not in _DISPOSITIVOS
             and veredicto_externo(contexto.reglas, path, contexto.variables) != "allow"
         ):
             yield _folder_of(path)
@@ -1253,18 +1254,16 @@ def _grants_of_resource(
             for path in named(lambda path: _protected(path, contexto, cwd))
         ]
         if cwd:
-
-            def outside(path: str) -> bool:
-                if path in reached:
-                    left = fuera_del_proyecto(_real(path), _real(cwd))
-                else:
-                    left = fuera_del_proyecto(path, cwd)
-                return left and (
-                    veredicto_externo(contexto.reglas, path, contexto.variables)
-                    != "allow"
-                )
-
-            needed += [Grant(FOLDER, _folder_of(path)) for path in named(outside)]
+            outer = [
+                path for path in reached if fuera_del_proyecto(_real(path), _real(cwd))
+            ]
+            outer += [path for path in written if fuera_del_proyecto(path, cwd)]
+            needed += [
+                Grant(FOLDER, _folder_of(path))
+                for path in outer
+                if veredicto_externo(contexto.reglas, path, contexto.variables)
+                != "allow"
+            ]
     return tuple(dict.fromkeys(needed))
 
 
