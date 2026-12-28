@@ -13,6 +13,7 @@ on:
     paths:
       - .github/workflows/install-smoke.yml
       - scripts/install_smoke.py
+      - scripts/install_smoke.sh
       - scripts/install-mag.ps1
       - installer/**
       - pyproject.toml
@@ -91,7 +92,8 @@ jobs:
 
   linux:
     name: linux
-    runs-on: ubuntu-latest
+    # Every job runs on a Windows runner: Linux is a fresh Ubuntu under WSL on it.
+    runs-on: windows-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -101,49 +103,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Fresh user, fake model, uv
+      - name: Fresh Ubuntu
+        shell: pwsh
         run: |
-          # The runner hands every login its own XDG folders.
-          sudo sed -i '/^XDG_/d' /etc/environment
-          sudo useradd --create-home --shell /bin/bash magtest
-          sudo install -d -o magtest /tmp/smoke
-          cp scripts/install_smoke.py /tmp/install_smoke.py
-          nohup python3 /tmp/install_smoke.py llm > /dev/null 2>&1 &
-          echo "OLD_REF=$(git rev-parse 'origin/main^1')" >> "$GITHUB_ENV"
-          sudo -iu magtest sh -c 'curl -LsSf https://astral.sh/uv/0.12.13/install.sh | sh'
-          sudo -iu magtest python3 /tmp/install_smoke.py snapshot --home /home/magtest --file /tmp/smoke/before.json
-      - name: Install an earlier version, as "From source" says
+          wsl --install Ubuntu-24.04 --web-download --no-launch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          wsl -d Ubuntu-24.04 -u root -- true
+      - name: Install, talk, update, uninstall
+        shell: pwsh
         run: |
-          sudo -iu magtest env REF="$OLD_REF" URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" bash -euxo pipefail <<'EOF'
-          git clone "$URL" MultiAgentG
-          cd MultiAgentG
-          git checkout --detach "$REF"
-          uv sync --locked
-          uv run mag doctor
-          uv run mag brain connect ollama --kind local --base-url http://127.0.0.1:11434/v1
-          uv run mag brain use ollama qwen3:8b
-          uv run mag health
-          EOF
-      - name: Server, authentication, conversation
-        run: sudo -iu magtest python3 /tmp/install_smoke.py create --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
-      - name: Update to the commit under test
-        run: |
-          sudo -iu magtest env REF="$NEW_REF" bash -euxo pipefail <<'EOF'
-          cd MultiAgentG
-          git fetch origin
-          git checkout --detach "$REF"
-          uv sync --locked
-          # Earlier versions wrote here. The one under test must not bring it back.
-          rm -rf "$HOME/.openhands"
-          EOF
-      - name: Restart and find the conversation
-        run: sudo -iu magtest python3 /tmp/install_smoke.py find --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
-      - name: Uninstall, nothing left
-        run: |
-          sudo -iu magtest bash -euxo pipefail <<'EOF'
-          cd MultiAgentG
-          uv run mag uninstall --purge --yes
-          cd
-          rm -rf MultiAgentG
-          python3 /tmp/install_smoke.py left --home "$HOME" --file /tmp/smoke/before.json --tool work --tool "Mi proyecto" --tool .cache/uv --tool .local/share/uv
-          EOF
+          $env:OLD_REF = git rev-parse 'origin/main^1'
+          $env:WSLENV = 'OLD_REF:NEW_REF:GITHUB_SERVER_URL:GITHUB_REPOSITORY'
+          # The checkout has Windows line ends; bash wants its own.
+          wsl -d Ubuntu-24.04 -u root -- bash -c "tr -d '\r' < scripts/install_smoke.sh | bash"

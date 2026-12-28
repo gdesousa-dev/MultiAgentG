@@ -25,7 +25,7 @@ def _disparadores(flujo: dict):
 
 
 def test_hay_workflows():
-    assert {p.name for p in WORKFLOWS} == {"tests.yml"}
+    assert {p.name for p in WORKFLOWS} == {"install-smoke.yml", "tests.yml"}
 
 
 @pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
