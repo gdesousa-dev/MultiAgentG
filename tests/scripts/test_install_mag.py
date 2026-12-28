@@ -2162,3 +2162,13 @@ def test_a_whole_dry_run_ends_saying_nothing_changed(repo_root, tmp_path):
     assert blank == "" and "no se ha cambiado nada" in last
     assert not (profile / ".multiagentg").exists()
     assert not (profile / "MultiAgentG").exists()
+
+
+def test_f8_without_the_setup_window_ends_the_script_install(repo_root, tmp_path):
+    """The script a user runs from a clone has no window to hand over: only the
+    setup brings it (MAG_APP_EXE). The last phase says so and ends well."""
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    resultado = _ejecutar_fase(repo_root, perfil, "F8", {"MAG_APP_EXE": ""})
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert not (perfil / ".multiagentg" / "app.json").exists()

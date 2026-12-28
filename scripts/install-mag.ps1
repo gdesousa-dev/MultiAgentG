@@ -1486,8 +1486,12 @@ function Install-DesktopApp {
         Write-Host "+ comprobar la ventana de la aplicacion (MAG_APP_EXE) y el python del venv"
         Write-Host "+ escribir $(Format-Argument $appJson) (python y carpeta del motor, para la ventana)"
     }
+    elseif ([string]::IsNullOrWhiteSpace($appExe)) {
+        # Only the setup brings a window. The script run from a clone ends here.
+        Write-Host "Sin ventana de escritorio (solo la trae el setup): usa $(Format-Argument (Join-Path $script:RepoDir '.venv\Scripts\mag.exe'))."
+    }
     else {
-        if ([string]::IsNullOrWhiteSpace($appExe) -or -not (Test-Path -LiteralPath $appExe)) {
+        if (-not (Test-Path -LiteralPath $appExe)) {
             throw "No se encontro la ventana de la aplicacion en '$appExe': el setup debe traer MultiAgentG.exe y pasar su ruta en MAG_APP_EXE."
         }
         if (-not (Test-Path -LiteralPath $sidecarPython)) {
