@@ -723,6 +723,7 @@ def _run_conversation(
     from fastapi.testclient import TestClient
 
     from multiagentg.infrastructure.agent_server import agent_server
+    from multiagentg.infrastructure.mcp import configuracion
 
     token = secrets.token_urlsafe(32)
     app = agent_server.create_app(
@@ -731,11 +732,16 @@ def _run_conversation(
         workspace_path=estado / "workspace",
     )
     sesion = {"X-Session-API-Key": token}
+    agente_pedido: dict[str, object] = {
+        "llm": llm,
+        "tools": [{"name": nombre} for nombre in herramientas],
+    }
+    # The user's MCP servers, Engram among them, read after the server seeded
+    # its store: the same ones the interface sends.
+    if servidores := configuracion.para_una_conversacion():
+        agente_pedido["mcp_config"] = servidores
     cuerpo = {
-        "agent": {
-            "llm": llm,
-            "tools": [{"name": nombre} for nombre in herramientas],
-        },
+        "agent": agente_pedido,
         "tags": {TAG: ",".join(herramientas)},
         "workspace": {"working_dir": str(trabajo)},
         "initial_message": {
