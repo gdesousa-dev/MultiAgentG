@@ -38,6 +38,7 @@ def test_default_stores_follow_the_state_folder_set_after_import(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
 
