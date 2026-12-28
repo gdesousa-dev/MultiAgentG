@@ -147,6 +147,7 @@ from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
+    otro_nombre_mcp,
     servidor_y_herramienta,
 )
 from multiagentg.domain.risk.modes import (
@@ -1875,7 +1876,48 @@ def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
 #: The tools that write a memory (Engran's `mem_save` and the one that stores a
 #: prompt). What they write leaves the product and cannot be cleaned afterwards,
 #: which is why their arguments are read before the call (P-121).
-_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+_HERRAMIENTAS_DE_MEMORIA = (
+    "mem_save",
+    "mem_save_prompt",
+    "mem_update",
+    "mem_session_summary",
+    "mem_session_end",
+    "mem_session_finalize",
+    "mem_capture_passive",
+    "mem_compare",
+    "mem_judge",
+    "mem_judge_many",
+)
+
+
+def _con_ambos_nombres(
+    herramientas, accion, contexto: ContextoDePuerta, identidad: str
+) -> ContextoDePuerta:
+    """The context whose rules for the tool's other name apply to `identidad`.
+
+    Renamed in place, so the last matching rule still wins across both names.
+    """
+    definicion = _definicion_mcp(herramientas, accion.tool_name)
+    listado = str(getattr(definicion.mcp_tool, "name", ""))
+    otro = otro_nombre_mcp(identidad, listado)
+    if otro is None:
+        return contexto
+    buscado = otro.lower()
+
+    def renombradas(reglas):
+        return tuple(
+            replace(regla, herramienta=identidad)
+            if regla.herramienta.lower() == buscado
+            else regla
+            for regla in reglas
+        )
+
+    sistema = contexto.reglas_del_sistema
+    return replace(
+        contexto,
+        reglas=renombradas(contexto.reglas),
+        reglas_del_sistema=None if sistema is None else renombradas(sistema),
+    )
 
 
 def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
@@ -1891,8 +1933,10 @@ def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
     if recurso is None:
         return None
     identidad, argumentos = recurso
-    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
-    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+    servidor, herramienta = identidad.split(SEPARADOR_MCP)[-2:]
+    # With one server configured the identity keeps the `<server>_` the product
+    # puts on every tool name, and that one server is the usual Engram setup.
+    if herramienta.removeprefix(f"{servidor}_") not in _HERRAMIENTAS_DE_MEMORIA:
         return None
     vistos = hallazgos(argumentos)
     if not vistos:
@@ -2172,6 +2216,7 @@ def decidir_accion(
         return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+        contexto = _con_ambos_nombres(herramientas, accion, contexto, recurso_mcp[0])
     recurso_pregunta = _recurso_de_pregunta(accion)
     if recurso_pregunta is not None:
         recursos = (*recursos, recurso_pregunta)

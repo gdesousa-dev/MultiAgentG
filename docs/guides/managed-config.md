@@ -69,6 +69,9 @@ file lifts them. Nor can a project declare `[web]`. A project file that
 cannot be read or is not valid does not loosen anything either: the gate denies
 everything (below).
 
+`plugins.toml` of the system directory is read too, with only its `control`
+array (`plugins.md`).
+
 ## Where the system directory is
 
 | Platform | Directory |

@@ -392,11 +392,12 @@ def test_the_cli_lists_the_order_the_state_and_the_options(capsys, estado_cli):
 
     assert cli.main(["plugins-terminal", "--state-dir", str(estado_cli), "list"]) == 0
     salida = _lineas(capsys)
+    salida = [linea.split("\tenabled=")[0] for linea in salida]
     assert salida[0] == "a-uno\tactivo\t(activado por '*')"
     assert salida[1] == "equipo.aviso\tapagado\t(apagado por '-equipo.aviso')"
     assert salida[2] == "equipo.estado\tactivo\t(activado por '*')"
     assert salida[3] == (
-        "falso-de-b33\tactivo\topciones: compacto=True, lineas=3\t"
+        "falso-de-b33\tactivo\topciones: compacto=True, lineas=<integer>\t"
         "(activado por 'falso-de-b33 con opciones')"
     )
 
@@ -448,7 +449,7 @@ def test_the_text_of_the_terminal_manifest_stays_on_its_line(capsys, tmp_path):
     assert cli.main(["plugins-terminal", "--state-dir", str(tmp_path), "list"]) == 0
     (linea,) = _lineas(capsys)
     assert linea.replace("\t", "").isprintable()
-    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=1\t")
+    assert linea.startswith("uno\tactivo\topciones: a\\nb\\x1b[2K=<integer>\t")
     (plugin,) = resolver(entorno={"MULTIAGENTG_HOME": str(tmp_path)}).plugins
     assert _linea_de_terminal(plugin).isprintable()
 
@@ -648,13 +649,13 @@ def test_the_plugin_cli_discovers_the_project_it_runs_in(tmp_path, monkeypatch, 
         return [linea.split("\t") for linea in _lineas(capsys)]
 
     monkeypatch.chdir(proyecto)
-    assert [(c[0], c[-1]) for c in _campos("list")] == [
+    assert [(c[0], c[4]) for c in _campos("list")] == [
         ("declarado", "origin=manifest"),
-        ("propio", "origin=project-discovery"),
         ("global", "origin=global-discovery"),
+        ("propio", "origin=project-discovery"),
     ]
     for orden in ("check", "update"):
-        assert [c[0] for c in _campos(orden)] == ["declarado", "propio", "global"]
+        assert [c[0] for c in _campos(orden)] == ["declarado", "global", "propio"]
         leidas.clear()
         ((nombre, *resto),) = _campos(orden, "propio")
         assert nombre == "propio"
@@ -727,3 +728,12 @@ def test_the_guides_say_that_discovery_authorizes_no_hook():
     assert ".opencode/plugins/" in plugins
     assert "origin" in plugins
     assert "not discovered for the turn" in " ".join(terminal.split())
+
+
+def test_an_entry_says_which_control_decided_it(tmp_path):
+    (tmp_path / "plugins" / "a").mkdir(parents=True)
+    manifest = tmp_path / "plugins_terminal.toml"
+    manifest.write_text('plugins = ["a", "-*"]\n', encoding="utf-8")
+    (plugin,) = resolver(manifest, {"MULTIAGENTG_HOME": str(tmp_path)}).plugins
+    assert (plugin.deciding_control, plugin.control_origin) == ("-*", "terminal")
+    assert (plugin.origin, plugin.runtime_grant) == ("global-discovery", None)

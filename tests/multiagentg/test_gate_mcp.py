@@ -403,3 +403,59 @@ def test_la_tanda_deja_pasar_la_herramienta_mcp_que_la_regla_permite(estado):
     assert pasar_por_la_puerta(herramientas, state, [accion], "ESPERA") is False
     assert state.bloqueadas == {}
     assert state.execution_status == "idle"
+
+
+def test_a_credential_is_refused_when_engram_is_the_only_server():
+    # With one server the listed name keeps the `engram_` the product puts on
+    # every tool, and the identity is built with it.
+    herramientas, accion = _memoria(
+        "engram_mem_save", "guardar token=ghp_ABCDEFGHIJKLMNOP"
+    )
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is Accion.DENEGAR
+    assert "memoria" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "herramienta",
+    [
+        "mem_update",
+        "mem_session_summary",
+        "mem_session_end",
+        "mem_session_finalize",
+        "mem_capture_passive",
+        "mem_compare",
+        "mem_judge",
+        "mem_judge_many",
+    ],
+)
+def test_every_engram_tool_that_stores_text_refuses_a_credential(herramienta):
+    herramientas, accion = _memoria(herramienta, "token=ghp_ABCDEFGHIJKLMNOP")
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is Accion.DENEGAR
+    assert "memoria" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "nombre", ["mcp:engram:mem_search", "mcp:engram:engram_mem_search"]
+)
+@pytest.mark.parametrize("servidores", [("engram",), ("engram", "otro")])
+def test_a_rule_matches_with_either_name_however_many_servers(nombre, servidores):
+    herramientas = {
+        "engram_mem_search": _HerramientaMCP("engram_mem_search", servidores)
+    }
+    accion = _Accion("engram_mem_search", data={"query": "router"})
+    niega = _contexto("bypass", reglas=(Regla(nombre, "*", "deny"),))
+    assert decidir_accion(herramientas, accion, niega).accion is Accion.DENEGAR
+    permite = _contexto("preguntar", reglas=(Regla(nombre, "*", "allow"),))
+    assert decidir_accion(herramientas, accion, permite).accion is Accion.PERMITIR
+
+
+def test_the_last_rule_wins_across_both_names():
+    herramientas, accion = _memoria("engram_mem_search")
+    reglas = (
+        Regla("mcp:engram:engram_mem_search", "*", "deny"),
+        Regla("mcp:engram:mem_search", "*", "allow"),
+    )
+    contexto = _contexto("preguntar", reglas=reglas)
+    assert decidir_accion(herramientas, accion, contexto).accion is Accion.PERMITIR

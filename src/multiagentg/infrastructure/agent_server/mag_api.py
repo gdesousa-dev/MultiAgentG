@@ -180,7 +180,7 @@ def _analizar(ruta: Path, texto: str):
     """The document of one configuration text; `ValueError` when it is not one."""
     import tomlkit
 
-    from multiagentg.infrastructure.agent_server import config_jsonc
+    from multiagentg.infrastructure import config_jsonc
 
     if config_jsonc.es_jsonc(ruta, texto):
         return config_jsonc.documento_de(texto)

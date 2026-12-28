@@ -118,3 +118,20 @@ def servidor_y_herramienta(
         return None
     servidor = candidatos[0]
     return servidor, nombre[len(servidor) + 1 :]
+
+
+def otro_nombre_mcp(identidad: str, listado: str) -> str | None:
+    """The other identity of a tool listed as `<server>_<tool>`, or None.
+
+    The product names every tool that way. The identity trims the prefix only
+    with several servers, so both `mcp:<server>:<tool>` and
+    `mcp:<server>:<server>_<tool>` are in use, and a rule may say either.
+    """
+    servidor = identidad.split(SEPARADOR_MCP)[1]
+    prefijo = f"{servidor}_"
+    if not listado.startswith(prefijo):
+        return None
+    largo = nombre_mcp(servidor, listado)
+    if identidad != largo:
+        return largo
+    return nombre_mcp(servidor, listado[len(prefijo) :])

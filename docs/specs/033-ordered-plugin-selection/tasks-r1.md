@@ -182,3 +182,12 @@ None yet.
 ## Log
 
 - 2026-12-26 · r1 tasks drafted on the branch of spec 030, pending the integrated base. Nothing of this spec is developed.
+
+## Answers to the spec problems (2026-12-27)
+
+All fourteen are answered; the text is in "Amendments" of `spec.md`. 1: state, project and system
+only. 2: refuse no name that works today. 3: discovery unchanged. 4: drop the project layer and
+warn. 5: read `.jsonc`. 6: match loadable candidates. 7: `rechazados` unchanged. 8: whole
+inventory. 9: disabled is not a failure. 10: existing output conventions. 11: one read at a time.
+12: `avisos`, 200 characters, once. 13: direct files refused. 14: reading confirmed. No version
+bump and no release files on the branch; they come with the pull request.

@@ -28,10 +28,13 @@ was read from disk again.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from tomlkit.exceptions import TOMLKitError
+
+from multiagentg.domain.plugin_selection import SelectionDecision, parse_control
 from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
     PluginNoCargable,
@@ -70,10 +73,15 @@ from multiagentg.infrastructure.plugins.manifiesto import (
     PluginNoDeclarado,
     declarado,
     es_fuente_local,
-    validar_nombre,
+    validar_nombre_descubierto,
 )
 from multiagentg.infrastructure.plugins.puerta import Decision, verificar_plugin
 from multiagentg.infrastructure.plugins.recarga import Partes, Registro
+from multiagentg.infrastructure.plugins.selection import (
+    decidir,
+    leer_capas,
+    sin_coincidencia,
+)
 from multiagentg.infrastructure.plugins.terminal import reclamados
 
 #: Where a plugin came from: its declaration, or the folder it was found in.
@@ -125,6 +133,27 @@ class Resultado:
     avisos: tuple[tuple[str, str], ...] = ()
     encendido: bool = True
     candidatos: tuple[Candidato, ...] = ()
+    #: What the controls say of each candidate that could be loaded, by name.
+    seleccion: Mapping[str, SelectionDecision] = field(default_factory=dict)
+    #: The notices about a reload alone: `avisos` carries them and then the ones
+    #: about the controls.
+    recargas: tuple[tuple[str, str], ...] = ()
+
+
+def controles_de(documento: Any, fichero: str) -> tuple[str, ...]:
+    """The `control` array of a document, each entry checked by the grammar."""
+    crudos = documento.get("control", [])
+    if not isinstance(crudos, list):
+        raise PluginNoDeclarado(f"control en {fichero} debe ser una lista de textos")
+    textos: list[str] = []
+    for posicion, crudo in enumerate(crudos, 1):
+        try:
+            textos.append(str(parse_control(crudo, origin="").text))
+        except ValueError as exc:
+            raise PluginNoDeclarado(
+                f"control en {fichero}, entrada {posicion}: {exc}"
+            ) from exc
+    return tuple(textos)
 
 
 def validar_documento(
@@ -140,8 +169,9 @@ def validar_documento(
     existed) and validates it with this same rule, not with a second copy.
     """
     for clave in documento:
-        if clave != "plugins":
+        if clave not in ("plugins", "control"):
             raise PluginNoDeclarado(f"clave desconocida en {fichero}: {clave!r}")
+    controles_de(documento, fichero)
     crudas = documento.get("plugins", None)
     if crudas is None:
         return ()
@@ -163,6 +193,13 @@ def validar_documento(
 
 
 def leer_manifiesto(ruta: Path | None = None) -> tuple[PluginDeclarado, ...]:
+    """The declarations of `leer_estado`."""
+    return leer_estado(ruta)[0]
+
+
+def leer_estado(
+    ruta: Path | None = None,
+) -> tuple[tuple[PluginDeclarado, ...], tuple[str, ...]]:
     """The declared plugins of `plugins.toml`, validated.
 
     An unknown key, a `hooks` table with a point that is not one of the four of
@@ -175,12 +212,12 @@ def leer_manifiesto(ruta: Path | None = None) -> tuple[PluginDeclarado, ...]:
     try:
         texto = ruta.read_text(encoding="utf-8-sig")
     except OSError:
-        return ()
+        return (), ()
     try:
         doc = tomlkit.parse(texto)
-    except ValueError as exc:
+    except (ValueError, TOMLKitError) as exc:
         raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
-    return validar_documento(doc, ruta.name)
+    return validar_documento(doc, ruta.name), controles_de(doc, ruta.name)
 
 
 def dentro(ruta: Path, carpeta: Path) -> bool:
@@ -242,6 +279,8 @@ class Candidato:
     motivo: str = ""
     raiz: Path | None = None
     fichero: bool = False
+    #: The project has a plugin with this name too, and it is left out.
+    tapa_al_del_proyecto: bool = False
 
     def impedimento(self) -> str:
         """Why the inside of a discovered folder must not be read, or ''.
@@ -259,7 +298,11 @@ def _raices(
 ) -> tuple[tuple[Origin, Path], ...]:
     """The discovery folders that can be read, in order of precedence."""
     comun = raiz_global(carpeta, exacta=carpeta == estado(entorno) / CARPETA)
-    raices = ((PROYECTO, proyecto), (GLOBAL, comun))
+    # A folder that is both roots is the user's, and it is read once.
+    propio = proyecto
+    if comun is not None and proyecto is not None and proyecto.ruta == comun.ruta:
+        propio = None
+    raices = ((GLOBAL, comun), (PROYECTO, propio))
     return tuple(
         (origen, raiz.ruta)
         for origen, raiz in raices
@@ -290,7 +333,7 @@ def _descubierto(hallazgo: Hallazgo, origen: Origin, raiz: Path) -> Candidato:
     )
     motivo = ""
     try:
-        if validar_nombre(hallazgo.nombre) != hallazgo.nombre:
+        if validar_nombre_descubierto(hallazgo.nombre) != hallazgo.nombre:
             motivo = f"name {declaracion.name!r} no válido: lleva espacios alrededor"
     except PluginNoDeclarado as exc:
         motivo = str(exc)
@@ -347,10 +390,11 @@ def candidatos(
     """What a read would load, in order, with nothing loaded yet.
 
     The order is the precedence: the declarations as `plugins.toml` lists them,
-    then the ones of the project `cwd`, then the ones of the plugins folder,
-    each by name. A name already taken drops the later one in silence, because
-    overriding is what the order is for; inside one folder nobody overrides
-    anybody, so there the later one is a refusal. Only then a folder that two
+    then the ones of the plugins folder, then the ones of the project `cwd`,
+    each by name: a project never replaces a plugin of the user (ADR-0089), and
+    the one it brings under a taken name is marked on the winner. A discovered
+    one that a declaration replaces is dropped in silence; inside one folder
+    nobody overrides anybody, so there the later one is a refusal. Only then a folder that two
     names share is given to the first and refused to the rest.
 
     `nombre` answers with that one candidate, or with none when nobody has it.
@@ -384,6 +428,13 @@ def candidatos(
         origen_que_gana, gana = duenos[hallazgo.nombre]
         if origen_que_gana == origen:
             lista.append(_repetido(hallazgo, origen, raiz, gana))
+        elif origen == PROYECTO:
+            lista = [
+                replace(c, tapa_al_del_proyecto=True)
+                if c.declaracion.name == hallazgo.nombre
+                else c
+                for c in lista
+            ]
     return _sin_alias(lista)
 
 
@@ -394,17 +445,33 @@ def _elegido(
 ) -> tuple[Candidato, ...]:
     """The discovered plugin called `nombre`, from the first folder that has it."""
     try:
-        if validar_nombre(nombre) != nombre:
+        if validar_nombre_descubierto(nombre) != nombre:
             return ()
     except PluginNoDeclarado:
         return ()
     if reclamados((nombre,), entorno=entorno):
         return ()
-    for origen, raiz in raices:
-        hallazgo = buscar(raiz, nombre)
-        if hallazgo is not None:
-            return (_descubierto(hallazgo, origen, raiz),)
-    return ()
+    hallados = [
+        (h, origen, raiz)
+        for origen, raiz in raices
+        if (h := buscar(raiz, nombre)) is not None
+    ]
+    if not hallados:
+        return ()
+    elegido = _descubierto(*hallados[0])
+    return (replace(elegido, tapa_al_del_proyecto=len(hallados) > 1),)
+
+
+def ignorados(candidatos: tuple[Candidato, ...]) -> tuple[tuple[str, str], ...]:
+    """The warning of each plugin of the project that lost its name."""
+    return tuple(
+        (
+            c.declaracion.name,
+            "el plugin del proyecto se ignora: el nombre ya es de uno del usuario",
+        )
+        for c in candidatos
+        if c.tapa_al_del_proyecto
+    )
 
 
 def sin_declarar(nombre: str) -> str:
@@ -513,10 +580,13 @@ def cargar_declarados(
     cargados: list[Cargado] = []
     rechazados: list[tuple[str, str]] = []
     avisos: list[tuple[str, str]] = []
+    ruta = ruta if ruta is not None else ruta_del_manifiesto(entorno)
     try:
-        declaraciones = leer_manifiesto(ruta)
+        declaraciones, controles = leer_estado(ruta)
     except PluginNoDeclarado as exc:
         return Resultado(rechazados=(("plugins.toml", str(exc)),))
+    capas = leer_capas(controles, cwd, ruta)
+    seleccion: dict[str, SelectionDecision] = {}
     lista = candidatos(declaraciones, entorno, cwd, nombre)
     if nombre is not None and not lista:
         return Resultado(rechazados=((nombre, sin_declarar(nombre)),))
@@ -524,6 +594,12 @@ def cargar_declarados(
         declaracion, origen = candidato.declaracion, candidato.ruta
         if origen is None:
             rechazados.append((declaracion.name, candidato.motivo))
+            continue
+        decision = decidir(
+            declaracion.name, capas, del_proyecto=candidato.origin == PROYECTO
+        )
+        seleccion[declaracion.name] = decision
+        if not decision.enabled:
             continue
         if len(cargados) >= topes.plugins_activos:
             rechazados.append(
@@ -568,10 +644,21 @@ def cargar_declarados(
                 origin=candidato.origin,
             )
         )
+    # The warnings are about the whole inventory, also when one name is read.
+    todos = lista if nombre is None else candidatos(declaraciones, entorno, cwd)
+    ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
+    propios = tuple(c.declaracion.name for c in todos if c.origin == PROYECTO)
     return Resultado(
         cargados=tuple(cargados),
         rechazados=tuple(rechazados),
-        avisos=tuple(avisos),
+        avisos=(
+            *avisos,
+            *capas.avisos,
+            *ignorados(todos),
+            *sin_coincidencia(capas, ids, propios),
+        ),
+        recargas=tuple(avisos),
+        seleccion=seleccion,
         encendido=True,
         candidatos=lista,
     )
