@@ -737,14 +737,45 @@ def test_an_agent_of_a_repository_is_not_held_back_without_an_agent_cap(layers):
 AUTO_ACCEPT = "[general]\nauto_accept = true\n"
 
 
-def test_auto_accept_approves_what_would_have_been_asked(layers):
-    layers.user(prefs=prefs(permission="preguntar"))
-    assert verdict(layers, "make all") == "asked"
+#: An ordinary command, and one of each kind that is still asked about.
+AUTO_ACCEPT_COMMANDS = ["ls", "make all", "rm -rf /", "cat .env", "echo a > ../out"]
+
+
+@pytest.mark.parametrize("command", AUTO_ACCEPT_COMMANDS)
+def test_auto_accept_is_the_automatic_mode(layers, command):
+    layers.user(prefs=prefs(permission="automatico"))
+    automatic = verdict(layers, command), verdict(layers, command, None)
 
     layers.user(prefs=prefs(permission="preguntar") + AUTO_ACCEPT)
 
-    assert verdict(layers, "make all") == "allowed"
-    assert verdict(layers, "make all", None) == "allowed"
+    assert (verdict(layers, command), verdict(layers, command, None)) == automatic
+
+
+def test_auto_accept_stops_asking_about_the_ordinary_and_not_the_dangerous(layers):
+    layers.user(prefs=prefs(permission="preguntar"))
+    assert verdict(layers, "ls -la > listing.txt") == "asked"
+
+    layers.user(prefs=prefs(permission="preguntar") + AUTO_ACCEPT)
+
+    assert verdict(layers, "ls -la > listing.txt") == "allowed"
+    assert verdict(layers, "rm -rf /") != "allowed"
+
+
+def test_auto_accept_reaches_the_agent_a_conversation_runs_as(layers):
+    layers.user(prefs=prefs(permission="preguntar") + AUTO_ACCEPT)
+
+    primary = gate_ejecucion.primary_in_force(layers.cwd)
+
+    assert primary.permission == "automatico"
+
+
+def test_auto_accept_does_not_tighten_a_chosen_bypass(layers):
+    layers.user(prefs=prefs(permission="bypass"))
+    chosen = verdict(layers, "rm -rf build")
+
+    layers.user(prefs=prefs(permission="bypass") + AUTO_ACCEPT)
+
+    assert verdict(layers, "rm -rf build") == chosen
 
 
 def test_auto_accept_does_not_lift_a_deny_rule(layers):

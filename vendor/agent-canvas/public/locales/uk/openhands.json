@@ -2496,7 +2496,7 @@
   "MAG$SERVER": "Server",
   "MAG$ABOUT": "About",
   "MAG$AUTO_ACCEPT": "Auto-accept permissions",
-  "MAG$AUTO_ACCEPT_HELP": "Permission requests will be automatically approved",
+  "MAG$AUTO_ACCEPT_HELP": "Ordinary actions run without asking. Dangerous commands, secrets, outside writes and project commands still ask",
   "MAG$WRAP_LINES": "Wrap lines",
   "MAG$WRAP_LINES_HELP": "Wrap long lines instead of scrolling horizontally",
   "MAG$NOTIFICATIONS": "Notifications",
