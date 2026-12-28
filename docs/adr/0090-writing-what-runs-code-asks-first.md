@@ -18,3 +18,4 @@ is a safety net, not a sandbox.
 Links are followed before the `..` after them; the question and the stored grant name what the
 link leads to, for secret files and outside writes too. A command that makes a link to a protected
 file or to a folder that holds one asks.
+Terminal matching is a safety net, not a sandbox: a command can build a path the text does not show.

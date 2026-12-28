@@ -99,9 +99,9 @@ from multiagentg.application.gate_rutas import (
     dispositivo_de_windows,
     es_incierta,
     forma_canonica,
-    forma_resuelta,
     formas_canonicas,
     formas_para_reglas,
+    formas_resueltas,
     governing_rule_among,
     regla_de_ruta,
     regla_que_deniega,
@@ -1093,15 +1093,25 @@ def _secret_words(
                 yield form, True
 
 
+def _whole_words(guion: Analisis) -> tuple[str, ...]:
+    """The words of a script as they are, unsplit: a name may hold a space."""
+    words = [*guion.lecturas, *guion.escrituras]
+    for one in guion.invocaciones:
+        if one.programa not in _ONLY_PRINT:
+            words.extend(one.palabras)
+    return tuple(dict.fromkeys(form for word in words for form in word.formas))
+
+
 def _secret_files_of(
     guion: Analisis, contexto: ContextoDePuerta, directory: str | None
 ) -> Iterator[str]:
     """The secret files a script run in `directory` names or reaches."""
 
     def judged(word: str, written: bool) -> Iterator[str]:
-        followed = forma_resuelta(word, contexto.variables, directory)
-        if followed and is_secret_file(followed):
-            yield followed
+        reached = formas_resueltas(word, contexto.variables, directory)
+        followed = [path for path in reached if is_secret_file(path)]
+        if followed:
+            yield from followed
         elif written and is_secret_file(word):
             yield forma_canonica(word, contexto.variables, directory)
 
@@ -1113,6 +1123,8 @@ def _secret_files_of(
             path = forma_canonica(word, contexto.variables, directory)
             for match in sorted(glob.glob(os.path.join(directory, path))):
                 yield from judged(match, True)
+    for word in _whole_words(guion):
+        yield from judged(word, False)
 
 
 def _real(path: str) -> str:
@@ -1151,6 +1163,24 @@ def _folder_of(path: str) -> str:
     return path if os.path.isdir(path) else path.rsplit("/", 1)[0]
 
 
+def _outside_folder(
+    form: str, contexto: ContextoDePuerta, directory: str | None, project: str
+) -> str | None:
+    """The folder outside the project that writing `form` would reach."""
+    canonical, outside = forma_fuera(form, contexto.variables, directory, project)
+    for followed in formas_resueltas(form, contexto.variables, directory):
+        if fuera_del_proyecto(_real(followed), _real(project)):
+            canonical, outside = followed, True
+    if (
+        outside
+        and not es_incierta(canonical)
+        and canonical.casefold() not in _DISPOSITIVOS
+        and veredicto_externo(contexto.reglas, canonical, contexto.variables) != "allow"
+    ):
+        return _folder_of(canonical)
+    return None
+
+
 def _grants_of_command(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None, project: str | None
 ) -> tuple[Grant, ...]:
@@ -1161,35 +1191,38 @@ def _grants_of_command(
         for path in _secret_files_of(guion, contexto, directories[-1])
     ]
     links = _MAKES_LINKS.search(" ".join(one.original for one in guion.invocaciones))
-    for word, _ in _secret_words(guion, bool):
+    pieces = [word for word, _ in _secret_words(guion, bool)]
+    wholes = _whole_words(guion)
+    for word in dict.fromkeys((*pieces, *wholes)):
+        reached = formas_resueltas(word, contexto.variables, directories[-1])
+        followed = [path for path in reached if _protected(path, contexto, project)]
+        needed += [Grant(PROTECTED, path) for path in followed]
+        if followed or word not in pieces:
+            continue
         path = forma_canonica(word, contexto.variables, directories[-1])
-        followed = forma_resuelta(word, contexto.variables, directories[-1])
-        if followed and _protected(followed, contexto, project):
-            needed.append(Grant(PROTECTED, followed))
-        elif _protected(path, contexto, project) or (
+        if _protected(path, contexto, project) or (
             links and _holds_protected(word, path, contexto, project)
         ):
             needed.append(Grant(PROTECTED, path))
     if project:
-        for directory in directories:
-            for word in _palabras_de_escritura(guion):
-                for form in word.formas:
-                    canonical, outside = forma_fuera(
-                        form, contexto.variables, directory, project
-                    )
-                    followed = forma_resuelta(form, contexto.variables, directory)
-                    if followed and fuera_del_proyecto(_real(followed), _real(project)):
-                        canonical, outside = followed, True
-                    if (
-                        outside
-                        and not es_incierta(canonical)
-                        and canonical.casefold() not in _DISPOSITIVOS
-                        and veredicto_externo(
-                            contexto.reglas, canonical, contexto.variables
-                        )
-                        != "allow"
-                    ):
-                        needed.append(Grant(FOLDER, _folder_of(canonical)))
+        written = [
+            (form, directory)
+            for directory in directories
+            for word in _palabras_de_escritura(guion)
+            for form in word.formas
+        ]
+        # What a link leads to is writable through it: its operands count too.
+        if links:
+            written += [
+                (word, directories[-1])
+                for word in wholes
+                # `-s` and `/J` are switches, not paths.
+                if not (word.startswith("-") or (len(word) == 2 and word[0] == "/"))
+            ]
+        for form, directory in written:
+            folder = _outside_folder(form, contexto, directory, project)
+            if folder is not None:
+                needed.append(Grant(FOLDER, folder))
     return tuple(dict.fromkeys(needed))
 
 
@@ -1203,13 +1236,12 @@ def _grants_of_resource(
     if recurso is None or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
         return ()
     written = formas_canonicas(recurso[1], contexto.variables, cwd, literal=True)
-    followed = forma_resuelta(recurso[1], contexto.variables, cwd, literal=True)
+    reached = formas_resueltas(recurso[1], contexto.variables, cwd, literal=True)
 
     def named(matches: Callable[[str], bool]) -> Sequence[str]:
         """What a link leads to if that matches, else the path as written."""
-        if followed and matches(followed):
-            return (followed,)
-        return [path for path in written if matches(path)]
+        followed = [path for path in reached if matches(path)]
+        return followed or [path for path in written if matches(path)]
 
     needed = [Grant(SECRET, path) for path in named(is_secret_file)]
     if recurso[0] == "edit" and plan_file is None:
@@ -1220,7 +1252,7 @@ def _grants_of_resource(
         if cwd:
 
             def outside(path: str) -> bool:
-                if path == followed:
+                if path in reached:
                     left = fuera_del_proyecto(_real(path), _real(cwd))
                 else:
                     left = fuera_del_proyecto(path, cwd)

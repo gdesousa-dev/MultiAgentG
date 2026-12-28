@@ -16,6 +16,7 @@ from multiagentg.application.command_gate import (
     decidir_herramienta,
     only_dangerous,
 )
+from multiagentg.application.gate_rutas import formas_resueltas
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
@@ -195,3 +196,24 @@ def test_a_command_that_links_to_one_asks(repo: str, command: str) -> None:
 def test_a_link_between_ordinary_folders_is_made_unasked(repo: str) -> None:
     decision = decidir_comando("ln -s src shortcut", _context(), repo)
     assert PROTECTED not in {grant.kind for grant in decision.grants}
+
+
+@pytest.mark.parametrize("path", ["way/../other/config", "my way/pre-commit"])
+def test_a_link_is_followed_in_the_text_and_in_a_whole_word(
+    tmp_path: Path, repo: str, path: str
+) -> None:
+    _link(Path(repo, "way"), tmp_path / "away" / "sub")
+    _link(Path(repo, "other"), Path(repo, ".git"))
+    _link(Path(repo, "my way"), Path(repo, ".git", "hooks"))
+    assert _asked(decidir_comando(f'echo x > "{path}"', _context(), repo), PROTECTED)
+
+
+def test_a_device_prefix_is_not_a_network_path() -> None:
+    written = "\\\\?\\C:\\x\\.git\\config"
+    found = formas_resueltas(written, (), None, literal=True)
+    assert found == ("C:/x/.git/config",)
+
+
+def test_a_link_to_outside_the_project_asks(tmp_path: Path, repo: str) -> None:
+    command = f"ln -s {(tmp_path / 'away' / 'x').as_posix()} shortcut"
+    assert _asked(decidir_comando(command, _context(), repo), FOLDER)

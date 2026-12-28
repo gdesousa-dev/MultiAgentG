@@ -39,9 +39,9 @@ __all__ = [
     "dispositivo_de_windows",
     "es_incierta",
     "forma_canonica",
-    "forma_resuelta",
     "formas_canonicas",
     "formas_para_reglas",
+    "formas_resueltas",
     "governing_rule_among",
     "nombre_en_windows",
     "regla_de_ruta",
@@ -121,22 +121,36 @@ def _anclada(ruta: str, cwd: str | None) -> str:
     return posixpath.normpath(ruta)
 
 
-def forma_resuelta(
-    texto: str, variables: Variables, cwd: str | None, *, literal: bool = False
-) -> str:
-    """The file `texto` opens through a link, or "" when it crosses none.
+#: `\\\\?\\C:` and `\\\\.\\C:` name a local drive, not a server.
+_DEVICE_PREFIX = re.compile(r"^//[?.]/(?=[A-Za-z]:)")
 
-    Each link is followed before the `..` after it, which normalising the text
-    first would lose.
+
+def formas_resueltas(
+    texto: str, variables: Variables, cwd: str | None, *, literal: bool = False
+) -> tuple[str, ...]:
+    """The files `texto` opens through a link or behind a device prefix.
+
+    Links are followed in the text as written (before each `..`) and as
+    normalised: which one is opened depends on the system.
     """
     tabla = {nombre.upper(): valor for nombre, valor in variables}
     ruta = (texto if literal else _expandir(texto, tabla)).replace("\\", "/")
+    ruta, prefixed = _DEVICE_PREFIX.subn("", ruta)
     if cwd and not (ruta.startswith("/") or _UNIDAD.match(ruta)):
         ruta = posixpath.join(cwd.replace("\\", "/"), ruta)
     # A UNC path is not looked up: that reaches the network.
     anchored = ruta.startswith("/") or _UNIDAD.match(ruta)
     if not anchored or ruta.startswith("//") or (not literal and es_incierta(ruta)):
-        return ""
+        return ()
+    normalised = posixpath.normpath(ruta)
+    found = [path for one in (ruta, normalised) if (path := _followed(one))]
+    if not found and prefixed:
+        found = [normalised]
+    return tuple(dict.fromkeys(found))
+
+
+def _followed(ruta: str) -> str:
+    """Where `ruta` leads, or "" when it crosses no link."""
     drive, rest = os.path.splitdrive(ruta)
     followed, linked = drive + "/", False
     for part in rest.split("/"):
