@@ -53,7 +53,11 @@ from openhands.sdk.tool import (
 from pydantic import Field
 
 from multiagentg.application.hooks import huella_de_operacion
-from multiagentg.infrastructure.agent_server.gate_ejecucion import CADUCIDAD_S
+from multiagentg.infrastructure.agent_server import callers, tool_set_mount
+from multiagentg.infrastructure.agent_server.gate_ejecucion import (
+    CADUCIDAD_S,
+    contexto_de_un_hijo,
+)
 
 if TYPE_CHECKING:
     from typing import Self
@@ -157,6 +161,24 @@ def _opciones_validas(opciones: Sequence[str]) -> tuple[list[str], str]:
     return limpias, ""
 
 
+_NOBODY = (
+    "nobody can answer a question here: decide with what you know, or finish "
+    "and say what you needed to ask"
+)
+
+
+def _nobody_answers(conversation: "LocalConversation | None") -> bool:
+    """A subagent, an unattended run or an editor session: asking would hang."""
+    state = getattr(conversation, "state", None)
+    if state is None:
+        return False
+    if contexto_de_un_hijo(callers.believed_tags(state)):
+        return True
+    workspace = getattr(state, "workspace", None)
+    cwd = str(getattr(workspace, "working_dir", "") or "")
+    return not tool_set_mount.has_answerer(cwd)
+
+
 class PreguntaExecutor(ToolExecutor[PreguntaAction, PreguntaObservation]):
     """The executor: asks in the tray and waits for the chosen option.
 
@@ -252,6 +274,8 @@ class PreguntaExecutor(ToolExecutor[PreguntaAction, PreguntaObservation]):
             fallo = f"the question cannot pass {MAX_PREGUNTA} characters"
         if fallo:
             return PreguntaObservation.from_text(text=fallo, is_error=True)
+        if _nobody_answers(conversation):
+            return PreguntaObservation.from_text(text=_NOBODY, is_error=True)
 
         bandeja = self._la_bandeja()
         huella = huella_de_operacion(NAME, {"pregunta": pregunta, "opciones": opciones})

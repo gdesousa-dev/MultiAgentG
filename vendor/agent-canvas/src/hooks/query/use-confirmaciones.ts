@@ -9,6 +9,8 @@ import {
   aprobarConfirmacion,
   denegarConfirmacion,
   listarConfirmaciones,
+  listarRecordadas,
+  olvidarRecordada,
   responderConfirmacion,
 } from "#/api/mag-confirmaciones";
 import { magToken } from "#/routes/mag-api";
@@ -33,13 +35,33 @@ export function useConfirmaciones() {
   });
 }
 
+export function useRecordadas() {
+  return useQuery({
+    queryKey: [...CONFIRMACIONES_QUERY_KEY, "recordadas"],
+    queryFn: listarRecordadas,
+    enabled: magToken() !== "",
+    refetchInterval: REFRESCO_MS,
+    retry: false,
+  });
+}
+
 export function useResolverConfirmaciones() {
   const queryClient = useQueryClient();
   const alResolver = () =>
     queryClient.invalidateQueries({ queryKey: CONFIRMACIONES_QUERY_KEY });
 
   const aprobar = useMutation({
-    mutationFn: aprobarConfirmacion,
+    mutationFn: (id: string) => aprobarConfirmacion(id),
+    onSuccess: alResolver,
+  });
+
+  const siempre = useMutation({
+    mutationFn: (id: string) => aprobarConfirmacion(id, true),
+    onSuccess: alResolver,
+  });
+
+  const olvidar = useMutation({
+    mutationFn: olvidarRecordada,
     onSuccess: alResolver,
   });
 
@@ -56,5 +78,5 @@ export function useResolverConfirmaciones() {
     onSuccess: alResolver,
   });
 
-  return { aprobar, denegar, responder };
+  return { aprobar, siempre, olvidar, denegar, responder };
 }

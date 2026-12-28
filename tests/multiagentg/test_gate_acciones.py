@@ -13,6 +13,7 @@ from multiagentg.application.command_gate import (
     ContextoDePuerta,
     decidir_comando,
 )
+from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
@@ -123,7 +124,9 @@ def test_las_herramientas_de_solo_lectura_pasan_con_automatico_y_las_demas_piden
     buscar = decidir_accion(HERRAMIENTAS, _Accion("grep"), auto)
     assert buscar.accion is Accion.PERMITIR
     navegar = decidir_accion(HERRAMIENTAS, _Accion("browser"), auto)
-    assert navegar.accion is Accion.CONFIRMAR
+    assert navegar.accion is Accion.PERMITIR
+    alta = _Accion("browser", security_risk="HIGH")
+    assert decidir_accion(HERRAMIENTAS, alta, auto).accion is Accion.CONFIRMAR
     declarada_baja = _Accion("browser", security_risk="LOW")
     assert decidir_accion(HERRAMIENTAS, declarada_baja, auto).accion is Accion.PERMITIR
 
@@ -277,7 +280,8 @@ def test_una_herramienta_desconocida_no_rompe_la_puerta():
 def test_un_riesgo_declarado_que_no_existe_se_trata_como_desconocido():
     accion = _Accion("browser", security_risk="ENORME")
     decision = decidir_accion(HERRAMIENTAS, accion, _contexto("automatico"))
-    assert decision.accion is Accion.CONFIRMAR
+    assert decision.accion is Accion.PERMITIR
+    assert decision.riesgo is SecurityRisk.UNKNOWN
 
 
 @pytest.fixture
@@ -297,7 +301,7 @@ def test_la_tanda_bloquea_lo_denegado_y_pide_si_algo_lo_necesita(estado):
     state = _Estado()
     acciones = [
         _Accion("terminal", id="uno", command="rm x"),
-        _Accion("terminal", id="dos", command="touch y"),
+        _Accion("terminal", id="dos", command="kubectl delete pod y"),
         _Accion("terminal", id="tres", command="ls"),
     ]
     assert pasar_por_la_puerta(HERRAMIENTAS, state, acciones, "ESPERA") is True

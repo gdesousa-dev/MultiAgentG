@@ -273,9 +273,9 @@ with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) a
     modo(c, permiso="automatico")
     cid, _ = crear(c, "ls")
     salida["auto_lectura_estado"] = esperar(c, cid, FINALES)
-    cid, _ = crear(c, "echo hola > seis.txt")
+    cid, _ = crear(c, "echo hola > seis.env")
     salida["auto_escritura_estado"] = esperar(c, cid, FINALES)
-    salida["auto_escritura_fichero"] = existe("seis.txt")
+    salida["auto_escritura_fichero"] = existe("seis.env")
 
     # 7. Una regla deny rechaza la acción sin preguntar, aunque sea bypass.
     modo(c, permiso="bypass")
@@ -435,7 +435,7 @@ def test_cambiar_el_modo_vale_para_una_conversacion_ya_creada(resultado):
     assert resultado["cambio_fichero"] is False
 
 
-def test_con_automatico_lo_de_lectura_pasa_y_lo_desconocido_pide(resultado):
+def test_con_automatico_lo_de_lectura_pasa_y_un_secreto_pide(resultado):
     assert resultado["auto_lectura_estado"] == "finished"
     assert resultado["auto_escritura_estado"] == "waiting_for_confirmation"
     assert resultado["auto_escritura_fichero"] is False

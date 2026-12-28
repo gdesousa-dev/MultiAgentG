@@ -188,7 +188,7 @@ ESCRIBEN_SIN_DESTRUIR = [
     "git $subcomando status",
 ]
 
-PREGUNTA = [PermissionMode.PREGUNTAR, PermissionMode.AUTOMATICO]
+PREGUNTA = [PermissionMode.PREGUNTAR]
 
 
 def _ctx(permiso=PermissionMode.PREGUNTAR, reglas=REGLAS_DEFECTO):
@@ -336,3 +336,9 @@ def _palabras(guion):
 
     [invocacion] = analizar_guion(guion).invocaciones
     return invocacion.palabras
+
+
+@pytest.mark.parametrize("comando", ESCRIBEN_SIN_DESTRUIR)
+def test_en_automatico_lo_que_no_es_peligroso_no_se_pregunta(comando):
+    decision = decidir_comando(comando, _ctx(PermissionMode.AUTOMATICO))
+    assert decision.accion is Accion.PERMITIR, decision.motivo

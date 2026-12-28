@@ -1865,6 +1865,24 @@ def create_app(
     # is the gate's and `subagentes`' to say on every call.
     install_subagent()
     instalar_tolerancia_de_herramientas()
+    # What `grep` and `glob` show: lines, and only of files the agent may read
+    # unasked (spec 043). Outside the tolerance and inside the output caps.
+    from multiagentg.infrastructure.agent_server.search_results import (
+        install_search_filter,
+    )
+
+    install_search_filter()
+    # `file_editor create` over a file the conversation has read (spec 043).
+    from multiagentg.infrastructure.agent_server.overwrite_read import (
+        install_overwrite_after_read,
+    )
+
+    install_overwrite_after_read()
+    from multiagentg.infrastructure.agent_server.tool_set_hook import (
+        install_profile_tools,
+    )
+
+    install_profile_tools()
     # The caps of `tool_output` (B-42), installed after the tolerance so they
     # are the outermost hook: the cap reads the observation the caps of
     # `media.image` and the shell/idle wrappers already produced. With no cap

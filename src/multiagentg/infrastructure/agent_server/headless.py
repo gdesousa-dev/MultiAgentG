@@ -84,7 +84,9 @@ from multiagentg.domain.agent_def import (
 )
 from multiagentg.domain.brain import BrainProfile
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
+from multiagentg.domain.tool_set import UnknownTool, parse_choice
 from multiagentg.infrastructure import doctor
+from multiagentg.infrastructure.agent_server.tool_set_mount import TAG, offered_here
 
 #: The agent's tool set: the one the canvas asks for a code agent
 #: (`vendor/agent-canvas/src/api/agent-server-adapter.ts`, `DEFAULT_TOOL_NAMES`),
@@ -304,8 +306,29 @@ def _es_del_usuario(nombre: str, estado: Path) -> bool:
     return not nombre or nombre in mag_api.leer_agentes(estado)
 
 
+def _chosen_tools(text: str) -> tuple[str, ...]:
+    """The `--tools` of a run, or none; an unknown name is refused."""
+    if not text:
+        return ()
+    try:
+        return parse_choice(text)
+    except UnknownTool as exc:
+        raise HeadlessNotReady(str(exc)) from None
+
+
+def _narrowed(tools: tuple[str, ...], chosen: tuple[str, ...]) -> tuple[str, ...]:
+    """What `--tools` keeps of the run's set; an empty result is refused."""
+    kept = tuple(name for name in tools if name in chosen)
+    if not kept:
+        raise HeadlessNotReady(
+            "--tools leaves no tool of the run (" + ", ".join(tools) + ")"
+        )
+    return kept
+
+
 def _herramientas_de_la_corrida(
     declarado: AgentDefinition | None,
+    disponibles: tuple[str, ...] = TOOLS,
 ) -> tuple[str, ...]:
     """The run's tool set, narrowed to what the agent declares (P-125).
 
@@ -316,12 +339,12 @@ def _herramientas_de_la_corrida(
     instead of silently widening the declaration.
     """
     if declarado is None or not declarado.tools:
-        return TOOLS
-    propias = tuple(nombre for nombre in TOOLS if nombre in declarado.tools)
+        return disponibles
+    propias = tuple(nombre for nombre in disponibles if nombre in declarado.tools)
     if not propias:
         raise HeadlessNotReady(
             "la definición del agente no declara ninguna herramienta de la "
-            "corrida (" + ", ".join(TOOLS) + ")"
+            "corrida (" + ", ".join(disponibles) + ")"
         )
     return propias
 
@@ -531,6 +554,7 @@ def run(
     permission: str = "",
     agent: str = "",
     timeout_s: float = TIMEOUT_S,
+    tools: str = "",
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
@@ -569,6 +593,7 @@ def run(
     # with the policy's own reason instead of parking the run.
     politica.registrar_raiz_de_corridas(trabajo)
     try:
+        chosen = _chosen_tools(tools)
         # The declared agent is resolved BEFORE the vendor is even looked for
         # (P-125): an agent that is not in `agents.toml` must be refused with
         # its reason wherever the vendor is, and the refusal cannot depend on
@@ -616,7 +641,9 @@ def run(
 
         if declarado is not None:
             llm = _llm_de_la_corrida(declarado, perfil, estado, trabajo)
-            herramientas = _herramientas_de_la_corrida(declarado)
+            herramientas = _herramientas_de_la_corrida(
+                declarado, offered_here(str(trabajo), attended=False)
+            )
         else:
             integrado = _implicit_agent(permiso, estado, trabajo)
             if integrado is None:
@@ -626,7 +653,12 @@ def run(
                 llm = mag_api.modelo_de_definicion(
                     integrado, base=estado, cwd=str(trabajo)
                 )
-            herramientas = _herramientas_de_la_corrida(integrado)
+            herramientas = _herramientas_de_la_corrida(
+                integrado, offered_here(str(trabajo), attended=False)
+            )
+
+        if chosen:
+            herramientas = _narrowed(herramientas, chosen)
 
         with _permission_for_run(permiso, definicion):
             permiso, fijado_por = _permission_in_force(trabajo, permiso)
@@ -704,6 +736,7 @@ def _run_conversation(
             "llm": llm,
             "tools": [{"name": nombre} for nombre in herramientas],
         },
+        "tags": {TAG: ",".join(herramientas)},
         "workspace": {"working_dir": str(trabajo)},
         "initial_message": {
             "role": "user",

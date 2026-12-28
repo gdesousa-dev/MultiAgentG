@@ -571,6 +571,11 @@ def _servidores(almacen) -> dict:
     return dict(getattr(ajustes.agent_settings, "mcp_config", None) or {})
 
 
+def configurados(config=None) -> dict:
+    """The servers the user configured, by name."""
+    return _servidores(_almacen(config))
+
+
 def _cambiar_estado(nombre: str, nuevo, config=None) -> bool:
     """Replace NAME's whole `auth.state` (None clears it) in one store write.
 

@@ -210,10 +210,12 @@ if cid is not None:
 from openhands.sdk.agent import base
 
 # Se montaron dos apps en este proceso: el enganche no se envolvió dos veces.
-interior = getattr(base.resolve_tool, "__wrapped__", None)
-salida["envuelto_una_vez"] = not hasattr(
-    interior, "_mag_tolera_herramientas_no_registradas"
-)
+capas = []
+capa = base.resolve_tool
+while capa is not None:
+    capas.append(capa.__code__)
+    capa = getattr(capa, "__wrapped__", None)
+salida["envuelto_una_vez"] = len(capas) == len(set(capas))
 print("RESULTADO " + json.dumps(salida))
 """
 

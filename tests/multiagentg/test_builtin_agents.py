@@ -322,7 +322,8 @@ def test_a_run_without_an_agent_is_the_profile_of_the_stored_execution(
     assert run["agente"] == ""
     assert run["context"].builtin_profile == "plan"
     assert run["permiso"] == run["context"].permiso.value == "automatico"
-    assert run["herramientas"] == headless.TOOLS
+    assert set(headless.TOOLS) < set(run["herramientas"])
+    assert "pregunta" not in run["herramientas"]
     assert run["llm"]["model"].endswith("first-model")
 
 
@@ -448,7 +449,7 @@ def test_reading_an_environment_file_asks_except_in_bypass(
         _shell("cat config/.env.local"),
     ):
         assert _decide(context, project, action) is asked, action
-    if name == "build" and permission is not PermissionMode.BYPASS:
+    if name == "build" and permission is PermissionMode.PREGUNTAR:
         assert "read *.env" in decidir_comando("cat < .env", context).motivo
     assert _decide(context, project, _view(project / ".env.example")) is (
         Accion.PERMITIR
@@ -714,7 +715,7 @@ def test_declared_rules_that_say_nothing_of_the_environment_leave_the_profile_as
     state, project
 ):
     _permissions(state, ("bash", "npm *", "allow"))
-    context = _context(project, "build", "automatico", state)
+    context = _context(project, "build", "preguntar", state)
     assert _decide(context, project, _view(project / ".env")) is Accion.CONFIRMAR
 
 

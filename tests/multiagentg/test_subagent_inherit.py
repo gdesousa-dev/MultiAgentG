@@ -484,6 +484,23 @@ def test_the_tray_holds_under_the_threads_that_use_it():
     assert failed == []
 
 
+def test_a_childs_batch_follows_the_directory_of_the_terminal(state, monkeypatch):
+    project = state / "project"
+    project.mkdir()
+    automatic = {"permission": "automatico"}
+    declare(state, boss=automatic, aide=automatic)
+    child = asking_child(project)
+    asked = answered(monkeypatch)
+
+    gate(
+        child,
+        wanted("1", SimpleNamespace(command="cd ..")),
+        wanted("2", SimpleNamespace(command="echo x > made.txt")),
+    )
+
+    assert len(asked) == 1 and "made.txt" in asked[0]
+
+
 def test_a_hooks_refusal_survives_the_gate_of_a_subagent(state, monkeypatch):
     declare(state, boss=ASKS)
     answered(monkeypatch)

@@ -104,7 +104,7 @@ from acp.schema import (
 
 from multiagentg import __version__
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import headless
+from multiagentg.infrastructure.agent_server import headless, tool_set_mount
 
 #: Seconds between two reads of the conversation while a turn runs: the same
 #: cadence the headless run uses (`headless.POLL_S`), so nothing new is tuned.
@@ -379,12 +379,18 @@ class ServidorACP(Agent):
         """
         cliente = await self._abrir()
         carpeta = self._carpeta(cwd)
+        # An editor shows confirmations, not the agent's questions.
+        tool_set_mount.register_unanswerable(carpeta)
         declarados = self._autorizar_servidores(mcp_servers, cwd)
+        herramientas = list(self._montaje.herramientas)
+        if "websearch" not in tool_set_mount.offered_here(str(carpeta), attended=False):
+            herramientas = [n for n in herramientas if n != "websearch"]
         cuerpo = {
             "agent": {
                 "llm": self._montaje.llm,
-                "tools": [{"name": nombre} for nombre in self._montaje.herramientas],
+                "tools": [{"name": nombre} for nombre in herramientas],
             },
+            "tags": {tool_set_mount.TAG: ",".join(herramientas)},
             "workspace": {"working_dir": str(carpeta)},
             "autotitle": False,
             "worktree": False,
@@ -461,7 +467,11 @@ class ServidorACP(Agent):
                     "motivo": "la conversación no se pudo leer",
                 }
             )
-        self._carpeta(cwd)
+        tool_set_mount.register_unanswerable(self._carpeta(cwd))
+        # The conversation keeps the folder it was created in.
+        guardada = conocida.json().get("workspace") or {}
+        if guardada.get("working_dir"):
+            tool_set_mount.register_unanswerable(guardada["working_dir"])
         sesion = Sesion(conversacion=session_id, cwd=cwd, leidos=_eventos_de(conocida))
         self._sesiones[session_id] = sesion
         # The history is replayed as the editor's own stream, so what the
@@ -956,7 +966,9 @@ def montar(
     )
     try:
         llm = headless._llm_de_la_corrida(declarado, perfil, estado)
-        herramientas = headless._herramientas_de_la_corrida(declarado)
+        herramientas = headless._herramientas_de_la_corrida(
+            declarado, tool_set_mount.offered_here(None, attended=False)
+        )
     except Exception as e:
         raise ACPNoListo(f"el cerebro o las herramientas no resuelven: {e}") from None
     if permiso or definicion:

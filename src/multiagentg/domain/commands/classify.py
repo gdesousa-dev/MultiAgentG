@@ -3,8 +3,8 @@
 Sin la regla, la vista describe y nadie decide. No se baja a los scripts
 anidados de `sh -c '…'`, así que todo lo que no se puede leer por entero cae a
 UNKNOWN — que es la respuesta segura: con la política por defecto del dominio
-(``ConfirmRisky``, ``confirm_unknown=True``), UNKNOWN pide confirmación. Lo
-desconocido nunca pasa de largo.
+(``ConfirmRisky``, ``confirm_unknown=True``), UNKNOWN pide confirmación. El
+modo `automatico` apaga ese interruptor y solo pregunta por lo HIGH.
 
 Tres respuestas, ninguna a medias:
 
