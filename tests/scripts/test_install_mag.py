@@ -2236,3 +2236,32 @@ def test_the_smoke_chats_with_the_default_profile(repo_root):
     smoke = _function_body(texto, "Invoke-FinalSmoke")
     assert '$chatBody["model"]' not in smoke
     assert "Start-ProcessWithPlainPipe" in smoke
+
+
+def test_the_update_gets_past_the_files_the_canvas_build_rewrites(repo_root, tmp_path):
+    """`npm run build` rewrites tracked locale files, and git then refused to move
+    the installed folder to a version that changes them."""
+    origen, _, _ = _repositorio_de_origen(tmp_path)
+    locale = Path("vendor/agent-canvas/public/locales/en/openhands.json")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(origen)]
+    versions = []
+    for text in ("one", "two"):
+        (origen / locale).parent.mkdir(parents=True, exist_ok=True)
+        (origen / locale).write_text(text + "\n")
+        for orden in (["add", "."], ["commit", "-q", "-m", text]):
+            subprocess.run([*git, *orden], check=True, timeout=60)
+        versions.append(_cabeza(origen))
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    destino = perfil / "MultiAgentG"
+    subprocess.run(
+        ["git", "clone", "-q", str(origen), str(destino)], check=True, timeout=60
+    )
+    (destino / ".mag-instalado-por-el-setup").write_text("x\n")
+    for version in versions:
+        resultado = _ejecutar_fase(
+            repo_root, perfil, "F1", {"MAG_RELEASE_REF": version}
+        )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+        assert _cabeza(destino) == version
+        (destino / locale).write_text("rewritten by the build\n")

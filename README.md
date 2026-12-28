@@ -138,6 +138,7 @@ A headless run has nobody to ask, so whatever would need a confirmation is refus
 Close the server first. With the installer script, run it again to update. From source:
 
 ```bash
+git checkout -- vendor/agent-canvas/public/locales   # the interface build rewrites them
 git pull --ff-only
 uv sync --locked
 ```

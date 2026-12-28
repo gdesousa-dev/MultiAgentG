@@ -837,6 +837,12 @@ function Set-RepoRef {
     param([string] $GitPath)
 
     $repo = $script:RepoDir
+    # The canvas build rewrites tracked locale files, and git will not move a
+    # folder with changes. They are generated, and this folder is the installer's.
+    $locales = "vendor/agent-canvas/public/locales"
+    if (Test-Path -LiteralPath (Join-Path $repo $locales)) {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", "--", $locales)
+    }
     if (($MagReleaseRef -match '^[0-9a-f]{40}$') -or ($MagReleaseRef -match '^v\d')) {
         Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", "--detach", $MagReleaseRef)
     }
