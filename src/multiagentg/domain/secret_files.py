@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 SECRET = "secret-file"
 FOLDER = "outside-folder"
-KINDS = (SECRET, FOLDER)
+#: A command the project brings: a hook, a skill command, an MCP server.
+PROJECT = "project-command"
+KINDS = (SECRET, FOLDER, PROJECT)
 
 _SECRET_NAMES = frozenset(
     {".gitcredentials", "gitcredentials", "oh_secret_key", "oh_secret_key.bin"}
@@ -36,7 +38,7 @@ def is_secret_file(path: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Grant:
-    """A secret file or a folder, as an absolute path with `/`."""
+    """A secret file or a folder as an absolute path with `/`, or a command."""
 
     kind: str
     target: str
@@ -47,9 +49,11 @@ class Grant:
         A folder includes what is below it, except a filesystem root and a home
         directory: those include only their own files.
         """
-        mine, asked = _comparable(self.target), _comparable(other.target)
         if self.kind != other.kind:
             return False
+        if self.kind == PROJECT:
+            return self.target == other.target
+        mine, asked = _comparable(self.target), _comparable(other.target)
         if mine == asked:
             return True
         if self.kind != FOLDER or mine.count("/") == 0:
@@ -61,6 +65,8 @@ class Grant:
     def described(self) -> str:
         if self.kind == SECRET:
             return f"read or change the secret file {self.target}"
+        if self.kind == PROJECT:
+            return f"run what the project brings: {self.target}"
         return f"write outside the project in {self.target}"
 
 

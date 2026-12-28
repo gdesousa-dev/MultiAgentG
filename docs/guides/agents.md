@@ -151,6 +151,10 @@ the project also ask. Answer once (`ctrl+a` in `mag tui`), always (`ctrl+s`, or 
 the Canvas) or no. Always is one file or one folder, kept in your `permisos.toml`; the confirmations
 screen lists and revokes it. Where nobody can answer, it is refused.
 
+It also asks before what a project brings: a hook, a skill's command, an MCP server and each of its
+tools that your own settings do not declare. Always is that command in that project. A Code Mode
+script asks every time, and after a `cd` the two checks above start from the terminal's directory.
+
 ## Rules that name a tool, and `*`
 
 A rule names a tool as in `permisos.toml`. Two forms are worth knowing:

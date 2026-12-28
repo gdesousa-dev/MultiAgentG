@@ -77,6 +77,8 @@ DANGERS: tuple[Danger, ...] = (
     ),
     Danger(_GIT, ("git",), ("reset",), (("--hard",),)),
     Danger(_GIT, ("git",), ("clean",), (_FORCE,), unless=_DRY_RUN),
+    Danger(_GIT, ("git",), ("gc",), (("=--prune",),)),
+    Danger(_GIT, ("git",), ("filter-branch", "filter-repo")),
     Danger(_GIT, ("git",), ("branch",), (("-D",),)),
     Danger(_GIT, ("git",), ("branch",), (("-d", "--delete"), _FORCE)),
     Danger(_ELEVATION, ("sudo", "doas", "su", "pkexec", "runas", "gsudo")),

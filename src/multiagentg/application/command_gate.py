@@ -455,6 +455,18 @@ def _directorios(
     return tuple(dict.fromkeys(directorios))
 
 
+def directory_after(
+    comando: str, contexto: ContextoDePuerta, start: str | None
+) -> str | None:
+    """Where the shell is left by a command run in `start`: its last `cd`."""
+    actual = start
+    for invocacion in analizar_guion(comando).invocaciones:
+        if (invocacion.programa or "").lower() in _CAMBIAN_DE_DIRECTORIO:
+            alone = replace(analizar_guion(""), invocaciones=(invocacion,))
+            actual = _directorios(alone, contexto, actual)[-1]
+    return actual
+
+
 def _ruta_protegida(
     guion: Analisis, contexto: ContextoDePuerta, cwd: str | None
 ) -> tuple[str, str] | None:
@@ -875,17 +887,22 @@ def decidir_comando(
     cwd: str | None = None,
     *,
     declared: SecurityRisk = SecurityRisk.UNKNOWN,
+    shell_dir: str | None = None,
 ) -> Decision:
     """Qué hacer con un comando de shell antes de ejecutarlo.
 
     `cwd` es el directorio donde correrá, si se sabe: con él, las rutas relativas
     de los operandos se comparan con las reglas y las rutas protegidas como
     absolutas. `declared` is the risk the model gave the action: a HIGH one asks
-    in `automatico`, and changes nothing elsewhere.
+    in `automatico`, and changes nothing elsewhere. `shell_dir` is where the
+    terminal is after an earlier `cd`: secret files and outside writes are
+    looked for from there, and `cwd` stays the project.
     """
 
     def con(uno: ContextoDePuerta) -> Decision:
-        return decidir_comando(comando, uno, cwd, declared=declared)
+        return decidir_comando(
+            comando, uno, cwd, declared=declared, shell_dir=shell_dir
+        )
 
     if contexto.topes:
         return _sin_aflojar(contexto, con)
@@ -966,7 +983,9 @@ def decidir_comando(
         if escrita is not None:
             return Decision(Accion.CONFIRMAR, riesgo, escrita)
     if automatico and riesgo != SecurityRisk.HIGH:
-        missing = _missing(contexto, _grants_of_command(guion, contexto, cwd, cwd))
+        missing = _missing(
+            contexto, _grants_of_command(guion, contexto, shell_dir or cwd, cwd)
+        )
         if missing:
             return _asks_for(missing, riesgo)
     if not calm and frontera is not None and frontera[0] == "ask":
@@ -1128,6 +1147,26 @@ def ask_for_work_dir(
     guion = analizar_guion(comando)
     missing = _missing(contexto, _grants_of_command(guion, contexto, resolved, cwd))
     return _asks_for(missing, SecurityRisk.UNKNOWN) if missing else None
+
+
+def ask_for_project_command(
+    decision: Decision, contexto: ContextoDePuerta, grant: Grant
+) -> Decision:
+    """In `automatico`, what the project brings asks until the user said always.
+
+    A dangerous one keeps asking every time and offers no always.
+    """
+    if (
+        contexto.permiso != PermissionMode.AUTOMATICO
+        or decision.accion is Accion.DENEGAR
+        or _granted(contexto, grant)
+    ):
+        return decision
+    if decision.accion is Accion.PERMITIR:
+        return _asks_for((grant,), decision.riesgo)
+    if decision.grants:
+        return _asks_for((*decision.grants, grant), decision.riesgo)
+    return decision
 
 
 def only_dangerous(contexto: ContextoDePuerta) -> ContextoDePuerta:

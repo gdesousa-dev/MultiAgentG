@@ -19,6 +19,7 @@ from multiagentg.application.command_gate import Accion, ContextoDePuerta
 from multiagentg.domain.risk.mcp import nombre_mcp
 from multiagentg.domain.risk.modes import AgentMode, PermissionMode
 from multiagentg.domain.risk.reglas import Regla
+from multiagentg.infrastructure.agent_server import user_commands
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     decidir_accion,
     identidad_mcp_de_accion,
@@ -124,6 +125,12 @@ def test_un_servidor_cuyo_nombre_rompe_el_formato_no_construye_nada_roto():
 
 
 # The gate respects the rule, in every mode
+
+
+@pytest.fixture(autouse=True)
+def configured_by_the_user(monkeypatch):
+    """These servers are the user's; a project's ask (test_project_commands)."""
+    monkeypatch.setattr(user_commands, "server_is_the_users", lambda server: True)
 
 
 @pytest.mark.parametrize("permiso", MODOS)

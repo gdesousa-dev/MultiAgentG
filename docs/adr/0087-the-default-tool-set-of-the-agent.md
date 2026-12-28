@@ -26,6 +26,11 @@ Two things still ask in `automatico` (owner, 2026-12-28): reading or changing a 
 outside the project. The user answers once, always or no; always is one file or one folder, kept in
 the user's state, listed and revocable in the tray. A dangerous command is asked every time.
 
+What a project brings is not the user's word (owner, 2026-12-28): its hooks, its skill commands, its
+MCP server commands and their tools ask once, always or no, and only the user's settings keep an
+always. The user's own run unasked. A Code Mode script is unsandboxed code and asks every time. The
+secret and outside checks follow the terminal's directory after a `cd`.
+
 Subagents keep what they had, and every call still passes the execution gate.
 
 ## Consequences
@@ -34,8 +39,10 @@ Subagents keep what they had, and every call still passes the execution gate.
   or the entry passes `--tools`.
 - A resumed conversation keeps the tools it was created with.
 - An install with no search key sends no query anywhere.
-- In `automatico`, what nobody evaluated runs: commands, MCP tools, and the commands of hooks,
-  skills and MCP servers, those a project declares included.
-- In `automatico`, paths outside the project are read unasked, pages are fetched unasked and Code Mode
-  scripts run unasked. Secrets are recognised by file name: it is a safety net, not a sandbox.
+- In `automatico`, what nobody evaluated runs: the model's commands and the tools and commands of
+  the user's own hooks, skills and MCP servers. What cannot be traced to the user's own asks.
+- In `automatico`, paths outside the project are read unasked and pages are fetched unasked. Secrets
+  are recognised by file name: it is a safety net, not a sandbox.
+- A subagent cannot ask, so it runs no Code Mode script and no project server's tool without an
+  always.
 - The built-in `ask` on env files of spec 027 confirms in `preguntar` and `automatico`.

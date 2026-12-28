@@ -104,11 +104,13 @@ from multiagentg.application.command_gate import (
     Accion,
     ContextoDePuerta,
     Decision,
+    ask_for_project_command,
     ask_for_work_dir,
     decidir_comando,
     decidir_entrada,
     decidir_herramienta,
     decidir_recursos,
+    directory_after,
     is_plan_file,
     motivo_de_rechazo,
     only_dangerous,
@@ -162,6 +164,7 @@ from multiagentg.infrastructure.agent_server import (
     mag_api,
     request_overlay,
     tool_set_hook,
+    user_commands,
 )
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
@@ -1276,6 +1279,7 @@ def autorizar_comando(
     *,
     sin_supervision: bool = False,
     origen: str = ORIGEN_BASH,
+    project_grant: Grant | None = None,
 ) -> None:
     """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado.
 
@@ -1287,6 +1291,8 @@ def autorizar_comando(
     `origen` is the surface that asks (bash route, MCP server, command hook,
     skill command). It changes nothing of the decision: what changes is where
     the pending confirmation comes from, which is what the tray shows.
+    `project_grant` marks a command the user did not declare: in `automatico`
+    it asks until the user answered always.
     """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     # El `cwd` de la orden es dónde está el proyecto: su capa de configuración
@@ -1294,6 +1300,8 @@ def autorizar_comando(
     # del estado, como siempre.
     contexto = leer_contexto(cwd or None)
     decision = decidir_comando(comando, contexto, cwd or None)
+    if project_grant is not None:
+        decision = ask_for_project_command(decision, contexto, project_grant)
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
@@ -1945,8 +1953,45 @@ def _refused_name(nombre: str, recursos, contexto) -> Decision | None:
     return refused_by_name(nombre, contexto)
 
 
+def _terminal_directory(herramientas) -> str | None:
+    """Where the shell of the terminal tool is now, if its session says so.
+
+    A pool of terminals has no single shell: nothing is carried there.
+    """
+    ejecutor = herramientas.get(_TERMINAL) if herramientas else None
+    ejecutor = getattr(ejecutor, "executor", None)
+    while (dentro := getattr(ejecutor, "_original", None)) is not None:
+        ejecutor = dentro
+    ruta = getattr(getattr(ejecutor, "_session", None), "cwd", None)
+    return str(ruta) if ruta else None
+
+
+def _ask_for_project_tool(
+    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None, decision
+) -> Decision:
+    """A tool of a server the user did not configure asks like its launch."""
+    definicion = _definicion_mcp(herramientas, accion.tool_name)
+    if definicion is None:
+        return decision
+    identidad = identidad_mcp_de_accion(herramientas, accion)
+    if identidad is None:
+        # There is no telling whose server it is.
+        grant = user_commands.project_grant(f"MCP tool {accion.tool_name}", cwd)
+    else:
+        config = definicion.executor.client.transport.config
+        servidor = config.mcpServers[identidad.split(":")[1]]
+        if user_commands.server_is_the_users(servidor):
+            return decision
+        grant = user_commands.server_grant(servidor, cwd)
+    return ask_for_project_command(decision, contexto, grant)
+
+
 def decidir_accion(
-    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
+    herramientas,
+    accion,
+    contexto: ContextoDePuerta,
+    cwd: str | None = None,
+    shell_dir: str | None = None,
 ) -> Decision:
     """The decision for an action of the agent (an `ActionEvent` of the vendor).
 
@@ -1974,7 +2019,11 @@ def decidir_accion(
                 return tecla
             return refused_by_name("bash", contexto) or tecla
         decision = decidir_comando(
-            comando, contexto, cwd, declared=_riesgo_declarado(accion)
+            comando,
+            contexto,
+            cwd,
+            declared=_riesgo_declarado(accion),
+            shell_dir=shell_dir,
         )
         work_dir = getattr(accion.action, "work_dir", None)
         if work_dir and decision.accion is Accion.PERMITIR:
@@ -2026,7 +2075,20 @@ def decidir_accion(
     )
     if decision.accion is Accion.DENEGAR:
         return decision
-    return _refused_name(accion.tool_name, recursos, contexto) or decision
+    negativa = _refused_name(accion.tool_name, recursos, contexto)
+    if negativa is not None:
+        return negativa
+    if (
+        accion.tool_name == _EJECUTA
+        and decision.accion is Accion.PERMITIR
+        and contexto.permiso == PermissionMode.AUTOMATICO
+    ):
+        return Decision(
+            Accion.CONFIRMAR,
+            decision.riesgo,
+            "asks first: a Code Mode script is code that runs with no sandbox",
+        )
+    return _ask_for_project_tool(herramientas, accion, contexto, cwd, decision)
 
 
 def _directorio_de_trabajo(state) -> str | None:
@@ -2189,8 +2251,15 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     hay_que_pedir = False
     offered: list[Grant] = []
     every_question_is_a_grant = True
+    shell_dir = _terminal_directory(herramientas) or cwd
     for accion in acciones:
-        decision = decidir_accion(herramientas, accion, contexto, cwd)
+        decision = decidir_accion(herramientas, accion, contexto, cwd, shell_dir)
+        comando = _comando_de_terminal(accion)
+        if comando is not None and decision.accion is not Accion.DENEGAR:
+            # The next action of the batch runs where this one leaves the shell.
+            if getattr(accion.action, "reset", False) is True:
+                shell_dir = cwd
+            shell_dir = directory_after(comando, contexto, shell_dir)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
         elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
