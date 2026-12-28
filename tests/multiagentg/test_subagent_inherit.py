@@ -499,3 +499,14 @@ def test_a_childs_batch_follows_the_directory_of_the_terminal(state, monkeypatch
     )
 
     assert len(asked) == 1 and "made.txt" in asked[0]
+
+
+def test_a_hooks_refusal_survives_the_gate_of_a_subagent(state, monkeypatch):
+    declare(state, boss=ASKS)
+    answered(monkeypatch)
+    child = asking_child(state)
+    child.state.block_action("a", "the hook said no")
+
+    got = gate(child, wanted("a", Terminal(command="touch made")))
+
+    assert got == {"a": "the hook said no"}

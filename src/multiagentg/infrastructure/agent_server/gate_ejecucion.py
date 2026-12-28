@@ -87,6 +87,7 @@ vuelve a preguntar.
 
 import contextlib
 import functools
+import importlib
 import json
 import os
 import re
@@ -2292,9 +2293,39 @@ MOTIVO_SUBAGENTE_NO_APROBADO = (
     "the user did not approve this action of the subagent: it was denied, not "
     "answered in time, or the run was stopped"
 )
-MOTIVO_SUBAGENTE_SIN_VEREDICTO = (
-    "this action of the subagent was never decided, so it did not run"
-)
+MOTIVO_SIN_VEREDICTO = "this action was never decided, so it did not run"
+
+
+def _hold(state, acciones) -> list[str]:
+    """Keep as refused, until there is a verdict, what nothing refuses yet.
+
+    An action is in the state as soon as the model asks for it, and a run that
+    finds one there without a result runs it without coming to the gate. Returns
+    the ids held by this call; what was already refused keeps its reason.
+    """
+    held = []
+    for accion in acciones:
+        if accion.id not in getattr(state, "blocked_actions", {}):
+            state.block_action(accion.id, MOTIVO_SIN_VEREDICTO)
+            held.append(accion.id)
+    return held
+
+
+def _release(state, ids) -> None:
+    """Free those of `ids` that only wait for a verdict, all at once or none."""
+    before = getattr(state, "blocked_actions", {})
+    after = {
+        key: reason
+        for key, reason in before.items()
+        if key not in ids or reason != MOTIVO_SIN_VEREDICTO
+    }
+    if len(after) == len(before):
+        return
+    try:
+        state.blocked_actions = after
+    except BaseException:
+        state.blocked_actions = before
+        raise
 
 
 def _asked_text(agent_id: str, conversation: str, accion) -> str:
@@ -2328,7 +2359,7 @@ def _decide_for_a_child(herramientas, state, acciones, cwd, stopped) -> None:
     What governs it may change while the user decides, so everything is decided
     again after each answer: what is denied by then is refused, and what has to be
     confirmed and was not approved is asked. `stopped` is None when there is no
-    user to ask. The batch arrives held as refused and is released at the end.
+    user to ask. The batch arrives held; whoever held it releases it.
     """
     refused: dict[str, str] = {}
     approved: set[str] = set()
@@ -2358,8 +2389,6 @@ def _decide_for_a_child(herramientas, state, acciones, cwd, stopped) -> None:
     for accion in acciones:
         if accion.id in refused:
             state.block_action(accion.id, refused[accion.id])
-        else:
-            state.pop_blocked_action(accion.id)
 
 
 def _user_approves(
@@ -2448,12 +2477,7 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     # A subagent's run accepts a pending action on its own, so its conversation
     # never parks: the user is asked from here, and without one it is refused.
     de_un_hijo = contexto_de_un_hijo(tags)
-    if de_un_hijo:
-        # The actions are already in the state, and a run that finds one there
-        # without a result runs it without coming here again: they are held as
-        # refused, so that nothing that ends this gate early lets them run.
-        for accion in acciones:
-            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_VEREDICTO)
+    held = _hold(state, acciones) if de_un_hijo else []
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
@@ -2468,6 +2492,7 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
     if de_un_hijo:
         stopped = None if sin_nadie else callers.stop_signal(state)
         _decide_for_a_child(herramientas, state, acciones, cwd, stopped)
+        _release(state, held)
         return False
     hay_que_pedir = False
     offered: list[Grant] = []
@@ -2513,22 +2538,110 @@ def _envolver_agente(agente) -> None:
     estricto) y lo que pide la puerta se pide aunque la política de la
     conversación sea `NeverConfirm`, que es lo que traen las conversaciones de
     la API y las de la interfaz por defecto.
+
+    Fails closed: an action is held from the moment it is recorded until the
+    gate and the vendor's policy have both ended without an error.
     """
     _envolver_ejecucion(agente)
     original = agente._requires_user_confirmation
     if getattr(original, _MARCA, False):
         return
     from openhands.sdk.conversation.state import ConversationExecutionStatus
+    from openhands.sdk.event import ActionEvent
 
     espera = ConversationExecutionStatus.WAITING_FOR_CONFIRMATION
 
     @functools.wraps(original)
     def _requires_user_confirmation(self, state, action_events):
+        _hold(state, action_events)
         pide = pasar_por_la_puerta(self.tools_map, state, action_events, espera)
-        return original(self, state, action_events) or pide
+        pide = original(self, state, action_events) or pide
+        _release(state, {accion.id for accion in action_events})
+        return pide
 
     setattr(_requires_user_confirmation, _MARCA, True)
     agente._requires_user_confirmation = _requires_user_confirmation
+    _hold_what_is_recorded(agente, ActionEvent)
+    _keep_refusals(agente)
+
+
+def _hold_what_is_recorded(agente, action_type) -> None:
+    """Hold each action before it is recorded: what follows may never be reached."""
+    original = agente._get_action_event
+
+    @functools.wraps(original)
+    def _get_action_event(self, tool_call, *args, **kwargs):
+        record = kwargs["on_event"]
+        state = kwargs["conversation"].state
+
+        def on_event(event):
+            if isinstance(event, action_type) and event.action is not None:
+                _hold(state, [event])
+            record(event)
+
+        kwargs["on_event"] = on_event
+        return original(self, tool_call, *args, **kwargs)
+
+    agente._get_action_event = _get_action_event
+
+
+def _keep_refusals(agente) -> None:
+    """A run of tools that breaks or is interrupted does not lose a refusal.
+
+    The vendor takes each refusal out of the state before it records it.
+    """
+    run = agente._execute_actions
+    arun = agente._aexecute_actions
+
+    def restore(state, refused):
+        state.blocked_actions = {**refused, **state.blocked_actions}
+
+    @functools.wraps(run)
+    def _execute_actions(self, conversation, action_events, on_event):
+        refused = dict(conversation.state.blocked_actions)
+        try:
+            return run(self, conversation, action_events, on_event)
+        except BaseException:
+            restore(conversation.state, refused)
+            raise
+
+    @functools.wraps(arun)
+    async def _aexecute_actions(self, conversation, action_events, on_event):
+        refused = dict(conversation.state.blocked_actions)
+        try:
+            return await arun(self, conversation, action_events, on_event)
+        except BaseException:
+            restore(conversation.state, refused)
+            raise
+
+    agente._execute_actions = _execute_actions
+    agente._aexecute_actions = _aexecute_actions
+
+
+def _envolver_hooks() -> None:
+    """A `PreToolUse` hook that reaches no verdict blocks (idempotent).
+
+    A hook that could not be run, ran out of time or was killed decided nothing;
+    one that ended with its own exit code keeps the meaning of that code.
+    """
+    HookManager = importlib.import_module("openhands.sdk.hooks.manager").HookManager
+
+    original = HookManager.run_pre_tool_use
+    if getattr(original, _MARCA, False):
+        return
+
+    @functools.wraps(original)
+    def run_pre_tool_use(self, tool_name, tool_input):
+        allowed, results = original(self, tool_name, tool_input)
+        for result in results:
+            if not result.success and result.exit_code <= 0:
+                result.blocked = True
+                result.reason = result.reason or result.error
+                allowed = False
+        return allowed, results
+
+    setattr(run_pre_tool_use, _MARCA, True)
+    HookManager.run_pre_tool_use = run_pre_tool_use
 
 
 def politica_para_conversacion_nueva(
@@ -2867,6 +2980,7 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
         conectar_bandeja_a_la_sesion()
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
+    _envolver_hooks()
     _envolver_conversaciones(ConversationService)
     _envolver_cambios(ConversationService)
     _registrar_rutas(app, token)
