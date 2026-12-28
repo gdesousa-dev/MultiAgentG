@@ -149,5 +149,6 @@ def test_no_hay_sub_agente_que_dependa_del_navegador(sonda):
 
 def test_las_conversaciones_no_llevan_el_navegador(sonda):
     herramientas = sonda["conversaciones"]
-    assert herramientas["agente"] == ["terminal", "file_editor", "task_tracker"]
-    assert herramientas["ajustes"] == ["terminal", "file_editor", "task_tracker"]
+    for creada in (herramientas["agente"], herramientas["ajustes"]):
+        assert creada[:3] == ["terminal", "file_editor", "task_tracker"]
+        assert "browser_tool_set" not in creada

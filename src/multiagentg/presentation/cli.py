@@ -671,6 +671,11 @@ def build_parser() -> argparse.ArgumentParser:
         'echo "lista src/" | mag run.',
     )
     headless_parser.add_argument(
+        "--tools",
+        default="",
+        help="Comma-separated subset of the default tools; it only narrows them.",
+    )
+    headless_parser.add_argument(
         "--repo", default=".", help="Repo de trabajo de la corrida."
     )
     headless_parser.add_argument(
@@ -772,6 +777,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=f"http://127.0.0.1:{doctor.DEFAULT_PORT}",
         help="Dirección del servidor local. Solo loopback: una dirección de "
         "LAN o remota se rechaza antes de abrir ningún socket.",
+    )
+    tui_parser.add_argument(
+        "--tools",
+        default="",
+        help="Comma-separated subset of the default tools; it only narrows them.",
     )
     tui_parser.add_argument(
         "--repo",
@@ -2922,6 +2932,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             permission=args.permission,
             agent=args.agent,
             timeout_s=args.timeout,
+            tools=args.tools,
         )
     except HeadlessNotReady as e:
         stream.write(f"Error: {e}\n")
@@ -3000,6 +3011,7 @@ def _run_tui(args: argparse.Namespace, stream) -> int:
     línea de órdenes ni del disco). Sin clave, o con un servidor que no es de
     loopback, se dice por qué y no se abre nada.
     """
+    from multiagentg.domain.tool_set import UnknownTool, parse_choice
     from multiagentg.infrastructure.agent_server import tui_client
     from multiagentg.presentation import tui
 
@@ -3013,7 +3025,12 @@ def _run_tui(args: argparse.Namespace, stream) -> int:
     except ValueError as e:
         stream.write(f"Error: {e}\n")
         return 1
-    return tui.run(args.url, token, args.repo)
+    try:
+        tools = parse_choice(args.tools) if args.tools else ()
+    except UnknownTool as e:
+        stream.write(f"Error: {e}\n")
+        return 1
+    return tui.run(args.url, token, args.repo, tools)
 
 
 def _run_comando(args: argparse.Namespace, stream) -> int:

@@ -106,12 +106,16 @@ from multiagentg.application.command_gate import (
     Accion,
     ContextoDePuerta,
     Decision,
+    ask_for_project_command,
+    ask_for_work_dir,
     decidir_comando,
     decidir_entrada,
     decidir_herramienta,
     decidir_recursos,
+    directory_after,
     is_plan_file,
     motivo_de_rechazo,
+    only_dangerous,
     refused_by_name,
 )
 from multiagentg.application.gate_rutas import RUTAS_DE_PROCESO, forma_canonica
@@ -152,11 +156,19 @@ from multiagentg.domain.risk.modes import (
     politica_minima_conversacion,
 )
 from multiagentg.domain.risk.reglas import Regla
+from multiagentg.domain.secret_files import KINDS, Grant
 from multiagentg.domain.secretos import hallazgos
 from multiagentg.domain.skills import HERRAMIENTA_DEL_VENDOR as _SKILL_VENDOR
 from multiagentg.domain.skills import recurso as _skill_como_recurso
+from multiagentg.domain.tool_set import NARROWABLE
 from multiagentg.infrastructure import doctor
-from multiagentg.infrastructure.agent_server import callers, mag_api, request_overlay
+from multiagentg.infrastructure.agent_server import (
+    callers,
+    mag_api,
+    request_overlay,
+    tool_set_hook,
+    user_commands,
+)
 from multiagentg.infrastructure.agent_server.codemode_body import TOOL_NAME as _EJECUTA
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.websearch_body import (
@@ -349,7 +361,10 @@ def _contexto_de_las_capas(
         # The declared lists stay in `propio`: without them here, the refusal
         # that wins over the project's `allow` says the project did not lift it.
         con_las_suyas = replace(
-            propio, reglas=(*propio.reglas, *suyas), declared_lists=()
+            propio,
+            reglas=(*propio.reglas, *suyas),
+            declared_lists=(),
+            written_rules=(*propio.written_rules, suyas),
         )
         lecturas.insert(0, con_las_suyas)
     pasos = [uno.steps_maximo for uno in lecturas if uno.steps_maximo is not None]
@@ -483,6 +498,10 @@ def _contexto_en(
     del_sistema = None
     perfil = None
     declaradas = ()
+    escritas = tuple(
+        tuple(Regla(**fila) for fila in lista)
+        for lista in mag_api.declared_rule_lists(cwd)
+    )
     if defn is not None:
         # A definition of a lower layer does not loosen what the system
         # declares: `plan` and the permission mode cap it, and the system's
@@ -502,8 +521,12 @@ def _contexto_en(
                 tuple(Regla(**fila) for fila in lista)
                 for lista in mag_api.declared_rule_lists(cwd)
             )
+            # What a declaration with the profile's id adds to it.
+            propias = tuple(r for r in defn.reglas if r not in ENVIRONMENT_ASKS)
+            escritas = (*escritas, propias)
         else:
             reglas = defn.reglas
+            escritas = (reglas,)
     return ContextoDePuerta(
         agente=agente,
         permiso=permiso,
@@ -515,7 +538,9 @@ def _contexto_en(
         steps_maximo=steps,
         builtin_profile=perfil,
         declared_lists=declaradas,
+        written_rules=escritas,
         confirming_rules=ENVIRONMENT_ASKS if perfil else (),
+        granted=_granted_by_the_user(),
         plan_exempt=PLAN_EXEMPT.get(perfil or "", frozenset()),
         plan_directory=mag_api.plan_directory() if perfil == PLAN else None,
     )
@@ -639,6 +664,56 @@ def modo_de_hook(nombre: str, base: Path | None = None, cwd: str | None = None) 
         return "ask" if nombre in HOOKS_ANTERIORES else "deny"
 
 
+#: How long an "always" lasts: it is revoked by the user, not by time.
+_GRANT_S = 100 * 365 * 86400.0
+
+
+def _granted_by_the_user() -> tuple[Grant, ...]:
+    """The "always" answers of the user, from the state's `permisos.toml`."""
+    return tuple(
+        Grant(str(row.get("origen")), str(row.get("contexto")))
+        for row in _MemoriaEnPermisos().recordadas()
+        if row.get("origen") in KINDS
+    )
+
+
+def _remember_grants(memory: MemoriaDeAprobaciones, grants: Sequence[dict]) -> None:
+    for grant in grants:
+        one = Grant(grant["kind"], grant["target"])
+        memory.recordar(
+            {
+                "huella": huella_de_operacion(one.kind, {"target": one.target}),
+                "operacion": one.described(),
+                "origen": one.kind,
+                "contexto": one.target,
+                "segundos": _GRANT_S,
+            }
+        )
+
+
+def _as_rows(grants: Sequence[Grant]) -> list[dict]:
+    return [{"kind": grant.kind, "target": grant.target} for grant in grants]
+
+
+#: What an "always" would grant to each conversation that is waiting.
+_PENDING_GRANTS: dict[str, list[dict]] = {}
+
+
+def pending_grants(conversation: str) -> list[dict]:
+    """What the user may answer "always" to in a waiting conversation."""
+    return list(_PENDING_GRANTS.get(conversation.replace("-", ""), ()))
+
+
+def grant_pending(conversation: str) -> list[dict]:
+    """Remember what a waiting conversation asks for; empty if it asks nothing.
+
+    The action itself is accepted apart, by the conversation's own route.
+    """
+    grants = _PENDING_GRANTS.pop(conversation.replace("-", ""), [])
+    _remember_grants(_MemoriaEnPermisos(), grants)
+    return grants
+
+
 def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
     """El `.env` del estado y `/proc/*/environ`…, y las variables con que se nombran.
 
@@ -664,6 +739,7 @@ def _rutas_y_variables() -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         str(estado / ".env"),
         str(estado / "prefs.toml"),
         str(estado / "agente" / "settings.json"),
+        str(estado / "permisos.toml"),
     ]
     # Where the store writes: its own reading of the variable, `~` and the folder
     # a relative value is anchored to included.
@@ -1010,7 +1086,13 @@ class Confirmaciones:
         pendiente = self._pendientes.get(clave)
         if pendiente is None:
             return False
-        if recordar and pendiente.huella:
+        # A dangerous command is asked every time; a question about a file or a
+        # folder is remembered for it, not for the operation that raised it.
+        if recordar and pendiente.detalle.get("riesgo") == SecurityRisk.HIGH.value:
+            recordar = False
+        if recordar and pendiente.detalle.get("permisos"):
+            _remember_grants(self._memoria, pendiente.detalle["permisos"])
+        elif recordar and pendiente.huella:
             self._memoria.recordar(
                 {
                     "huella": pendiente.huella,
@@ -1019,8 +1101,13 @@ class Confirmaciones:
                     "contexto": pendiente.contexto,
                 }
             )
-        pendiente.aprobada = True
-        pendiente.caduca = self._reloj() + self._caducidad_s
+        if recordar and pendiente.detalle.get("permisos"):
+            # The permission answers from now on: no one-use approval is left to
+            # outlive a revocation of it.
+            del self._pendientes[clave]
+        else:
+            pendiente.aprobada = True
+            pendiente.caduca = self._reloj() + self._caducidad_s
         self._avisar()
         return True
 
@@ -1288,6 +1375,7 @@ def autorizar_comando(
     *,
     sin_supervision: bool = False,
     origen: str = ORIGEN_BASH,
+    project_grant: Grant | None = None,
 ) -> None:
     """Deja pasar el comando o lanza `EjecucionNoAutorizada` sin haberlo ejecutado.
 
@@ -1299,6 +1387,8 @@ def autorizar_comando(
     `origen` is the surface that asks (bash route, MCP server, command hook,
     skill command). It changes nothing of the decision: what changes is where
     the pending confirmation comes from, which is what the tray shows.
+    `project_grant` marks a command the user did not declare: in `automatico`
+    it asks until the user answered always.
     """
     confirmaciones = confirmaciones if confirmaciones is not None else CONFIRMACIONES
     # El `cwd` de la orden es dónde está el proyecto: su capa de configuración
@@ -1306,9 +1396,13 @@ def autorizar_comando(
     # del estado, como siempre.
     contexto = leer_contexto(cwd or None)
     decision = decidir_comando(comando, contexto, cwd or None)
+    if project_grant is not None:
+        decision = ask_for_project_command(decision, contexto, project_grant)
     if decision.accion is Accion.PERMITIR:
         return
     detalle = _detalle(decision, contexto, comando)
+    if decision.grants:
+        detalle["permisos"] = _as_rows(decision.grants)
     retenido = retenido_en(cwd or None, contexto)
     if retenido:
         detalle["retenido"] = list(retenido)
@@ -1448,6 +1542,22 @@ def _registrar_rutas(app, token: str) -> None:
                 status_code=404, detail="confirmación desconocida o caducada"
             )
         return {"denegada": True}
+
+    @app.get("/api/confirmaciones/conversaciones/{conversation}")
+    async def grants_of_a_conversation(conversation: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        return {"permisos": pending_grants(conversation)}
+
+    @app.post("/api/confirmaciones/conversaciones/{conversation}/siempre")
+    async def grant_a_conversation(conversation: str, request: Request):
+        autenticar_peticion(request, token, _aprobacion_de(request))
+        try:
+            granted = grant_pending(conversation)
+        except mag_api.MagApiError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if not granted:
+            raise HTTPException(status_code=404, detail="nothing to grant there")
+        return {"permisos": granted}
 
     @app.post("/api/confirmaciones/recordadas/{huella}/olvidar")
     async def olvidar_recordada(huella: str, request: Request):
@@ -1939,8 +2049,45 @@ def _refused_name(nombre: str, recursos, contexto) -> Decision | None:
     return refused_by_name(nombre, contexto)
 
 
+def _terminal_directory(herramientas) -> str | None:
+    """Where the shell of the terminal tool is now, if its session says so.
+
+    A pool of terminals has no single shell: nothing is carried there.
+    """
+    ejecutor = herramientas.get(_TERMINAL) if herramientas else None
+    ejecutor = getattr(ejecutor, "executor", None)
+    while (dentro := getattr(ejecutor, "_original", None)) is not None:
+        ejecutor = dentro
+    ruta = getattr(getattr(ejecutor, "_session", None), "cwd", None)
+    return str(ruta) if ruta else None
+
+
+def _ask_for_project_tool(
+    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None, decision
+) -> Decision:
+    """A tool of a server the user did not configure asks like its launch."""
+    definicion = _definicion_mcp(herramientas, accion.tool_name)
+    if definicion is None:
+        return decision
+    identidad = identidad_mcp_de_accion(herramientas, accion)
+    if identidad is None:
+        # There is no telling whose server it is.
+        grant = user_commands.project_grant(f"MCP tool {accion.tool_name}", cwd)
+    else:
+        config = definicion.executor.client.transport.config
+        servidor = config.mcpServers[identidad.split(":")[1]]
+        if user_commands.server_is_the_users(servidor):
+            return decision
+        grant = user_commands.server_grant(servidor, cwd)
+    return ask_for_project_command(decision, contexto, grant)
+
+
 def decidir_accion(
-    herramientas, accion, contexto: ContextoDePuerta, cwd: str | None = None
+    herramientas,
+    accion,
+    contexto: ContextoDePuerta,
+    cwd: str | None = None,
+    shell_dir: str | None = None,
 ) -> Decision:
     """The decision for an action of the agent (an `ActionEvent` of the vendor).
 
@@ -1967,7 +2114,17 @@ def decidir_accion(
             if tecla.accion is Accion.DENEGAR:
                 return tecla
             return refused_by_name("bash", contexto) or tecla
-        return decidir_comando(comando, contexto, cwd)
+        decision = decidir_comando(
+            comando,
+            contexto,
+            cwd,
+            declared=_riesgo_declarado(accion),
+            shell_dir=shell_dir,
+        )
+        work_dir = getattr(accion.action, "work_dir", None)
+        if work_dir and decision.accion is Accion.PERMITIR:
+            return ask_for_work_dir(comando, contexto, work_dir, cwd) or decision
+        return decision
     recursos = _recursos_de(accion)
     contexto = _without_linked_plan_files(recursos, contexto, cwd)
     recurso_mcp = _recurso_de_mcp(herramientas, accion)
@@ -1997,6 +2154,8 @@ def decidir_accion(
     recurso_ejecuta = _recurso_de_ejecuta(accion)
     if recurso_ejecuta is not None:
         recursos = (*recursos, recurso_ejecuta)
+    if accion.tool_name in NARROWABLE:
+        contexto = only_dangerous(contexto)
     anotaciones = getattr(herramientas.get(accion.tool_name), "annotations", None)
     solo_lectura = (
         bool(getattr(anotaciones, "readOnlyHint", False))
@@ -2012,7 +2171,32 @@ def decidir_accion(
     )
     if decision.accion is Accion.DENEGAR:
         return decision
-    return _refused_name(accion.tool_name, recursos, contexto) or decision
+    negativa = _refused_name(accion.tool_name, recursos, contexto)
+    if negativa is not None:
+        return negativa
+    if (
+        accion.tool_name == _EJECUTA
+        and decision.accion is Accion.PERMITIR
+        and contexto.permiso == PermissionMode.AUTOMATICO
+    ):
+        return Decision(
+            Accion.CONFIRMAR,
+            decision.riesgo,
+            "asks first: a Code Mode script is code that runs with no sandbox",
+        )
+    return _ask_for_project_tool(herramientas, accion, contexto, cwd, decision)
+
+
+def _left_in(
+    accion, contexto: ContextoDePuerta, cwd: str | None, shell_dir: str | None
+) -> str | None:
+    """Where the next action of a batch runs, once this one has run."""
+    comando = _comando_de_terminal(accion)
+    if comando is None:
+        return shell_dir
+    if getattr(accion.action, "reset", False) is True:
+        shell_dir = cwd
+    return directory_after(comando, contexto, shell_dir)
 
 
 def _directorio_de_trabajo(state) -> str | None:
@@ -2183,10 +2367,13 @@ def _decide_for_a_child(herramientas, state, acciones, cwd, stopped) -> None:
     while asked:
         asked = False
         contexto = leer_contexto_de(callers.believed_tags(state), cwd)
+        shell_dir = _terminal_directory(herramientas) or cwd
         for accion in acciones:
             if accion.id in refused:
                 continue
-            decision = decidir_accion(herramientas, accion, contexto, cwd)
+            decision = decidir_accion(herramientas, accion, contexto, cwd, shell_dir)
+            if decision.accion is not Accion.DENEGAR:
+                shell_dir = _left_in(accion, contexto, cwd, shell_dir)
             if decision.accion is Accion.DENEGAR:
                 refused[accion.id] = decision.motivo
             elif decision.accion is Accion.CONFIRMAR and accion.id not in approved:
@@ -2308,11 +2495,22 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         _release(state, held)
         return False
     hay_que_pedir = False
+    offered: list[Grant] = []
+    every_question_is_a_grant = True
+    shell_dir = _terminal_directory(herramientas) or cwd
     for accion in acciones:
-        decision = decidir_accion(herramientas, accion, contexto, cwd)
+        decision = decidir_accion(herramientas, accion, contexto, cwd, shell_dir)
+        if decision.accion is not Accion.DENEGAR:
+            shell_dir = _left_in(accion, contexto, cwd, shell_dir)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
-        elif decision.accion is Accion.CONFIRMAR and puede_pedir:
+        elif decision.accion is Accion.CONFIRMAR and not puede_pedir:
+            # An agent that never asks does not get a permission unasked.
+            if decision.grants:
+                state.block_action(accion.id, decision.motivo)
+        elif decision.accion is Accion.CONFIRMAR:
+            offered.extend(decision.grants)
+            every_question_is_a_grant &= bool(decision.grants)
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
                 # pediría confirmación se deniega (política de las corridas sin
@@ -2322,8 +2520,12 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
                 )
             else:
                 hay_que_pedir = True
+    conversation = _clave_de_conversacion(state).replace("-", "")
+    _PENDING_GRANTS.pop(conversation, None)
     if hay_que_pedir:
         state.execution_status = espera
+        if offered and every_question_is_a_grant:
+            _PENDING_GRANTS[conversation] = _as_rows(tuple(dict.fromkeys(offered)))
     return hay_que_pedir
 
 
@@ -2586,6 +2788,16 @@ def conectar_bandeja_a_la_sesion() -> None:
     CONFIRMACIONES.al_cambiar = lambda: sesion.fijar_pendientes(CONFIRMACIONES.dump())
 
 
+def _declared_tools(carpeta: str | None) -> tuple[str, ...]:
+    """The `tools` of the agent in force there, or none declared."""
+    try:
+        defn = primary_in_force(carpeta)
+    except mag_api.MagApiError, KeyError, ValueError:
+        # An unreadable configuration is the gate's to refuse, action by action.
+        return ()
+    return defn.tools if defn is not None else ()
+
+
 def refuse_ineligible_primary(carpeta: str | None) -> None:
     """Refuse a conversation whose selected agent cannot be its primary.
 
@@ -2700,19 +2912,25 @@ def _envolver_conversaciones(servicio) -> None:
                 # misma puerta y responde 403 o 409 sin lanzar el agente.
                 autorizar_conversacion_acp(request)
                 contexto = leer_contexto(str(carpeta) if carpeta else None)
-                politica = politica_para_conversacion_nueva(
-                    request.confirmation_policy,
-                    contexto,
-                    _herramientas_del_agente(request),
-                    sin_supervision=politica_de_corridas.es_espacio_de_corrida(carpeta),
-                )
-                if politica is not request.confirmation_policy:
-                    request = request.model_copy(
-                        update={"confirmation_policy": politica}
+                carpeta_de_trabajo = str(carpeta) if carpeta else None
+                with tool_set_hook.creating(
+                    request, carpeta_de_trabajo, _declared_tools(carpeta_de_trabajo)
+                ) as request:
+                    politica = politica_para_conversacion_nueva(
+                        request.confirmation_policy,
+                        contexto,
+                        _herramientas_del_agente(request),
+                        sin_supervision=politica_de_corridas.es_espacio_de_corrida(
+                            carpeta
+                        ),
                     )
-                request = _aplicar_superposicion_al_llm(request, carpeta)
-                request = _with_plan_instruction(request, contexto)
-                info = await original(self, request)
+                    if politica is not request.confirmation_policy:
+                        request = request.model_copy(
+                            update={"confirmation_policy": politica}
+                        )
+                    request = _aplicar_superposicion_al_llm(request, carpeta)
+                    request = _with_plan_instruction(request, contexto)
+                    info = await original(self, request)
                 marcar_conversacion_viva(
                     str(getattr(info, "id", "") or ""), str(carpeta or "")
                 )

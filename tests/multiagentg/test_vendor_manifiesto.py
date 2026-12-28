@@ -128,6 +128,8 @@ CANVAS_MODIFICADOS = frozenset(
         "src/hooks/use-app-title.test.tsx",
         "src/hooks/use-app-title.ts",
         "src/i18n/translation.json",
+        # "Always allow" for a secret file or an outside folder (spec 043).
+        "src/components/shared/buttons/conversation-confirmation-buttons.tsx",
         "src/root.tsx",
         "src/routes.ts",
         # Shows what a subagent waits to have confirmed (ADR-0087).

@@ -44,7 +44,7 @@ def test_preguntar_pregunta_todo_bypass_nada_automatico_lo_riesgoso():
         assert preguntar.should_confirm(riesgo) is True
         assert bypass.should_confirm(riesgo) is False
     assert automatico.should_confirm(SecurityRisk.LOW) is False
-    assert automatico.should_confirm(SecurityRisk.UNKNOWN) is True
+    assert automatico.should_confirm(SecurityRisk.UNKNOWN) is False
     assert automatico.should_confirm(SecurityRisk.HIGH) is True
 
 

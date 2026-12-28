@@ -42,6 +42,7 @@ import shlex
 from collections.abc import Mapping
 
 from multiagentg.application.hooks import Efecto, sentido_de_hook
+from multiagentg.infrastructure.agent_server import user_commands
 from multiagentg.infrastructure.agent_server.gate_ejecucion import (
     ORIGEN_HOOK,
     ORIGEN_MCP,
@@ -83,6 +84,12 @@ def comando_de_servidor_mcp(servidor) -> str | None:
     return shlex.join([comando, *(getattr(servidor, "args", None) or [])])
 
 
+#: The workspace of the conversation whose servers are being launched.
+_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "mag_mcp_workspace", default=""
+)
+
+
 def autorizar_servidores_mcp(servidores: Mapping) -> None:
     """Deja pasar los servidores MCP o lanza `EjecucionNoAutorizada` sin lanzarlos.
 
@@ -91,12 +98,13 @@ def autorizar_servidores_mcp(servidores: Mapping) -> None:
     """
     for servidor in servidores.values():
         comando = comando_de_servidor_mcp(servidor)
-        if comando is not None:
-            autorizar_comando(
-                comando,
-                getattr(servidor, "cwd", None) or "",
-                origen=ORIGEN_MCP,
-            )
+        if comando is None:
+            continue
+        cwd = getattr(servidor, "cwd", None) or ""
+        grant = None
+        if not user_commands.server_is_the_users(servidor):
+            grant = user_commands.server_grant(servidor, _WORKSPACE.get() or cwd)
+        autorizar_comando(comando, cwd, origen=ORIGEN_MCP, project_grant=grant)
 
 
 def _envolver_prueba_mcp(modulo) -> None:
@@ -149,9 +157,15 @@ def _envolver_hooks(modulo) -> None:
                 detenido = _detener_si_el_hook_posterior_lo_manda(modulo)
                 if detenido is not None:
                     return detenido
+            grant = None
+            if not user_commands.hook_is_the_users(hook.command):
+                grant = user_commands.project_grant(hook.command, self.working_dir)
             try:
                 autorizar_comando(
-                    hook.command, self.working_dir or "", origen=ORIGEN_HOOK
+                    hook.command,
+                    self.working_dir or "",
+                    origen=ORIGEN_HOOK,
+                    project_grant=grant,
                 )
             except EjecucionNoAutorizada as e:
                 return modulo.HookResult(
@@ -190,11 +204,15 @@ def _envolver_skills(modulo) -> None:
 
     @functools.wraps(original)
     def _execute_inline_command(command, working_dir=None, *args, **kwargs):
+        grant = None
+        if not user_commands.skill_is_the_users(command):
+            grant = user_commands.project_grant(command, working_dir)
         try:
             autorizar_comando(
                 command,
                 str(working_dir) if working_dir else "",
                 origen=ORIGEN_SKILL,
+                project_grant=grant,
             )
         except EjecucionNoAutorizada as e:
             return f"[Error: comando de skill no ejecutado por la puerta: {e}]"
@@ -204,6 +222,26 @@ def _envolver_skills(modulo) -> None:
     modulo._execute_inline_command = _execute_inline_command
 
 
+def _envolver_espacio(clase) -> None:
+    """Servers launched by a conversation belong to its workspace (idempotent)."""
+    for nombre in ("_ensure_plugins_loaded", "_ensure_agent_ready"):
+        original = getattr(clase, nombre)
+        if getattr(original, _MARCA, False):
+            continue
+
+        @functools.wraps(original)
+        def envuelto(self, *args, _original=original, **kwargs):
+            espacio = getattr(getattr(self, "workspace", None), "working_dir", None)
+            marca = _WORKSPACE.set(str(espacio or ""))
+            try:
+                return _original(self, *args, **kwargs)
+            finally:
+                _WORKSPACE.reset(marca)
+
+        setattr(envuelto, _MARCA, True)
+        setattr(clase, nombre, envuelto)
+
+
 def instalar_gate_superficies() -> None:
     """Engancha la puerta en las demás superficies del servidor vendido.
 
@@ -211,6 +249,7 @@ def instalar_gate_superficies() -> None:
     Es idempotente.
     """
     import openhands.agent_server.mcp_router as router_mcp
+    import openhands.sdk.conversation.impl.local_conversation as conversacion_local
     import openhands.sdk.hooks.executor as ejecutor_de_hooks
     import openhands.sdk.mcp.utils as utilidades_mcp
     import openhands.sdk.skills.execute as comandos_de_skills
@@ -219,3 +258,4 @@ def instalar_gate_superficies() -> None:
     _envolver_servidores_mcp(utilidades_mcp)
     _envolver_hooks(ejecutor_de_hooks)
     _envolver_skills(comandos_de_skills)
+    _envolver_espacio(conversacion_local.LocalConversation)

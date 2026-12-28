@@ -578,6 +578,7 @@ class TuiApp(App):
         Binding("ctrl+r", "refrescar", "Refrescar"),
         Binding("ctrl+n", "nueva", "Nueva conversación"),
         Binding("ctrl+a", "aprobar", "Aprobar", priority=True),
+        Binding("ctrl+s", "siempre", "Permitir siempre", priority=True),
         Binding("ctrl+d", "denegar", "Denegar", priority=True),
         # The options of a question of the agent (P-123): one key per option
         # of the tray entry in view. They go WITHOUT priority on purpose: a
@@ -929,6 +930,7 @@ class TuiApp(App):
             return
         generacion = self._generacion.get(conversacion, 0)
         acciones: tuple[tui_client.AccionPendiente, ...] = ()
+        permisos: list[dict[str, str]] = []
         try:
             info = await _sin_retener_la_salida(self.cliente.conversacion, conversacion)
             leido = str(info.get("execution_status") or "")
@@ -936,6 +938,10 @@ class TuiApp(App):
                 acciones = await _sin_retener_la_salida(
                     self.cliente.acciones_pendientes, conversacion
                 )
+                with contextlib.suppress(tui_client.ErrorTui):
+                    permisos = await _sin_retener_la_salida(
+                        self.cliente.permisos_ofrecidos, conversacion
+                    )
         except tui_client.ErrorTui as e:
             if conversacion == self.abierta:
                 # Without knowing what waits, no key answers it.
@@ -970,7 +976,10 @@ class TuiApp(App):
         self._acciones = acciones
         texto = f"conversación {conversacion[:8]} · {leido}"
         if leido == ESPERA_RESPUESTA:
-            texto += " · esperando tu respuesta: ctrl+a aceptar, ctrl+d rechazar"
+            siempre = "ctrl+s permitir siempre, " if permisos else ""
+            texto += (
+                f" · esperando tu respuesta: ctrl+a aceptar, {siempre}ctrl+d rechazar"
+            )
         estado.update(texto)
 
     def _anunciar(
@@ -1382,6 +1391,13 @@ class TuiApp(App):
             group="resolver",
         )
 
+    def action_siempre(self) -> None:
+        self.run_worker(
+            partial(self._resolver, True, self._lo_visto(), siempre=True),
+            name="resolver",
+            group="resolver",
+        )
+
     def action_denegar(self) -> None:
         self.run_worker(
             partial(self._resolver, False, self._lo_visto()),
@@ -1399,7 +1415,9 @@ class TuiApp(App):
         self._en_vuelo.add(clave)
         return True
 
-    async def _resolver(self, aceptar: bool, visto: _Visto) -> None:
+    async def _resolver(
+        self, aceptar: bool, visto: _Visto, *, siempre: bool = False
+    ) -> None:
         """Approve or deny: the tray entry in view, or the open turn's ask.
 
         The tray entry is the confirmation a route got a 409 with: approving
@@ -1427,12 +1445,16 @@ class TuiApp(App):
                     "pulsa el número de la opción elegida)"
                 )
                 return
+            if siempre and not entrada.get("permisos"):
+                transcripcion.write("(esto se pregunta cada vez: ctrl+a o ctrl+d)")
+                return
             if not self._reclamar(clave):
                 return
+            resolver = self.cliente.aprobar if aceptar else self.cliente.denegar
+            if siempre:
+                resolver = partial(self.cliente.aprobar, recordar=True)
             try:
-                await _sin_retener_la_salida(
-                    self.cliente.aprobar if aceptar else self.cliente.denegar, clave
-                )
+                await _sin_retener_la_salida(resolver, clave)
             except tui_client.ErrorTui as e:
                 transcripcion.write(
                     f"(la confirmación no se pudo resolver: {e.detalle})"
@@ -1449,7 +1471,9 @@ class TuiApp(App):
         # With entries in the tray and none chosen, the key is not taken as an
         # answer to the conversation instead.
         if not visto.hay_bandeja and visto.conversacion:
-            await self._contestar(visto.conversacion, visto.acciones, aceptar)
+            await self._contestar(
+                visto.conversacion, visto.acciones, aceptar, siempre=siempre
+            )
             return
         transcripcion.write(
             "(nada que resolver: elige una entrada de la bandeja con el ratón "
@@ -1461,6 +1485,8 @@ class TuiApp(App):
         conversacion: str,
         acciones: tuple[tui_client.AccionPendiente, ...],
         aceptar: bool,
+        *,
+        siempre: bool = False,
     ) -> None:
         """Answer what `conversacion` waited for when the key was pressed.
 
@@ -1490,6 +1516,11 @@ class TuiApp(App):
                     "(lo que esperaba tu respuesta ha cambiado: no se ha enviado nada)"
                 )
             else:
+                if siempre:
+                    # Refused when this question has no "always": nothing is sent.
+                    await _sin_retener_la_salida(
+                        self.cliente.permitir_siempre, conversacion
+                    )
                 await _sin_retener_la_salida(
                     self.cliente.responder, conversacion, aceptar
                 )
@@ -1733,9 +1764,12 @@ class TuiApp(App):
         self._dar_por_dicho(texto)
 
 
-def run(base_url: str, token: str, carpeta: str = ".") -> int:
+def run(
+    base_url: str, token: str, carpeta: str = ".", tools: tuple[str, ...] = ()
+) -> int:
     """Open the terminal interface. It returns 0 when the user leaves it."""
     cliente = tui_client.ClienteTui(base_url, token)
+    cliente.tools = tools
     app = TuiApp(cliente, directorio=carpeta)
     try:
         app.run()

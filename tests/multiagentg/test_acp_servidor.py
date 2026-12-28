@@ -282,9 +282,9 @@ decisiones = {"accion": 0, "comando": 0}
 _decision_de_accion = gate_ejecucion.decidir_accion
 
 
-def _contar_accion(herramientas, accion, contexto, cwd=None):
+def _contar_accion(herramientas, accion, contexto, cwd=None, shell_dir=None):
     decisiones["accion"] += 1
-    return _decision_de_accion(herramientas, accion, contexto, cwd)
+    return _decision_de_accion(herramientas, accion, contexto, cwd, shell_dir)
 
 
 gate_ejecucion.decidir_accion = _contar_accion
@@ -759,9 +759,9 @@ decisiones = {"accion": 0, "comando": 0}
 _decision_de_accion = gate_ejecucion.decidir_accion
 
 
-def _contar_accion(herramientas, accion, contexto, cwd=None):
+def _contar_accion(herramientas, accion, contexto, cwd=None, shell_dir=None):
     decisiones["accion"] += 1
-    return _decision_de_accion(herramientas, accion, contexto, cwd)
+    return _decision_de_accion(herramientas, accion, contexto, cwd, shell_dir)
 
 
 gate_ejecucion.decidir_accion = _contar_accion

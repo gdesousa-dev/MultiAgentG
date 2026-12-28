@@ -6,7 +6,7 @@
 // interface reads it here and resolves each entry with the same routes an API
 // client resolves the 409 it got: there is no second mechanism.
 
-import { magLlamada } from "#/routes/mag-api";
+import { magLlamada, magToken } from "#/routes/mag-api";
 
 export interface ConfirmacionPendiente {
   id: string;
@@ -24,6 +24,8 @@ export interface ConfirmacionPendiente {
    * only way it can be answered.
    */
   opciones?: string[];
+  /** What "always" would grant: a secret file or a folder outside the project. */
+  permisos?: Permiso[];
   hook?: string;
   comando?: string;
   riesgo?: string;
@@ -33,6 +35,63 @@ export interface ConfirmacionPendiente {
   caduca_en_s: number;
   confirmar: { metodo: string; ruta: string };
   denegar: { metodo: string; ruta: string };
+}
+
+export interface Permiso {
+  kind: string;
+  target: string;
+}
+
+/** An "always" the user gave, as the server keeps it. */
+export interface Recordada {
+  huella: string;
+  operacion: string;
+}
+
+/** What the user answered "always" to and may take back. */
+export async function listarRecordadas(): Promise<Recordada[]> {
+  const datos = (await magLlamada("/api/confirmaciones")) as {
+    recordadas?: Recordada[];
+  };
+  return datos.recordadas ?? [];
+}
+
+export async function olvidarRecordada(huella: string): Promise<void> {
+  await magLlamada(
+    `/api/confirmaciones/recordadas/${encodeURIComponent(huella)}/olvidar`,
+    { method: "POST" },
+  );
+}
+
+// The chat has the conversation's session key even when the tray's token was
+// never typed in.
+function conLlave(sesion?: string | null): HeadersInit {
+  return magToken() === "" && sesion
+    ? { Authorization: `Bearer ${sesion}` }
+    : {};
+}
+
+/** What "always" would grant to a conversation that is waiting. */
+export async function permisosDeConversacion(
+  id: string,
+  sesion?: string | null,
+): Promise<Permiso[]> {
+  const datos = (await magLlamada(
+    `/api/confirmaciones/conversaciones/${encodeURIComponent(id)}`,
+    { headers: conLlave(sesion) },
+  )) as { permisos?: Permiso[] };
+  return datos.permisos ?? [];
+}
+
+/** Remembers it; the waiting action is accepted apart. */
+export async function permitirSiempre(
+  id: string,
+  sesion?: string | null,
+): Promise<void> {
+  await magLlamada(
+    `/api/confirmaciones/conversaciones/${encodeURIComponent(id)}/siempre`,
+    { method: "POST", headers: conLlave(sesion) },
+  );
 }
 
 /** Every confirmation still waiting for an answer. */
@@ -47,9 +106,13 @@ export async function listarConfirmaciones(): Promise<ConfirmacionPendiente[]> {
  * Approves it: the request that got the 409 goes through once, and once only.
  * The caller has to repeat that request —approving here does not run anything.
  */
-export async function aprobarConfirmacion(id: string): Promise<void> {
+export async function aprobarConfirmacion(
+  id: string,
+  siempre = false,
+): Promise<void> {
   await magLlamada(`/api/confirmaciones/${encodeURIComponent(id)}`, {
     method: "POST",
+    ...(siempre ? { body: JSON.stringify({ recordar: true }) } : {}),
   });
 }
 

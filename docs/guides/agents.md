@@ -101,9 +101,9 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   mode, `bypass` included. Each file is checked on its own, so a project list that leaves out a
   `deny` of the state does not remove it.
 - **Environment files.** The default denial of `*.env` applies until one of these agents governs:
-  `build` and `explore` ask instead, in `preguntar` and in `automatico`, for the file tools and for
-  what a shell command reads, and `bypass` reads them. To keep them closed, declare
-  `read *.env deny`. The `.env` of the state directory is denied always.
+  `build` and `explore` ask instead in `preguntar`, for the file tools and for what a shell command
+  reads; `automatico` and `bypass` read them unasked. To keep them closed, declare `read *.env deny`
+  (or `ask`). The `.env` of the state directory is denied always.
 - **`plan` writes its own files and no other.** The file tools may create and change files strictly
   inside `<state>/plan/` (the state directory with links resolved); a shell command may not, nor may
   any other agent whose execution is `plan`. Its system prompt gains one instruction: to write a
@@ -121,6 +121,40 @@ What their rules add, in the names a rule of `permisos.toml` uses:
 - An override that does not hold, or that disables the agent in charge, makes the gate deny
   everything with the reason. A mistake in some other agent does not.
 - Without a `brains.toml` that loads there are no such agents, and the global modes and rules decide.
+
+## The tools of a conversation
+
+A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `grep`, `webfetch`,
+`websearch`, `pregunta` and `execute` ([ADR-0088](../adr/0088-the-default-tool-set-of-the-agent.md)).
+
+| Tool | Offered when |
+|---|---|
+| `websearch` | search is enabled and the provider has its key, or your own `prefs.toml` names `tinyfish` or `claude-agent`; a project cannot name the provider |
+| `pregunta` | somebody can answer: not in `mag run`, `mag acp`, an automation or a subagent |
+| `execute` | `node` is on PATH |
+
+`grep` answers `path:line: text`, at most 200 lines of 500 characters. `grep` and `glob` leave out
+the files the agent could not read without being asked, and say how many. An agent's `tools` and
+the `--tools` flag of `mag run` and `mag tui` only narrow the set. A subagent without declared
+`tools` keeps `terminal`, `file_editor` and `task_tracker`.
+
+`file_editor create` replaces an existing file only after the conversation viewed it whole (or
+created it) and while it has not changed; `undo_edit` brings the previous content back.
+
+In `automatico` only dangerous commands are asked: those of a high risk, declared or classified, and
+those of a fixed list (`domain/commands/dangerous.py`), which no `allow` rule dispenses. A risk
+nobody can tell does not ask, for any tool or command. A `deny` rule, an `ask` rule you or the
+project wrote and the `pre_tool` hook still hold.
+
+Reading or changing a secret file (`.env` forms, `.gitcredentials`, `oh_secret_key`) and writing outside
+the project also ask. Answer once (`ctrl+a` in `mag tui`), always (`ctrl+s`, or "Permitir siempre" in
+the Canvas) or no. Always is one file or one folder, kept in your `permisos.toml`; the confirmations
+screen lists and revokes it. A wildcard that reaches a secret file asks too. A subagent's question
+is answered for that action alone. Where nobody can answer, it is refused.
+
+It also asks before what a project brings: a hook, a skill's command, an MCP server and each of its
+tools that your own settings do not declare. Always is that command in that project. A Code Mode
+script asks every time, and after a `cd` the two checks above start from the terminal's directory.
 
 ## Rules that name a tool, and `*`
 

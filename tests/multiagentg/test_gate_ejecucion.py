@@ -298,6 +298,7 @@ def test_el_contexto_protege_el_env_del_estado_y_sabe_nombrar_el_hogar(
         str(estado / ".env"),
         str(estado / "prefs.toml"),
         str(estado / "agente" / "settings.json"),
+        str(estado / "permisos.toml"),
         *RUTAS_DE_PROCESO,
     )
     variables = dict(contexto.variables)
@@ -434,7 +435,7 @@ def test_a_rule_naming_the_binary_does_not_cover_the_path_written_verb(estado):
         encoding="utf-8",
     )
     (estado / "prefs.toml").write_text(
-        '[agent]\nmode = "build"\npermission = "automatico"\n', encoding="utf-8"
+        '[agent]\nmode = "build"\npermission = "preguntar"\n', encoding="utf-8"
     )
     confirmaciones = _confirmaciones()[0]
     # Inside the project the rule dispenses it, as always.

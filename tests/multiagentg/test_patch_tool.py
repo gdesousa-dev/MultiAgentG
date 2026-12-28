@@ -152,7 +152,7 @@ def test_un_parche_solo_se_dispensa_si_se_dispensan_todos_sus_ficheros():
     )
 
 
-@pytest.mark.parametrize("permiso", ["preguntar", "automatico"])
+@pytest.mark.parametrize("permiso", ["preguntar"])
 def test_un_parche_se_confirma_como_la_escritura_que_es(permiso):
     # No es de solo lectura: escribe, y hasta que una regla lo dispense se
     # confirma como cualquier otra escritura.

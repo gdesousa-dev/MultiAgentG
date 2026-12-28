@@ -715,3 +715,30 @@ def test_si_la_pantalla_se_borra_lo_que_espera_se_vuelve_a_ensenar(
             assert "rm -rf build" in caso.texto_plano()
 
     asyncio.run(paso())
+
+
+@pytest.mark.parametrize("granted", [True, False])
+def test_always_grants_before_accepting_and_sends_nothing_when_refused(
+    granted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def step() -> None:
+        async with _interfaz() as caso:
+            servidor = _Servidor(caso, monkeypatch)
+
+            def grant(conversation: str) -> None:
+                if not granted:
+                    raise tui_client.ErrorTui(404, "nothing to grant there")
+                servidor.respuestas.append(("permitir_siempre", conversation))
+
+            monkeypatch.setattr(caso.cliente, "permisos_ofrecidos", lambda _c: [])
+            monkeypatch.setattr(caso.cliente, "permitir_siempre", grant)
+            await _pintado(caso, servidor)
+
+            caso.app.action_siempre()
+            await _quieto(caso)
+
+            assert [sent[0] for sent in servidor.respuestas] == (
+                ["permitir_siempre", "responder"] if granted else []
+            )
+
+    asyncio.run(step())

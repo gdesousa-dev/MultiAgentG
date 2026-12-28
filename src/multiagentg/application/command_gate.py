@@ -39,7 +39,8 @@ Quién manda sobre quién, de mayor a menor:
 3. El hook `pre_tool` en `ask` (o con un valor que no es allow/deny/ask) pide
    confirmar.
 4. El modo de permisos decide con su política y el riesgo del clasificador:
-   `preguntar` lo pide siempre, `automatico` lo de riesgo HIGH o UNKNOWN y
+   `preguntar` lo pide siempre, `automatico` solo lo de riesgo HIGH, los
+   ficheros secretos y las escrituras fuera del proyecto sin permiso dado, y
    `bypass` nada, salvo un programa que no se ve (`$c x`) cuando hay alguna regla
    `bash` deny: ninguna puede negarlo y se pide confirmar (P-042).
 5. Una regla `allow` dispensa la confirmación que el modo pediría, pero solo de
@@ -79,6 +80,8 @@ Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
 
+import glob
+import os
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
@@ -116,6 +119,7 @@ from multiagentg.domain.commands.analisis import (
     Palabra,
     analizar_guion,
 )
+from multiagentg.domain.commands.dangerous import dangerous
 from multiagentg.domain.commands.escrituras import (
     destinos_de_escritura,
     escribe_sin_destino,
@@ -134,6 +138,7 @@ from multiagentg.domain.risk.reglas import (
     names_tool,
     regla_ganadora,
 )
+from multiagentg.domain.secret_files import FOLDER, SECRET, Grant, is_secret_file
 
 __all__ = [
     "TOPE_DE_TIMEOUT_MS",
@@ -141,6 +146,7 @@ __all__ = [
     "ContextoDePuerta",
     "Decision",
     "ParametrosDeShell",
+    "ask_for_work_dir",
     "decidir_comando",
     "decidir_entrada",
     "decidir_herramienta",
@@ -168,6 +174,8 @@ class Decision:
     accion: Accion
     riesgo: SecurityRisk
     motivo: str
+    #: What an "always" to this question would grant; empty when it is not one.
+    grants: tuple[Grant, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +253,15 @@ class ContextoDePuerta:
     #: The limits of the agent in force that are looser than the user's own, and
     #: are held back for that. It decides nothing: it is what a report says.
     retenido: tuple[str, ...] = ()
+
+    #: The lists somebody wrote (files and agent declarations), each one apart:
+    #: an `ask` in one of them is asked in `automatico` too.
+    written_rules: tuple[tuple[Regla, ...], ...] = ()
+    #: A tool of the default set (spec 043): in `automatico` it asks for nothing
+    #: but a written `ask` rule and the `pre_tool` hook.
+    only_dangerous_asks: bool = False
+    #: What the user answered "always" to: secret files and outside folders.
+    granted: tuple[Grant, ...] = ()
 
     def rule_lists(self) -> tuple[tuple[Regla, ...], ...]:
         """Every list a `deny` may win in: the rules in force, the declared and
@@ -440,6 +457,18 @@ def _directorios(
                 directorios.append(resuelto)
                 actual = resuelto
     return tuple(dict.fromkeys(directorios))
+
+
+def directory_after(
+    comando: str, contexto: ContextoDePuerta, start: str | None
+) -> str | None:
+    """Where the shell is left by a command run in `start`: its last `cd`."""
+    actual = start
+    for invocacion in analizar_guion(comando).invocaciones:
+        if (invocacion.programa or "").lower() in _CAMBIAN_DE_DIRECTORIO:
+            alone = replace(analizar_guion(""), invocaciones=(invocacion,))
+            actual = _directorios(alone, contexto, actual)[-1]
+    return actual
 
 
 def _ruta_protegida(
@@ -857,24 +886,42 @@ def _con_el_sistema(
 
 
 def decidir_comando(
-    comando: str, contexto: ContextoDePuerta, cwd: str | None = None
+    comando: str,
+    contexto: ContextoDePuerta,
+    cwd: str | None = None,
+    *,
+    declared: SecurityRisk = SecurityRisk.UNKNOWN,
+    shell_dir: str | None = None,
 ) -> Decision:
     """Qué hacer con un comando de shell antes de ejecutarlo.
 
     `cwd` es el directorio donde correrá, si se sabe: con él, las rutas relativas
     de los operandos se comparan con las reglas y las rutas protegidas como
-    absolutas.
+    absolutas. `declared` is the risk the model gave the action: a HIGH one asks
+    in `automatico`, and changes nothing elsewhere. `shell_dir` is where the
+    terminal is after an earlier `cd`: secret files and outside writes are
+    looked for from there, and `cwd` stays the project.
     """
+
+    def con(uno: ContextoDePuerta) -> Decision:
+        return decidir_comando(
+            comando, uno, cwd, declared=declared, shell_dir=shell_dir
+        )
+
     if contexto.topes:
-        return _sin_aflojar(contexto, lambda uno: decidir_comando(comando, uno, cwd))
+        return _sin_aflojar(contexto, con)
     sonda = es_sonda_de_ui(comando)
     if contexto.reglas_del_sistema is not None:
-        return _con_el_sistema(
-            contexto,
-            lambda uno: decidir_comando(comando, uno, cwd),
-            pregunta=not sonda,
-        )
+        return _con_el_sistema(contexto, con, pregunta=not sonda)
     riesgo = SecurityRisk.LOW if sonda else classify_command(comando)
+    if not sonda and dangerous(comando) is not None:
+        riesgo = SecurityRisk.HIGH
+    if (
+        declared == SecurityRisk.HIGH
+        and contexto.permiso == PermissionMode.AUTOMATICO
+        and contexto.agente != AgentMode.PLAN
+    ):
+        riesgo = SecurityRisk.HIGH
 
     negativa = _negativa_de_agente(contexto, riesgo)
     if negativa is not None:
@@ -931,12 +978,26 @@ def decidir_comando(
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
 
-    if frontera is not None and frontera[0] == "ask":
+    # In `automatico` a command that is not dangerous asks only for a rule
+    # somebody wrote.
+    automatico = contexto.permiso == PermissionMode.AUTOMATICO
+    calm = automatico and riesgo != SecurityRisk.HIGH
+    if automatico:
+        escrita = _written_ask_of_command(analisis, contexto, cwd)
+        if escrita is not None:
+            return Decision(Accion.CONFIRMAR, riesgo, escrita)
+    if automatico and riesgo != SecurityRisk.HIGH:
+        missing = _missing(
+            contexto, _grants_of_command(guion, contexto, shell_dir or cwd, cwd)
+        )
+        if missing:
+            return _asks_for(missing, riesgo)
+    if not calm and frontera is not None and frontera[0] == "ask":
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
         return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
 
-    lectura = _read_to_confirm(guion, contexto, cwd)
+    lectura = None if calm else _read_to_confirm(guion, contexto, cwd)
     if lectura is not None:
         return Decision(Accion.CONFIRMAR, riesgo, lectura)
 
@@ -977,6 +1038,215 @@ def decidir_comando(
     if peligro is not None:
         motivo += f"; {peligro}"
     return Decision(Accion.CONFIRMAR, riesgo, motivo)
+
+
+#: Programs whose words are text, not files they open.
+_ONLY_PRINT = frozenset({"echo", "printf", "write-host", "write-output"})
+#: What separates the file names inside one word of a command.
+_PIECES = re.compile(r"""[\s'"`()\[\]{}=,;|<>@]+""")
+
+
+#: What makes an unquoted word a pattern that the shell expands into names.
+_WILDCARD = re.compile(r"[*?\[]")
+
+
+def _secret_words(guion: Analisis) -> Iterator[tuple[str, bool]]:
+    """The words of a script that name a secret file, quoted code included, and
+    the patterns that may expand to one, flagged as such."""
+    words: list[Palabra] = [*guion.lecturas, *guion.escrituras]
+    for invocacion in guion.invocaciones:
+        programa = (invocacion.programa or "").lower()
+        if programa in _ONLY_PRINT:
+            continue
+        palabras = invocacion.palabras
+        if programa in _VERBOS_CON_PATRON:
+            palabras = _operandos_de_lectura(invocacion)
+        words.extend(palabras)
+    for word in words:
+        for form in word.formas:
+            for piece in _PIECES.split(form):
+                # `HEAD:.env` names the file of a revision; `C:` is a drive.
+                before, colon, after = piece.partition(":")
+                if colon and len(before) > 1:
+                    piece = after
+                if is_secret_file(piece):
+                    yield piece, False
+            if not word.literal and _WILDCARD.search(form):
+                yield form, True
+
+
+def _secret_files_of(
+    guion: Analisis, contexto: ContextoDePuerta, directory: str | None
+) -> Iterator[str]:
+    """The secret files a script run in `directory` names or reaches."""
+    for word, pattern in _secret_words(guion):
+        path = forma_canonica(word, contexto.variables, directory)
+        if not pattern:
+            yield path
+        # As the shell does, `*` does not reach a name that starts with a dot.
+        elif directory:
+            for match in sorted(glob.glob(os.path.join(directory, path))):
+                if is_secret_file(match):
+                    yield forma_canonica(match, contexto.variables, directory)
+
+
+def _folder_of(path: str) -> str:
+    return path if os.path.isdir(path) else path.rsplit("/", 1)[0]
+
+
+def _grants_of_command(
+    guion: Analisis, contexto: ContextoDePuerta, cwd: str | None, project: str | None
+) -> tuple[Grant, ...]:
+    """What a command run in `cwd` needs a permission for in `automatico`."""
+    directories = _directorios(guion, contexto, cwd)
+    needed = [
+        Grant(SECRET, path)
+        for path in _secret_files_of(guion, contexto, directories[-1])
+    ]
+    if project:
+        for directory in directories:
+            for word in _palabras_de_escritura(guion):
+                for form in word.formas:
+                    canonical, outside = forma_fuera(
+                        form, contexto.variables, directory, project
+                    )
+                    if (
+                        outside
+                        and not es_incierta(canonical)
+                        and canonical.casefold() not in _DISPOSITIVOS
+                        and veredicto_externo(
+                            contexto.reglas, canonical, contexto.variables
+                        )
+                        != "allow"
+                    ):
+                        needed.append(Grant(FOLDER, _folder_of(canonical)))
+    return tuple(dict.fromkeys(needed))
+
+
+def _grants_of_resource(
+    recurso: tuple[str, str] | None,
+    contexto: ContextoDePuerta,
+    cwd: str | None,
+    plan_file: str | None,
+) -> tuple[Grant, ...]:
+    """The same for the path a tool reads or edits."""
+    if recurso is None or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
+        return ()
+    needed: list[Grant] = []
+    for path in formas_canonicas(recurso[1], contexto.variables, cwd, literal=True):
+        if is_secret_file(path):
+            needed.append(Grant(SECRET, path))
+        if (
+            recurso[0] == "edit"
+            and plan_file is None
+            and cwd
+            and fuera_del_proyecto(path, cwd)
+            and veredicto_externo(contexto.reglas, path, contexto.variables) != "allow"
+        ):
+            needed.append(Grant(FOLDER, _folder_of(path)))
+    return tuple(dict.fromkeys(needed))
+
+
+def _granted(contexto: ContextoDePuerta, asked: Grant) -> bool:
+    homes = tuple(value for name, value in contexto.variables if name == "HOME")
+    return any(grant.covers(asked, homes) for grant in contexto.granted)
+
+
+def _missing(
+    contexto: ContextoDePuerta, needed: tuple[Grant, ...]
+) -> tuple[Grant, ...]:
+    return tuple(grant for grant in needed if not _granted(contexto, grant))
+
+
+def _asks_for(missing: tuple[Grant, ...], riesgo: SecurityRisk) -> Decision:
+    asked = "; ".join(grant.described() for grant in missing)
+    return Decision(Accion.CONFIRMAR, riesgo, f"asks first: {asked}", missing)
+
+
+def ask_for_work_dir(
+    comando: str, contexto: ContextoDePuerta, work_dir: str, cwd: str | None
+) -> Decision | None:
+    """The question a command raises by running in another directory, or None."""
+    resolved, _ = directorio_de_trabajo(work_dir, contexto, cwd)
+    if resolved is None or contexto.permiso != PermissionMode.AUTOMATICO:
+        return None
+    guion = analizar_guion(comando)
+    missing = _missing(contexto, _grants_of_command(guion, contexto, resolved, cwd))
+    return _asks_for(missing, SecurityRisk.UNKNOWN) if missing else None
+
+
+def ask_for_project_command(
+    decision: Decision, contexto: ContextoDePuerta, grant: Grant
+) -> Decision:
+    """In `automatico`, what the project brings asks until the user said always.
+
+    A dangerous one keeps asking every time and offers no always.
+    """
+    if (
+        contexto.permiso != PermissionMode.AUTOMATICO
+        or decision.accion is Accion.DENEGAR
+        or _granted(contexto, grant)
+    ):
+        return decision
+    if decision.accion is Accion.PERMITIR:
+        return _asks_for((grant,), decision.riesgo)
+    if decision.grants:
+        return _asks_for((*decision.grants, grant), decision.riesgo)
+    return decision
+
+
+def only_dangerous(contexto: ContextoDePuerta) -> ContextoDePuerta:
+    """The context of a tool of the default set, in every one of its readings."""
+    return replace(
+        contexto,
+        only_dangerous_asks=True,
+        topes=tuple(only_dangerous(tope) for tope in contexto.topes),
+    )
+
+
+def _written_ask(
+    recurso: tuple[str, str] | None, contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """Why an `ask` rule somebody wrote governs this resource, or None."""
+    if recurso is None:
+        return None
+    herramienta, entrada = recurso
+    for reglas in contexto.written_rules:
+        if herramienta in _HERRAMIENTAS_DE_RUTA:
+            regla = regla_de_ruta(herramienta, entrada, reglas, contexto.variables, cwd)
+            if any(
+                r.herramienta == "external_directory" and r.veredicto == "ask"
+                for r in reglas
+            ):
+                fuera = _frontera_de_herramienta(
+                    recurso, replace(contexto, reglas=reglas), cwd
+                )
+                if fuera is not None:
+                    return fuera[1]
+        else:
+            regla = regla_ganadora(reglas, herramienta, entrada)
+        if regla is not None and regla.veredicto == "ask":
+            return f"a written rule asks first ({regla.herramienta} {regla.patron})"
+    return None
+
+
+def _written_ask_of_command(
+    analisis: "_Analisis", contexto: ContextoDePuerta, cwd: str | None
+) -> str | None:
+    """The same for a command: its written `ask` rules, read as the denials are."""
+    for reglas in contexto.written_rules:
+        if not any(regla.veredicto == "ask" for regla in reglas):
+            continue
+        como_deny = tuple(
+            replace(regla, veredicto="deny") if regla.veredicto == "ask" else regla
+            for regla in reglas
+        )
+        denied = _command_denied_by_rules(
+            analisis, replace(contexto, reglas=como_deny), cwd
+        )
+        if denied is not None:
+            return "a written rule asks first"
+    return None
 
 
 def _declared_denial(
@@ -1059,6 +1329,56 @@ def _plan_refusal(contexto: ContextoDePuerta) -> str:
     if contexto.plan_directory is None:
         return motivo
     return f"{motivo}; the plan files go in {contexto.plan_directory}"
+
+
+def readable_unasked(
+    ruta: str, contexto: ContextoDePuerta, cwd: str | None, searched: str
+) -> bool:
+    """Whether the agent would read this file without being asked, in this context.
+
+    It is for what a search shows of files nobody named. What the permission mode
+    would ask of every read does not count —the search itself was decided—; a
+    `deny` or `ask` rule about the file, a protected path and the external
+    boundary do. A searched folder outside the project was approved by the call
+    that named it, so it is the boundary for its files. In `bypass` what an `ask`
+    rule covers is read, as everywhere.
+    """
+
+    def without_mode(uno: ContextoDePuerta) -> ContextoDePuerta:
+        return replace(
+            uno,
+            permiso=PermissionMode.BYPASS
+            if uno.permiso == PermissionMode.BYPASS
+            else PermissionMode.AUTOMATICO,
+            pre_tool="deny" if uno.pre_tool == "deny" else "allow",
+            topes=tuple(without_mode(tope) for tope in uno.topes),
+        )
+
+    def decided(base: str | None) -> Accion:
+        return decidir_herramienta(
+            solo_lectura=True,
+            riesgo=SecurityRisk.LOW,
+            contexto=without_mode(contexto),
+            recurso=("read", ruta),
+            cwd=base,
+        ).accion
+
+    if decided(cwd) is Accion.DENEGAR:
+        return False
+    outside = fuera_del_proyecto(searched, cwd)
+    if decided(searched if outside else cwd) is not Accion.PERMITIR:
+        return False
+    if contexto.permiso == PermissionMode.BYPASS:
+        return True
+    for reglas in contexto.rule_lists():
+        regla = regla_de_ruta("read", ruta, reglas, contexto.variables, cwd)
+        if regla is None or regla.veredicto != "ask":
+            continue
+        # The built-in rule on env files is the one an "always" answers.
+        secrets = _grants_of_resource(("read", ruta), contexto, cwd, None)
+        if regla not in contexto.confirming_rules or _missing(contexto, secrets):
+            return False
+    return True
 
 
 def refused_by_name(nombre: str, contexto: ContextoDePuerta) -> Decision | None:
@@ -1185,12 +1505,35 @@ def decidir_herramienta(
     if contexto.pre_tool != "allow":
         return Decision(Accion.CONFIRMAR, riesgo, "el hook pre_tool está en ask")
 
-    if frontera is not None and frontera[0] == "ask":
+    answered = False
+    if contexto.permiso == PermissionMode.AUTOMATICO:
+        escrita = _written_ask(recurso, contexto, cwd)
+        if escrita is not None:
+            return Decision(Accion.CONFIRMAR, riesgo, escrita)
+        needed = _grants_of_resource(recurso, contexto, cwd, plan_file)
+        missing = _missing(contexto, needed)
+        if missing and (contexto.only_dangerous_asks or riesgo != SecurityRisk.HIGH):
+            return _asks_for(missing, riesgo)
+        answered = bool(needed) and not missing
+
+    if contexto.only_dangerous_asks and contexto.permiso == PermissionMode.AUTOMATICO:
+        return Decision(
+            Accion.PERMITIR,
+            riesgo,
+            f"modo automatico: riesgo {riesgo}; only dangerous commands are asked",
+        )
+
+    if frontera is not None and frontera[0] == "ask" and not answered:
         # Fuera del proyecto sin regla que lo permita: se pregunta aunque el
         # modo no pidiera nada. El defecto de la familia es preguntar.
         return Decision(Accion.CONFIRMAR, riesgo, frontera[1])
 
-    if recurso and recurso[0] == "read" and contexto.permiso != PermissionMode.BYPASS:
+    if (
+        recurso
+        and recurso[0] == "read"
+        and contexto.permiso != PermissionMode.BYPASS
+        and not answered
+    ):
         lectura = _confirmed_read(recurso[1], contexto, cwd, cwd)
         if lectura is not None:
             return Decision(Accion.CONFIRMAR, riesgo, lectura)
@@ -1269,7 +1612,14 @@ def decidir_recursos(
     ] or [
         decidir_herramienta(solo_lectura=solo_lectura, riesgo=riesgo, contexto=contexto)
     ]
-    return max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+    estricta = max(decisiones, key=lambda decision: _ORDEN[decision.accion])
+    if estricta.accion is not Accion.CONFIRMAR:
+        return estricta
+    asked = [one for one in decisiones if one.accion is Accion.CONFIRMAR]
+    if not all(one.grants for one in asked):
+        return replace(estricta, grants=())
+    grants = dict.fromkeys(grant for one in asked for grant in one.grants)
+    return replace(estricta, grants=tuple(grants))
 
 
 # --- The four parameters of the shell tool (B-27) ---------------------------
@@ -1371,7 +1721,7 @@ def decidir_shell(
     del_directorio = decidir_recursos(
         solo_lectura=True,
         riesgo=riesgo,
-        contexto=contexto,
+        contexto=only_dangerous(contexto),
         recursos=(("read", directorio),),
         cwd=directorio,
     )

@@ -5,7 +5,7 @@ the system directory. Only the state document declares plugins; the other two
 carry a `control` array and nothing else. The grammar and the matcher are the
 domain's (`domain.plugin_selection`); what a layer may do is decided here.
 
-A project may only disable (ADR-0088), and only the plugins it brings itself: its
+A project may only disable (ADR-0089), and only the plugins it brings itself: its
 entries never touch a plugin of the user, nor turn on what the state layer turned
 off.
 """
