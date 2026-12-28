@@ -90,8 +90,12 @@ def tools_for_conversation(
         names = tool_set.narrow(names, declared)
     if chosen is not None:
         names = tool_set.narrow(names, chosen.split(","))
-    narrowed = declared or chosen is not None
-    if narrowed and not tool_set.NARROWABLE.intersection(names):
+    # A declaration may leave tools nothing here narrows, such as delegation; a
+    # flag chooses among the default set, so it has to leave one of those.
+    emptied = bool(declared) and not names
+    if chosen is not None:
+        emptied = not tool_set.NARROWABLE.intersection(names)
+    if emptied:
         raise NoToolLeft(
             "the agent's declared tools and the chosen ones leave no tool to work with"
         )

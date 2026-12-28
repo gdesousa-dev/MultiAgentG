@@ -54,3 +54,21 @@ def test_mag_tui_refuses_an_unknown_tool_before_connecting(
 
     assert cli._run_tui(args, out) == 1
     assert "unknown tool" in out.getvalue()
+
+
+def test_an_agent_left_with_other_tools_is_not_refused(tmp_path) -> None:
+    built = tool_set_mount.tools_for_conversation(
+        ["subagent", "file_editor"], str(tmp_path), None, ("terminal", "subagent")
+    )
+
+    assert built == ["subagent"]
+
+
+def test_a_flag_that_leaves_only_other_tools_is_refused(tmp_path) -> None:
+    with pytest.raises(tool_set_mount.NoToolLeft):
+        tool_set_mount.tools_for_conversation(
+            ["subagent", "file_editor"],
+            str(tmp_path),
+            {tool_set_mount.TAG: "grep"},
+            (),
+        )
