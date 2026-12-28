@@ -249,3 +249,34 @@ def test_a_resolved_folder_with_brackets_is_asked(tmp_path: Path, repo: str) -> 
     _link(Path(repo, "way"), tmp_path / "odd[1]")
     decision = decidir_comando("echo x > way/x", _context(), repo)
     assert any(named.endswith("odd[1]") for named in _asked(decision, FOLDER))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp x/config .git/",
+        "cp -r x/hooks .git/",
+        "cp -r x/.vscode .",
+        "mv x/tasks.json .vscode/",
+        "tar -x -C .git",
+        "unzip a.zip -d .vscode",
+    ],
+)
+def test_a_copy_into_a_protected_place_asks(repo: str, command: str) -> None:
+    assert _asked(decidir_comando(command, _context(), repo), PROTECTED)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp src/a.py .",
+        "cp -r src backup",
+        "mv a.txt docs/",
+        "tar -xf a.tar",
+        "tar -x -C build -f a.tar",
+        "unzip a.zip",
+    ],
+)
+def test_an_ordinary_copy_is_made_unasked(repo: str, command: str) -> None:
+    decision = decidir_comando(command, _context(), repo)
+    assert PROTECTED not in {grant.kind for grant in decision.grants}
