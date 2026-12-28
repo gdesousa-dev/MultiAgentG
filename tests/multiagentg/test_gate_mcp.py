@@ -434,3 +434,28 @@ def test_every_engram_tool_that_stores_text_refuses_a_credential(herramienta):
     decision = decidir_accion(herramientas, accion, _contexto("bypass"))
     assert decision.accion is Accion.DENEGAR
     assert "memoria" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "nombre", ["mcp:engram:mem_search", "mcp:engram:engram_mem_search"]
+)
+@pytest.mark.parametrize("servidores", [("engram",), ("engram", "otro")])
+def test_a_rule_matches_with_either_name_however_many_servers(nombre, servidores):
+    herramientas = {
+        "engram_mem_search": _HerramientaMCP("engram_mem_search", servidores)
+    }
+    accion = _Accion("engram_mem_search", data={"query": "router"})
+    niega = _contexto("bypass", reglas=(Regla(nombre, "*", "deny"),))
+    assert decidir_accion(herramientas, accion, niega).accion is Accion.DENEGAR
+    permite = _contexto("preguntar", reglas=(Regla(nombre, "*", "allow"),))
+    assert decidir_accion(herramientas, accion, permite).accion is Accion.PERMITIR
+
+
+def test_the_last_rule_wins_across_both_names():
+    herramientas, accion = _memoria("engram_mem_search")
+    reglas = (
+        Regla("mcp:engram:engram_mem_search", "*", "deny"),
+        Regla("mcp:engram:mem_search", "*", "allow"),
+    )
+    contexto = _contexto("preguntar", reglas=reglas)
+    assert decidir_accion(herramientas, accion, contexto).accion is Accion.PERMITIR

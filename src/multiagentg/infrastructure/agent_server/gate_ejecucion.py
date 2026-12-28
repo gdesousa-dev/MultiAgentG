@@ -147,6 +147,7 @@ from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
+    otro_nombre_mcp,
     servidor_y_herramienta,
 )
 from multiagentg.domain.risk.modes import (
@@ -1870,6 +1871,36 @@ _HERRAMIENTAS_DE_MEMORIA = (
 )
 
 
+def _con_ambos_nombres(
+    herramientas, accion, contexto: ContextoDePuerta, identidad: str
+) -> ContextoDePuerta:
+    """The context whose rules for the tool's other name apply to `identidad`.
+
+    Renamed in place, so the last matching rule still wins across both names.
+    """
+    definicion = _definicion_mcp(herramientas, accion.tool_name)
+    listado = str(getattr(definicion.mcp_tool, "name", ""))
+    otro = otro_nombre_mcp(identidad, listado)
+    if otro is None:
+        return contexto
+    buscado = otro.lower()
+
+    def renombradas(reglas):
+        return tuple(
+            replace(regla, herramienta=identidad)
+            if regla.herramienta.lower() == buscado
+            else regla
+            for regla in reglas
+        )
+
+    sistema = contexto.reglas_del_sistema
+    return replace(
+        contexto,
+        reglas=renombradas(contexto.reglas),
+        reglas_del_sistema=None if sistema is None else renombradas(sistema),
+    )
+
+
 def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
     """The denial of a memory write that carries a credential, or None.
 
@@ -2166,6 +2197,7 @@ def decidir_accion(
         return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+        contexto = _con_ambos_nombres(herramientas, accion, contexto, recurso_mcp[0])
     recurso_pregunta = _recurso_de_pregunta(accion)
     if recurso_pregunta is not None:
         recursos = (*recursos, recurso_pregunta)
