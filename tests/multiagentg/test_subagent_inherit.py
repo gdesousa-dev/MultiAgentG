@@ -482,3 +482,14 @@ def test_the_tray_holds_under_the_threads_that_use_it():
         sys.setswitchinterval(before)
 
     assert failed == []
+
+
+def test_a_hooks_refusal_survives_the_gate_of_a_subagent(state, monkeypatch):
+    declare(state, boss=ASKS)
+    answered(monkeypatch)
+    child = asking_child(state)
+    child.state.block_action("a", "the hook said no")
+
+    got = gate(child, wanted("a", Terminal(command="touch made")))
+
+    assert got == {"a": "the hook said no"}
