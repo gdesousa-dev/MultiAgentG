@@ -5,7 +5,7 @@
 
 [project]
 name = "multiagentg"
-version = "6.2.571"
+version = "6.2.573"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"
@@ -103,6 +103,7 @@ dev = [
     "pytest-asyncio>=1.4.0,<2.0.0",
     "pytest-cov>=7.1.0,<8.0.0",
     "pytest-playwright>=0.9.0,<1.0.0",
+    "pytest-timeout>=2.4.0,<3.0.0",
     "pytest-xdist>=3.8.0,<4.0.0",
     "pytest>=9.1.1,<10.0.0",
     "ruff>=0.16.7,<1.0.0",
@@ -175,6 +176,11 @@ known-first-party = ["multiagentg"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-n auto"
+# A hung test dumps every stack (faulthandler, which a worker of xdist can still
+# write) and then ends, and the run names it, instead of holding the whole job.
+faulthandler_timeout = 840
+timeout = 900
+timeout_method = "thread"
 # Any warning fails a test, except two that come from inside the libraries and that
 # nothing here can avoid. Each exception names its message and the module that gives it.
 filterwarnings = [

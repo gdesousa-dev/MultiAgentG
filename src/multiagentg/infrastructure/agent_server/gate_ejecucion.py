@@ -815,6 +815,8 @@ class _Pendiente:
     #: cualquier otro origen: una pregunta no es una acción sí/no, es una
     #: elección entre las opciones que trae.
     opciones: tuple[str, ...] = ()
+    #: What an approval is bound to, besides the command and its directory.
+    atada: str = ""
     #: La opción elegida, cuando la pregunta ya fue respondida. Vacía mientras
     #: espera respuesta: sin opción elegida no hay respuesta que gastar.
     respuesta: str = ""
@@ -897,6 +899,7 @@ class Confirmaciones:
         huella: str = "",
         detalle: dict | None = None,
         opciones: Sequence[str] = (),
+        atada: str = "",
     ) -> str:
         """The id of this command's pending confirmation (it creates it if absent).
 
@@ -908,7 +911,11 @@ class Confirmaciones:
         """
         self._podar()
         for clave, pendiente in self._pendientes.items():
-            mismo = (pendiente.comando, pendiente.cwd) == (comando, cwd)
+            mismo = (pendiente.comando, pendiente.cwd, pendiente.atada) == (
+                comando,
+                cwd,
+                atada,
+            )
             if mismo and not pendiente.aprobada:
                 return clave
         clave = secrets.token_urlsafe(16)
@@ -922,6 +929,7 @@ class Confirmaciones:
             huella=huella,
             detalle=dict(detalle or {}),
             opciones=tuple(opciones),
+            atada=atada,
         )
         self._avisar()
         return clave
@@ -1162,7 +1170,9 @@ class Confirmaciones:
         return self._pendientes.pop(clave, None) is not None
 
     @_with_the_tray_held
-    def consumir(self, comando: str, cwd: str, huella: str = "") -> bool:
+    def consumir(
+        self, comando: str, cwd: str, huella: str = "", atada: str = ""
+    ) -> bool:
         """Gasta una aprobación vigente de este comando en este `cwd`, si hay.
 
         Sin ninguna en la bandeja, se consulta lo recordado (P-119) por su
@@ -1170,13 +1180,17 @@ class Confirmaciones:
         se gasta —sigue vigente hasta su caducidad o hasta que se olvide—, y no
         amplía nada: la huella es la de la operación aprobada, así que unos
         argumentos distintos tienen otra huella y vuelven a preguntar.
+
+        `atada` is what else the question was about, such as the definition of a
+        server: an approval answers only the same one.
         """
         self._podar()
         for clave, pendiente in self._pendientes.items():
-            if pendiente.aprobada and (pendiente.comando, pendiente.cwd) == (
-                comando,
-                cwd,
-            ):
+            if pendiente.aprobada and (
+                pendiente.comando,
+                pendiente.cwd,
+                pendiente.atada,
+            ) == (comando, cwd, atada):
                 del self._pendientes[clave]
                 self._avisar()
                 return True
@@ -1417,8 +1431,13 @@ def autorizar_comando(
                 "motivo": politica_de_corridas.MOTIVO_SIN_SUPERVISION,
             },
         )
-    huella = huella_de_operacion(origen, {"comando": comando, "cwd": cwd})
-    if confirmaciones.consumir(comando, cwd, huella):
+    # What the project brings is answered for that definition only.
+    atada = project_grant.target if project_grant is not None else ""
+    operacion = {"comando": comando, "cwd": cwd}
+    if atada:
+        operacion["permiso"] = atada
+    huella = huella_de_operacion(origen, operacion)
+    if confirmaciones.consumir(comando, cwd, huella, atada):
         return
     clave = confirmaciones.pedir(
         comando,
@@ -1427,6 +1446,7 @@ def autorizar_comando(
         contexto=cwd,
         huella=huella,
         detalle=detalle,
+        atada=atada,
     )
     raise EjecucionNoAutorizada(
         409,

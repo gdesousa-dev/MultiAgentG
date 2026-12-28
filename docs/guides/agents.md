@@ -156,7 +156,8 @@ is answered for that action alone. Where nobody can answer, it is refused.
 
 It also asks before what a project brings: a hook, a skill's command, an MCP server and each of its
 tools that your own settings do not declare, with the same command, arguments, variables and folder.
-Always is that command in that project; for a server, a change in any of them asks again. A Code Mode
+Always is that command in that project; for a server, a change in any of them asks again, after a
+one-time answer too. A Code Mode
 script asks every time, and after a `cd` the two checks above start from the terminal's directory.
 
 ## Rules that name a tool, and `*`
