@@ -337,10 +337,7 @@ describe("MagConfirmaciones — la bandeja", () => {
       );
       expect(posted.map(([ruta, init]) => [ruta, init.body])).toEqual([
         ["/api/confirmaciones/abc123", '{"recordar":true}'],
-        [
-          `/api/confirmaciones/recordadas/${"f".repeat(32)}/olvidar`,
-          undefined,
-        ],
+        [`/api/confirmaciones/recordadas/${"f".repeat(32)}/olvidar`, undefined],
       ]);
     });
   });
