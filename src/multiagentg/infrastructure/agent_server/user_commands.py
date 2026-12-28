@@ -13,14 +13,20 @@ from pathlib import Path
 
 from multiagentg.domain.secret_files import PROJECT, Grant
 from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
+from multiagentg.infrastructure.engram.config import warm_up_sdk
 from multiagentg.infrastructure.mcp import configuracion
 
 #: Folders of the user's home that hold hooks, skills and plugins.
 _HOME_FOLDERS = (".openhands", ".agents")
 
 
-def _user_folders() -> Iterator[Path]:
+def _load_vendor() -> None:
     _vendor_on_path()
+    warm_up_sdk()
+
+
+def _user_folders() -> Iterator[Path]:
+    _load_vendor()
     from openhands.sdk.utils.path import get_user_persistence_dir
 
     yield get_user_persistence_dir()
@@ -88,6 +94,7 @@ def _environment(server: object) -> dict[str, str]:
 
 
 def _user_servers() -> list:
+    _load_vendor()
     try:
         return list(configuracion.configurados().values())
     except configuracion.McpInvalida, OSError, ValueError:
