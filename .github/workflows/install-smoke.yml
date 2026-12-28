@@ -1,0 +1,142 @@
+# A clean install, as the README describes it, on Windows (both PowerShells) and Linux:
+# install an earlier commit of `main`, start the server, talk to a fake local model,
+# update to the commit under test, find the conversation again, uninstall.
+#
+# No secrets. The model is scripts/install_smoke.py on Ollama's port; on Windows a
+# stand-in `ollama` command keeps the installer from downloading Ollama and a model.
+
+name: Install smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/install-smoke.yml
+      - scripts/install_smoke.py
+      - scripts/install-mag.ps1
+      - installer/**
+      - pyproject.toml
+      - uv.lock
+      - vendor/agent-canvas/package.json
+      - vendor/agent-canvas/package-lock.json
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POWERSHELL_TELEMETRY_OPTOUT: "1"
+  NEW_REF: ${{ github.sha }}
+
+jobs:
+  windows:
+    name: windows (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # `powershell` is Windows PowerShell 5.1.
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fresh user profile, fake model
+        run: |
+          $user = Join-Path $env:RUNNER_TEMP 'user'
+          $shim = Join-Path $env:RUNNER_TEMP 'shim'
+          New-Item -ItemType Directory -Path $shim, "$user\AppData\Local", "$user\AppData\Roaming" | Out-Null
+          Set-Content -Path "$shim\ollama.cmd" -Value '@echo off' -Encoding Ascii
+          $old = git rev-parse 'origin/main^1'
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "USERPROFILE=$user`nHOME=$user`nLOCALAPPDATA=$user\AppData\Local`nAPPDATA=$user\AppData\Roaming`nOLD_REF=$old`n")
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$shim`n")
+          Start-Process python -ArgumentList 'scripts/install_smoke.py', 'llm' -WindowStyle Hidden
+          python scripts/install_smoke.py snapshot --home $user --file "$env:RUNNER_TEMP\before.json"
+      - name: Install an earlier version
+        run: |
+          $env:MAG_RELEASE_REF = $env:OLD_REF
+          & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File scripts\install-mag.ps1 -BrainChoicePref local -PowerShellTelemetry 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Server, authentication, conversation
+        run: python scripts/install_smoke.py create --mag "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" --file "$env:RUNNER_TEMP\conversation"
+      - name: Update to the commit under test
+        run: |
+          $env:MAG_RELEASE_REF = $env:NEW_REF
+          & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File scripts\install-mag.ps1 -BrainChoicePref local -PowerShellTelemetry 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $head = git -C "$env:USERPROFILE\MultiAgentG" rev-parse HEAD
+          if ($head -ne $env:NEW_REF) { throw "installed $head, wanted $env:NEW_REF" }
+      - name: Restart and find the conversation
+        run: python scripts/install_smoke.py find --mag "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" --file "$env:RUNNER_TEMP\conversation"
+      - name: Uninstall, nothing left
+        run: |
+          & "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" uninstall --purge --yes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath "$env:USERPROFILE\MultiAgentG" -Recurse -Force
+          # `work` is the user's project folder; the rest belongs to uv, npm and Windows.
+          python scripts/install_smoke.py left --home $env:USERPROFILE --file "$env:RUNNER_TEMP\before.json" --tool work --tool .local/bin --tool AppData/Local/uv --tool AppData/Roaming/uv --tool AppData/Local/npm-cache --tool AppData/Roaming/npm --tool AppData/Local/Microsoft --tool AppData/Roaming/Microsoft --tool AppData/Local/Temp
+
+  linux:
+    name: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fresh user, fake model, uv
+        run: |
+          sudo useradd --create-home --shell /bin/bash magtest
+          sudo install -d -o magtest /tmp/smoke
+          cp scripts/install_smoke.py /tmp/install_smoke.py
+          nohup python3 /tmp/install_smoke.py llm > /dev/null 2>&1 &
+          echo "OLD_REF=$(git rev-parse 'origin/main^1')" >> "$GITHUB_ENV"
+          sudo -iu magtest sh -c 'curl -LsSf https://astral.sh/uv/0.12.13/install.sh | sh'
+          sudo -iu magtest python3 /tmp/install_smoke.py snapshot --home /home/magtest --file /tmp/smoke/before.json
+      - name: Install an earlier version, as "From source" says
+        run: |
+          sudo -iu magtest env REF="$OLD_REF" URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" bash -euxo pipefail <<'EOF'
+          git clone "$URL" MultiAgentG
+          cd MultiAgentG
+          git checkout --detach "$REF"
+          uv sync --locked
+          uv run mag doctor
+          uv run mag brain connect ollama --kind local --base-url http://127.0.0.1:11434/v1
+          uv run mag brain use ollama qwen3:8b
+          uv run mag health
+          EOF
+      - name: Server, authentication, conversation
+        run: sudo -iu magtest python3 /tmp/install_smoke.py create --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
+      - name: Update to the commit under test
+        run: |
+          sudo -iu magtest env REF="$NEW_REF" bash -euxo pipefail <<'EOF'
+          cd MultiAgentG
+          git fetch origin
+          git checkout --detach "$REF"
+          uv sync --locked
+          EOF
+      - name: Restart and find the conversation
+        run: sudo -iu magtest python3 /tmp/install_smoke.py find --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
+      - name: Uninstall, nothing left
+        run: |
+          sudo -iu magtest bash -euxo pipefail <<'EOF'
+          cd MultiAgentG
+          uv run mag uninstall --purge --yes
+          cd
+          rm -rf MultiAgentG
+          python3 /tmp/install_smoke.py left --home "$HOME" --file /tmp/smoke/before.json --tool work --tool .cache/uv --tool .local/share/uv
+          EOF
