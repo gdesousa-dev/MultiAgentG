@@ -3,21 +3,23 @@
 import importlib
 
 import pytest
-from openhands.sdk import Agent, Conversation
-from openhands.sdk.event import ActionEvent
-from openhands.sdk.llm import Message, MessageToolCall, TextContent
-from openhands.sdk.tool import (
-    Action,
-    Observation,
-    Tool,
-    ToolDefinition,
-    ToolExecutor,
-    register_tool,
-)
 from pydantic import SecretStr
 
-from multiagentg.infrastructure.agent_server import gate_ejecucion
+from multiagentg.infrastructure.agent_server import gate_ejecucion, headless
 
+# The vendor is not an installed package: put it on the path before naming it.
+headless._vendor_on_path()
+
+SDK = importlib.import_module("openhands.sdk")
+Agent, Conversation = SDK.Agent, SDK.Conversation
+ActionEvent = importlib.import_module("openhands.sdk.event").ActionEvent
+LLM = importlib.import_module("openhands.sdk.llm")
+Message, TextContent = LLM.Message, LLM.TextContent
+MessageToolCall = LLM.MessageToolCall
+TOOL = importlib.import_module("openhands.sdk.tool")
+Action, Observation, Tool = TOOL.Action, TOOL.Observation, TOOL.Tool
+ToolDefinition, ToolExecutor = TOOL.ToolDefinition, TOOL.ToolExecutor
+register_tool = TOOL.register_tool
 HOOKS = importlib.import_module("openhands.sdk.hooks")
 HookConfig, HookDefinition = HOOKS.HookConfig, HOOKS.HookDefinition
 HookMatcher = HOOKS.HookMatcher
