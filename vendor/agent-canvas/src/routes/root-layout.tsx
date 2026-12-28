@@ -24,6 +24,7 @@ import { useAppTitle } from "#/hooks/use-app-title";
 import { ReactRouterNavigationProvider } from "./react-router-navigation-provider";
 import { OnboardingHost } from "#/components/features/onboarding";
 import { isOnboardingPreviewActive } from "#/components/features/onboarding/onboarding-preview";
+import { MagSubagentAsks } from "./mag-subagent-asks";
 import { CanvasExtensionsRuntimeProvider } from "#/components/features/canvas-extensions/canvas-extensions-runtime";
 
 const EnvironmentSwitchOverlay = React.lazy(
@@ -144,6 +145,7 @@ export default function MainApp() {
               </div>
             </div>
           </div>
+          <MagSubagentAsks />
           <React.Suspense fallback={null}>
             <EnvironmentSwitchOverlay />
             <CommandMenu />

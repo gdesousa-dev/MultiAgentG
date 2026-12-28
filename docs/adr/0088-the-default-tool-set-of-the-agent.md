@@ -1,4 +1,4 @@
-# ADR-0087 · The default tool set of the agent
+# ADR-0088 · The default tool set of the agent
 
 - **Status:** in force
 - **Date:** 2026-12-27 · **Decides:** owner
@@ -43,6 +43,6 @@ Subagents keep what they had, and every call still passes the execution gate.
   the user's own hooks, skills and MCP servers. What cannot be traced to the user's own asks.
 - In `automatico`, paths outside the project are read unasked and pages are fetched unasked. Secrets
   are recognised by file name: it is a safety net, not a sandbox.
-- A subagent cannot ask, so it runs no Code Mode script and no project server's tool without an
-  always.
+- A subagent asks in the tray for that action alone, with no always (ADR-0087); an always the user
+  already gave holds for it, and where nobody can answer it is refused.
 - The built-in `ask` on env files of spec 027 confirms in `preguntar` and `automatico`.

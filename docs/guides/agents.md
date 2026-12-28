@@ -112,8 +112,8 @@ What their rules add, in the names a rule of `permisos.toml` uses:
   No formatter runs on a file of that folder: it would run the configuration files found there.
 - **`explore` only reads.** Its shell runs what the `plan` execution lets through, and it is the only
   agent in that execution that may search the web.
-- **`general` and `explore` have nobody to confirm with**, so with their own `preguntar` whatever
-  would ask is refused; `permission = "automatico"` in an override lets `general` edit files.
+- **With their own `preguntar`, `general` and `explore` ask you** for whatever would be confirmed;
+  `permission = "automatico"` in an override lets `general` edit files without asking.
 - Neither of them can call another subagent.
 
 - The brain cannot be changed. An override may repeat the default brain, and one that names another
@@ -174,9 +174,10 @@ nothing. The gate, and every tool that reads
 the gate again while it runs, decides it with that agent's own definition and never with the
 parent's. A conversation with some of the three tags and not all of them runs nothing.
 
-A subagent has nobody to confirm with, so what would ask for a confirmation is refused. With
-`permission = "preguntar"` a subagent can only do what needs none; `automatico` lets it act within
-its rules.
+What a subagent would have to confirm is asked to you in the tray of confirmations, which the
+canvas also shows over any screen. The entry names the subagent and what it wants to run, your
+answer covers that action alone, and after five minutes without one it is refused. Where nobody
+can answer (`mag run`, an editor, an automation) it is refused at once.
 
 ## The `request` overlay on disk
 

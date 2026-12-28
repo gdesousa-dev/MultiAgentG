@@ -119,3 +119,78 @@ def test_a_conversation_with_a_child_at_work_is_not_evicted_as_idle(tmp_path):
     result = _run(tmp_path, "eviction")
     assert result["while_working"] is False
     assert result["after"] is True
+
+
+def test_the_user_is_asked_what_a_background_child_would_confirm(tmp_path):
+    result = _run(tmp_path, "user-background")
+    asked = result["entry"]["operacion"]
+    assert "'writer'" in asked and "file_editor" in asked and "made" in asked
+    # Nothing runs before the answer, and the parent goes on meanwhile.
+    assert result["before"] == []
+    assert result["parent_status"] == "finished"
+    assert result["files"] == ["made"]
+    assert result["pending"] == []
+    [notice] = result["notices"]
+    assert notice["state"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("answer", "written"), [("approves", ["made"]), ("denies", [])]
+)
+def test_the_user_answers_for_a_foreground_child(tmp_path, answer, written):
+    result = _run(tmp_path, f"user-{answer}")
+    assert result["before"] == []
+    assert result["files"] == written
+    assert result["pending"] == []
+    [observation] = result["observed"]
+    assert observation["state"] == "completed"
+    assert result["broken"] == []
+
+
+def test_an_approval_covers_only_that_action(tmp_path):
+    assert _run(tmp_path, "user-twice")["files"] == ["f1"]
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "interrupt-foreground",
+        "interrupt-background",
+        "pause-foreground",
+        "delete-foreground",
+    ],
+)
+def test_stopping_the_parent_withdraws_the_question(tmp_path, how):
+    assert _run(tmp_path, f"user-{how}")["files"] == []
+
+
+def test_a_follow_up_does_not_wait_behind_a_question(tmp_path):
+    result = _run(tmp_path, "user-follow-up")
+    assert result["follow_up"]["state"] == "error"
+    assert "waiting for the user" in result["follow_up"]["error"]
+    assert result["files"] == ["made"]
+    assert result["broken"] == []
+
+
+def test_the_user_is_asked_for_a_child_of_the_task_tool(tmp_path):
+    result = _run(tmp_path, "user-task")
+    assert "'writer'" in result["entry"]["operacion"]
+    assert result["files"] == ["made"]
+
+
+def test_what_a_failed_gate_left_pending_never_runs(tmp_path):
+    result = _run(tmp_path, "user-gate-fails")
+    assert result["files"] == []
+    assert result["pending"] == []
+
+
+def test_waiting_children_leave_the_server_answering(tmp_path):
+    result = _run(tmp_path, "user-many")
+    assert result["another_was_taken"] is True
+    assert len(result["files"]) == result["waiting"]
+
+
+def test_an_unattended_run_asks_nobody(tmp_path):
+    result = _run(tmp_path, "user-unattended")
+    assert result["files"] == []
+    assert result["pending"] == []

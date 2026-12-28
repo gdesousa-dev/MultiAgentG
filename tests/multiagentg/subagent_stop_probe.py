@@ -15,7 +15,8 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from multiagentg.infrastructure.agent_server import agent_server
+from multiagentg.infrastructure.agent_server import agent_server, gate_ejecucion
+from multiagentg.infrastructure.automatizaciones import politica
 
 data = Path(sys.argv[1])
 LIMIT = float(sys.argv[2])
@@ -62,7 +63,12 @@ def write(name):
 def child_call(said, done):
     # `STEPS g`: a file in each of three steps, the second model call held on `g`.
     # `READ n`: n different reads. `HOLD g`: held, then one file.
+    # `WRITE f`: one file. `TWICE p`: two files, one in each step.
     word, _, rest = said.partition(" ")
+    if word == "WRITE" and done == 0:
+        return write(rest)
+    if word == "TWICE" and done < 2:
+        return write(f"{rest}{done + 1}")
     if word == "STEPS" and done < 3:
         if done == 1:
             hold(rest)
@@ -150,6 +156,7 @@ AGENTS = {
     "careful": ("primary", "preguntar"),
     "aide": ("subagent", "bypass"),
     "asker": ("subagent", "preguntar"),
+    "writer": ("subagent", "preguntar"),
 }
 (home / "agents.toml").write_text(
     "".join(
@@ -174,7 +181,11 @@ def select(name):
 
 
 select("boss")
+# A server a user reaches has a port of its own; here it is the scripted brain's,
+# so a child's `/v1` is answered by it.
+PORT = brain.server_address[1] if SCENARIO.startswith("user-") else None
 server = agent_server.create_app(
+    puerto_propio=PORT,
     auth_token="t" * 32,
     conversations_path=data / "conversations",
     workspace_path=data / "server-work",
@@ -359,6 +370,141 @@ def follow_up_of_an_asking_child():
     out.update(notices=notices(cid))
 
 
+def pending():
+    listed = client.get("/api/confirmaciones", headers=SESSION).json()["pendientes"]
+    return [entry for entry in listed if entry["origen"] == "subagent"]
+
+
+def answer(entry, approve):
+    route = entry["confirmar" if approve else "denegar"]["ruta"]
+    response = client.post(route, headers=SESSION)
+    assert response.status_code == 200, response.text
+
+
+def asked_to_user(cid, prompt, agent="writer", background=True):
+    call(cid, agent=agent, prompt=prompt, background=background)
+    [entry] = until(pending, "the question to the user")
+    out.update(entry=entry, before=files(), parent_status=status(cid))
+    return entry
+
+
+def user_background():
+    cid = conversation()
+    entry = asked_to_user(cid, "WRITE made")
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    out["parent_status"] = status(cid)
+    answer(entry, True)
+    until(lambda: notices(cid), "the notice")
+    settle()
+    out.update(files=files(), notices=notices(cid), pending=pending())
+
+
+def user_foreground(approve):
+    cid = conversation()
+    answer(asked_to_user(cid, "WRITE made", background=False), approve)
+    until(lambda: observed(cid), "the child's end")
+    settle()
+    out.update(files=files(), observed=observed(cid), pending=pending())
+
+
+def user_twice():
+    cid = conversation()
+    first = asked_to_user(cid, "TWICE f", background=False)
+    answer(first, True)
+    [second] = until(
+        lambda: [e for e in pending() if e["id"] != first["id"]], "the second"
+    )
+    answer(second, False)
+    until(lambda: observed(cid), "the child's end")
+    out.update(files=files())
+
+
+def user_stops(how, background):
+    cid = conversation()
+    asked_to_user(cid, "WRITE made", background=background)
+    if how == "delete":
+        response = client.delete(f"/api/conversations/{cid}", headers=SESSION)
+        assert response.status_code == 200, response.text
+    else:
+        post(cid, how)
+    until(lambda: not pending(), "the question withdrawn")
+    settle()
+    out.update(files=files())
+
+
+def user_follow_up():
+    cid = conversation()
+    entry = asked_to_user(cid, "WRITE made")
+    until(lambda: status(cid) == "finished", "the parent's turn")
+    sid = observed(cid)[0]["sessionID"]
+    call(cid, agent="writer", prompt="and this", sessionID=sid)
+    until(lambda: len(observed(cid)) == 2, "the follow-up's answer")
+    out["follow_up"] = observed(cid)[1]
+    answer(entry, True)
+    until(lambda: notices(cid), "the notice")
+    settle()
+    out.update(files=files())
+
+
+def user_task_tool():
+    cid = conversation()
+    asked_for = {"subagent_type": "writer", "description": "d", "prompt": "WRITE made"}
+    say(cid, "TASK " + json.dumps(asked_for))
+    [entry] = until(pending, "the question to the user")
+    answer(entry, True)
+    until(lambda: status(cid) == "finished", "the end of the turn")
+    out.update(entry=entry, files=files())
+
+
+def user_gate_fails():
+    cid = conversation()
+    asked_to_user(cid, "WRITE made", background=False)
+    tray = gate_ejecucion.CONFIRMACIONES
+    real = tray.veredicto
+
+    def fail(key):
+        tray.veredicto = real
+        raise RuntimeError("the gate broke")
+
+    tray.veredicto = fail
+    until(lambda: observed(cid), "the child's end")
+    sid = observed(cid)[0]["sessionID"]
+    call(cid, agent="writer", prompt="go on", sessionID=sid, background=False)
+    until(lambda: len(observed(cid)) == 2, "the follow-up's end")
+    settle()
+    out.update(files=files(), pending=pending())
+
+
+def user_many():
+    # As many waiting as would take every thread of the loop's default pool.
+    waiting = min(32, (os.process_cpu_count() or 1) + 4) // 2 + 1
+    for number in range(waiting):
+        cid = conversation()
+        call(cid, agent="writer", prompt=f"WRITE m{number}", background=False)
+    until(lambda: len(pending()) == waiting, "every question")
+
+    def another():
+        say(conversation(), "hello")
+        out["another_was_taken"] = True
+
+    thread = threading.Thread(target=another, daemon=True)
+    thread.start()
+    thread.join(LIMIT)
+    out.setdefault("another_was_taken", False)
+    for entry in pending():
+        answer(entry, True)
+    until(lambda: len(files()) == waiting, "every child's file")
+    out.update(waiting=waiting, files=files())
+
+
+def user_unattended():
+    politica.registrar_raiz_de_corridas(work)
+    cid = conversation()
+    call(cid, agent="writer", prompt="WRITE made", background=False)
+    until(lambda: observed(cid), "the child's end")
+    out.update(files=files(), pending=pending())
+
+
 def eviction():
     cid = conversation()
     call(cid, prompt="HOLD one")
@@ -396,11 +542,25 @@ SCENARIOS = {
     "delete-background": lambda: delete(True),
     "delete-asking": lambda: delete(True, "asker"),
     "eviction": eviction,
+    "user-background": user_background,
+    "user-approves": lambda: user_foreground(True),
+    "user-denies": lambda: user_foreground(False),
+    "user-twice": user_twice,
+    "user-interrupt-foreground": lambda: user_stops("interrupt", False),
+    "user-interrupt-background": lambda: user_stops("interrupt", True),
+    "user-pause-foreground": lambda: user_stops("pause", False),
+    "user-delete-foreground": lambda: user_stops("delete", False),
+    "user-follow-up": user_follow_up,
+    "user-task": user_task_tool,
+    "user-gate-fails": user_gate_fails,
+    "user-many": user_many,
+    "user-unattended": user_unattended,
     "limit-asking": limit_of_an_asking_child,
     "follow-up-asking": follow_up_of_an_asking_child,
 }
 
-with TestClient(server, base_url="http://127.0.0.1") as client:
+BASE = "http://127.0.0.1" + (f":{PORT}" if PORT else "")
+with TestClient(server, base_url=BASE, client=("127.0.0.1", 50000)) as client:
     SCENARIOS[SCENARIO]()
     for gate in gates.values():
         gate.set()

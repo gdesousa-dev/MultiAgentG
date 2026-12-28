@@ -53,7 +53,19 @@ A child is continued while its conversation is open in the server; after a resta
 - **Permissions.** The gate decides the call as `subagent <agent>` before the child exists, so
   `subagent * deny` takes the tool away and `subagent explore allow` lets it start without asking. A
   parent whose execution is `plan` starts none. The child is decided with its own definition, and
-  what would ask for a confirmation is refused: nobody is there to give it.
+  what would ask for a confirmation is asked to you (see below).
+- **Never more than its parent.** What the agent that launched a child is denied or has to confirm,
+  the child is too: its rules, execution, permission mode, confirmation policy and step cap apply on
+  top of the child's own, and the strictest wins. A child also gets no tool that its parent's
+  declared `tools` leave out or that its parent's conversation was opened without; `grep`, `glob`,
+  `webfetch` and `websearch` only need the parent to have one that does the same. With the permission mode `preguntar`, the default, the
+  `allow` rules of `explore` lift nothing its parent asks.
+- **You are asked, not the parent.** What a child has to confirm appears in the tray of
+  confirmations (the canvas shows it over any screen, the terminal in its tray) with the name of the
+  subagent and what it wants to run. Your answer covers that action alone; stopping the parent
+  withdraws the question, five minutes without an answer refuse it, and a prompt sent to a child
+  that waits is refused. Where nobody can answer (`mag run`, an editor, an automation) it is refused
+  at once.
 - **Steps and money.** A child has the parent's limit of iterations and its own `steps`. The only
   money limits of a conversation of the server or of `mag run` are the monthly ones
   ([monthly budget](monthly-budget.md)): neither sets a limit of its own for a conversation, so
