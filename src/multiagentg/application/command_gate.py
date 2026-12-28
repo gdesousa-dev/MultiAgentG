@@ -1163,22 +1163,24 @@ def _folder_of(path: str) -> str:
     return path if os.path.isdir(path) else path.rsplit("/", 1)[0]
 
 
-def _outside_folder(
+def _outside_folders(
     form: str, contexto: ContextoDePuerta, directory: str | None, project: str
-) -> str | None:
-    """The folder outside the project that writing `form` would reach."""
+) -> Iterator[str]:
+    """Each folder outside the project that writing `form` would reach and that
+    no rule allows. What a link leads to replaces the text."""
     canonical, outside = forma_fuera(form, contexto.variables, directory, project)
-    for followed in formas_resueltas(form, contexto.variables, directory):
-        if fuera_del_proyecto(_real(followed), _real(project)):
-            canonical, outside = followed, True
-    if (
-        outside
-        and not es_incierta(canonical)
-        and canonical.casefold() not in _DISPOSITIVOS
-        and veredicto_externo(contexto.reglas, canonical, contexto.variables) != "allow"
-    ):
-        return _folder_of(canonical)
-    return None
+    followed = [
+        path
+        for path in formas_resueltas(form, contexto.variables, directory)
+        if fuera_del_proyecto(_real(path), _real(project))
+    ]
+    for path in followed or ([canonical] if outside else []):
+        if (
+            not es_incierta(path)
+            and path.casefold() not in _DISPOSITIVOS
+            and veredicto_externo(contexto.reglas, path, contexto.variables) != "allow"
+        ):
+            yield _folder_of(path)
 
 
 def _grants_of_command(
@@ -1220,9 +1222,10 @@ def _grants_of_command(
                 if not (word.startswith("-") or (len(word) == 2 and word[0] == "/"))
             ]
         for form, directory in written:
-            folder = _outside_folder(form, contexto, directory, project)
-            if folder is not None:
-                needed.append(Grant(FOLDER, folder))
+            needed += [
+                Grant(FOLDER, folder)
+                for folder in _outside_folders(form, contexto, directory, project)
+            ]
     return tuple(dict.fromkeys(needed))
 
 

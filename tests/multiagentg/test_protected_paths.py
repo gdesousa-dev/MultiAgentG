@@ -217,3 +217,14 @@ def test_a_device_prefix_is_not_a_network_path() -> None:
 def test_a_link_to_outside_the_project_asks(tmp_path: Path, repo: str) -> None:
     command = f"ln -s {(tmp_path / 'away' / 'x').as_posix()} shortcut"
     assert _asked(decidir_comando(command, _context(), repo), FOLDER)
+
+
+def test_every_folder_a_path_may_reach_is_asked(tmp_path: Path, repo: str) -> None:
+    away = tmp_path / "away"
+    _link(Path(repo, "way"), away / "sub")
+    _link(away / "other", tmp_path / "first")
+    _link(Path(repo, "other"), tmp_path / "second")
+    decision = decidir_comando("echo x > way/../other/x", _context(), repo)
+    asked = _asked(decision, FOLDER)
+    for folder in ("first", "second"):
+        assert any(named.endswith(folder) for named in asked)
