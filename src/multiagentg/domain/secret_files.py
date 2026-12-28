@@ -60,14 +60,32 @@ _SECRET_FOLDERS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 _NOT_FILES = frozenset({"process.env", "import.meta.env"})
 
 
+#: The folders that hold a protected file: a link to one reaches it.
+_HOLDERS = tuple(
+    {entry.rpartition("/")[0] for entry in _PROTECTED_PATHS if "/" in entry}
+)
+
+
 def is_protected_file(path: str) -> bool:
     """Whether a path relative to the project names a protected file or folder."""
+    names = _names(path)
+    return any(f"/{entry}/" in f"/{names}/" for entry in _PROTECTED_PATHS)
+
+
+def leads_to_protected(path: str) -> bool:
+    """Whether a link to this path, however anchored, reaches a protected file."""
+    names = f"/{_names(path)}"
+    return is_protected_file(path) or any(
+        names.endswith(f"/{holder}") for holder in _HOLDERS
+    )
+
+
+def _names(path: str) -> str:
     parts = path.replace("\\", "/").split("/")
     # Windows opens `.git.` and `.git ` as `.git`.
-    names = "/".join(
-        part.rstrip(". ").lower() for part in parts if part not in ("", ".")
+    return "/".join(
+        part.rstrip(". ").lower() for part in parts if part not in ("", ".", "..")
     )
-    return any(f"/{entry}/" in f"/{names}/" for entry in _PROTECTED_PATHS)
 
 
 def is_secret_file(path: str) -> bool:

@@ -15,3 +15,6 @@ refused where nobody can answer, unchanged in `bypass`, and no wider for a subag
 data in `domain/secret_files.py`; it applies inside the project only (outside already asks).
 "Always" covers one path. A terminal command that names one asks, even to read it: the match
 is a safety net, not a sandbox.
+Links are followed before the `..` after them; the question and the stored grant name what the
+link leads to, for secret files and outside writes too. A command that makes a link to a protected
+file or to a folder that holds one asks.

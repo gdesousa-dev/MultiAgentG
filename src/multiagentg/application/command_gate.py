@@ -83,7 +83,7 @@ ejecución es de infraestructura.
 import glob
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -99,6 +99,7 @@ from multiagentg.application.gate_rutas import (
     dispositivo_de_windows,
     es_incierta,
     forma_canonica,
+    forma_resuelta,
     formas_canonicas,
     formas_para_reglas,
     governing_rule_among,
@@ -145,6 +146,7 @@ from multiagentg.domain.secret_files import (
     Grant,
     is_protected_file,
     is_secret_file,
+    leads_to_protected,
 )
 
 __all__ = [
@@ -1055,6 +1057,13 @@ _PIECES = re.compile(r"""[\s'"`()\[\]{}=,;|<>@]+""")
 
 #: What makes an unquoted word a pattern that the shell expands into names.
 _WILDCARD = re.compile(r"[*?\[]")
+#: A command that makes a link or a junction.
+_MAKES_LINKS = re.compile(
+    r"(?<![\w.-])(?:ln|mklink|junction|createjunction|\w*symlink\w*|symboliclink"
+    r"|hardlink\w*|cp\s+(?:[^\s;|&]+\s+)*?(?:-[a-z]*[sl][a-z]*|--symbolic-link"
+    r"|--link))(?![\w-])",
+    re.IGNORECASE,
+)
 
 
 def _secret_words(
@@ -1088,36 +1097,54 @@ def _secret_files_of(
     guion: Analisis, contexto: ContextoDePuerta, directory: str | None
 ) -> Iterator[str]:
     """The secret files a script run in `directory` names or reaches."""
-    for word, pattern in _secret_words(guion):
-        path = forma_canonica(word, contexto.variables, directory)
+
+    def judged(word: str, written: bool) -> Iterator[str]:
+        followed = forma_resuelta(word, contexto.variables, directory)
+        if followed and is_secret_file(followed):
+            yield followed
+        elif written and is_secret_file(word):
+            yield forma_canonica(word, contexto.variables, directory)
+
+    for word, pattern in _secret_words(guion, bool):
         if not pattern:
-            yield path
+            yield from judged(word, True)
         # As the shell does, `*` does not reach a name that starts with a dot.
         elif directory:
+            path = forma_canonica(word, contexto.variables, directory)
             for match in sorted(glob.glob(os.path.join(directory, path))):
-                if is_secret_file(match):
-                    yield forma_canonica(match, contexto.variables, directory)
+                yield from judged(match, True)
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(path).replace("\\", "/")
 
 
 def _protected(path: str, contexto: ContextoDePuerta, project: str | None) -> bool:
-    """Whether a canonical path is a protected file inside the project, as
-    written or once its links are followed."""
+    """Whether a canonical path is a protected file inside the project."""
     if not project:
         return is_protected_file(path)
-    if fuera_del_proyecto(path, project):
-        return False
     root = forma_canonica(project, contexto.variables, None)
-    for name, base in (
-        (path, root),
-        (os.path.realpath(path), os.path.realpath(root)),
-    ):
-        name, base = name.replace("\\", "/"), base.replace("\\", "/")
-        base = base.rstrip("/") + "/"
-        if name.casefold().startswith(base.casefold()):
-            name = name[len(base) :]
-        if is_protected_file(name):
-            return True
+    # A UNC path is not looked up: that reaches the network.
+    for name in (path,) if path.startswith("//") else (path, _real(path)):
+        for base in (root, _real(root)):
+            prefix = base.rstrip("/") + "/"
+            if name.casefold().startswith(prefix.casefold()) and is_protected_file(
+                name[len(prefix) :]
+            ):
+                return True
     return False
+
+
+def _holds_protected(
+    word: str, path: str, contexto: ContextoDePuerta, project: str | None
+) -> bool:
+    """Whether a link to `path` would reach a protected file."""
+    if leads_to_protected(word):
+        return True
+    if not project:
+        return False
+    root = forma_canonica(project, contexto.variables, None).rstrip("/")
+    return f"{root}/".casefold().startswith(path.rstrip("/").casefold() + "/")
 
 
 def _folder_of(path: str) -> str:
@@ -1133,9 +1160,15 @@ def _grants_of_command(
         Grant(SECRET, path)
         for path in _secret_files_of(guion, contexto, directories[-1])
     ]
-    for word, _ in _secret_words(guion, lambda piece: bool(piece)):
+    links = _MAKES_LINKS.search(" ".join(one.original for one in guion.invocaciones))
+    for word, _ in _secret_words(guion, bool):
         path = forma_canonica(word, contexto.variables, directories[-1])
-        if _protected(path, contexto, project):
+        followed = forma_resuelta(word, contexto.variables, directories[-1])
+        if followed and _protected(followed, contexto, project):
+            needed.append(Grant(PROTECTED, followed))
+        elif _protected(path, contexto, project) or (
+            links and _holds_protected(word, path, contexto, project)
+        ):
             needed.append(Grant(PROTECTED, path))
     if project:
         for directory in directories:
@@ -1144,6 +1177,9 @@ def _grants_of_command(
                     canonical, outside = forma_fuera(
                         form, contexto.variables, directory, project
                     )
+                    followed = forma_resuelta(form, contexto.variables, directory)
+                    if followed and fuera_del_proyecto(_real(followed), _real(project)):
+                        canonical, outside = followed, True
                     if (
                         outside
                         and not es_incierta(canonical)
@@ -1166,24 +1202,34 @@ def _grants_of_resource(
     """The same for the path a tool reads or edits."""
     if recurso is None or recurso[0] not in _HERRAMIENTAS_DE_RUTA:
         return ()
-    needed: list[Grant] = []
-    for path in formas_canonicas(recurso[1], contexto.variables, cwd, literal=True):
-        if is_secret_file(path):
-            needed.append(Grant(SECRET, path))
-        if (
-            recurso[0] == "edit"
-            and plan_file is None
-            and _protected(path, contexto, cwd)
-        ):
-            needed.append(Grant(PROTECTED, path))
-        if (
-            recurso[0] == "edit"
-            and plan_file is None
-            and cwd
-            and fuera_del_proyecto(path, cwd)
-            and veredicto_externo(contexto.reglas, path, contexto.variables) != "allow"
-        ):
-            needed.append(Grant(FOLDER, _folder_of(path)))
+    written = formas_canonicas(recurso[1], contexto.variables, cwd, literal=True)
+    followed = forma_resuelta(recurso[1], contexto.variables, cwd, literal=True)
+
+    def named(matches: Callable[[str], bool]) -> Sequence[str]:
+        """What a link leads to if that matches, else the path as written."""
+        if followed and matches(followed):
+            return (followed,)
+        return [path for path in written if matches(path)]
+
+    needed = [Grant(SECRET, path) for path in named(is_secret_file)]
+    if recurso[0] == "edit" and plan_file is None:
+        needed += [
+            Grant(PROTECTED, path)
+            for path in named(lambda path: _protected(path, contexto, cwd))
+        ]
+        if cwd:
+
+            def outside(path: str) -> bool:
+                if path == followed:
+                    left = fuera_del_proyecto(_real(path), _real(cwd))
+                else:
+                    left = fuera_del_proyecto(path, cwd)
+                return left and (
+                    veredicto_externo(contexto.reglas, path, contexto.variables)
+                    != "allow"
+                )
+
+            needed += [Grant(FOLDER, _folder_of(path)) for path in named(outside)]
     return tuple(dict.fromkeys(needed))
 
 

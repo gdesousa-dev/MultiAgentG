@@ -19,7 +19,14 @@ from multiagentg.application.command_gate import (
 from multiagentg.domain.risk import SecurityRisk
 from multiagentg.domain.risk.modes import PermissionMode
 from multiagentg.domain.risk.reglas import REGLAS_DEFECTO
-from multiagentg.domain.secret_files import KINDS, PROTECTED, Grant, is_protected_file
+from multiagentg.domain.secret_files import (
+    FOLDER,
+    KINDS,
+    PROTECTED,
+    SECRET,
+    Grant,
+    is_protected_file,
+)
 
 
 @pytest.fixture
@@ -131,3 +138,60 @@ def test_a_link_to_a_protected_folder_asks_too(repo: str) -> None:
     for decision in (edited, run):
         assert decision.accion is Accion.CONFIRMAR
         assert PROTECTED in {grant.kind for grant in decision.grants}
+
+
+def _link(link: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _asked(decision, kind: str) -> list[str]:
+    assert decision.accion is Accion.CONFIRMAR
+    return [grant.target for grant in decision.grants if grant.kind == kind]
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "path", "reached"),
+    [
+        (PROTECTED, "repo/.git/hooks", "way/pre-commit", ".git/hooks/pre-commit"),
+        (PROTECTED, "repo/.git/hooks", "way/../config", ".git/config"),
+        (SECRET, "away/.ssh", "way/known", "away/.ssh/known"),
+        (SECRET, "away/.ssh/sub", "way/../known", "away/.ssh/known"),
+        (FOLDER, "away/sub", "way/x", "away/sub"),
+        (FOLDER, "away/sub", "way/../x", "away"),
+    ],
+)
+def test_what_a_link_reaches_is_judged_and_named(
+    tmp_path: Path, repo: str, kind: str, target: str, path: str, reached: str
+) -> None:
+    _link(Path(repo, "way"), tmp_path / target)
+    for decision in (
+        _edit(repo, path, _context()),
+        decidir_comando(f"echo x > {path}", _context(), repo),
+    ):
+        assert any(named.endswith(reached) for named in _asked(decision, kind))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ln -s .git shortcut",
+        "ln -s ../.github sub/shortcut",
+        "ln -s . shortcut",
+        "cp -s .mcp.json shortcut",
+        "cmd /c mklink /J shortcut .vscode",
+        "New-Item -ItemType Junction -Path shortcut -Target .claude",
+    ],
+)
+def test_a_command_that_links_to_one_asks(repo: str, command: str) -> None:
+    assert _asked(decidir_comando(command, _context(), repo), PROTECTED)
+
+
+def test_a_link_between_ordinary_folders_is_made_unasked(repo: str) -> None:
+    decision = decidir_comando("ln -s src shortcut", _context(), repo)
+    assert PROTECTED not in {grant.kind for grant in decision.grants}

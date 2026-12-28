@@ -25,6 +25,7 @@ tal cual y el que abriría Windows, y manda la más estricta.
 Sin efectos: las variables de entorno llegan ya leídas.
 """
 
+import os
 import posixpath
 import re
 from collections.abc import Iterator
@@ -38,6 +39,7 @@ __all__ = [
     "dispositivo_de_windows",
     "es_incierta",
     "forma_canonica",
+    "forma_resuelta",
     "formas_canonicas",
     "formas_para_reglas",
     "governing_rule_among",
@@ -117,6 +119,34 @@ def _anclada(ruta: str, cwd: str | None) -> str:
     if cwd and not (ruta.startswith("/") or _UNIDAD.match(ruta)):
         ruta = posixpath.join(cwd.replace("\\", "/"), ruta)
     return posixpath.normpath(ruta)
+
+
+def forma_resuelta(
+    texto: str, variables: Variables, cwd: str | None, *, literal: bool = False
+) -> str:
+    """The file `texto` opens through a link, or "" when it crosses none.
+
+    Each link is followed before the `..` after it, which normalising the text
+    first would lose.
+    """
+    tabla = {nombre.upper(): valor for nombre, valor in variables}
+    ruta = (texto if literal else _expandir(texto, tabla)).replace("\\", "/")
+    if cwd and not (ruta.startswith("/") or _UNIDAD.match(ruta)):
+        ruta = posixpath.join(cwd.replace("\\", "/"), ruta)
+    # A UNC path is not looked up: that reaches the network.
+    anchored = ruta.startswith("/") or _UNIDAD.match(ruta)
+    if not anchored or ruta.startswith("//") or (not literal and es_incierta(ruta)):
+        return ""
+    drive, rest = os.path.splitdrive(ruta)
+    followed, linked = drive + "/", False
+    for part in rest.split("/"):
+        if part == "..":
+            followed = os.path.dirname(followed)
+        elif part not in ("", "."):
+            followed = os.path.join(followed, part)
+            if os.path.islink(followed) or os.path.isjunction(followed):
+                followed, linked = os.path.realpath(followed), True
+    return followed.replace("\\", "/") if linked else ""
 
 
 def _componente_en_windows(nombre: str) -> str:
