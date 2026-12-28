@@ -76,6 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $head = git -C "$env:USERPROFILE\MultiAgentG" rev-parse HEAD
           if ($head -ne $env:NEW_REF) { throw "installed $head, wanted $env:NEW_REF" }
+          # Earlier versions wrote here. The one under test must not bring it back.
+          Remove-Item -LiteralPath "$env:USERPROFILE\.openhands" -Recurse -Force -ErrorAction Ignore
       - name: Restart and find the conversation
         run: python scripts/install_smoke.py find --mag "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" --file "$env:RUNNER_TEMP\conversation"
       - name: Uninstall, nothing left
@@ -83,8 +85,8 @@ jobs:
           & "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" uninstall --purge --yes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath "$env:USERPROFILE\MultiAgentG" -Recurse -Force
-          # `work` is the user's project folder; the rest belongs to uv, npm and Windows.
-          python scripts/install_smoke.py left --home $env:USERPROFILE --file "$env:RUNNER_TEMP\before.json" --tool work --tool .local/bin --tool AppData/Local/uv --tool AppData/Roaming/uv --tool AppData/Local/npm-cache --tool AppData/Roaming/npm --tool AppData/Local/Microsoft --tool AppData/Roaming/Microsoft --tool AppData/Local/Temp
+          # `work` and `Mi proyecto` (first start) are the user's project folders; the rest belongs to uv, npm and Windows.
+          python scripts/install_smoke.py left --home $env:USERPROFILE --file "$env:RUNNER_TEMP\before.json" --tool work --tool 'Mi proyecto' --tool .local/bin --tool AppData/Local/uv --tool AppData/Roaming/uv --tool AppData/Local/npm-cache --tool AppData/Roaming/npm --tool AppData/Local/Microsoft --tool AppData/Roaming/Microsoft --tool AppData/Local/Temp
 
   linux:
     name: linux
@@ -130,6 +132,8 @@ jobs:
           git fetch origin
           git checkout --detach "$REF"
           uv sync --locked
+          # Earlier versions wrote here. The one under test must not bring it back.
+          rm -rf "$HOME/.openhands"
           EOF
       - name: Restart and find the conversation
         run: sudo -iu magtest python3 /tmp/install_smoke.py find --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
@@ -140,5 +144,5 @@ jobs:
           uv run mag uninstall --purge --yes
           cd
           rm -rf MultiAgentG
-          python3 /tmp/install_smoke.py left --home "$HOME" --file /tmp/smoke/before.json --tool work --tool .cache/uv --tool .local/share/uv
+          python3 /tmp/install_smoke.py left --home "$HOME" --file /tmp/smoke/before.json --tool work --tool "Mi proyecto" --tool .cache/uv --tool .local/share/uv
           EOF

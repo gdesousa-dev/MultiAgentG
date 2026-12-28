@@ -2199,3 +2199,40 @@ def test_f0_does_not_need_ping_to_reach_github(repo_root, tmp_path):
         check=False,
     )
     assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+
+
+def test_the_smoke_pipe_carries_no_byte_order_mark(repo_root):
+    """Windows PowerShell 5.1 gives the child's input pipe the console's encoding.
+    With a UTF-8 console a byte order mark went first, the server took the whole
+    frame for a bare token and F7 got 401 until it gave up."""
+    script = repo_root / "scripts" / "install-mag.ps1"
+    orden = (
+        f". '{script}' -Help | Out-Null; "
+        "try { [Console]::InputEncoding = [Text.Encoding]::UTF8 } catch { }; "
+        "$i = New-Object Diagnostics.ProcessStartInfo; "
+        f"$i.FileName = '{sys.executable}'; "
+        "$i.Arguments = '-c \"import sys;print(sys.stdin.buffer.read(1).hex())\"'; "
+        "$i.UseShellExecute = $false; $i.RedirectStandardInput = $true; "
+        "$i.RedirectStandardOutput = $true; "
+        "$p = Start-ProcessWithPlainPipe -StartInfo $i; "
+        "$p.StandardInput.WriteLine('m'); $p.StandardInput.Close(); "
+        "Write-Output ('first=' + $p.StandardOutput.ReadToEnd().Trim())"
+    )
+    resultado = subprocess.run(
+        [_powershell_del_instalador(), "-NoProfile", "-Command", orden],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert "first=6d" in resultado.stdout, resultado.stdout + resultado.stderr
+
+
+def test_the_smoke_chats_with_the_default_profile(repo_root):
+    """`model` in `/v1/chat/completions` names a profile, not a model: sending
+    `qwen3:8b` answered 404 and ended a script install with the local brain."""
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _function_body(texto, "Invoke-FinalSmoke")
+    assert '$chatBody["model"]' not in smoke
+    assert "Start-ProcessWithPlainPipe" in smoke

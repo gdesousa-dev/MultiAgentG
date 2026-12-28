@@ -156,32 +156,37 @@ def chat(port: int, token: str) -> None:
         raise SystemExit(f"the configured brain did not answer: {body[:2000]}")
 
 
-def create(mag: str, saved: Path) -> None:
+def converse(port: int, token: str) -> str:
+    """A new conversation of the agent, up to the reply of the model."""
     work = Path.home() / "work"
     work.mkdir(exist_ok=True)
+    llm = {
+        "model": f"openai/{MODEL}",
+        "api_key": "x",
+        "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
+        "usage_id": "agent",
+    }
+    text = [{"type": "text", "text": "hello"}]
+    status, body = ask(
+        port,
+        "/api/conversations",
+        token,
+        {
+            "agent": {"llm": llm, "tools": []},
+            "workspace": {"working_dir": str(work)},
+            "initial_message": {"role": "user", "content": text, "run": True},
+        },
+    )
+    expect("create conversation", status, 201, body)
+    conversation = json.loads(body)["id"]
+    until("the reply", lambda: replied(port, token, conversation), 120)
+    return conversation
+
+
+def create(mag: str, saved: Path) -> None:
     with server(mag) as (port, token):
         chat(port, token)
-        llm = {
-            "model": f"openai/{MODEL}",
-            "api_key": "x",
-            "base_url": f"http://127.0.0.1:{LLM_PORT}/v1",
-            "usage_id": "agent",
-        }
-        text = [{"type": "text", "text": "hello"}]
-        status, body = ask(
-            port,
-            "/api/conversations",
-            token,
-            {
-                "agent": {"llm": llm, "tools": []},
-                "workspace": {"working_dir": str(work)},
-                "initial_message": {"role": "user", "content": text, "run": True},
-            },
-        )
-        expect("create conversation", status, 201, body)
-        conversation = json.loads(body)["id"]
-        until("the reply", lambda: replied(port, token, conversation), 120)
-        saved.write_text(conversation, encoding="utf-8")
+        saved.write_text(converse(port, token), encoding="utf-8")
 
 
 def find(mag: str, saved: Path) -> None:
@@ -192,6 +197,7 @@ def find(mag: str, saved: Path) -> None:
         if not replied(port, token, conversation):
             raise SystemExit("the conversation came back without its reply")
         chat(port, token)
+        converse(port, token)
 
 
 def files(home: Path) -> set[str]:

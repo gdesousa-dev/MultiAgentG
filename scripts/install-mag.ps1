@@ -109,9 +109,6 @@ function Write-InstallProgress {
     $percentComplete = [math]::Round(($script:ProgressCurrent / $script:ProgressTotal) * 100)
     Write-Progress -Activity "Instalando MultiAgentG" -Status $Message -PercentComplete $percentComplete
 }
-# Modelo del perfil por defecto: lo fija F6 (Invoke-BrainWizard) y lo consume
-# F7 (Invoke-FinalSmoke) para el chat real; $null = el servidor usa su defecto.
-$script:DefaultChatModel = $null
 
 # Checkout del repo en la maquina destino (F1 lo clona; F3 y F4 trabajan en el).
 $checkoutBase = $env:USERPROFILE
@@ -1324,12 +1321,6 @@ function Invoke-BrainWizard {
         }
         $brainsPath = Join-Path $script:StateDir "brains.toml"
         Save-BrainsToml -Path $brainsPath -Lines (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines)
-        if ($defaultProfile -eq "local") {
-            $script:DefaultChatModel = $localModel
-        }
-        else {
-            $script:DefaultChatModel = $remoteModel
-        }
         # P-030: la clave nueva ya esta en el almacen protegido y brains.toml
         # escrito. Los sitios en claro que dejaban las instalaciones anteriores
         # (el `.env` del estado y las variables MAG_BRAIN_* de usuario) ya no se
@@ -1355,6 +1346,24 @@ function Format-ChannelFrame {
     $tokenEscapado = $Token.Replace('\', '\\').Replace('"', '\"')
     $aprobacionEscapada = $Approval.Replace('\', '\\').Replace('"', '\"')
     return ('mag-canal-v1 {{"token":"{0}","approval":"{1}"}}' -f $tokenEscapado, $aprobacionEscapada)
+}
+
+function Start-ProcessWithPlainPipe {
+    # Windows PowerShell 5.1 gives the child's input pipe the console's encoding,
+    # and with a UTF-8 console it writes a byte order mark first: the server then
+    # takes the whole frame for another token and answers 401.
+    param([Diagnostics.ProcessStartInfo] $StartInfo)
+
+    $previous = $null
+    try {
+        $previous = [Console]::InputEncoding
+        [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+    }
+    catch { $previous = $null } # no console, no preamble
+    try { return [Diagnostics.Process]::Start($StartInfo) }
+    finally {
+        if ($null -ne $previous) { try { [Console]::InputEncoding = $previous } catch { } }
+    }
 }
 
 function Invoke-FinalSmoke {
@@ -1410,7 +1419,7 @@ function Invoke-FinalSmoke {
         # The state where the product looks for brains.toml and its .env, same as
         # it was handed to the job before.
         $psi.EnvironmentVariables["MULTIAGENTG_HOME"] = $script:StateDir
-        $servidor = [System.Diagnostics.Process]::Start($psi)
+        $servidor = Start-ProcessWithPlainPipe -StartInfo $psi
         try {
             # The frame is written as soon as the child exists and the channel is
             # closed: the ephemeral part is the close (the server reads it once).
@@ -1439,9 +1448,6 @@ function Invoke-FinalSmoke {
             }
             Write-Host "P3 ok: /v1/models responde 200 con auth."
             $chatBody = @{ messages = @(@{ role = "user"; content = "di HOLA" }); max_tokens = 32 }
-            if (-not [string]::IsNullOrWhiteSpace($script:DefaultChatModel)) {
-                $chatBody["model"] = $script:DefaultChatModel
-            }
             $chatJson = $chatBody | ConvertTo-Json -Depth 4
             try {
                 $chatAnswer = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $smokePort + "/v1/chat/completions") -Method Post -Headers $smokeHeaders -Body $chatJson -ContentType "application/json" -TimeoutSec 120

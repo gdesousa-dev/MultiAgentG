@@ -1,3 +1,5 @@
+# Copyright (c) All-Hands-AI. Licencia MIT.
+# Modificado respecto al original (MAG, install). Ver THIRD_PARTY_NOTICES.md.
 """Persistence for shared LLM provider connections.
 
 A *provider connection* is a small, named bundle of the credential material an
@@ -39,6 +41,7 @@ from pydantic import (
 )
 
 from openhands.sdk.logger import get_logger
+from openhands.sdk.utils.path import get_user_persistence_dir
 from openhands.sdk.utils.pydantic_secrets import is_redacted_secret, serialize_secret
 
 
@@ -46,7 +49,6 @@ if TYPE_CHECKING:
     from openhands.sdk.utils.cipher import Cipher
 
 
-_DEFAULT_DIR: Final[Path] = Path.home() / ".openhands" / "provider-connections"
 _FILENAME: Final[str] = "provider_connections.json"
 _LOCK_TIMEOUT_SECONDS: Final[float] = 30.0
 
@@ -157,7 +159,8 @@ class ProviderConnectionStore:
     """
 
     def __init__(self, base_dir: Path | str | None = None) -> None:
-        self.base_dir = Path(base_dir) if base_dir is not None else _DEFAULT_DIR
+        default = get_user_persistence_dir() / "provider-connections"
+        self.base_dir = Path(base_dir) if base_dir is not None else default
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._path = self.base_dir / _FILENAME
         self._file_lock = FileLock(self.base_dir / ".provider-connections.lock")
