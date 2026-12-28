@@ -1872,8 +1872,10 @@ def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
     if recurso is None:
         return None
     identidad, argumentos = recurso
-    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
-    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+    servidor, herramienta = identidad.split(SEPARADOR_MCP)[-2:]
+    # With one server configured the identity keeps the `<server>_` the product
+    # puts on every tool name, and that one server is the usual Engram setup.
+    if herramienta.removeprefix(f"{servidor}_") not in _HERRAMIENTAS_DE_MEMORIA:
         return None
     vistos = hallazgos(argumentos)
     if not vistos:

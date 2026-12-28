@@ -403,3 +403,14 @@ def test_la_tanda_deja_pasar_la_herramienta_mcp_que_la_regla_permite(estado):
     assert pasar_por_la_puerta(herramientas, state, [accion], "ESPERA") is False
     assert state.bloqueadas == {}
     assert state.execution_status == "idle"
+
+
+def test_a_credential_is_refused_when_engram_is_the_only_server():
+    # With one server the listed name keeps the `engram_` the product puts on
+    # every tool, and the identity is built with it.
+    herramientas, accion = _memoria(
+        "engram_mem_save", "guardar token=ghp_ABCDEFGHIJKLMNOP"
+    )
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is Accion.DENEGAR
+    assert "memoria" in decision.motivo
