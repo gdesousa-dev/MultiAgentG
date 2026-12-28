@@ -122,6 +122,7 @@ from multiagentg.domain.commands.analisis import (
 )
 from multiagentg.domain.commands.dangerous import dangerous
 from multiagentg.domain.commands.escrituras import (
+    destinos_de_copia,
     destinos_de_escritura,
     escribe_sin_destino,
 )
@@ -1196,15 +1197,24 @@ def _grants_of_command(
     links = _MAKES_LINKS.search(" ".join(one.original for one in guion.invocaciones))
     pieces = [word for word, _ in _secret_words(guion, bool)]
     wholes = _whole_words(guion)
-    for word in dict.fromkeys((*pieces, *wholes)):
+    # A copy writes to the folder joined with the name of each source.
+    copied = dict.fromkeys(
+        form
+        for invocacion in guion.invocaciones
+        for word in destinos_de_copia(invocacion)
+        for form in word.formas
+    )
+    for word in dict.fromkeys((*pieces, *wholes, *copied)):
         reached = formas_resueltas(word, contexto.variables, directories[-1])
         followed = [path for path in reached if _protected(path, contexto, project)]
         needed += [Grant(PROTECTED, path) for path in followed]
-        if followed or word not in pieces:
+        if followed or not (word in pieces or word in copied):
             continue
         path = forma_canonica(word, contexto.variables, directories[-1])
-        if _protected(path, contexto, project) or (
-            links and _holds_protected(word, path, contexto, project)
+        if (
+            _protected(path, contexto, project)
+            or (links and _holds_protected(word, path, contexto, project))
+            or (word in copied and leads_to_protected(word))
         ):
             needed.append(Grant(PROTECTED, path))
     if project:

@@ -567,6 +567,18 @@ def escribe_sin_destino(invocacion: Invocacion) -> bool:
     return programa == "git" and _apply_escribe(invocacion.palabras)
 
 
+#: The programs that unpack or pack an archive.
+_ARCHIVAN = frozenset({"tar", "unzip", "expand-archive", "compress-archive"})
+
+
+def destinos_de_copia(invocacion: Invocacion) -> tuple[Palabra, ...]:
+    """What a copy, move or archive command writes; nothing for other programs."""
+    programa = (invocacion.programa or "").lower()
+    if programa in _COPIAN | _MUEVEN | _ARCHIVAN:
+        return destinos_de_escritura(invocacion)
+    return ()
+
+
 def destinos_de_escritura(invocacion: Invocacion) -> tuple[Palabra, ...]:
     """Las rutas que el comando escribe, crea, mueve o borra (ver el módulo).
 
