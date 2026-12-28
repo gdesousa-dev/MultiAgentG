@@ -23,7 +23,12 @@ from multiagentg.domain.plugin_selection import (
 from multiagentg.infrastructure import managed_config
 from multiagentg.infrastructure.agent_server import agent_server, diagnostics_route
 from multiagentg.infrastructure.agent_server.agent_server import create_app
-from multiagentg.infrastructure.plugins import lifecycle, registro, superficie
+from multiagentg.infrastructure.plugins import (
+    lifecycle,
+    registro,
+    superficie,
+    terminal,
+)
 from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
     PluginNoCargable,
@@ -39,6 +44,13 @@ from multiagentg.infrastructure.plugins.selection import (
     redacted_options,
 )
 from multiagentg.presentation import cli
+
+#: Documents the TOML library refuses with an error that is not a `ValueError`.
+_BEYOND_THE_PARSER = (
+    "[a]\nb = 1\n[a.b]\n",
+    "[t]\na = 1\n[t.a.b]\n",
+    "[a]\nc.d = 'x'\n[a.c]\n",
+)
 
 
 def _controls(*texts: str) -> list[Control]:
@@ -218,6 +230,7 @@ def test_the_jsonc_twins_are_read(capas):
         'control = ["A"]',
         'plugins = [{name = "x", source = "x"}]',
         'control = ["-a"]\noptions = {}',
+        *_BEYOND_THE_PARSER,
     ],
 )
 def test_an_invalid_project_document_drops_only_its_layer(capas, project):
@@ -232,7 +245,13 @@ def test_an_invalid_project_document_drops_only_its_layer(capas, project):
 
 @pytest.mark.parametrize(
     "system",
-    ["control = [", 'control = ["A"]', 'runtime = "javascript"', "control = {}"],
+    [
+        "control = [",
+        'control = ["A"]',
+        'runtime = "javascript"',
+        "control = {}",
+        *_BEYOND_THE_PARSER,
+    ],
 )
 def test_an_invalid_system_document_is_refused_and_nothing_is_loaded(
     capas, monkeypatch, system
@@ -253,6 +272,32 @@ def test_a_malformed_state_control_fails_the_whole_manifest(capas, control):
     result = capas(f"control = {control}\n")
     assert result.cargados == ()
     assert [name for name, _ in result.rechazados] == ["plugins.toml"]
+
+
+@pytest.mark.parametrize("state", _BEYOND_THE_PARSER)
+def test_a_state_document_the_parser_refuses_is_told_and_not_raised(capas, state):
+    result = capas(state)
+    assert [name for name, _ in result.rechazados] == ["plugins.toml"]
+    path = capas.root / "state/plugins.toml"
+    with pytest.raises(lifecycle.PluginLifecycleError):
+        lifecycle.leer_manifiesto(path)
+    with pytest.raises(PluginNoDeclarado):
+        terminal.leer_manifiesto(path)
+
+
+@pytest.mark.parametrize(
+    "project",
+    [
+        "control = [" + '"z",' * 257 + "]\n",
+        "control = []\n#" + "x" * 65_536 + "\n",
+    ],
+    ids=["entries", "bytes"],
+)
+def test_a_project_document_is_bounded(capas, project):
+    _found(capas, "a")
+    result = capas(project=project)
+    assert _on(result) == {"a": True}
+    assert [name for name, _ in result.avisos] == [".mag/plugins.toml"]
 
 
 def test_the_state_document_reads_controls_before_the_declarations(capas):

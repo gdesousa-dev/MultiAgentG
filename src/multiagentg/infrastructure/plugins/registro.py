@@ -32,6 +32,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from tomlkit.exceptions import TOMLKitError
+
 from multiagentg.domain.plugin_selection import SelectionDecision, parse_control
 from multiagentg.infrastructure.plugins.cargador import (
     PluginCargado,
@@ -213,7 +215,7 @@ def leer_estado(
         return (), ()
     try:
         doc = tomlkit.parse(texto)
-    except ValueError as exc:
+    except (ValueError, TOMLKitError) as exc:
         raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
     return validar_documento(doc, ruta.name), controles_de(doc, ruta.name)
 

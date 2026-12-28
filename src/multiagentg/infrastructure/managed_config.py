@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from tomlkit.exceptions import TOMLKitError
+
 #: The folder of the product inside each machine-wide location.
 APP = "multiagentg"
 
@@ -115,7 +117,8 @@ def read_source(
             return Source(kind, candidate, ERROR, error="is not UTF-8 text")
         try:
             data = parse(candidate, text)
-        except ValueError as exc:
+        # Some redefinitions leave the TOML library with no `ValueError` of its own.
+        except (ValueError, TOMLKitError) as exc:
             return Source(kind, candidate, ERROR, error=f"corrupt: {exc}")
         return Source(kind, candidate, PRESENT, data=data)
     return Source(kind, path, MISSING)

@@ -35,6 +35,10 @@ CARPETA_DEL_PROYECTO = ".mag"
 
 #: Characters of the reason of a supervisor failure.
 _TOPE_DE_MOTIVO = 200
+#: A project document comes with the repository, so it is bounded: each entry that
+#: names nothing is answered with a warning that carries the whole inventory.
+_TOPE_DE_BYTES_DE_PROYECTO = 64 * 1024
+_TOPE_DE_CONTROLES_DE_PROYECTO = 256
 _REGISTRO = logging.getLogger(__name__)
 
 
@@ -92,6 +96,13 @@ def _del_sistema() -> tuple[Control, ...]:
         raise managed_config.ManagedConfigError(f"{fuente.path}: {exc}") from exc
 
 
+def _desmedido(ruta: Path) -> bool:
+    """True for what is there and is not a file of a bounded size."""
+    if not ruta.exists():
+        return False
+    return not ruta.is_file() or ruta.stat().st_size > _TOPE_DE_BYTES_DE_PROYECTO
+
+
 def _del_proyecto(
     cwd: Path | str | None, del_estado: Path
 ) -> tuple[tuple[Control, ...], tuple[tuple[str, str], ...]]:
@@ -105,17 +116,25 @@ def _del_proyecto(
     ruta = Path(cwd) / CARPETA_DEL_PROYECTO / FICHERO
     if ruta.resolve() == del_estado.resolve():
         return (), ()
-    fuente = managed_config.read_source(
-        managed_config.PROJECT, ruta, _documento, jsonc=True
-    )
-    if fuente.status == managed_config.MISSING:
-        return (), ()
-    if fuente.status == managed_config.PRESENT:
-        try:
-            return _solo_control(fuente.data, managed_config.PROJECT), ()
-        except ValueError:
-            pass
-    nombre = f"{CARPETA_DEL_PROYECTO}/{fuente.path.name}"
+    # Sized before it is read: a link can point to what never ends.
+    gemelos = (ruta, ruta.with_suffix(".jsonc"))
+    leido = next((g for g in gemelos if _desmedido(g)), None)
+    if leido is None:
+        fuente = managed_config.read_source(
+            managed_config.PROJECT, ruta, _documento, jsonc=True
+        )
+        if fuente.status == managed_config.MISSING:
+            return (), ()
+        leido = fuente.path
+        if fuente.status == managed_config.PRESENT:
+            try:
+                controles = _solo_control(fuente.data, managed_config.PROJECT)
+            except ValueError:
+                pass
+            else:
+                if len(controles) <= _TOPE_DE_CONTROLES_DE_PROYECTO:
+                    return controles, ()
+    nombre = f"{CARPETA_DEL_PROYECTO}/{leido.name}"
     return (), ((nombre, "documento de proyecto no válido: se ignora su capa"),)
 
 

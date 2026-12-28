@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from tomlkit.exceptions import TOMLKitError
+
 from multiagentg.domain.plugin_selection import is_plugin_id, matches, parse_control
 from multiagentg.infrastructure.plugins.config import activado
 from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
@@ -178,7 +180,7 @@ def leer_manifiesto(ruta: Path | None = None) -> tuple[Entrada, ...]:
         return ()
     try:
         doc = tomlkit.parse(texto)
-    except ValueError as exc:
+    except (ValueError, TOMLKitError) as exc:
         raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
     for clave in doc:
         if clave != CLAVE:

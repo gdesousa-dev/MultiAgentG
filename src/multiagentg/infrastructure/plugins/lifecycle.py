@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 import tomlkit
+from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import AoT
 
 from multiagentg.infrastructure.managed_config import ManagedConfigError
@@ -130,7 +131,7 @@ def leer_manifiesto(ruta: Path) -> Manifiesto:
         raise PluginLifecycleError(f"{ruta.name} no es UTF-8: {exc}") from exc
     try:
         documento = tomlkit.parse(texto)
-    except ValueError as exc:
+    except (ValueError, TOMLKitError) as exc:
         raise PluginLifecycleError(f"{ruta.name} corrupto: {exc}") from exc
     try:
         declaraciones = registro_declarado.validar_documento(documento, ruta.name)

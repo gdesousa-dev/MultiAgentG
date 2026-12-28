@@ -194,7 +194,7 @@ control = ["-team.*", "team.status"]
 The arrays are read one after another, so the system layer has the last word.
 The project layer never turns on what the state layer turned off (ADR-0088).
 There is no macOS managed-preferences layer for plugins yet. An invalid project
-document is ignored with a warning; an invalid system document stops the read.
+document, or one over 64 KiB or 256 entries, is ignored with a warning; an invalid system document stops the read.
 
 A plugin that is off is listed with `enabled=false` and is not loaded, so it
 takes no place under the cap. No entry creates a plugin, a hook or a source. An
