@@ -150,6 +150,21 @@ patron = "aide"
 veredicto = "deny"
 
 [[agents]]
+name = "strict"
+brain = "fake"
+permission = "bypass"
+[[agents.reglas]]
+herramienta = "edit"
+patron = "*forbidden*"
+veredicto = "deny"
+
+[[agents]]
+name = "bounded"
+brain = "fake"
+permission = "bypass"
+tools = ["terminal", "subagent"]
+
+[[agents]]
 name = "aide"
 brain = "fake"
 mode = "subagent"
@@ -356,7 +371,7 @@ def told(cid, count):
     return notices(cid)
 
 
-def conversation():
+def conversation(tools=("subagent", "file_editor")):
     created = client.post(
         "/api/conversations",
         headers=SESSION,
@@ -368,7 +383,7 @@ def conversation():
                     "api_key": "k",
                     "usage_id": "agent",
                 },
-                "tools": [{"name": "subagent"}, {"name": "file_editor"}],
+                "tools": [{"name": name} for name in tools],
             },
             "workspace": {"working_dir": str(work)},
             "autotitle": False,
@@ -442,8 +457,11 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
     out["writer"] = ask(
         cid, prompt=f"WRITE {(work / 'made.txt').as_posix()}", background=False
     )
+    # The parent is given the tool whose factory brings delegation ones: a child
+    # has no tool its parent lacks.
+    nesting = conversation(tools=("subagent", "file_editor", "disguised"))
     out["nested"] = [
-        ask(cid, agent="nester", prompt=f"NEST {name}", background=False)
+        ask(nesting, agent="nester", prompt=f"NEST {name}", background=False)
         for name in ("subagent", "task", "delegate")
     ]
     out["nested_directly"] = nested
@@ -471,6 +489,30 @@ with TestClient(server, base_url="http://127.0.0.1") as client:
         for k in parent.conversation_stats.usage_to_metrics
         if k.startswith(("task:", "subagent:"))
     )
+
+    # What binds the parent binds its child: in the background, and continued.
+    def write(name):
+        return f"WRITE {(work / name).as_posix()}"
+
+    select("strict")
+    strict = conversation()
+    started = ask(strict, prompt=write("forbidden-background.txt"))
+    out["inherited_notice"] = told(strict, 1)[0]["llm_message"]["content"][0]["text"]
+    bound = started["observed"][0]["sessionID"]
+    ask(strict, prompt=write("forbidden-again.txt"), sessionID=bound, background=False)
+    out["forbidden"] = sorted(p.name for p in work.glob("forbidden*"))
+    select("bounded")
+    before = len(asked)
+    out["bounded"] = ask(conversation(), prompt="list", background=False)
+    out["bounded_tools"] = [
+        sorted(a["tools"]) for a in asked[before:] if a["model"] == "fake-model"
+    ]
+    select("boss")
+
+    # A parent opened with fewer tools than it declares lends none it lacks.
+    bare = conversation(tools=("subagent",))
+    ask(bare, prompt=write("ungiven.txt"), background=False)
+    out["ungiven"] = sorted(p.name for p in work.glob("ungiven*"))
 
     # Closing the parent waits for the child at work.
     last = conversation()
@@ -714,3 +756,19 @@ def test_a_child_spends_within_what_is_left_to_its_parent(result):
 def test_closing_the_parent_leaves_no_child_at_work(result):
     assert result["alive_after_close"] == []
     assert len(result["closed_notice"]) == 1
+
+
+def test_a_child_is_bound_by_its_parent_in_the_background_and_continued(result):
+    assert result["forbidden"] == []
+    assert "denies" in result["inherited_notice"] or (
+        "deniega" in result["inherited_notice"]
+    )
+
+
+def test_a_child_has_no_tool_its_parent_does_not_declare(result):
+    [tools] = result["bounded_tools"]
+    assert "file_editor" not in tools
+
+
+def test_a_child_has_no_tool_its_parents_conversation_was_not_given(result):
+    assert result["ungiven"] == []

@@ -23,6 +23,7 @@ import functools
 import importlib
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -61,6 +62,8 @@ _DESTINATION: ContextVar[tuple[int, str] | str | None] = ContextVar(
     "mag_subagent_destination", default=None
 )
 _CATALOG_CWD: ContextVar[str | None] = ContextVar("mag_catalog_cwd", default=None)
+#: The conversation whose call is being made: what its child is bound by.
+_PARENT: ContextVar[object] = ContextVar("mag_subagent_parent", default=None)
 
 #: Where a server's destination is kept: on its own conversation service and on
 #: each conversation that service runs, so two servers never share one.
@@ -83,6 +86,16 @@ DELEGATION_SPECS: Final = DELEGATION_TOOLS | {"task_tool_set"}
 #: count of iterations and lets a follow-up in between a call and its result.
 _CONFIRMATION: Final = "never_confirm"
 
+#: A tool that only reads, and the others that do the same: a child may have it
+#: when its parent's conversation was given any of them. Nothing that changes
+#: something stands in for another one.
+_ALSO_DONE_BY: Final = {
+    "grep": ("terminal", "file_editor"),
+    "glob": ("terminal", "file_editor"),
+    "webfetch": ("terminal",),
+    "websearch": ("terminal",),
+}
+
 
 class SubagentRefused(ValueError):
     """A subagent that does not run; the message says why."""
@@ -93,21 +106,27 @@ class SubagentRefused(ValueError):
 
 @contextlib.contextmanager
 def invocation_context(
-    cwd: str | None, destination: tuple[int, str] | str | None
+    cwd: str | None,
+    destination: tuple[int, str] | str | None,
+    parent: object = None,
 ) -> Iterator[None]:
-    """The parent's directory and its server's destination, for one call."""
+    """The parent and its directory and server's destination, for one call."""
     cwd_token = _CWD.set(cwd)
     destination_token = _DESTINATION.set(destination)
+    parent_token = _PARENT.set(parent)
     try:
         yield
     finally:
+        _PARENT.reset(parent_token)
         _DESTINATION.reset(destination_token)
         _CWD.reset(cwd_token)
 
 
 def context_of(parent) -> contextlib.AbstractContextManager[None]:
     """The context of a call this conversation makes."""
-    return invocation_context(_working_dir(parent), getattr(parent, _BOUND, None))
+    return invocation_context(
+        _working_dir(parent), getattr(parent, _BOUND, None), parent
+    )
 
 
 def current_invocation() -> tuple[str, tuple[int, str] | str]:
@@ -137,6 +156,41 @@ def subagent_definition(agent_id: object, cwd: str | None) -> AgentDefinition:
 def tools_of(defn: AgentDefinition) -> tuple[str, ...]:
     """The tools a child is built with: a subagent starts no other subagent."""
     return tuple(name for name in defn.tools or TOOLS if name not in DELEGATION_SPECS)
+
+
+def _within_given(names: tuple[str, ...], conversation: object) -> tuple[str, ...]:
+    """`names` within what this conversation was given, whatever its agent declares."""
+    agent = getattr(conversation, "agent", None)
+    if agent is None:
+        return names
+    only = agent.filter_tools_regex
+    given = {
+        tool.name for tool in agent.tools if only is None or re.match(only, tool.name)
+    }
+    return tuple(name for name in names if given & {name, *_ALSO_DONE_BY.get(name, ())})
+
+
+def tools_within(defn: AgentDefinition, cwd: str) -> tuple[str, ...]:
+    """The tools of a child, within those of everyone above it.
+
+    Those its parent's conversation was given, which already are within the ones of
+    the conversations above, and those every agent above it declares. An agent
+    that declares no tools narrows nothing.
+    """
+    conversation = _PARENT.get()
+    kept = _within_given(tools_of(defn), conversation)
+    parent = getattr(conversation, "state", None)
+    for launcher in callers.launchers_above(parent):
+        if launcher.agent is None:
+            try:
+                above = gate_ejecucion.primary_in_force(cwd)
+            except (mag_api.MagApiError, ManagedConfigError, KeyError, ValueError) as e:
+                raise SubagentRefused(f"its parent has no agent to run as: {e}") from e
+        else:
+            above = subagent_definition(launcher.agent, cwd)
+        if above is not None and above.tools:
+            kept = tuple(name for name in kept if name in above.tools)
+    return kept
 
 
 def vendor_definition(defn: AgentDefinition):
@@ -186,7 +240,7 @@ def _builder(agent_id: str):
         return Agent(
             agent_context=context,
             llm=llm,
-            tools=[Tool(name=name) for name in tools_of(defn)],
+            tools=[Tool(name=name) for name in tools_within(defn, cwd)],
             condenser=default_condenser(summarizer),
         )
 
@@ -350,7 +404,7 @@ def bind_service(service, destination) -> None:
         _bind(event_service, destination)
 
 
-def _record_opened(child, agent_id: str, parent_id: str) -> None:
+def _record_opened(child, agent_id: str, parent) -> None:
     """Leave the record that makes this conversation a subagent's, while it is open."""
     cwd, destination = current_invocation()
     caller = callers.Caller(
@@ -359,7 +413,20 @@ def _record_opened(child, agent_id: str, parent_id: str) -> None:
         overlay=subagent_definition(agent_id, cwd).request,
         child=True,
     )
-    callers.record_child(child.state, parent_id, caller)
+
+    def stopped() -> bool:
+        token = child.cancel_token
+        return token is not None and token.is_cancelled
+
+    callers.record_child(
+        child.state,
+        str(parent.state.id),
+        caller,
+        callers.launchers_above(parent.state),
+        # A server without a port of its own (`mag run`, the editor protocol) has
+        # no user who could reach the tray: nothing is asked there.
+        None if destination == DIRECT else stopped,
+    )
 
 
 def _wrap_manager() -> None:
@@ -403,7 +470,7 @@ def _wrap_manager() -> None:
                 **child.state.tags,
                 **callers.tags_of_child(agent_id, parent_id),
             }
-        _record_opened(child, agent_id, parent_id)
+        _record_opened(child, agent_id, self.parent_conversation)
         return child
 
     def _evict_task(self, task):
@@ -421,7 +488,7 @@ def _wrap_manager() -> None:
         # The vendor opens it again without the limits of a run, so a child that
         # is continued would lose the ones it was created with.
         parent = self.parent_conversation
-        _record_opened(resumed.conversation, subagent_type, str(parent.state.id))
+        _record_opened(resumed.conversation, subagent_type, parent)
         resumed.conversation.max_iteration_per_run = parent.max_iteration_per_run
         resumed.conversation.max_budget_per_run = parent.max_budget_per_run
         return resumed

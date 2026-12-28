@@ -5,7 +5,7 @@ the system directory. Only the state document declares plugins; the other two
 carry a `control` array and nothing else. The grammar and the matcher are the
 domain's (`domain.plugin_selection`); what a layer may do is decided here.
 
-A project may only disable (ADR-0087): its entries never turn on what the state
+A project may only disable (ADR-0088): its entries never turn on what the state
 layer turned off.
 """
 

@@ -18,7 +18,7 @@ itself holds:
 import contextlib
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -58,16 +58,44 @@ class Caller:
 
 
 @dataclass(frozen=True, slots=True)
+class Launcher:
+    """One of the conversations a subagent comes from: what bounds it."""
+
+    #: The subagent that conversation runs as; None for a primary one, which runs
+    #: as the agent in force.
+    agent: str | None = None
+    #: Its state, for the confirmation policy it runs under.
+    state: Any = None
+
+
+#: Who launched a conversation this server has no record of launching: the primary.
+_THE_PRIMARY: Final = (Launcher(),)
+
+
+class _RecordedTags(dict[str, str]):
+    """The tags of a record, which also knows who launched the child. That is of the
+    record only: it is never written with the conversation nor read from one."""
+
+    def __init__(self, tags: dict[str, str], launchers: tuple[Launcher, ...]) -> None:
+        super().__init__(tags)
+        self.launchers = launchers
+
+
+@dataclass(frozen=True, slots=True)
 class _Child:
     state: Any
-    tags: dict[str, str]
+    tags: _RecordedTags
     caller: Caller
+    #: Whether its run was told to stop; None when no user can be asked for it.
+    stopped: Callable[[], bool] | None = None
 
 
 _LOCK = threading.Lock()
 #: By the identity of the state object, which each entry keeps alive: an id of
 #: conversation can be chosen by a client, and the object cannot.
 _CHILDREN: dict[int, _Child] = {}
+#: The children that wait for the user to answer.
+_ASKING: set[int] = set()
 
 
 def tags_of_child(agent_id: str, parent_id: str) -> dict[str, str]:
@@ -79,11 +107,20 @@ def tags_of_child(agent_id: str, parent_id: str) -> dict[str, str]:
     }
 
 
-def record_child(state: Any, parent_id: str, caller: Caller) -> None:
-    """This server opened this conversation as a subagent of another."""
-    tags = tags_of_child(caller.agent, parent_id)
+def record_child(
+    state: Any,
+    parent_id: str,
+    caller: Caller,
+    launchers: tuple[Launcher, ...] = _THE_PRIMARY,
+    stopped: Callable[[], bool] | None = None,
+) -> None:
+    """This server opened this conversation as a subagent of another.
+
+    `launchers` is the whole chain above it, from the primary down.
+    """
+    tags = _RecordedTags(tags_of_child(caller.agent, parent_id), launchers)
     with _LOCK:
-        _CHILDREN[id(state)] = _Child(state, tags, caller)
+        _CHILDREN[id(state)] = _Child(state, tags, caller, stopped)
 
 
 def forget_child(state: Any) -> None:
@@ -96,6 +133,43 @@ def _child_of(state: Any) -> _Child | None:
     with _LOCK:
         child = _CHILDREN.get(id(state))
     return child if child is not None and child.state is state else None
+
+
+def stop_signal(state: Any) -> Callable[[], bool] | None:
+    """What says this child was stopped, or None when no user can be asked for it."""
+    child = _child_of(state)
+    return None if child is None else child.stopped
+
+
+@contextlib.contextmanager
+def asking(state: Any) -> Iterator[None]:
+    """This child waits for the user while the block runs."""
+    with _LOCK:
+        _ASKING.add(id(state))
+    try:
+        yield
+    finally:
+        with _LOCK:
+            _ASKING.discard(id(state))
+
+
+def is_asking(state: Any) -> bool:
+    with _LOCK:
+        return id(state) in _ASKING
+
+
+def launchers_above(parent: Any) -> tuple[Launcher, ...]:
+    """The chain above a child that the conversation with this state opens."""
+    record = _child_of(parent)
+    if record is None:
+        return (Launcher(state=parent),)
+    above = launchers_of(record.tags)
+    return (*above, Launcher(record.caller.agent, parent))
+
+
+def launchers_of(tags: object) -> tuple[Launcher, ...]:
+    """Who launched the child with these believed tags."""
+    return tags.launchers if isinstance(tags, _RecordedTags) else _THE_PRIMARY
 
 
 def believed_tags(state: Any) -> object:

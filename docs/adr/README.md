@@ -141,4 +141,5 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0083](0083-stateless-local-harness-protocols-and-raycast-extension.md) | Stateless local harness protocols and a local Raycast extension | accepted | 2026-12-12 |
 | [0085](0085-local-brains-without-thinking-use-no-reasoning-effort.md) | Local brains without thinking use no reasoning effort | accepted | 2026-12-15 |
 | [0086](0086-the-stricter-rule-wins-over-a-project.md) | The stricter rule wins over a project (P-120) | in force | 2026-12-27 |
-| [0087](0087-a-project-only-disables-plugins.md) | A project only disables plugins | in force | 2026-12-27 |
+| [0087](0087-a-subagent-never-does-more-than-whoever-launched-it.md) | A subagent never does more than whoever launched it | in force | 2026-12-27 |
+| [0088](0088-a-project-only-disables-plugins.md) | A project only disables plugins | in force | 2026-12-27 |

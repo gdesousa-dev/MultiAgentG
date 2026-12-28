@@ -32,7 +32,11 @@ from openhands.sdk.utils.async_executor import DEFAULT_CLOSE_TIMEOUT
 from openhands.tools.task.manager import Task, TaskManager
 from pydantic import Field, field_validator
 
-from multiagentg.infrastructure.agent_server import background_events, subagentes
+from multiagentg.infrastructure.agent_server import (
+    background_events,
+    callers,
+    subagentes,
+)
 from multiagentg.infrastructure.agent_server.subagent_body import (
     ERROR,
     TOOL_NAME,
@@ -53,7 +57,7 @@ By default it works in the background: you are answered at once with its session
 
 A new subagent knows nothing of this conversation, so its `prompt` has to say all it needs. To continue one, pass its `sessionID` and the same `agent`: it remembers what it did. If it is still running, the prompt joins what it is doing.
 
-It works with its own model, tools and permissions, it has nobody to ask for a confirmation, and it cannot start other subagents.
+It works with its own model, tools and permissions, and it cannot start other subagents. What it would have to confirm is asked to the user, and it waits for the answer; while it waits you cannot send it another prompt.
 
 The agents you can name:
 {agents}
@@ -236,9 +240,15 @@ class SubagentTaskManager(TaskManager):
 
     def send(self, handle: str, prompt: str) -> None:
         visualizer = getattr(self.parent_conversation, "_visualizer", None)
-        self._open(handle).send_message(
-            prompt, sender=getattr(visualizer, "_name", None)
-        )
+        conversation = self._open(handle)
+        if callers.is_asking(conversation.state):
+            # The child holds its state while it waits: sending would hold the
+            # parent's call until the user answers.
+            raise subagentes.SubagentRefused(
+                "it is waiting for the user to confirm an action: send this once "
+                "that is answered"
+            )
+        conversation.send_message(prompt, sender=getattr(visualizer, "_name", None))
 
     def run(self, handle: str) -> None:
         self._run_until_finished(handle, self._open(handle))

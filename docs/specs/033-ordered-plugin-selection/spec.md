@@ -168,7 +168,7 @@ Pending.
 
 These override the requirements above.
 
-- **R3, R4 ([ADR-0087](../../adr/0087-a-project-only-disables-plugins.md)):** the project layer may
+- **R3, R4 ([ADR-0088](../../adr/0088-a-project-only-disables-plugins.md)):** the project layer may
   only disable. It never enables or re-enables what the state layer disabled.
 - **Layers:** r1 ships state, project and system. The managed layer is a later revision.
 - **R1:** no name that works today is refused. General declarations accept the new ids and the

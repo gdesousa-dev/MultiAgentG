@@ -1,4 +1,4 @@
-# ADR-0087 · A project only disables plugins
+# ADR-0088 · A project only disables plugins
 
 - **Status:** in force
 - **Date:** 2026-12-27

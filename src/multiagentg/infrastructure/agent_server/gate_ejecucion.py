@@ -87,10 +87,12 @@ vuelve a preguntar.
 
 import contextlib
 import functools
+import importlib
 import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -144,6 +146,7 @@ from multiagentg.domain.risk.mcp import (
     servidor_y_herramienta,
 )
 from multiagentg.domain.risk.modes import (
+    POLITICA_VENDOR,
     AgentMode,
     PermissionMode,
     politica_minima_conversacion,
@@ -192,6 +195,11 @@ ORIGEN_CEREBRO = "cerebro"
 #: through this same tray, so its answer has the same id, the same single use
 #: and the same expiry as every other confirmation.
 ORIGEN_PREGUNTA = "pregunta"
+#: What a subagent would have to confirm (ADR-0087). It is waited for by a run in
+#: this process, so it is not stored: after a restart nobody would read the answer.
+ORIGEN_SUBAGENTE = "subagent"
+#: How often a subagent that waits for the user looks for the answer.
+_ASK_AGAIN_S = 0.2
 
 #: Every origin the tray has. Restoring an unknown one from disk would put
 #: something in the interface that this server cannot resolve (P-118).
@@ -524,8 +532,8 @@ def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
 
     They are the ones `callers.believed_tags` answers, never those of a conversation
     as they are: any client of the API writes tags. Without identity tags it is the ordinary primary. A subagent's conversation
-    is decided with the agent its tags name, and one whose tags are incomplete
-    or unknown runs nothing.
+    is decided with the agent its tags name, bound by everyone that launched it
+    (ADR-0087), and one whose tags are incomplete or unknown runs nothing.
     """
     if tags == callers.UNRECORDED:
         return _refused_context(
@@ -540,7 +548,57 @@ def leer_contexto_de(tags: object, cwd: str | None = None) -> ContextoDePuerta:
         return _refused_context(invocation_refusal=f"{exc}: nothing runs")
     if identity is None:
         return leer_contexto(cwd)
-    return leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+    own = leer_contexto(cwd, identity.agent_id, AgentInvocation.SUBAGENT)
+    return _bound_by_launchers(own, callers.launchers_of(tags), cwd)
+
+
+def _launcher_context(launcher: callers.Launcher, cwd: str | None) -> ContextoDePuerta:
+    """What governs one link of the chain now, its conversation's policy included."""
+    if launcher.agent is None:
+        context = leer_contexto(cwd)
+    else:
+        context = leer_contexto(cwd, launcher.agent, AgentInvocation.SUBAGENT)
+    policy = type(getattr(launcher.state, "confirmation_policy", None)).__name__
+    mode = next(
+        (mode for mode, name in POLITICA_VENDOR.items() if name == policy), None
+    )
+    return context if mode is None else _capped(context, mode)
+
+
+def _capped(context: ContextoDePuerta, mode: PermissionMode) -> ContextoDePuerta:
+    """The context with no looser permission mode than this, in every reading."""
+    return replace(
+        context,
+        permiso=min(context.permiso, mode, key=_PERMISOS.index),
+        topes=tuple(_capped(reading, mode) for reading in context.topes),
+    )
+
+
+def _bound_by_launchers(
+    own: ContextoDePuerta,
+    launchers: tuple[callers.Launcher, ...],
+    cwd: str | None,
+) -> ContextoDePuerta:
+    """A subagent's context under those of everyone that launched it.
+
+    Each is decided apart, with its own rules and mode, and the strictest verdict
+    wins, so nobody's `allow` lifts what another one denies or asks about. They are
+    read again on every decision: what a parent is refused later, so is its child.
+    """
+    readings = [own, *(_launcher_context(launcher, cwd) for launcher in launchers)]
+    refused = next((reading for reading in readings if _rechazado(reading)), None)
+    if refused is not None:
+        return refused
+    steps = [r.steps_maximo for r in readings if r.steps_maximo is not None]
+    return replace(
+        own,
+        agente=min((r.agente for r in readings), key=_MODOS.index),
+        permiso=min((r.permiso for r in readings), key=_PERMISOS.index),
+        pre_tool=max((r.pre_tool for r in readings), key=_DUREZA.index),
+        steps_maximo=min(steps, default=None),
+        topes=tuple(readings),
+        motivo_del_tope="the agent that launched this subagent does not allow it",
+    )
 
 
 #: The tags of the conversation whose tool is running, set around each tool.
@@ -652,6 +710,17 @@ class _MemoriaEnPermisos:
             return False
 
 
+def _with_the_tray_held(method):
+    """Run this method of the tray with no other thread inside it."""
+
+    @functools.wraps(method)
+    def held(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return held
+
+
 @dataclass(slots=True)
 class _Pendiente:
     comando: str
@@ -717,6 +786,7 @@ class Confirmaciones:
         self._maximo = maximo
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
+        self._lock = threading.RLock()
         # El espejo en disco (P-118): se llamas después de cada cambio. No es
         # parte de la puerta, por eso el montaje lo pone cuando tiene sesión.
         self.al_cambiar = al_cambiar
@@ -739,6 +809,7 @@ class Confirmaciones:
         while len(self._pendientes) >= self._maximo:
             del self._pendientes[next(iter(self._pendientes))]
 
+    @_with_the_tray_held
     def pedir(
         self,
         comando: str,
@@ -836,17 +907,20 @@ class Confirmaciones:
             opciones=opciones,
         )
 
+    @_with_the_tray_held
     def es_pregunta(self, clave: str) -> bool:
         """True if this id is a question: it has options to choose from."""
         self._podar()
         pendiente = self._pendientes.get(clave)
         return pendiente is not None and bool(pendiente.opciones)
 
+    @_with_the_tray_held
     def conocida(self, clave: str) -> bool:
         """True if this id is still in the tray, whatever its state."""
         self._podar()
         return clave in self._pendientes
 
+    @_with_the_tray_held
     def pregunta_pendiente(self, operacion: str) -> str:
         """The id of the question with this exact text, still unanswered.
 
@@ -863,6 +937,7 @@ class Confirmaciones:
                 return clave
         return ""
 
+    @_with_the_tray_held
     def responder(self, clave: str, opcion: str) -> bool:
         """Records the answer of a question: the option its asker gets back.
 
@@ -884,6 +959,21 @@ class Confirmaciones:
         self._avisar()
         return True
 
+    @_with_the_tray_held
+    def veredicto(self, clave: str) -> bool | None:
+        """For whoever waits on an entry: None while it waits, True once approved
+        (the approval is spent) and False when it was denied or expired."""
+        self._podar_caducadas()
+        pendiente = self._pendientes.get(clave)
+        if pendiente is None:
+            return False
+        if not pendiente.aprobada:
+            return None
+        del self._pendientes[clave]
+        self._avisar()
+        return True
+
+    @_with_the_tray_held
     def consumir_respuesta(self, operacion: str) -> str:
         """The answer of this question, spent; empty if there is none.
 
@@ -904,6 +994,7 @@ class Confirmaciones:
                 return pendiente.respuesta
         return ""
 
+    @_with_the_tray_held
     def aprobar(self, clave: str, recordar: bool = False) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó.
 
@@ -969,6 +1060,7 @@ class Confirmaciones:
         """
         return self._memoria.olvidar(huella)
 
+    @_with_the_tray_held
     def rechazar(self, clave: str) -> bool:
         """Discards a pending one: False if it does not exist or already expired.
 
@@ -982,6 +1074,7 @@ class Confirmaciones:
         self._avisar()
         return self._pendientes.pop(clave, None) is not None
 
+    @_with_the_tray_held
     def consumir(self, comando: str, cwd: str, huella: str = "") -> bool:
         """Gasta una aprobación vigente de este comando en este `cwd`, si hay.
 
@@ -1020,6 +1113,7 @@ class Confirmaciones:
             return False
         return any(str(fila.get("huella", "")) == huella for fila in self.recordadas())
 
+    @_with_the_tray_held
     def dump(self) -> list[dict]:
         """El espejo de la bandeja para el fichero de sesión (P-118).
 
@@ -1043,9 +1137,10 @@ class Confirmaciones:
                 "detalle": dict(pendiente.detalle),
             }
             for clave, pendiente in self._pendientes.items()
-            if not pendiente.aprobada
+            if not pendiente.aprobada and pendiente.origen != ORIGEN_SUBAGENTE
         ]
 
+    @_with_the_tray_held
     def restaurar(self, entradas) -> int:
         """Recrea lo que otra ejecución dejó pendiente; dice cuántas entraron.
 
@@ -1106,6 +1201,7 @@ class Confirmaciones:
             ),
         )
 
+    @_with_the_tray_held
     def pendientes(self) -> list[dict]:
         """The tray: every confirmation still waiting for an answer.
 
@@ -2006,9 +2102,138 @@ def _contar_paso_de_la_conversacion(state, maximo: int | None) -> str:
 
 
 MOTIVO_SUBAGENTE_SIN_CONFIRMACION = (
-    "a subagent has nobody to confirm with, so what would ask for a confirmation "
-    "is refused"
+    "a subagent has nobody to confirm with here, so what would ask for a "
+    "confirmation is refused"
 )
+MOTIVO_SUBAGENTE_NO_APROBADO = (
+    "the user did not approve this action of the subagent: it was denied, not "
+    "answered in time, or the run was stopped"
+)
+MOTIVO_SIN_VEREDICTO = "this action was never decided, so it did not run"
+
+
+def _hold(state, acciones) -> list[str]:
+    """Keep as refused, until there is a verdict, what nothing refuses yet.
+
+    An action is in the state as soon as the model asks for it, and a run that
+    finds one there without a result runs it without coming to the gate. Returns
+    the ids held by this call; what was already refused keeps its reason.
+    """
+    held = []
+    for accion in acciones:
+        if accion.id not in getattr(state, "blocked_actions", {}):
+            state.block_action(accion.id, MOTIVO_SIN_VEREDICTO)
+            held.append(accion.id)
+    return held
+
+
+def _release(state, ids) -> None:
+    """Free those of `ids` that only wait for a verdict, all at once or none."""
+    before = getattr(state, "blocked_actions", {})
+    after = {
+        key: reason
+        for key, reason in before.items()
+        if key not in ids or reason != MOTIVO_SIN_VEREDICTO
+    }
+    if len(after) == len(before):
+        return
+    try:
+        state.blocked_actions = after
+    except BaseException:
+        state.blocked_actions = before
+        raise
+
+
+def _asked_text(agent_id: str, conversation: str, accion) -> str:
+    """Which subagent asks, and the whole of what it wants to run.
+
+    Every field that is not at its default is shown, since each may change what an
+    approval means, and in full: hiding or cutting any of it could hide what runs.
+    The entry is neither stored nor logged.
+    """
+    datos = getattr(accion, "action", None)
+    dump = getattr(datos, "model_dump", None)
+    if callable(dump):
+        datos = dump(mode="json", exclude_defaults=True)
+        datos.pop("kind", None)
+    shown = json.dumps(datos, ensure_ascii=False, default=str)
+    text = (
+        f"subagent {agent_id!r} ({conversation[:8]}) wants to run "
+        f"{accion.tool_name}: {shown}"
+    )
+    # A character that is not seen, or that reorders the line, would have the
+    # user read something else than what runs.
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )
+
+
+def _decide_for_a_child(herramientas, state, acciones, cwd, stopped) -> None:
+    """Decide a subagent's batch, asking the user until nothing of it waits.
+
+    What governs it may change while the user decides, so everything is decided
+    again after each answer: what is denied by then is refused, and what has to be
+    confirmed and was not approved is asked. `stopped` is None when there is no
+    user to ask. The batch arrives held; whoever held it releases it.
+    """
+    refused: dict[str, str] = {}
+    approved: set[str] = set()
+    asked = True
+    while asked:
+        asked = False
+        contexto = leer_contexto_de(callers.believed_tags(state), cwd)
+        for accion in acciones:
+            if accion.id in refused:
+                continue
+            decision = decidir_accion(herramientas, accion, contexto, cwd)
+            if decision.accion is Accion.DENEGAR:
+                refused[accion.id] = decision.motivo
+            elif decision.accion is Accion.CONFIRMAR and accion.id not in approved:
+                if stopped is None:
+                    refused[accion.id] = MOTIVO_SUBAGENTE_SIN_CONFIRMACION
+                    continue
+                if _user_approves(state, accion, decision, cwd, stopped):
+                    approved.add(accion.id)
+                else:
+                    refused[accion.id] = MOTIVO_SUBAGENTE_NO_APROBADO
+                asked = True
+                break
+    for accion in acciones:
+        if accion.id in refused:
+            state.block_action(accion.id, refused[accion.id])
+
+
+def _user_approves(
+    state, accion, decision: Decision, cwd: str | None, stopped: Callable[[], bool]
+) -> bool:
+    """Ask the user for one action of a subagent, and wait in the child's run.
+
+    The question is an entry of the one tray, answered by its routes: nothing of the
+    parent is locked for it, and the run of the child is the same one afterwards, so
+    its step cap and its stop hold. It ends with the answer, the expiry or a stop.
+    """
+    child = callers.child_caller(state)
+    clave = CONFIRMACIONES.pedir(
+        _asked_text(
+            "" if child is None else child.agent, _clave_de_conversacion(state), accion
+        ),
+        # Its own identity: no other action shares this entry or its approval.
+        secrets.token_hex(16),
+        origen=ORIGEN_SUBAGENTE,
+        contexto=cwd or "",
+        detalle={"riesgo": decision.riesgo.value, "motivo": decision.motivo},
+    )
+    try:
+        with callers.asking(state):
+            while not stopped():
+                approved = CONFIRMACIONES.veredicto(clave)
+                if approved is not None:
+                    return approved and not stopped()
+                time.sleep(_ASK_AGAIN_S)
+        return False
+    finally:
+        CONFIRMACIONES.rechazar(clave)
 
 
 def contexto_de_un_hijo(tags: object) -> bool:
@@ -2061,14 +2286,15 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
+    tags = callers.believed_tags(state)
+    # A subagent's run accepts a pending action on its own, so its conversation
+    # never parks: the user is asked from here, and without one it is refused.
+    de_un_hijo = contexto_de_un_hijo(tags)
+    held = _hold(state, acciones) if de_un_hijo else []
     cwd = _directorio_de_trabajo(state)
     # El espacio de trabajo de la conversación es el proyecto: su capa de
     # `.mag/` manda sobre la del estado en las claves que declara (P-120).
-    tags = callers.believed_tags(state)
     contexto = leer_contexto_de(tags, cwd)
-    # A subagent's conversation has nobody who can accept: what would be asked
-    # is refused, because its runner accepts a pending action on its own.
-    de_un_hijo = contexto_de_un_hijo(tags)
     paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
     if paso:
         for accion in acciones:
@@ -2076,13 +2302,16 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
+    if de_un_hijo:
+        stopped = None if sin_nadie else callers.stop_signal(state)
+        _decide_for_a_child(herramientas, state, acciones, cwd, stopped)
+        _release(state, held)
+        return False
     hay_que_pedir = False
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
-        elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
-            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
@@ -2107,22 +2336,110 @@ def _envolver_agente(agente) -> None:
     estricto) y lo que pide la puerta se pide aunque la política de la
     conversación sea `NeverConfirm`, que es lo que traen las conversaciones de
     la API y las de la interfaz por defecto.
+
+    Fails closed: an action is held from the moment it is recorded until the
+    gate and the vendor's policy have both ended without an error.
     """
     _envolver_ejecucion(agente)
     original = agente._requires_user_confirmation
     if getattr(original, _MARCA, False):
         return
     from openhands.sdk.conversation.state import ConversationExecutionStatus
+    from openhands.sdk.event import ActionEvent
 
     espera = ConversationExecutionStatus.WAITING_FOR_CONFIRMATION
 
     @functools.wraps(original)
     def _requires_user_confirmation(self, state, action_events):
+        _hold(state, action_events)
         pide = pasar_por_la_puerta(self.tools_map, state, action_events, espera)
-        return original(self, state, action_events) or pide
+        pide = original(self, state, action_events) or pide
+        _release(state, {accion.id for accion in action_events})
+        return pide
 
     setattr(_requires_user_confirmation, _MARCA, True)
     agente._requires_user_confirmation = _requires_user_confirmation
+    _hold_what_is_recorded(agente, ActionEvent)
+    _keep_refusals(agente)
+
+
+def _hold_what_is_recorded(agente, action_type) -> None:
+    """Hold each action before it is recorded: what follows may never be reached."""
+    original = agente._get_action_event
+
+    @functools.wraps(original)
+    def _get_action_event(self, tool_call, *args, **kwargs):
+        record = kwargs["on_event"]
+        state = kwargs["conversation"].state
+
+        def on_event(event):
+            if isinstance(event, action_type) and event.action is not None:
+                _hold(state, [event])
+            record(event)
+
+        kwargs["on_event"] = on_event
+        return original(self, tool_call, *args, **kwargs)
+
+    agente._get_action_event = _get_action_event
+
+
+def _keep_refusals(agente) -> None:
+    """A run of tools that breaks or is interrupted does not lose a refusal.
+
+    The vendor takes each refusal out of the state before it records it.
+    """
+    run = agente._execute_actions
+    arun = agente._aexecute_actions
+
+    def restore(state, refused):
+        state.blocked_actions = {**refused, **state.blocked_actions}
+
+    @functools.wraps(run)
+    def _execute_actions(self, conversation, action_events, on_event):
+        refused = dict(conversation.state.blocked_actions)
+        try:
+            return run(self, conversation, action_events, on_event)
+        except BaseException:
+            restore(conversation.state, refused)
+            raise
+
+    @functools.wraps(arun)
+    async def _aexecute_actions(self, conversation, action_events, on_event):
+        refused = dict(conversation.state.blocked_actions)
+        try:
+            return await arun(self, conversation, action_events, on_event)
+        except BaseException:
+            restore(conversation.state, refused)
+            raise
+
+    agente._execute_actions = _execute_actions
+    agente._aexecute_actions = _aexecute_actions
+
+
+def _envolver_hooks() -> None:
+    """A `PreToolUse` hook that reaches no verdict blocks (idempotent).
+
+    A hook that could not be run, ran out of time or was killed decided nothing;
+    one that ended with its own exit code keeps the meaning of that code.
+    """
+    HookManager = importlib.import_module("openhands.sdk.hooks.manager").HookManager
+
+    original = HookManager.run_pre_tool_use
+    if getattr(original, _MARCA, False):
+        return
+
+    @functools.wraps(original)
+    def run_pre_tool_use(self, tool_name, tool_input):
+        allowed, results = original(self, tool_name, tool_input)
+        for result in results:
+            if not result.success and result.exit_code <= 0:
+                result.blocked = True
+                result.reason = result.reason or result.error
+                allowed = False
+        return allowed, results
+
+    setattr(run_pre_tool_use, _MARCA, True)
+    HookManager.run_pre_tool_use = run_pre_tool_use
 
 
 def politica_para_conversacion_nueva(
@@ -2445,6 +2762,7 @@ def instalar_gate_ejecucion(app, token: str, sesion=None) -> None:
         conectar_bandeja_a_la_sesion()
     _envolver_bash(BashEventService)
     _envolver_agente(Agent)
+    _envolver_hooks()
     _envolver_conversaciones(ConversationService)
     _envolver_cambios(ConversationService)
     _registrar_rutas(app, token)

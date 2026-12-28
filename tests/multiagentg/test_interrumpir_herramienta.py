@@ -6,10 +6,13 @@ the interrupt on leaves the command running after the person has stopped it, and
 the server waiting for it when it is closed.
 """
 
+import asyncio
+import importlib
 import types
 
 import pytest
 
+from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
 from multiagentg.infrastructure.agent_server.media_limits import _CappedExecutor
 from multiagentg.infrastructure.agent_server.runtime_settings import (
     DescargaInactiva,
@@ -80,3 +83,40 @@ def test_a_command_after_the_shell_is_gone_finds_a_new_one(codigo, cerrada):
 @pytest.mark.parametrize("nombre", ["images", "parameters"])
 def test_a_tool_with_nothing_to_interrupt_is_left_alone(nombre):
     ENVOLTORIOS[nombre](lambda action, conversation=None: action).interrupt()
+
+
+def test_closing_a_conversation_whose_run_ends_while_it_is_paused():
+    """The run can finish, and drop its task, while `close` waits for the pause."""
+    _vendor_on_path()
+    module = importlib.import_module("openhands.agent_server.event_service")
+    closed = []
+
+    async def quiet():
+        closed.append(True)
+
+    async def scenario():
+        service = module.EventService.__new__(module.EventService)
+        ended = asyncio.Event()
+        service._run_task = run = asyncio.create_task(ended.wait())
+        loop = asyncio.get_running_loop()
+
+        def drop_the_task():
+            service._run_task = None
+            ended.set()
+
+        def pause():
+            loop.call_soon_threadsafe(drop_the_task)
+            asyncio.run_coroutine_threadsafe(ended.wait(), loop).result(5)
+
+        service._conversation = types.SimpleNamespace(
+            _arun_task=None, pause=pause, close=lambda: None
+        )
+        service._goal_loop_task = service._lease_task = service._lease = None
+        service._explicit_interrupt_generation = 0
+        service._pub_sub = service._stream_pub_sub = types.SimpleNamespace(close=quiet)
+
+        await service.close()
+        assert run.done()
+
+    asyncio.run(scenario())
+    assert closed == [True, True]
