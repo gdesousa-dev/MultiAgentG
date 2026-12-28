@@ -45,6 +45,11 @@ PARCHEADOS = frozenset(
     {
         "sdk/utils/command.py",
         "sdk/llm/utils/telemetry.py",
+        # The default profile stores take their folder when they are built, so
+        # they follow `OH_PERSISTENCE_DIR`: test_profile_stores_location.py.
+        "sdk/llm/llm_profile_store.py",
+        "sdk/llm/provider_connection_store.py",
+        "sdk/profiles/agent_profile_store.py",
         "sdk/git/cached_repo.py",
         "agent_server/skills_service.py",
         "agent_server/tool_router.py",

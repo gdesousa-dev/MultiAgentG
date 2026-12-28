@@ -2162,3 +2162,106 @@ def test_a_whole_dry_run_ends_saying_nothing_changed(repo_root, tmp_path):
     assert blank == "" and "no se ha cambiado nada" in last
     assert not (profile / ".multiagentg").exists()
     assert not (profile / "MultiAgentG").exists()
+
+
+def test_f8_without_the_setup_window_ends_the_script_install(repo_root, tmp_path):
+    """The script a user runs from a clone has no window to hand over: only the
+    setup brings it (MAG_APP_EXE). The last phase says so and ends well."""
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    resultado = _ejecutar_fase(repo_root, perfil, "F8", {"MAG_APP_EXE": ""})
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+    assert not (perfil / ".multiagentg" / "app.json").exists()
+
+
+def test_f0_does_not_need_ping_to_reach_github(repo_root, tmp_path):
+    """Many networks drop ping and serve HTTPS (GitHub's own runners do): F0 asks
+    for what the install uses, a connection to port 443."""
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    script = repo_root / "scripts" / "install-mag.ps1"
+    resultado = subprocess.run(
+        [
+            _powershell_del_instalador(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "function global:Test-Connection { $false }; "
+            f"& '{script}' -Phase F0 -PowerShellTelemetry 0",
+        ],
+        env=os.environ | {"USERPROFILE": str(perfil)},
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+
+
+def test_the_smoke_pipe_carries_no_byte_order_mark(repo_root):
+    """Windows PowerShell 5.1 gives the child's input pipe the console's encoding.
+    With a UTF-8 console a byte order mark went first, the server took the whole
+    frame for a bare token and F7 got 401 until it gave up."""
+    script = repo_root / "scripts" / "install-mag.ps1"
+    orden = (
+        f". '{script}' -Help | Out-Null; "
+        "try { [Console]::InputEncoding = [Text.Encoding]::UTF8 } catch { }; "
+        "$i = New-Object Diagnostics.ProcessStartInfo; "
+        f"$i.FileName = '{sys.executable}'; "
+        "$i.Arguments = '-c \"import sys;print(sys.stdin.buffer.read(1).hex())\"'; "
+        "$i.UseShellExecute = $false; $i.RedirectStandardInput = $true; "
+        "$i.RedirectStandardOutput = $true; "
+        "$p = Start-ProcessWithPlainPipe -StartInfo $i; "
+        "$p.StandardInput.WriteLine('m'); $p.StandardInput.Close(); "
+        "Write-Output ('first=' + $p.StandardOutput.ReadToEnd().Trim())"
+    )
+    resultado = subprocess.run(
+        [_powershell_del_instalador(), "-NoProfile", "-Command", orden],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert "first=6d" in resultado.stdout, resultado.stdout + resultado.stderr
+
+
+def test_the_smoke_chats_with_the_default_profile(repo_root):
+    """`model` in `/v1/chat/completions` names a profile, not a model: sending
+    `qwen3:8b` answered 404 and ended a script install with the local brain."""
+    texto = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    smoke = _function_body(texto, "Invoke-FinalSmoke")
+    assert '$chatBody["model"]' not in smoke
+    assert "Start-ProcessWithPlainPipe" in smoke
+
+
+def test_the_update_gets_past_the_files_the_canvas_build_rewrites(repo_root, tmp_path):
+    """`npm run build` rewrites tracked locale files, and git then refused to move
+    the installed folder to a version that changes them."""
+    origen, _, _ = _repositorio_de_origen(tmp_path)
+    locale = Path("vendor/agent-canvas/public/locales/en/openhands.json")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(origen)]
+    versions = []
+    for text in ("one", "two"):
+        (origen / locale).parent.mkdir(parents=True, exist_ok=True)
+        (origen / locale).write_text(text + "\n")
+        for orden in (["add", "."], ["commit", "-q", "-m", text]):
+            subprocess.run([*git, *orden], check=True, timeout=60)
+        versions.append(_cabeza(origen))
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    destino = perfil / "MultiAgentG"
+    subprocess.run(
+        ["git", "clone", "-q", str(origen), str(destino)], check=True, timeout=60
+    )
+    (destino / ".mag-instalado-por-el-setup").write_text("x\n")
+    for version in versions:
+        resultado = _ejecutar_fase(
+            repo_root, perfil, "F1", {"MAG_RELEASE_REF": version}
+        )
+        assert resultado.returncode == 0, resultado.stdout + resultado.stderr
+        assert _cabeza(destino) == version
+        (destino / locale).write_text("rewritten by the build\n")
