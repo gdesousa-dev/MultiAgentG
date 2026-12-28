@@ -1085,13 +1085,13 @@ def test_list_says_the_three_origins_in_its_last_field(tmp_path: Path, monkeypat
     campos = [linea.split("\t") for linea in salida.lineas]
     assert [(c[0], c[2], c[3], c[4]) for c in campos] == [
         ("uno", "hooks: pre_tool=allow", "cargado: v1.0.0", "origin=manifest"),
+        ("suelto", "hooks: ninguna", "cargado: v1.0.0", "origin=global-discovery"),
         (
             "del-proyecto",
             "hooks: ninguna",
             "cargado: v1.0.0",
             "origin=project-discovery",
         ),
-        ("suelto", "hooks: ninguna", "cargado: v1.0.0", "origin=global-discovery"),
     ]
 
 

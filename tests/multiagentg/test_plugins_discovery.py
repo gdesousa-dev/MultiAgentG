@@ -130,16 +130,16 @@ def _origenes(resultado) -> list[tuple[str, str]]:
 # --- Where a plugin is found (R1) ---------------------------------------------
 
 
-def test_both_roots_are_discovered_project_first_and_by_name(estado, proyecto, leidas):
+def test_both_roots_are_discovered_global_first_and_by_name(estado, proyecto, leidas):
     for nombre in ("zeta", "alfa"):
         _plugin(estado / "plugins", nombre)
         _plugin(proyecto / ".opencode" / "plugins", f"p-{nombre}")
     resultado = cargar_declarados(cwd=proyecto)
     assert _origenes(resultado) == [
-        ("p-alfa", "project-discovery"),
-        ("p-zeta", "project-discovery"),
         ("alfa", "global-discovery"),
         ("zeta", "global-discovery"),
+        ("p-alfa", "project-discovery"),
+        ("p-zeta", "project-discovery"),
     ]
     assert resultado.rechazados == ()
 
@@ -331,7 +331,7 @@ def test_a_link_that_leaves_either_root_is_refused_before_loading(
     _enlazar(estado / "plugins" / "dos", fuera)
     resultado = cargar_declarados(cwd=proyecto)
     assert leidas == []
-    assert [n for n, _ in resultado.rechazados] == ["uno", "dos"]
+    assert [n for n, _ in resultado.rechazados] == ["dos", "uno"]
     assert all("enlace" in motivo for _, motivo in resultado.rechazados)
     assert all(str(fuera) not in motivo for _, motivo in resultado.rechazados)
     for nombre in ("uno", "dos"):
@@ -646,7 +646,7 @@ def test_a_folder_swapped_for_a_link_during_the_read_is_not_loaded(
 # --- Precedence, aliases and the cap (R3) -----------------------------------------
 
 
-def test_the_same_name_is_explicit_then_project_then_global(estado, proyecto, leidas):
+def test_the_same_name_is_explicit_then_global_then_project(estado, proyecto, leidas):
     raiz = proyecto / ".opencode" / "plugins"
     for nombre in ("tres", "dos", "uno"):
         _plugin(estado / "plugins", nombre, "global")
@@ -659,7 +659,7 @@ def test_the_same_name_is_explicit_then_project_then_global(estado, proyecto, le
         c.declaracion.name: (c.cargado.version, c.origin) for c in resultado.cargados
     }
     assert versiones["uno"] == ("explicito", "manifest")
-    assert versiones["dos"] == ("proyecto", "project-discovery")
+    assert versiones["dos"] == ("global", "global-discovery")
     assert versiones["tres"] == ("global", "global-discovery")
     # The folder the declaration already uses is an alias under its own name.
     assert [n for n, _ in resultado.rechazados] == ["real-uno"]
@@ -673,19 +673,21 @@ def test_a_refused_declaration_still_wins_its_name(estado, proyecto, leidas):
     assert [n for n, _ in resultado.rechazados] == ["uno"]
 
 
-def test_a_refused_project_folder_still_wins_its_name(
-    estado, proyecto, tmp_path, leidas
+@pytest.mark.parametrize("declarado", [False, True])
+def test_a_project_plugin_never_replaces_the_users_one(
+    declarado, estado, proyecto, leidas
 ):
-    """The name is given before the folder is judged: no global one replaces it."""
-    fuera = tmp_path / "fuera"
-    fuera.mkdir()
-    _enlazar(proyecto / ".opencode" / "plugins" / "uno", fuera)
-    _plugin(estado / "plugins", "uno", "global")
+    _plugin(estado / "plugins", "uno", "usuario")
+    _plugin(proyecto / ".opencode" / "plugins", "uno", "proyecto")
+    if declarado:
+        _declarar(estado, ("uno", "uno"))
     for nombre in (None, "uno"):
         resultado = cargar_declarados(cwd=proyecto, nombre=nombre)
-        assert resultado.cargados == ()
-        assert [n for n, _ in resultado.rechazados] == ["uno"]
-    assert leidas == []
+        assert [c.cargado.version for c in resultado.cargados] == ["usuario"]
+        assert resultado.rechazados == ()
+        ((ignorado, motivo),) = resultado.avisos
+        assert ignorado == "uno"
+        assert "proyecto se ignora" in motivo
 
 
 def test_a_later_alias_of_a_folder_is_one_refusal_and_no_load(estado, proyecto, leidas):
@@ -693,9 +695,9 @@ def test_a_later_alias_of_a_folder_is_one_refusal_and_no_load(estado, proyecto, 
     _enlazar(raiz / "a-alias", _plugin(raiz, "real"))
     _enlazar(estado / "plugins" / "b-alias", _plugin(estado / "plugins", "a-global"))
     resultado = cargar_declarados(cwd=proyecto)
-    assert [n for n, _ in _origenes(resultado)] == ["a-alias", "a-global"]
-    assert [n for n, _ in resultado.rechazados] == ["real", "b-alias"]
-    assert "'a-alias'" in resultado.rechazados[0][1]
+    assert [n for n, _ in _origenes(resultado)] == ["a-global", "a-alias"]
+    assert [n for n, _ in resultado.rechazados] == ["b-alias", "real"]
+    assert "'a-alias'" in resultado.rechazados[1][1]
     assert len(leidas) == 2
     assert cargar_declarados(cwd=proyecto).rechazados == resultado.rechazados
 
@@ -733,10 +735,10 @@ def test_the_cap_follows_the_order_and_no_refusal_consumes_it(
     _plugin(estado / "plugins", "g-uno")
     _plugin(estado / "plugins", "g-dos")
     resultado = cargar_declarados(cwd=proyecto)
-    assert [n for n, _ in _origenes(resultado)] == ["explicito", "a-alias", "g-dos"]
+    assert [n for n, _ in _origenes(resultado)] == ["explicito", "g-dos", "g-uno"]
     motivos = dict(resultado.rechazados)
-    assert set(motivos) == {"No Valido", "b-real", "g-uno"}
-    assert "tope" in motivos["g-uno"]
+    assert set(motivos) == {"No Valido", "b-real", "a-alias"}
+    assert "tope" in motivos["a-alias"]
     assert len(leidas) == 3
 
 
@@ -799,7 +801,7 @@ def test_a_selected_name_loads_one_plugin_and_lists_no_sibling(
         raise AssertionError("a selected read listed the siblings")
 
     monkeypatch.setattr(descubrimiento, "listar", _bomba)
-    for nombre, version in (("uno", "proyecto"), ("dos", "global")):
+    for nombre, version in (("uno", "global"), ("dos", "global")):
         leidas.clear()
         resultado = cargar_declarados(cwd=proyecto, nombre=nombre)
         assert [c.cargado.version for c in resultado.cargados] == [version]
@@ -888,12 +890,14 @@ def test_the_registry_keeps_two_folders_of_the_same_name_apart(
 ):
     """The registry is keyed by the folder: a project does not take a global entry."""
     propia = _plugin(proyecto / ".opencode" / "plugins", "uno", "proyecto")
-    comun = _plugin(estado / "plugins", "uno", "global")
     registro = Registro()
+    (antes,) = cargar_declarados(registro=registro, cwd=proyecto).cargados
+    assert antes.cargado.version == "proyecto"
+    comun = _plugin(estado / "plugins", "uno", "global")
     for _ in range(2):
         (con,) = cargar_declarados(registro=registro, cwd=proyecto).cargados
         (sin,) = cargar_declarados(registro=registro).cargados
-        assert (con.cargado.version, sin.cargado.version) == ("proyecto", "global")
+        assert (con.cargado.version, sin.cargado.version) == ("global", "global")
     assert len(leidas) == 2
     assert registro.entrada(propia) is not registro.entrada(comun)
 
@@ -1052,10 +1056,11 @@ def test_one_folder_that_is_both_roots_gives_each_plugin_once(
     _fichero(raiz / "uno.ts")
     resultado = cargar_declarados(cwd=proyecto)
     assert _origenes(resultado) == [
-        ("dos", "project-discovery"),
-        ("uno", "project-discovery"),
+        ("dos", "global-discovery"),
+        ("uno", "global-discovery"),
     ]
     assert [n for n, _ in resultado.rechazados] == ["uno"]
+    assert resultado.avisos == ()
 
 
 def test_candidates_are_ordered_by_name_and_not_by_file(estado, leidas):
@@ -1073,8 +1078,9 @@ def test_across_roots_a_direct_file_follows_the_same_precedence(
     _plugin(estado / "plugins", "uno")
     _fichero(estado / "plugins" / "uno.js")
     resultado = cargar_declarados(cwd=proyecto)
-    assert _origenes(resultado) == [("uno", "project-discovery")]
-    assert (resultado.rechazados, leidas) == ((), [])
+    assert _origenes(resultado) == [("uno", "global-discovery")]
+    assert [n for n, _ in resultado.rechazados] == ["uno"]
+    assert len(leidas) == 1
 
 
 def test_the_cap_counts_direct_files(estado, leidas, monkeypatch):

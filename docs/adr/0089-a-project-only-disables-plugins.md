@@ -18,6 +18,11 @@ enables or re-enables a plugin that the state layer disabled. Inside the project
 last match still wins, so `["-*", "team.x"]` limits the project's plugins but `team.x`. The
 state and system layers reach every plugin, and the system layer keeps its precedence.
 
+A project plugin never replaces one of the user's or the system's either: a name that
+`plugins.toml` declares or the plugins folder holds stays with the user, the project's
+same-named plugin is reported as ignored, and the user's plugins are listed, and take the cap,
+before the project's.
+
 ## Consequences
 
 A repository can neither turn on a plugin the user turned off nor turn off one of the user's. An invalid project

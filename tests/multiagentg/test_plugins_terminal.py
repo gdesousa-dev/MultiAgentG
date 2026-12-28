@@ -651,11 +651,11 @@ def test_the_plugin_cli_discovers_the_project_it_runs_in(tmp_path, monkeypatch, 
     monkeypatch.chdir(proyecto)
     assert [(c[0], c[4]) for c in _campos("list")] == [
         ("declarado", "origin=manifest"),
-        ("propio", "origin=project-discovery"),
         ("global", "origin=global-discovery"),
+        ("propio", "origin=project-discovery"),
     ]
     for orden in ("check", "update"):
-        assert [c[0] for c in _campos(orden)] == ["declarado", "propio", "global"]
+        assert [c[0] for c in _campos(orden)] == ["declarado", "global", "propio"]
         leidas.clear()
         ((nombre, *resto),) = _campos(orden, "propio")
         assert nombre == "propio"

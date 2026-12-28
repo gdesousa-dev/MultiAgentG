@@ -279,6 +279,8 @@ class Candidato:
     motivo: str = ""
     raiz: Path | None = None
     fichero: bool = False
+    #: The project has a plugin with this name too, and it is left out.
+    tapa_al_del_proyecto: bool = False
 
     def impedimento(self) -> str:
         """Why the inside of a discovered folder must not be read, or ''.
@@ -296,7 +298,11 @@ def _raices(
 ) -> tuple[tuple[Origin, Path], ...]:
     """The discovery folders that can be read, in order of precedence."""
     comun = raiz_global(carpeta, exacta=carpeta == estado(entorno) / CARPETA)
-    raices = ((PROYECTO, proyecto), (GLOBAL, comun))
+    # A folder that is both roots is the user's, and it is read once.
+    propio = proyecto
+    if comun is not None and proyecto is not None and proyecto.ruta == comun.ruta:
+        propio = None
+    raices = ((GLOBAL, comun), (PROYECTO, propio))
     return tuple(
         (origen, raiz.ruta)
         for origen, raiz in raices
@@ -384,10 +390,11 @@ def candidatos(
     """What a read would load, in order, with nothing loaded yet.
 
     The order is the precedence: the declarations as `plugins.toml` lists them,
-    then the ones of the project `cwd`, then the ones of the plugins folder,
-    each by name. A name already taken drops the later one in silence, because
-    overriding is what the order is for; inside one folder nobody overrides
-    anybody, so there the later one is a refusal. Only then a folder that two
+    then the ones of the plugins folder, then the ones of the project `cwd`,
+    each by name: a project never replaces a plugin of the user (ADR-0089), and
+    the one it brings under a taken name is marked on the winner. A discovered
+    one that a declaration replaces is dropped in silence; inside one folder
+    nobody overrides anybody, so there the later one is a refusal. Only then a folder that two
     names share is given to the first and refused to the rest.
 
     `nombre` answers with that one candidate, or with none when nobody has it.
@@ -421,6 +428,13 @@ def candidatos(
         origen_que_gana, gana = duenos[hallazgo.nombre]
         if origen_que_gana == origen:
             lista.append(_repetido(hallazgo, origen, raiz, gana))
+        elif origen == PROYECTO:
+            lista = [
+                replace(c, tapa_al_del_proyecto=True)
+                if c.declaracion.name == hallazgo.nombre
+                else c
+                for c in lista
+            ]
     return _sin_alias(lista)
 
 
@@ -437,11 +451,27 @@ def _elegido(
         return ()
     if reclamados((nombre,), entorno=entorno):
         return ()
-    for origen, raiz in raices:
-        hallazgo = buscar(raiz, nombre)
-        if hallazgo is not None:
-            return (_descubierto(hallazgo, origen, raiz),)
-    return ()
+    hallados = [
+        (h, origen, raiz)
+        for origen, raiz in raices
+        if (h := buscar(raiz, nombre)) is not None
+    ]
+    if not hallados:
+        return ()
+    elegido = _descubierto(*hallados[0])
+    return (replace(elegido, tapa_al_del_proyecto=len(hallados) > 1),)
+
+
+def ignorados(candidatos: tuple[Candidato, ...]) -> tuple[tuple[str, str], ...]:
+    """The warning of each plugin of the project that lost its name."""
+    return tuple(
+        (
+            c.declaracion.name,
+            "el plugin del proyecto se ignora: el nombre ya es de uno del usuario",
+        )
+        for c in candidatos
+        if c.tapa_al_del_proyecto
+    )
 
 
 def sin_declarar(nombre: str) -> str:
@@ -621,7 +651,12 @@ def cargar_declarados(
     return Resultado(
         cargados=tuple(cargados),
         rechazados=tuple(rechazados),
-        avisos=(*avisos, *capas.avisos, *sin_coincidencia(capas, ids, propios)),
+        avisos=(
+            *avisos,
+            *capas.avisos,
+            *ignorados(todos),
+            *sin_coincidencia(capas, ids, propios),
+        ),
         recargas=tuple(avisos),
         seleccion=seleccion,
         encendido=True,

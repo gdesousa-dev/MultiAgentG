@@ -59,8 +59,9 @@ folder.
   `id=pending`.
 - When a folder and a file of one place have the same name, the folder keeps it,
   then the `.js` file, then the `.ts` one, and each later one is a refusal.
-- The order is `plugins.toml`, then the project, then the plugins folder, each
-  of the last two by name. The first one to use a name keeps it, and the cap of
+- The order is `plugins.toml`, then the plugins folder, then the project, each
+  of the last two by name. The first one to use a name keeps it (a project never
+  replaces a plugin of the user; its same-named one is reported as ignored), and the cap of
   active plugins (`MAG_PLUGINS_PLUGINS_ACTIVOS`) applies in that order.
 - One folder is loaded once. When two names lead to it, the first one keeps it
   and each later name is a refusal.

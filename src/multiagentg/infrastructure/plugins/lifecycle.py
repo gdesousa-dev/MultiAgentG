@@ -645,7 +645,11 @@ def comprobar(
     propios = tuple(
         c.declaracion.name for c in todos if c.origin == registro_declarado.PROYECTO
     )
-    avisos = (*capas.avisos, *sin_coincidencia(capas, ids, propios))
+    avisos = (
+        *capas.avisos,
+        *registro_declarado.ignorados(todos),
+        *sin_coincidencia(capas, ids, propios),
+    )
     lineas += _advertencias(avisos)
     return Salida(tuple(lineas), codigo)
 
