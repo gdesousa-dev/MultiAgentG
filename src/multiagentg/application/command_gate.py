@@ -1100,14 +1100,24 @@ def _secret_files_of(
 
 
 def _protected(path: str, contexto: ContextoDePuerta, project: str | None) -> bool:
-    """Whether a canonical path is a protected file inside the project."""
-    if project:
-        if fuera_del_proyecto(path, project):
-            return False
-        root = forma_canonica(project, contexto.variables, None).rstrip("/") + "/"
-        if path.casefold().startswith(root.casefold()):
-            path = path[len(root) :]
-    return is_protected_file(path)
+    """Whether a canonical path is a protected file inside the project, as
+    written or once its links are followed."""
+    if not project:
+        return is_protected_file(path)
+    if fuera_del_proyecto(path, project):
+        return False
+    root = forma_canonica(project, contexto.variables, None)
+    for name, base in (
+        (path, root),
+        (os.path.realpath(path), os.path.realpath(root)),
+    ):
+        name, base = name.replace("\\", "/"), base.replace("\\", "/")
+        base = base.rstrip("/") + "/"
+        if name.casefold().startswith(base.casefold()):
+            name = name[len(base) :]
+        if is_protected_file(name):
+            return True
+    return False
 
 
 def _folder_of(path: str) -> str:

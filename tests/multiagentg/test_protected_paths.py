@@ -3,6 +3,7 @@
 No command of this file is run: each is only decided.
 """
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -111,3 +112,22 @@ def test_always_is_one_file_and_bypass_does_not_ask(repo: str) -> None:
     assert _edit(repo, ".git/config", _context(*asked)).accion is Accion.CONFIRMAR
     bypass = _context(permiso=PermissionMode.BYPASS)
     assert _edit(repo, ".git/config", bypass).accion is Accion.PERMITIR
+
+
+def test_a_link_to_a_protected_folder_asks_too(repo: str) -> None:
+    target = Path(repo, ".git", "hooks")
+    target.mkdir(parents=True)
+    link = Path(repo, "shortcut")
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+    edited = _edit(repo, "shortcut/pre-commit", _context())
+    run = decidir_comando("echo x > shortcut/pre-commit", _context(), repo)
+
+    for decision in (edited, run):
+        assert decision.accion is Accion.CONFIRMAR
+        assert PROTECTED in {grant.kind for grant in decision.grants}
