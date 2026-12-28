@@ -17,23 +17,27 @@ KINDS = (SECRET, FOLDER, PROJECT)
 
 _SECRET_NAMES = frozenset(
     {".gitcredentials", "gitcredentials", "oh_secret_key", "oh_secret_key.bin"}
+    | {".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass"}
+    # SSH private keys, by the names `ssh-keygen` gives them.
+    | {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk"}
 )
+_SECRET_ENDINGS = (".env", ".gitcredentials", ".pem", ".key", ".p12", ".pfx")
+#: Folders that hold credentials: they and every file below them.
+_SECRET_FOLDERS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 #: Words of code that look like an environment file and name none.
 _NOT_FILES = frozenset({"process.env", "import.meta.env"})
 
 
 def is_secret_file(path: str) -> bool:
     """Whether a path names a file the product treats as a secret."""
-    name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    parts = path.replace("\\", "/").rstrip("/").split("/")
     # Windows opens `.env.` and `.env ` as `.env`.
-    name = name.rstrip(". ").lower()
+    *folders, name = (part.rstrip(". ").lower() for part in parts)
+    if _SECRET_FOLDERS.intersection((*folders, name)):
+        return True
     if name in _NOT_FILES or name.endswith(".example"):
         return False
-    return (
-        name in _SECRET_NAMES
-        or name.endswith((".env", ".gitcredentials"))
-        or ".env." in name
-    )
+    return name in _SECRET_NAMES or name.endswith(_SECRET_ENDINGS) or ".env." in name
 
 
 @dataclass(frozen=True, slots=True)
