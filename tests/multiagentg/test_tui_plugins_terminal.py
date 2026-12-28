@@ -17,6 +17,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from textual.visual import visualize
 from textual.widgets import OptionList
 
 from multiagentg.infrastructure.agent_server.tui_client import ClienteTui, ErrorTui
@@ -73,9 +74,9 @@ def estado(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _lineas_de(app: TuiApp) -> list[str]:
-    return [
-        str(opcion.prompt) for opcion in app.query_one("#plugins", OptionList).options
-    ]
+    """The lines as the list renders them: markup would eat what is in brackets."""
+    lista = app.query_one("#plugins", OptionList)
+    return [str(visualize(lista, opcion.prompt)) for opcion in lista.options]
 
 
 def test_the_list_is_painted_even_when_the_server_does_not_answer(estado):
@@ -95,7 +96,7 @@ def test_the_list_is_painted_even_when_the_server_does_not_answer(estado):
                     break
             return _lineas_de(app)
 
-    assert asyncio.run(caso()) == [
+    assert [linea.split(" (")[0] for linea in asyncio.run(caso())] == [
         "equipo.aviso [apagado]",
         "falso-de-b33 [activo] compacto=True",
     ]
@@ -105,11 +106,11 @@ def test_one_line_carries_the_state_and_the_options():
     """The line of a plugin says its state and its options, in that order."""
     assert (
         _linea_de_terminal(PluginTerminal(nombre="x", activo=True, motivo=""))
-        == "x [activo]"
+        == "x [activo] enabled=true origin=global-discovery options={}"
     )
     assert (
         _linea_de_terminal(
             PluginTerminal(nombre="x", activo=False, motivo="", opciones={"a": 1})
         )
-        == "x [apagado] a=1"
+        == 'x [apagado] a=<integer> enabled=false origin=global-discovery options={"a":"<integer>"}'
     )

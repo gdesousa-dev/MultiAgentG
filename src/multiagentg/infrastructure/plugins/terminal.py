@@ -42,16 +42,19 @@ What this family does NOT have, on purpose:
   there is no second place for a plugin to hide.
 """
 
-import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from tomlkit.exceptions import TOMLKitError
+
+from multiagentg.domain.plugin_selection import is_plugin_id, matches, parse_control
 from multiagentg.infrastructure.plugins.config import activado
 from multiagentg.infrastructure.plugins.config import carpeta as carpeta_de_plugins
 from multiagentg.infrastructure.plugins.config import estado as estado_del_producto
 from multiagentg.infrastructure.plugins.manifiesto import PluginNoDeclarado
+from multiagentg.infrastructure.plugins.selection import etiquetas, redacted_options
 
 #: The manifest of this family, in the state directory and apart from
 #: `plugins.toml`: the configuration of the terminal is the terminal's own.
@@ -60,14 +63,6 @@ FICHERO = "plugins_terminal.toml"
 CLAVE = "plugins"
 #: The keys an object entry accepts. Anything else is unknown and is refused.
 CAMPOS = frozenset({"name", "options"})
-#: A plugin id: the letters a plugin name has, plus the dot of a namespace
-#: (`equipo.estado`), so an id reads the same in the manifest, the tray and
-#: the logs.
-_ID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
-#: A prefix wildcard: `equipo.*` names every id that starts with `equipo.`.
-_COMODIN = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}\.\*")
-#: The wildcard that names every discovered plugin.
-TODOS = "*"
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +95,38 @@ class PluginTerminal:
     nombre: str
     activo: bool
     motivo: str
-    opciones: Mapping[str, Any] = field(default_factory=dict)
+    opciones: Mapping[str, Any] = field(default_factory=dict, repr=False)
     carpeta: str = ""
+    #: This family mounts only the plugins folder, and never a runtime.
+    origin: Literal["global-discovery"] = "global-discovery"
+    deciding_control: str | None = None
+    control_origin: Literal["terminal"] | None = None
+    runtime_grant: None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.activo
+
+    def opciones_a_la_vista(self) -> str:
+        """`k=v` of the options as they may be shown, or '' without any."""
+        visibles = redacted_options(dict(self.opciones))
+        return ", ".join(
+            f"{clave}={valor if isinstance(valor, str) else repr(valor)}"
+            for clave, valor in visibles.items()
+        )
+
+    def etiquetas(self) -> tuple[str, ...]:
+        """The selection fields of a text view."""
+        return etiquetas(
+            {
+                "enabled": self.enabled,
+                "origin": self.origin,
+                "deciding_control": self.deciding_control,
+                "control_origin": self.control_origin,
+                "options": redacted_options(dict(self.opciones)),
+                "runtime_grant": self.runtime_grant,
+            }
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +154,7 @@ class Resultado:
 
 def es_id_valido(texto: str) -> bool:
     """True for a name this family can be declared by."""
-    return _ID.fullmatch(texto) is not None
+    return is_plugin_id(texto)
 
 
 def ruta_del_manifiesto(entorno: Mapping[str, str] | None = None) -> Path:
@@ -155,7 +180,7 @@ def leer_manifiesto(ruta: Path | None = None) -> tuple[Entrada, ...]:
         return ()
     try:
         doc = tomlkit.parse(texto)
-    except ValueError as exc:
+    except (ValueError, TOMLKitError) as exc:
         raise PluginNoDeclarado(f"{ruta.name} corrupto: {exc}") from exc
     for clave in doc:
         if clave != CLAVE:
@@ -191,7 +216,11 @@ def _entrada_de_texto(cruda: str) -> Entrada:
     identificador = texto[1:].strip() if apagado else texto
     if not identificador:
         raise PluginNoDeclarado(f"'{texto}' no nombra ningún plugin")
-    if not _nombrable(identificador):
+    try:
+        parse_control(identificador, origin="terminal")
+    except ValueError:
+        identificador = ""
+    if not identificador or identificador.startswith("-"):
         raise PluginNoDeclarado(
             f"id no válido en la entrada {texto!r}: minúsculas, cifras, punto, "
             "guión y guión bajo, y como mucho un comodín ('*' o 'prefijo.*')"
@@ -230,22 +259,6 @@ def _entrada_de_tabla(cruda: Mapping) -> Entrada:
         opciones=dict(opciones),
         texto=f"{nombre} con opciones",
     )
-
-
-def _nombrable(texto: str) -> bool:
-    """True for an id, for `*` and for a prefix wildcard (`equipo.*`)."""
-    return (
-        texto == TODOS or es_id_valido(texto) or _COMODIN.fullmatch(texto) is not None
-    )
-
-
-def _coincide(patron: str, identificador: str) -> bool:
-    """True when `patron` names `identificador`."""
-    if patron == TODOS:
-        return True
-    if patron.endswith(".*"):
-        return identificador.startswith(patron[:-1])
-    return patron == identificador
 
 
 def _motivo(entrada: Entrada) -> str:
@@ -321,7 +334,7 @@ def resolver(
         return Resultado(rechazados=(*rechazados, (FICHERO, str(exc))))
     estado: dict[str, PluginTerminal] = {}
     for entrada in entradas:
-        coinciden = [i for i in ids if _coincide(entrada.id, i)]
+        coinciden = [i for i in ids if matches(entrada.id, i)]
         if not coinciden:
             conocido = f" (descubiertos: {', '.join(ids)})" if ids else ""
             rechazados = (
@@ -340,6 +353,8 @@ def resolver(
                 motivo=_motivo(entrada),
                 opciones=opciones,
                 carpeta=str(ids[identificador]),
+                deciding_control=entrada.texto,
+                control_origin="terminal",
             )
     return Resultado(plugins=tuple(estado.values()), rechazados=rechazados)
 
@@ -375,5 +390,5 @@ def reclamados(
     except PluginNoDeclarado:
         return frozenset()
     return frozenset(
-        nombre for nombre in nombres if any(_coincide(e.id, nombre) for e in entradas)
+        nombre for nombre in nombres if any(matches(e.id, nombre) for e in entradas)
     )

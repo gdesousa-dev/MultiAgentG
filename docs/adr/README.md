@@ -143,3 +143,4 @@ Each ADR is a file `NNNN-title-in-kebab-case.md` with this structure:
 | [0086](0086-the-stricter-rule-wins-over-a-project.md) | The stricter rule wins over a project (P-120) | in force | 2026-12-27 |
 | [0087](0087-a-subagent-never-does-more-than-whoever-launched-it.md) | A subagent never does more than whoever launched it | in force | 2026-12-27 |
 | [0088](0088-the-default-tool-set-of-the-agent.md) | The default tool set of the agent | in force | 2026-12-27 |
+| [0089](0089-a-project-only-disables-plugins.md) | A project only disables its own plugins | in force | 2026-12-27 |

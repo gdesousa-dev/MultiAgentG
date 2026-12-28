@@ -10,7 +10,7 @@ the `plugins/` folder of that same directory.
 # <state>/plugins.toml
 
 [[plugins]]
-name = "mi-plugin"          # a-z, 0-9, _ and -, at most 32
+name = "mi-plugin"          # a plugin id, see "Turning plugins on and off"
 source = "mi-plugin"        # relative to <state>/plugins, or absolute (see below)
 
 [plugins.hooks]             # only the four points of the turn
@@ -59,8 +59,9 @@ folder.
   `id=pending`.
 - When a folder and a file of one place have the same name, the folder keeps it,
   then the `.js` file, then the `.ts` one, and each later one is a refusal.
-- The order is `plugins.toml`, then the project, then the plugins folder, each
-  of the last two by name. The first one to use a name keeps it, and the cap of
+- The order is `plugins.toml`, then the plugins folder, then the project, each
+  of the last two by name. The first one to use a name keeps it (a project never
+  replaces a plugin of the user; its same-named one is reported as ignored), and the cap of
   active plugins (`MAG_PLUGINS_PLUGINS_ACTIVOS`) applies in that order.
 - One folder is loaded once. When two names lead to it, the first one keeps it
   and each later name is a refusal.
@@ -171,6 +172,44 @@ inside the plugin, or past its first 20,000 entries, is not.
 
 What `list`, `check` and `update` print of a plugin's files is escaped, so a
 version or a reason stays in its own field and carries no terminal sequence.
+
+## Turning plugins on and off
+
+A `control` array turns plugins on and off without touching their declaration.
+Each entry is an id, `*` or a prefix wildcard (`team.*`, every id that starts
+with `team.`), with one leading `-` to turn off. Nothing is trimmed: no spaces,
+no uppercase. An id is 1 to 64 of `a-z 0-9 _ . -`, starting with a letter or a
+digit. The last entry that matches a plugin decides it; a plugin nothing matches
+is on.
+
+| Layer, lowest first | Document | May hold |
+|---|---|---|
+| state | `<state>/plugins.toml` | `control` (before the first `[[plugins]]`) and `[[plugins]]` |
+| project | `<project>/.mag/plugins.toml` or `.jsonc` | `control` only; it can only turn off the project's own plugins |
+| system | `plugins.toml` or `.jsonc` in the system directory (`managed-config.md`) | `control` only |
+
+```toml
+control = ["-team.*", "team.status"]
+```
+
+The arrays are read one after another, so the system layer has the last word.
+The project layer never turns on what the state layer turned off, and never turns off
+a declared plugin or one of the plugins folder of the state (ADR-0089).
+There is no macOS managed-preferences layer for plugins yet. An invalid project
+document, or one over 64 KiB or 256 entries, is ignored with a warning; an invalid system document stops the read.
+
+A plugin that is off is listed with `enabled=false` and is not loaded, so it
+takes no place under the cap. No entry creates a plugin, a hook or a source. An
+entry that matches no loadable plugin gets a warning:
+`aviso: <entry> — ningún plugin del inventario se nombra así (inventario: ...)`.
+Folders found by discovery keep the names of before (no dots), and an older
+declared name such as `_x` is still accepted, although only `*` can name it.
+
+A declaration may also carry `options`, a table of strings, booleans, integers,
+finite numbers, arrays and tables, and `runtime = "javascript"`, a grant that is
+recorded and shown and runs nothing yet. Turning a plugin off keeps both.
+No output shows the value of an option: it shows the keys and the type of each
+value (`<string>`, `<integer>`), and booleans as they are.
 
 ## The switch
 

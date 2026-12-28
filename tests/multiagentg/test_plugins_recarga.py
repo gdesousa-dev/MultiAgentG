@@ -429,6 +429,12 @@ def test_the_route_follows_the_declaration_without_a_restart(
         "source": "falso",
         "hooks": [decision],
         "origin": "manifest",
+        "enabled": True,
+        "deciding_control": None,
+        "control_origin": None,
+        "motivo": "activado por defecto",
+        "options": {},
+        "runtime_grant": None,
     }
 
     # Out of the manifest, the same folder is discovered and keeps no hook.
@@ -515,9 +521,9 @@ def test_a_discovered_plugin_answers_by_its_folder_and_not_by_its_manifest(
         for p in estado_de_plugins(cwd=proyecto)["plugins"]
     ]
     assert nombres == [
+        ("comun", "global-discovery", "1.0.0"),
         ("ajeno", "project-discovery", "6.6.6"),
         ("propio", "project-discovery", "1.0.0"),
-        ("comun", "global-discovery", "1.0.0"),
     ]
     # A declared one keeps the field as it was: the name its manifest says.
     fuente = json.dumps(str(ajeno))
