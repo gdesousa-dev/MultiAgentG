@@ -79,6 +79,20 @@ def _text(message):
     return str(content or "")
 
 
+def _read(path):
+    """What the file holds, once the server lets go of it: Windows locks while it writes."""
+
+    def content():
+        try:
+            return (path.read_bytes(),)
+        except FileNotFoundError:
+            return (b"",)
+        except PermissionError:
+            return None
+
+    return _until(content, str(path))[0]
+
+
 class _Brain(BaseHTTPRequestHandler):
     """It calls the tool the last message names, or fails repeating its credential."""
 
@@ -111,7 +125,9 @@ class _Brain(BaseHTTPRequestHandler):
         message, finish = {"role": "assistant", "content": "done"}, "stop"
         if not results and "CALL " in said:
             name, arguments = said.split("CALL ", 1)[1].split(" ", 1)
-            arguments = {**json.loads(arguments), "security_risk": "LOW"}
+            # A background notice that lands meanwhile joins this same message.
+            arguments = json.JSONDecoder().raw_decode(arguments)[0]
+            arguments["security_risk"] = "LOW"
             tools = {t["function"]["name"]: t["function"] for t in body["tools"]}
             if "security_risk" not in tools[name]["parameters"]["properties"]:
                 del arguments["security_risk"]
@@ -320,7 +336,7 @@ class _Installation:
         found = []
         for path in self.folder.rglob("*"):
             if path.is_file() and path != self.home / "agents.toml":
-                content = path.read_bytes()
+                content = _read(path)
                 found += [
                     f"{path.relative_to(self.folder)}: {part}-{name}"
                     for name in ("boss", "aide", "other")

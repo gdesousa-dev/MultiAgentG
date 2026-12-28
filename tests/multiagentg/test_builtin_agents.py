@@ -573,6 +573,11 @@ def test_the_search_body_decides_with_the_child_that_calls_it(state, project):
         with gate_ejecucion.on_behalf_of(tags):
             return websearch_body._decidir("python", str(project)).accion
 
+    # The default primary asks before it searches, so its child may not either.
+    assert body("explore") is Accion.CONFIRMAR
+    (state / "prefs.toml").write_text(
+        '[agent]\npermission = "bypass"\n', encoding="utf-8"
+    )
     assert body("explore") is Accion.PERMITIR
     _declare(
         state,

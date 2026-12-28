@@ -239,6 +239,9 @@ class ContextoDePuerta:
     #: strictest verdict wins (`_sin_aflojar`, ADR-0086), so a project only adds
     #: limits. The modes, the hook and the step cap here are the strictest ones.
     topes: tuple["ContextoDePuerta", ...] = ()
+    #: What the reason of a decision says when another reading than the first one
+    #: of `topes` made it stricter.
+    motivo_del_tope: str = "the project's .mag/ does not lift it"
     #: The limits of the agent in force that are looser than the user's own, and
     #: are held back for that. It decides nothing: it is what a report says.
     retenido: tuple[str, ...] = ()
@@ -799,7 +802,7 @@ def _sin_aflojar(
         return decisiones[0]
     return replace(
         estricta,
-        motivo=f"{estricta.motivo}; the project's .mag/ does not lift it",
+        motivo=f"{estricta.motivo}; {contexto.motivo_del_tope}",
     )
 
 
