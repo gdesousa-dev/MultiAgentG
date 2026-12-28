@@ -11,6 +11,10 @@ import yaml
 RAIZ = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((RAIZ / ".github" / "workflows").glob("*.y*ml"))
 
+# GitHub-hosted images only. The seven gates, and any workflow not named here, run on
+# Windows. One exception, and it is not a gate: the install smoke test also installs
+# on Linux, so its jobs may ask for `ubuntu-latest`.
+RUNNERS = {"install-smoke.yml": {"windows-latest", "ubuntu-latest"}}
 # Contextos que un tercero controla (nombre de rama, título de PR, entradas...).
 CONTEXTOS_DEL_USUARIO = ("inputs.", "github.event.", "github.head_ref", "github.actor")
 
@@ -33,7 +37,7 @@ def test_todos_los_jobs_corren_en_runners_alojados_por_github(ruta):
     """A self-hosted runner executes whatever a workflow file sends it, a file
     changed in a pull request included: no workflow may ask for one."""
     for nombre, job in _cargar(ruta)["jobs"].items():
-        assert job["runs-on"] == "windows-latest", nombre
+        assert job["runs-on"] in RUNNERS.get(ruta.name, {"windows-latest"}), nombre
 
 
 @pytest.mark.parametrize("ruta", WORKFLOWS, ids=lambda p: p.name)
