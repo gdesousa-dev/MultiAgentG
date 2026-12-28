@@ -7,6 +7,7 @@ import datetime
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 import tomlkit
 from fastapi import FastAPI
@@ -621,6 +622,7 @@ def test_each_transition_gives_exactly_its_calls(capas, loaded, monkeypatch):
         assert _calls(both) == [("start", "a")]
         moved = both.replace('source = "a"', 'source = "other"')
         assert _calls(moved) == [("restart", "a")]
+        assert _calls(both) == [("restart", "a")]
         token = _row("a", GRANT + 'options = {token = "x"}\n') + _row("b", GRANT)
         assert _calls(token) == [("restart", "a")]
         assert supervisor.plans[-1].options == {"token": "x"}
@@ -654,8 +656,60 @@ def test_a_failing_supervisor_is_told_once_and_stops_nobody(capas, loaded, monke
         assert supervisor.calls == [("start", "a"), ("start", "b")]
         assert client.get("/api/plugins").json()["avisos"] == []
         assert len(supervisor.calls) == 2
+        for value, notices in (("x", ["a"]), ("y", [])):
+            changed = _row("a", GRANT + f'options = {{k = "{value}"}}\n')
+            _declare(capas, changed + _row("b", GRANT), "a", "b")
+            told = client.get("/api/plugins").json()["avisos"]
+            assert [notice["name"] for notice in told] == notices
         supervisor.calls.clear()
     assert supervisor.calls == [("cleanup", "a"), ("cleanup", "b")]
+
+
+def test_one_read_reconciles_at_a_time(capas, loaded, monkeypatch):
+    monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
+    capas.env["MAG_PLUGINS"] = "1"
+    steps: list[str] = []
+
+    class Slow(Supervisor):
+        async def start(self, plan: RuntimePlan) -> None:
+            steps.append(f"begin {plan.name}")
+            await asyncio.sleep(0.2)
+            steps.append(f"end {plan.name}")
+
+    _declare(capas, _row("a", GRANT) + _row("b", GRANT), "a", "b")
+    app = FastAPI()
+    superficie.registrar_rutas(app, "t", lambda *_: None, supervisor=Slow())
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            await asyncio.gather(c.get("/api/plugins"), c.get("/api/plugins"))
+
+    asyncio.run(run())
+    assert steps == ["begin a", "end a", "begin b", "end b"]
+
+
+def test_no_repr_carries_an_option(tmp_path):
+    options = {"token": SENTINEL}
+    declaration = PluginDeclarado("a", "a", options=options)
+    plan = RuntimePlan("a", tmp_path, options, "javascript")
+    assert SENTINEL not in repr(declaration) + repr(plan)
+
+
+def test_only_an_absolute_cwd_names_a_project(capas, monkeypatch):
+    _found(capas, "a")
+    capas("", 'control = ["-a"]\n')
+    monkeypatch.chdir(capas.root)
+    result = cargar_declarados(entorno=capas.env, cwd="project")
+    assert _on(result) == {"a": True}
+
+
+def test_the_state_document_is_not_read_again_as_the_project_one(tmp_path):
+    state = tmp_path / ".mag" / "plugins.toml"
+    (tmp_path / ".mag/plugins/a").mkdir(parents=True)
+    state.write_text('[[plugins]]\nname = "a"\nsource = "a"\n', encoding="utf-8")
+    env = {"MULTIAGENTG_HOME": str(tmp_path / ".mag")}
+    assert cargar_declarados(entorno=env, cwd=tmp_path).avisos == ()
 
 
 def test_a_refused_system_document_stops_what_was_running(capas, loaded, monkeypatch):
@@ -667,7 +721,8 @@ def test_a_refused_system_document_stops_what_was_running(capas, loaded, monkeyp
         (capas.root / "system/plugins.toml").write_text("plugins = []\n")
         with pytest.raises(managed_config.ManagedConfigError):
             client.get("/api/plugins")
-    assert supervisor.calls == [("start", "a"), ("cleanup", "a")]
+        # Before the shutdown, which would clean up anyway.
+        assert supervisor.calls == [("start", "a"), ("cleanup", "a")]
 
 
 def test_without_a_supervisor_nothing_is_called_or_claimed(capas, loaded, monkeypatch):

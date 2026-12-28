@@ -17,6 +17,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from textual.visual import visualize
 from textual.widgets import OptionList
 
 from multiagentg.infrastructure.agent_server.tui_client import ClienteTui, ErrorTui
@@ -73,9 +74,9 @@ def estado(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _lineas_de(app: TuiApp) -> list[str]:
-    return [
-        str(opcion.prompt) for opcion in app.query_one("#plugins", OptionList).options
-    ]
+    """The lines as the list renders them: markup would eat what is in brackets."""
+    lista = app.query_one("#plugins", OptionList)
+    return [visualize(lista, opcion.prompt).plain for opcion in lista.options]
 
 
 def test_the_list_is_painted_even_when_the_server_does_not_answer(estado):
