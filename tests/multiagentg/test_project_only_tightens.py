@@ -730,3 +730,32 @@ def test_an_agent_of_a_repository_is_not_held_back_without_an_agent_cap(layers):
     assert "prefs.toml agent.definition" not in mag_api.retenido_del_proyecto(
         layers.cwd
     )
+
+
+# --- Auto-accept permissions ---------------------------------------------------
+
+AUTO_ACCEPT = "[general]\nauto_accept = true\n"
+
+
+def test_auto_accept_approves_what_would_have_been_asked(layers):
+    layers.user(prefs=prefs(permission="preguntar"))
+    assert verdict(layers, "make all") == "asked"
+
+    layers.user(prefs=prefs(permission="preguntar") + AUTO_ACCEPT)
+
+    assert verdict(layers, "make all") == "allowed"
+    assert verdict(layers, "make all", None) == "allowed"
+
+
+def test_auto_accept_does_not_lift_a_deny_rule(layers):
+    layers.user(prefs=AUTO_ACCEPT, permisos=rules(("bash", "make*", "deny")))
+
+    assert verdict(layers, "make all") == "denied"
+
+
+@pytest.mark.parametrize("limit", ["repository", "administrator"])
+def test_auto_accept_does_not_lift_a_permission_others_declare(layers, limit):
+    layers.user(prefs=AUTO_ACCEPT)
+    getattr(layers, limit)(prefs=prefs(permission="preguntar"))
+
+    assert verdict(layers, "make all") == "asked"

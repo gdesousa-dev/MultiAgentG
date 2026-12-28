@@ -454,6 +454,19 @@ def _contextos_del_usuario(
         yield _contexto_en(None, elegido, invocation)
 
 
+def _permiso_del_usuario(cwd: str | None) -> PermissionMode:
+    """The permission mode of the preferences, with auto-accept applied.
+
+    Auto-accept approves whatever would be asked. It lifts neither a deny rule
+    nor a permission the system declares; what a project or a definition
+    declares is applied over this and still holds.
+    """
+    prefs = mag_api.prefs_de_la_puerta(cwd)
+    if prefs["general"]["auto_accept"] and not mag_api.permiso_del_sistema():
+        return PermissionMode.BYPASS
+    return PermissionMode(prefs["agent"]["permission"])
+
+
 def _contexto_en(
     cwd: str | None,
     agent_id: str | None,
@@ -464,7 +477,7 @@ def _contexto_en(
     """The context of one reading of the layers, with no ceiling over it."""
     agente_y_permiso = mag_api.prefs_de_la_puerta(cwd)["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
-    permiso = PermissionMode(agente_y_permiso["permission"])
+    permiso = _permiso_del_usuario(cwd)
     if sin_agente:
         definicion = ""
     elif agent_id is None:
