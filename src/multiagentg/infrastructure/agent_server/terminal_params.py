@@ -222,11 +222,14 @@ def _segundos(timeout_ms: int | None) -> float | None:
     return None if timeout_ms is None else timeout_ms / 1000
 
 
-def _segundos_enteros(timeout_ms: int | None) -> int:
-    """The milliseconds as the vendored bash route wants them: whole seconds."""
+def _segundos_enteros(timeout_ms: int | None) -> int | None:
+    """The milliseconds as the vendored bash route wants them: whole seconds.
+
+    None stays None: the route's own default is the deadline.
+    """
 
     if timeout_ms is None:
-        return _SEGUNDOS_MINIMOS
+        return None
     return max(_SEGUNDOS_MINIMOS, round(timeout_ms / 1000))
 
 
@@ -471,9 +474,8 @@ def _correr(clave, comando, cwd, segundos, ruta, conversation) -> None:
         from openhands.agent_server.bash_service import get_default_bash_event_service
 
         servicio = get_default_bash_event_service()
-        peticion = _peticion_de_bash()(
-            command=comando, cwd=cwd or None, timeout=segundos
-        )
+        plazo = {} if segundos is None else {"timeout": segundos}
+        peticion = _peticion_de_bash()(command=comando, cwd=cwd or None, **plazo)
         try:
             evento, tarea = await servicio.start_bash_command(peticion)
         except Exception as exc:

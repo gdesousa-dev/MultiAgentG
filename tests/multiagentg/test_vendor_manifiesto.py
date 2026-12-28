@@ -109,6 +109,8 @@ PARCHEADOS = frozenset(
 # docs/guides/environment-and-tests.md).
 CANVAS_MODIFICADOS = frozenset(
     {
+        # The Notifications preference shows a desktop notification.
+        "src/hooks/use-agent-notification.ts",
         # Marca «MultiAgentG», rutas y pantallas propias.
         "package.json",
         # Dependencias npm con avisos conocidos (P-101): por decisión del dueño
@@ -224,6 +226,7 @@ CANVAS_PROPIOS = frozenset(
         "src/routes/mag-confirmaciones.test.tsx",
         "src/routes/mag-confirmaciones.tsx",
         "src/routes/mag-preferences.test.tsx",
+        "src/hooks/use-agent-notification.test.ts",
         "src/routes/mag-preferences.tsx",
         "src/routes/mag-subagent-asks.test.tsx",
         "src/routes/mag-subagent-asks.tsx",

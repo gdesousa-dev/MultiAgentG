@@ -213,6 +213,15 @@ salida["fondo_fuera"] = {
     "donde": contenido_donde,
 }
 
+# 10. A background job with no timeout runs to its end.
+conv4 = Conversacion()
+largo = "ping -n 4 127.0.0.1 >nul" if WINDOWS else "sleep 3"
+correr(largo, conv4, background=True)
+limite = time.monotonic() + 120
+while time.monotonic() < limite and not conv4.avisos:
+    time.sleep(0.25)
+salida["fondo_sin_plazo"] = {"avisos": conv4.avisos}
+
 print("RESULTADO " + json.dumps(salida))
 """
 
@@ -495,6 +504,12 @@ def test_en_segundo_plano_no_bloquea_y_avisa_al_acabar(sonda):
     assert "trabajo.log" in aviso
     assert caso["fichero_existe"] is True
     assert caso["salida"]
+
+
+def test_a_background_job_with_no_timeout_is_not_cut(sonda):
+    avisos = sonda["fondo_sin_plazo"]["avisos"]
+    assert len(avisos) == 1
+    assert "digo 0;" in avisos[0]
 
 
 def test_un_nombre_de_salida_que_no_es_un_nombre_se_niega(sonda):
