@@ -147,6 +147,7 @@ from multiagentg.domain.risk.mcp import (
     SEPARADOR_MCP,
     NombreMcpInvalido,
     nombre_mcp,
+    otro_nombre_mcp,
     servidor_y_herramienta,
 )
 from multiagentg.domain.risk.modes import (
@@ -454,6 +455,24 @@ def _contextos_del_usuario(
         yield _contexto_en(None, elegido, invocation)
 
 
+def _permiso_de(prefs: dict) -> PermissionMode:
+    """The permission mode of the preferences, with auto-accept applied.
+
+    Auto-accept turns `preguntar` into `automatico`, which still asks about
+    what is risky; `bypass` is only ever chosen as such. It does not lift a
+    permission the system declares, and what a project or a definition declares
+    is applied over this and still holds.
+    """
+    permiso = PermissionMode(prefs["agent"]["permission"])
+    if (
+        permiso == PermissionMode.PREGUNTAR
+        and prefs["general"]["auto_accept"]
+        and not mag_api.permiso_del_sistema()
+    ):
+        return PermissionMode.AUTOMATICO
+    return permiso
+
+
 def _contexto_en(
     cwd: str | None,
     agent_id: str | None,
@@ -462,9 +481,10 @@ def _contexto_en(
     sin_agente: bool = False,
 ) -> ContextoDePuerta:
     """The context of one reading of the layers, with no ceiling over it."""
-    agente_y_permiso = mag_api.prefs_de_la_puerta(cwd)["agent"]
+    prefs = mag_api.prefs_de_la_puerta(cwd)
+    agente_y_permiso = prefs["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
-    permiso = PermissionMode(agente_y_permiso["permission"])
+    permiso = _permiso_de(prefs)
     if sin_agente:
         definicion = ""
     elif agent_id is None:
@@ -1856,7 +1876,48 @@ def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
 #: The tools that write a memory (Engran's `mem_save` and the one that stores a
 #: prompt). What they write leaves the product and cannot be cleaned afterwards,
 #: which is why their arguments are read before the call (P-121).
-_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+_HERRAMIENTAS_DE_MEMORIA = (
+    "mem_save",
+    "mem_save_prompt",
+    "mem_update",
+    "mem_session_summary",
+    "mem_session_end",
+    "mem_session_finalize",
+    "mem_capture_passive",
+    "mem_compare",
+    "mem_judge",
+    "mem_judge_many",
+)
+
+
+def _con_ambos_nombres(
+    herramientas, accion, contexto: ContextoDePuerta, identidad: str
+) -> ContextoDePuerta:
+    """The context whose rules for the tool's other name apply to `identidad`.
+
+    Renamed in place, so the last matching rule still wins across both names.
+    """
+    definicion = _definicion_mcp(herramientas, accion.tool_name)
+    listado = str(getattr(definicion.mcp_tool, "name", ""))
+    otro = otro_nombre_mcp(identidad, listado)
+    if otro is None:
+        return contexto
+    buscado = otro.lower()
+
+    def renombradas(reglas):
+        return tuple(
+            replace(regla, herramienta=identidad)
+            if regla.herramienta.lower() == buscado
+            else regla
+            for regla in reglas
+        )
+
+    sistema = contexto.reglas_del_sistema
+    return replace(
+        contexto,
+        reglas=renombradas(contexto.reglas),
+        reglas_del_sistema=None if sistema is None else renombradas(sistema),
+    )
 
 
 def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
@@ -1872,8 +1933,10 @@ def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:
     if recurso is None:
         return None
     identidad, argumentos = recurso
-    herramienta = identidad.rsplit(SEPARADOR_MCP, 1)[-1]
-    if herramienta not in _HERRAMIENTAS_DE_MEMORIA:
+    servidor, herramienta = identidad.split(SEPARADOR_MCP)[-2:]
+    # With one server configured the identity keeps the `<server>_` the product
+    # puts on every tool name, and that one server is the usual Engram setup.
+    if herramienta.removeprefix(f"{servidor}_") not in _HERRAMIENTAS_DE_MEMORIA:
         return None
     vistos = hallazgos(argumentos)
     if not vistos:
@@ -2153,6 +2216,7 @@ def decidir_accion(
         return negativa
     if recurso_mcp is not None:
         recursos = (*recursos, recurso_mcp)
+        contexto = _con_ambos_nombres(herramientas, accion, contexto, recurso_mcp[0])
     recurso_pregunta = _recurso_de_pregunta(accion)
     if recurso_pregunta is not None:
         recursos = (*recursos, recurso_pregunta)
@@ -2703,11 +2767,11 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
-def _implicit_primary(agent_prefs: dict, cwd: str | None):
+def _implicit_primary(prefs: dict, cwd: str | None):
     """The shipped profile these preferences leave in charge, or None."""
     return mag_api.implicit_agent(
-        AgentMode(agent_prefs["mode"]),
-        PermissionMode(agent_prefs["permission"]),
+        AgentMode(prefs["agent"]["mode"]),
+        _permiso_de(prefs),
         cwd=cwd,
     )
 
@@ -2724,7 +2788,7 @@ def primary_in_force(cwd: str | None) -> AgentDefinition | None:
     selected = str(prefs["agent"].get("definition", "") or "")
     if selected:
         return mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
-    defn = _implicit_primary(prefs["agent"], cwd)
+    defn = _implicit_primary(prefs, cwd)
     if defn is not None:
         mag_api.check_invocation(defn, AgentInvocation.PRIMARY)
     return defn
@@ -2829,9 +2893,9 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
     which denies everything then.
     """
     try:
-        agent_prefs = mag_api.leer_prefs(carpeta)["agent"]
-        selected = str(agent_prefs.get("definition", "") or "")
-        implicit = None if selected else _implicit_primary(agent_prefs, carpeta)
+        prefs = mag_api.leer_prefs(carpeta)
+        selected = str(prefs["agent"].get("definition", "") or "")
+        implicit = None if selected else _implicit_primary(prefs, carpeta)
     except mag_api.MagApiError, KeyError, ValueError:
         return
     if not selected and implicit is None:

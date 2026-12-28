@@ -1044,6 +1044,12 @@ def prefs_de_la_puerta(cwd: str | None = None) -> dict:
     return prefs
 
 
+def permiso_del_sistema() -> str | None:
+    """The permission mode the system configuration declares, if it does."""
+    proyectadas, _ = _prefs_de_sistema()
+    return proyectadas.get("agent", {}).get("permission")
+
+
 def con_capa_de_sistema(escritas: dict) -> dict:
     """What a write stored, with the system's keys over it: the values in force.
 

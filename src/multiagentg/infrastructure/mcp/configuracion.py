@@ -576,6 +576,11 @@ def configurados(config=None) -> dict:
     return _servidores(_almacen(config))
 
 
+def para_una_conversacion(config=None) -> dict[str, dict]:
+    """The user's servers as a conversation request carries them."""
+    return {nombre: _dump(s) for nombre, s in configurados(config).items()}
+
+
 def _cambiar_estado(nombre: str, nuevo, config=None) -> bool:
     """Replace NAME's whole `auth.state` (None clears it) in one store write.
 
