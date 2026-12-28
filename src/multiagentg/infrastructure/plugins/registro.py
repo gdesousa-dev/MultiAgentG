@@ -565,7 +565,9 @@ def cargar_declarados(
         if origen is None:
             rechazados.append((declaracion.name, candidato.motivo))
             continue
-        decision = decidir(declaracion.name, capas)
+        decision = decidir(
+            declaracion.name, capas, del_proyecto=candidato.origin == PROYECTO
+        )
         seleccion[declaracion.name] = decision
         if not decision.enabled:
             continue
@@ -615,10 +617,11 @@ def cargar_declarados(
     # The warnings are about the whole inventory, also when one name is read.
     todos = lista if nombre is None else candidatos(declaraciones, entorno, cwd)
     ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
+    propios = tuple(c.declaracion.name for c in todos if c.origin == PROYECTO)
     return Resultado(
         cargados=tuple(cargados),
         rechazados=tuple(rechazados),
-        avisos=(*avisos, *capas.avisos, *sin_coincidencia(capas, ids)),
+        avisos=(*avisos, *capas.avisos, *sin_coincidencia(capas, ids, propios)),
         recargas=tuple(avisos),
         seleccion=seleccion,
         encendido=True,

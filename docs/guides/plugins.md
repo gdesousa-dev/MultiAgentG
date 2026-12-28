@@ -184,7 +184,7 @@ is on.
 | Layer, lowest first | Document | May hold |
 |---|---|---|
 | state | `<state>/plugins.toml` | `control` (before the first `[[plugins]]`) and `[[plugins]]` |
-| project | `<project>/.mag/plugins.toml` or `.jsonc` | `control` only; it can only turn off |
+| project | `<project>/.mag/plugins.toml` or `.jsonc` | `control` only; it can only turn off the project's own plugins |
 | system | `plugins.toml` or `.jsonc` in the system directory (`managed-config.md`) | `control` only |
 
 ```toml
@@ -192,7 +192,8 @@ control = ["-team.*", "team.status"]
 ```
 
 The arrays are read one after another, so the system layer has the last word.
-The project layer never turns on what the state layer turned off (ADR-0088).
+The project layer never turns on what the state layer turned off, and never turns off
+a declared plugin or one of the plugins folder of the state (ADR-0088).
 There is no macOS managed-preferences layer for plugins yet. An invalid project
 document, or one over 64 KiB or 256 entries, is ignored with a warning; an invalid system document stops the read.
 

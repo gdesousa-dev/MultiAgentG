@@ -5,8 +5,9 @@ the system directory. Only the state document declares plugins; the other two
 carry a `control` array and nothing else. The grammar and the matcher are the
 domain's (`domain.plugin_selection`); what a layer may do is decided here.
 
-A project may only disable (ADR-0088): its entries never turn on what the state
-layer turned off.
+A project may only disable (ADR-0088), and only the plugins it brings itself: its
+entries never touch a plugin of the user, nor turn on what the state layer turned
+off.
 """
 
 import asyncio
@@ -35,6 +36,7 @@ CARPETA_DEL_PROYECTO = ".mag"
 
 #: Characters of the reason of a supervisor failure.
 _TOPE_DE_MOTIVO = 200
+_AJENO = "no es un plugin del proyecto: un proyecto solo apaga los suyos"
 #: A project document comes with the repository, so it is bounded: each entry that
 #: names nothing is answered with a warning that carries the whole inventory.
 _TOPE_DE_BYTES_DE_PROYECTO = 64 * 1024
@@ -146,25 +148,38 @@ def leer_capas(
     return Capas(_controles(del_estado, "state"), proyecto, _del_sistema(), avisos)
 
 
-def decidir(nombre: str, capas: Capas) -> SelectionDecision:
-    """Whether `nombre` is on, and the control that decides it."""
+def decidir(nombre: str, capas: Capas, *, del_proyecto: bool) -> SelectionDecision:
+    """Whether `nombre` is on, and the control that decides it.
+
+    `del_proyecto` says the project brings the plugin. Only then is its layer
+    read: switching off a plugin of the user would lift what protects them.
+    """
     decision = select(nombre, capas.estado, default_enabled=True)
     proyecto = select(nombre, capas.proyecto, default_enabled=True)
-    if not proyecto.enabled:
+    if del_proyecto and not proyecto.enabled:
         decision = proyecto
     sistema = select(nombre, capas.sistema, default_enabled=decision.enabled)
     return decision if sistema.deciding is None else sistema
 
 
-def sin_coincidencia(capas: Capas, ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
-    """One warning per entry that names nothing of the inventory, in layer order."""
+def sin_coincidencia(
+    capas: Capas, ids: tuple[str, ...], del_proyecto: tuple[str, ...]
+) -> tuple[tuple[str, str], ...]:
+    """One warning per entry that reaches no plugin, in layer order.
+
+    An entry of the project reaches only the ids of `del_proyecto`.
+    """
     conocido = f" (inventario: {', '.join(ids)})" if ids else ""
     motivo = f"ningún plugin del inventario se nombra así{conocido}"
-    return tuple(
-        (control.text, motivo)
-        for control in (*capas.estado, *capas.proyecto, *capas.sistema)
-        if not any(matches(control.pattern, i) for i in ids)
-    )
+    avisos: list[tuple[str, str]] = []
+    for control in (*capas.estado, *capas.proyecto, *capas.sistema):
+        ajeno = control.origin == managed_config.PROJECT
+        alcance = del_proyecto if ajeno else ids
+        if any(matches(control.pattern, i) for i in alcance):
+            continue
+        nombra_otro = ajeno and any(matches(control.pattern, i) for i in ids)
+        avisos.append((control.text, _AJENO if nombra_otro else motivo))
+    return tuple(avisos)
 
 
 def motivo_de(decision: SelectionDecision) -> str:

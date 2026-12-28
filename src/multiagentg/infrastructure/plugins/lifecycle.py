@@ -611,7 +611,8 @@ def comprobar(
             )
             codigo = 1
             continue
-        if not decidir(declaracion.name, capas).enabled:
+        del_proyecto = candidato.origin == registro_declarado.PROYECTO
+        if not decidir(declaracion.name, capas, del_proyecto=del_proyecto).enabled:
             lineas.append(
                 _linea(
                     declaracion.name, declaracion.source, "baseline=unknown", APAGADO
@@ -641,7 +642,13 @@ def comprobar(
             )
         )
     ids = tuple(c.declaracion.name for c in todos if c.ruta is not None)
-    lineas += _advertencias((*capas.avisos, *sin_coincidencia(capas, ids)))
+    propios = tuple(
+        c.declaracion.name
+        for c in todos
+        if c.origin == registro_declarado.PROYECTO
+    )
+    avisos = (*capas.avisos, *sin_coincidencia(capas, ids, propios))
+    lineas += _advertencias(avisos)
     return Salida(tuple(lineas), codigo)
 
 

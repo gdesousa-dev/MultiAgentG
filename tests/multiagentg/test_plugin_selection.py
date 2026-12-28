@@ -182,6 +182,14 @@ def _found(read, *names: str) -> None:
         (read.root / "state/plugins" / f"{name}.js").write_text("", encoding="utf-8")
 
 
+def _in_project(read, *names: str) -> None:
+    """Direct files that the project itself brings."""
+    folder = read.root / "project/.opencode/plugins"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / f"{name}.js").write_text("", encoding="utf-8")
+
+
 def _on(result) -> dict[str, bool]:
     return {name: d.enabled for name, d in result.seleccion.items()}
 
@@ -205,13 +213,42 @@ def test_layers_concatenate_and_a_project_only_disables(
     def document(array):
         return None if array is None else f"control = {array}\n"
 
-    _found(capas, "a")
+    _in_project(capas, "a")
     result = capas(document(state) or "", document(project), document(system))
     assert _on(result) == {"a": on}
 
 
+@pytest.mark.parametrize("project", ['["-a", "-b"]', '["-*"]'])
+def test_a_project_never_disables_a_plugin_of_the_user(capas, loaded, project):
+    _declare(capas, _row("a"), "a")
+    _found(capas, "b")
+    _in_project(capas, "c")
+    text = f"control = {project}\n"
+    result = capas(None, text)
+    assert _on(result) == {"a": True, "b": True, "c": project != '["-*"]'}
+    assert {"a", "b"} <= set(loaded)
+    assert result.seleccion["a"].deciding is None
+    path = capas.root / "state/plugins.toml"
+    for name in ("a", "b"):
+        checked = lifecycle.comprobar(
+            name, entorno=capas.env, ruta_manifiesto=path, cwd=capas.root / "project"
+        )
+        assert lifecycle.APAGADO not in checked.lineas[0].split("\t")
+
+
+def test_a_project_entry_for_a_plugin_of_the_user_is_told(capas, loaded):
+    _declare(capas, _row("a"), "a")
+    _in_project(capas, "c")
+    result = capas(None, 'control = ["-a", "-c", "-zz"]\n')
+    assert result.avisos == (
+        ("-a", "no es un plugin del proyecto: un proyecto solo apaga los suyos"),
+        ("-zz", "ningún plugin del inventario se nombra así (inventario: a, c)"),
+    )
+
+
 def test_the_jsonc_twins_are_read(capas):
-    _found(capas, "a", "b")
+    _in_project(capas, "a")
+    _found(capas, "b")
     (capas.root / "project/.mag/plugins.jsonc").write_text(
         '{"control": ["-a"]} // mine', encoding="utf-8"
     )
@@ -447,7 +484,8 @@ def test_controls_match_loadable_candidates_and_the_rest_warn(capas, loaded):
     _found(capas, "bad.d")
     result = capas(None, 'control = ["-zz", "a"]\n')
     reason = "ningún plugin del inventario se nombra así (inventario: a)"
-    assert result.avisos == (("-zz", reason), ("bad.d", reason), ("-zz", reason))
+    assert result.avisos[:3] == (("-zz", reason), ("bad.d", reason), ("-zz", reason))
+    assert [text for text, _ in result.avisos[3:]] == ["a"]
     assert capas(None, "", nombre="a").avisos == (("-zz", reason), ("bad.d", reason))
     (capas.root / "state/plugins.toml").write_text('control = ["x"]\n')
     (capas.root / "state/plugins/a").rmdir()
@@ -477,14 +515,14 @@ def test_every_output_says_the_selection_and_hides_credentials(
         f'options = {{api-key = "{SENTINEL}", n = [{{pw_password = "x"}}], '
         f't = "{token}", ok = "plain\\n\\u001b", on = true}}\n'
     )
-    _declare(capas, _row("a", options) + _row("b", options), "a", "b")
+    rows = _row("a", options) + _row("b", options)
+    _declare(capas, 'control = ["-a"]\n' + rows, "a", "b")
     project = capas.root / "project"
-    (project / ".mag/plugins.toml").write_text('control = ["-a"]\n')
     monkeypatch.setenv("MULTIAGENTG_HOME", capas.env["MULTIAGENTG_HOME"])
     status = superficie.estado_de_plugins(project)
     off, on = status["plugins"]
     assert (off["enabled"], off["version"], off["hooks"]) == (False, "", [])
-    assert (off["deciding_control"], off["control_origin"]) == ("-a", "project")
+    assert (off["deciding_control"], off["control_origin"]) == ("-a", "state")
     assert off["motivo"] == "apagado por '-a'" and off["origin"] == "manifest"
     assert (on["enabled"], on["deciding_control"], on["control_origin"]) == (
         True,
@@ -501,7 +539,7 @@ def test_every_output_says_the_selection_and_hides_credentials(
     }
     listed = lifecycle.listar(capas.env, cwd=project)
     assert "\tdisabled\torigin=manifest\tenabled=false\t" in listed.lineas[0]
-    assert "\tdeciding_control=-a\tcontrol_origin=project\t" in listed.lineas[0]
+    assert "\tdeciding_control=-a\tcontrol_origin=state\t" in listed.lineas[0]
     assert "enabled=true\tmotivo=activado por defecto\toptions={" in listed.lineas[1]
     checked = lifecycle.comprobar(entorno=capas.env, cwd=project)
     updated = lifecycle.actualizar("a", entorno=capas.env, cwd=project)
@@ -697,11 +735,9 @@ def test_no_repr_carries_an_option(tmp_path):
 
 
 def test_only_an_absolute_cwd_names_a_project(capas, monkeypatch):
-    _found(capas, "a")
-    capas("", 'control = ["-a"]\n')
+    capas("", "control = [")
     monkeypatch.chdir(capas.root)
-    result = cargar_declarados(entorno=capas.env, cwd="project")
-    assert _on(result) == {"a": True}
+    assert cargar_declarados(entorno=capas.env, cwd="project").avisos == ()
 
 
 def test_the_state_document_is_not_read_again_as_the_project_one(tmp_path):
