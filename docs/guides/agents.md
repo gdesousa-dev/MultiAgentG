@@ -125,7 +125,7 @@ What their rules add, in the names a rule of `permisos.toml` uses:
 ## The tools of a conversation
 
 A conversation is offered `terminal`, `file_editor`, `task_tracker`, `glob`, `grep`, `webfetch`,
-`websearch`, `pregunta` and `execute` ([ADR-0087](../adr/0087-the-default-tool-set-of-the-agent.md)).
+`websearch`, `pregunta` and `execute` ([ADR-0088](../adr/0088-the-default-tool-set-of-the-agent.md)).
 
 | Tool | Offered when |
 |---|---|
@@ -149,7 +149,8 @@ project wrote and the `pre_tool` hook still hold.
 Reading or changing a secret file (`.env` forms, `.gitcredentials`, `oh_secret_key`) and writing outside
 the project also ask. Answer once (`ctrl+a` in `mag tui`), always (`ctrl+s`, or "Permitir siempre" in
 the Canvas) or no. Always is one file or one folder, kept in your `permisos.toml`; the confirmations
-screen lists and revokes it. Where nobody can answer, it is refused.
+screen lists and revokes it. A wildcard that reaches a secret file asks too. A subagent's question
+is answered for that action alone. Where nobody can answer, it is refused.
 
 It also asks before what a project brings: a hook, a skill's command, an MCP server and each of its
 tools that your own settings do not declare. Always is that command in that project. A Code Mode

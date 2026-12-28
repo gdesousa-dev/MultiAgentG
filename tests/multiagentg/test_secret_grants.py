@@ -307,3 +307,32 @@ def test_a_batch_offers_always_only_when_every_question_is_one(
     waiting("touch ../other/a.txt")
     assert gate_ejecucion.grant_pending("abcd")
     assert waiting("touch ../other/a.txt") == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env*",
+        "cat .e*",
+        "cat ./.en?",
+        "cat .en[v]",
+        "cd sub && cat ../.en?",
+        "bash -c 'cat .e*'",
+        "cp .e* copy",
+    ],
+)
+def test_a_wildcard_that_reaches_a_secret_file_asks(repo: str, command: str) -> None:
+    (Path(repo) / ".env").write_text("K=1", encoding="utf-8")
+    (Path(repo) / "sub").mkdir()
+
+    decision = decidir_comando(command, _context(), repo)
+
+    assert decision.accion is Accion.CONFIRMAR
+    assert decision.grants == (Grant(SECRET, f"{repo}/.env"),)
+
+
+@pytest.mark.parametrize("command", ["cat '.e*'", "cat *", "ls *.py", "cat .g*"])
+def test_a_wildcard_that_reaches_no_secret_file_runs(repo: str, command: str) -> None:
+    (Path(repo) / ".env").write_text("K=1", encoding="utf-8")
+
+    assert decidir_comando(command, _context(), repo).accion is Accion.PERMITIR

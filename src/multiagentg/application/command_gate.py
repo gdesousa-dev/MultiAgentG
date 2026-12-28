@@ -80,6 +80,7 @@ Sin efectos: recibe la configuración ya leída. Leerla del disco y cortar la
 ejecución es de infraestructura.
 """
 
+import glob
 import os
 import re
 from collections.abc import Callable, Iterator
@@ -1045,8 +1046,13 @@ _ONLY_PRINT = frozenset({"echo", "printf", "write-host", "write-output"})
 _PIECES = re.compile(r"""[\s'"`()\[\]{}=,;|<>@]+""")
 
 
-def _secret_words(guion: Analisis) -> Iterator[str]:
-    """The secret files the words of a script name, quoted code included."""
+#: What makes an unquoted word a pattern that the shell expands into names.
+_WILDCARD = re.compile(r"[*?\[]")
+
+
+def _secret_words(guion: Analisis) -> Iterator[tuple[str, bool]]:
+    """The words of a script that name a secret file, quoted code included, and
+    the patterns that may expand to one, flagged as such."""
     words: list[Palabra] = [*guion.lecturas, *guion.escrituras]
     for invocacion in guion.invocaciones:
         programa = (invocacion.programa or "").lower()
@@ -1064,7 +1070,24 @@ def _secret_words(guion: Analisis) -> Iterator[str]:
                 if colon and len(before) > 1:
                     piece = after
                 if is_secret_file(piece):
-                    yield piece
+                    yield piece, False
+            if not word.literal and _WILDCARD.search(form):
+                yield form, True
+
+
+def _secret_files_of(
+    guion: Analisis, contexto: ContextoDePuerta, directory: str | None
+) -> Iterator[str]:
+    """The secret files a script run in `directory` names or reaches."""
+    for word, pattern in _secret_words(guion):
+        path = forma_canonica(word, contexto.variables, directory)
+        if not pattern:
+            yield path
+        # As the shell does, `*` does not reach a name that starts with a dot.
+        elif directory:
+            for match in sorted(glob.glob(os.path.join(directory, path))):
+                if is_secret_file(match):
+                    yield forma_canonica(match, contexto.variables, directory)
 
 
 def _folder_of(path: str) -> str:
@@ -1077,8 +1100,8 @@ def _grants_of_command(
     """What a command run in `cwd` needs a permission for in `automatico`."""
     directories = _directorios(guion, contexto, cwd)
     needed = [
-        Grant(SECRET, forma_canonica(word, contexto.variables, directories[-1]))
-        for word in _secret_words(guion)
+        Grant(SECRET, path)
+        for path in _secret_files_of(guion, contexto, directories[-1])
     ]
     if project:
         for directory in directories:
