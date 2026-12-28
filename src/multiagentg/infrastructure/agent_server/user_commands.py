@@ -6,6 +6,7 @@ project, a request— asks in `automatico` (spec 043), and an "always" is kept
 for that command in that project, in the user's state.
 """
 
+import hashlib
 import json
 import shlex
 from collections.abc import Iterator
@@ -101,21 +102,24 @@ def _user_servers() -> list:
         return []
 
 
-def server_is_the_users(server: object) -> bool:
-    """Whether the user's store has the same launch line or URL.
-
-    The environment and the directory may only be the user's own: a variable or
-    a folder of the project's can change what the same line runs.
-    """
-    line = _line(server)
+def _definition(server: object) -> list:
+    """Everything that decides what a server runs, or where it connects."""
     cwd = getattr(server, "cwd", None)
-    env = _environment(server).items()
-    return any(
-        _line(own) == line
-        and getattr(own, "cwd", None) in (None, cwd)
-        and env <= _environment(own).items()
-        for own in _user_servers()
-    )
+    return [
+        _line(server),
+        str(cwd) if cwd else "",
+        sorted(_environment(server).items()),
+    ]
+
+
+def server_is_the_users(server: object) -> bool:
+    """Whether the user's store has this whole definition, exactly.
+
+    The same line with another variable, one less, or in another folder can run
+    something else.
+    """
+    definition = _definition(server)
+    return any(_definition(own) == definition for own in _user_servers())
 
 
 def project_grant(command: str, directory: object) -> Grant:
@@ -126,7 +130,13 @@ def project_grant(command: str, directory: object) -> Grant:
 
 
 def server_grant(server: object, directory: object) -> Grant:
-    """The same for a server: its launch and its tools share it."""
+    """The same for a server: its launch and its tools share it.
+
+    It is bound to the whole definition through a digest, so that no value of a
+    variable is stored.
+    """
     names = " ".join(sorted(_environment(server)))
     line = _line(server) + (f" with {names}" if names else "")
-    return project_grant(line, directory)
+    definition = json.dumps(_definition(server)).encode("utf-8")
+    digest = hashlib.sha256(definition).hexdigest()
+    return project_grant(f"{line} [sha256:{digest}]", directory)
