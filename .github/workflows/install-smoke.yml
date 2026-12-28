@@ -55,7 +55,8 @@ jobs:
         run: |
           $user = Join-Path $env:RUNNER_TEMP 'user'
           $shim = Join-Path $env:RUNNER_TEMP 'shim'
-          New-Item -ItemType Directory -Path $shim, "$user\AppData\Local", "$user\AppData\Roaming" | Out-Null
+          # The folders a Windows profile is born with.
+          New-Item -ItemType Directory -Path $shim, "$user\Desktop", "$user\AppData\Local", "$user\AppData\Roaming\Microsoft\Windows\Start Menu\Programs" | Out-Null
           Set-Content -Path "$shim\ollama.cmd" -Value '@echo off' -Encoding Ascii
           $old = git rev-parse 'origin/main^1'
           [IO.File]::AppendAllText($env:GITHUB_ENV, "USERPROFILE=$user`nHOME=$user`nLOCALAPPDATA=$user\AppData\Local`nAPPDATA=$user\AppData\Roaming`nOLD_REF=$old`n")
