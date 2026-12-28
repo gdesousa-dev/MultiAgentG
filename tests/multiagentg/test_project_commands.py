@@ -162,6 +162,38 @@ def test_the_users_line_with_another_environment_is_not_the_users(
     _refused(lambda: gate_superficies.autorizar_servidores_mcp({"p": server}))
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"cwd": "elsewhere"}, {"env": None}, {"env": {"A": "2"}}, {"args": ["other"]}],
+)
+def test_a_server_is_the_users_only_with_the_whole_definition(
+    own_server: None, change: dict
+) -> None:
+    mine = _server("uvx", ["mine"], env={"A": "1"})
+    assert user_commands.server_is_the_users(mine)
+
+    vars(mine).update(change)
+
+    assert not user_commands.server_is_the_users(mine)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"cwd": "elsewhere"}, {"env": {"TOKEN": "other-value"}}, {"args": ["other"]}],
+)
+def test_an_always_for_a_server_is_bound_to_its_whole_definition(
+    repo: str, change: dict
+) -> None:
+    server = _server(env={"TOKEN": "s3cret-value"})
+    granted = user_commands.server_grant(server, repo)
+    assert user_commands.server_grant(server, repo) == granted
+    assert "s3cret-value" not in granted.target
+
+    vars(server).update(change)
+
+    assert user_commands.server_grant(server, repo) != granted
+
+
 def _mcp_tools(server) -> dict:
     config = SimpleNamespace(mcpServers={"files": server})
     client = SimpleNamespace(transport=SimpleNamespace(config=config))
@@ -271,3 +303,23 @@ def test_history_rewrites_and_pruning_are_dangerous(command: str) -> None:
     decision = decidir_comando(command, _context())
 
     assert decision.accion is Accion.CONFIRMAR, decision.motivo
+
+
+@pytest.mark.parametrize("remember", [False, True], ids=["once", "remembered"])
+def test_an_approval_of_one_definition_does_not_answer_another(
+    state: Path, repo: str, remember: bool
+) -> None:
+    tray = gate_ejecucion.Confirmaciones()
+
+    def launch(value: str) -> None:
+        server = _server(env={"TOKEN": value})
+        grant = user_commands.server_grant(server, repo)
+        gate_ejecucion.autorizar_comando(
+            "node server.js", repo, tray, project_grant=grant
+        )
+
+    detail = _refused(lambda: launch("one")).detalle
+    assert tray.aprobar(detail["confirmacion"], recordar=remember)
+
+    _refused(lambda: launch("other"))
+    launch("one")
