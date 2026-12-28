@@ -178,6 +178,18 @@ def test_the_user_is_asked_for_a_child_of_the_task_tool(tmp_path):
     assert result["files"] == ["made"]
 
 
+def test_what_a_failed_gate_left_pending_never_runs(tmp_path):
+    result = _run(tmp_path, "user-gate-fails")
+    assert result["files"] == []
+    assert result["pending"] == []
+
+
+def test_waiting_children_leave_the_server_answering(tmp_path):
+    result = _run(tmp_path, "user-many")
+    assert result["another_was_taken"] is True
+    assert len(result["files"]) == result["waiting"]
+
+
 def test_an_unattended_run_asks_nobody(tmp_path):
     result = _run(tmp_path, "user-unattended")
     assert result["files"] == []

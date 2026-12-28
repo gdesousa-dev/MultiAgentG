@@ -4,6 +4,9 @@ Its own definition and those of everyone up the chain decide each of its actions
 and the strictest verdict wins: deny, then ask, then allow.
 """
 
+import secrets
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -297,6 +300,9 @@ def asking_child(folder):
     child.cancel_token = None
     child.state.blocked_actions = {}
     child.state.block_action = child.state.blocked_actions.__setitem__
+    child.state.pop_blocked_action = lambda id: child.state.blocked_actions.pop(
+        id, None
+    )
     with subagentes.invocation_context(str(folder), (1, "token")):
         subagentes._record_opened(child, "aide", conversation(folder, "root"))
     return child
@@ -412,3 +418,67 @@ def test_what_needs_confirmation_after_the_wait_is_asked_too(
         (False, True),
     ]
     assert set(got) == blocked
+
+
+def test_a_gate_that_ends_without_a_verdict_leaves_nothing_to_run(state, monkeypatch):
+    # The actions are already in the child's state: what is not refused there is
+    # run by its next run without passing through the gate.
+    declare(state, boss=ASKS)
+    child = asking_child(state)
+
+    def fail(key):
+        raise RuntimeError("the gate broke")
+
+    monkeypatch.setattr(gate_ejecucion.CONFIRMACIONES, "veredicto", fail)
+
+    with pytest.raises(RuntimeError):
+        gate(
+            child,
+            wanted("first", Terminal(command="touch made")),
+            wanted("second", Terminal(command="mkdir made")),
+        )
+
+    assert set(child.state.blocked_actions) == {"first", "second"}
+
+
+def test_the_question_hides_no_character(state, monkeypatch):
+    # A character that is not seen, or that reorders the line, would have the
+    # user approve something else than what they read.
+    declare(state, boss=ASKS)
+    asked = answered(monkeypatch)
+    command = "mkdir a\u202ecod.exe\u200b\u2028b"
+
+    gate(asking_child(state), wanted("a", Terminal(command=command)))
+
+    [text] = asked
+    assert text.isprintable()
+    assert "mkdir a\\u202ecod.exe\\u200b\\u2028b" in text
+
+
+def test_the_tray_holds_under_the_threads_that_use_it():
+    # Every waiting subagent polls it from its own thread while the routes answer.
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    tray = gate_ejecucion.Confirmaciones(caducidad_s=0.001, maximo=64)
+    failed = []
+
+    def use():
+        try:
+            for _ in range(1500):
+                key = tray.pedir("x", secrets.token_hex(8))
+                tray.veredicto(key)
+                tray.pendientes()
+                tray.rechazar(key)
+        except (KeyError, RuntimeError) as error:
+            failed.append(error)
+
+    threads = [threading.Thread(target=use) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(before)
+
+    assert failed == []

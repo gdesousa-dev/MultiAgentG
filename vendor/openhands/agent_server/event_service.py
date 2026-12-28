@@ -163,6 +163,7 @@ class EventService:
     _lease_task: asyncio.Task | None = field(default=None, init=False)
     _external_lease_renewal: bool = field(default=False, init=False)
     _run_executor: ThreadPoolExecutor | None = field(default=None, init=False)
+    _emit_executor: ThreadPoolExecutor | None = field(default=None, init=False)
     # Background task for a /goal loop that is running inside this conversation.
     _goal_loop_task: asyncio.Task | None = field(default=None, init=False)
     _goal_loop_outcome: GoalOutcome | None = field(default=None, init=False)
@@ -887,7 +888,13 @@ class EventService:
 
             # Run the locked callback in an executor to ensure the event is
             # both persisted and sent to WebSocket subscribers
-            main_loop.run_in_executor(None, locked_on_event)
+            # On a thread of this conversation: it waits for the state lock, which
+            # a step holds while a subagent waits for the user.
+            if self._emit_executor is None:
+                self._emit_executor = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="emit_event"
+                )
+            main_loop.run_in_executor(self._emit_executor, locked_on_event)
 
     def _setup_llm_log_streaming(self, agent: AgentBase) -> None:
         """Configure LLM log callbacks to stream logs via events."""

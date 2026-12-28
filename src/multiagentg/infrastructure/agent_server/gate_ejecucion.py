@@ -91,6 +91,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
@@ -708,6 +709,17 @@ class _MemoriaEnPermisos:
             return False
 
 
+def _with_the_tray_held(method):
+    """Run this method of the tray with no other thread inside it."""
+
+    @functools.wraps(method)
+    def held(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return held
+
+
 @dataclass(slots=True)
 class _Pendiente:
     comando: str
@@ -773,6 +785,7 @@ class Confirmaciones:
         self._maximo = maximo
         self._reloj = reloj
         self._pendientes: dict[str, _Pendiente] = {}
+        self._lock = threading.RLock()
         # El espejo en disco (P-118): se llamas después de cada cambio. No es
         # parte de la puerta, por eso el montaje lo pone cuando tiene sesión.
         self.al_cambiar = al_cambiar
@@ -795,6 +808,7 @@ class Confirmaciones:
         while len(self._pendientes) >= self._maximo:
             del self._pendientes[next(iter(self._pendientes))]
 
+    @_with_the_tray_held
     def pedir(
         self,
         comando: str,
@@ -892,17 +906,20 @@ class Confirmaciones:
             opciones=opciones,
         )
 
+    @_with_the_tray_held
     def es_pregunta(self, clave: str) -> bool:
         """True if this id is a question: it has options to choose from."""
         self._podar()
         pendiente = self._pendientes.get(clave)
         return pendiente is not None and bool(pendiente.opciones)
 
+    @_with_the_tray_held
     def conocida(self, clave: str) -> bool:
         """True if this id is still in the tray, whatever its state."""
         self._podar()
         return clave in self._pendientes
 
+    @_with_the_tray_held
     def pregunta_pendiente(self, operacion: str) -> str:
         """The id of the question with this exact text, still unanswered.
 
@@ -919,6 +936,7 @@ class Confirmaciones:
                 return clave
         return ""
 
+    @_with_the_tray_held
     def responder(self, clave: str, opcion: str) -> bool:
         """Records the answer of a question: the option its asker gets back.
 
@@ -940,6 +958,7 @@ class Confirmaciones:
         self._avisar()
         return True
 
+    @_with_the_tray_held
     def veredicto(self, clave: str) -> bool | None:
         """For whoever waits on an entry: None while it waits, True once approved
         (the approval is spent) and False when it was denied or expired."""
@@ -953,6 +972,7 @@ class Confirmaciones:
         self._avisar()
         return True
 
+    @_with_the_tray_held
     def consumir_respuesta(self, operacion: str) -> str:
         """The answer of this question, spent; empty if there is none.
 
@@ -973,6 +993,7 @@ class Confirmaciones:
                 return pendiente.respuesta
         return ""
 
+    @_with_the_tray_held
     def aprobar(self, clave: str, recordar: bool = False) -> bool:
         """Marca la confirmación como aprobada; False si no existe o caducó.
 
@@ -1038,6 +1059,7 @@ class Confirmaciones:
         """
         return self._memoria.olvidar(huella)
 
+    @_with_the_tray_held
     def rechazar(self, clave: str) -> bool:
         """Discards a pending one: False if it does not exist or already expired.
 
@@ -1051,6 +1073,7 @@ class Confirmaciones:
         self._avisar()
         return self._pendientes.pop(clave, None) is not None
 
+    @_with_the_tray_held
     def consumir(self, comando: str, cwd: str, huella: str = "") -> bool:
         """Gasta una aprobación vigente de este comando en este `cwd`, si hay.
 
@@ -1089,6 +1112,7 @@ class Confirmaciones:
             return False
         return any(str(fila.get("huella", "")) == huella for fila in self.recordadas())
 
+    @_with_the_tray_held
     def dump(self) -> list[dict]:
         """El espejo de la bandeja para el fichero de sesión (P-118).
 
@@ -1115,6 +1139,7 @@ class Confirmaciones:
             if not pendiente.aprobada and pendiente.origen != ORIGEN_SUBAGENTE
         ]
 
+    @_with_the_tray_held
     def restaurar(self, entradas) -> int:
         """Recrea lo que otra ejecución dejó pendiente; dice cuántas entraron.
 
@@ -1175,6 +1200,7 @@ class Confirmaciones:
             ),
         )
 
+    @_with_the_tray_held
     def pendientes(self) -> list[dict]:
         """The tray: every confirmation still waiting for an answer.
 
@@ -2082,6 +2108,9 @@ MOTIVO_SUBAGENTE_NO_APROBADO = (
     "the user did not approve this action of the subagent: it was denied, not "
     "answered in time, or the run was stopped"
 )
+MOTIVO_SUBAGENTE_SIN_VEREDICTO = (
+    "this action of the subagent was never decided, so it did not run"
+)
 
 
 def _asked_text(agent_id: str, conversation: str, accion) -> str:
@@ -2097,37 +2126,53 @@ def _asked_text(agent_id: str, conversation: str, accion) -> str:
         datos = dump(mode="json", exclude_defaults=True)
         datos.pop("kind", None)
     shown = json.dumps(datos, ensure_ascii=False, default=str)
-    return (
+    text = (
         f"subagent {agent_id!r} ({conversation[:8]}) wants to run "
         f"{accion.tool_name}: {shown}"
     )
+    # A character that is not seen, or that reorders the line, would have the
+    # user read something else than what runs.
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )
 
 
-def _ask_for_the_batch(herramientas, state, acciones, cwd, stopped) -> None:
-    """Ask for a subagent's batch until nothing of it waits for an answer.
+def _decide_for_a_child(herramientas, state, acciones, cwd, stopped) -> None:
+    """Decide a subagent's batch, asking the user until nothing of it waits.
 
     What governs it may change while the user decides, so everything is decided
-    again after each answer: what is denied by then is blocked, and what has to be
-    confirmed and was not approved is asked.
+    again after each answer: what is denied by then is refused, and what has to be
+    confirmed and was not approved is asked. `stopped` is None when there is no
+    user to ask. The batch arrives held as refused and is released at the end.
     """
+    refused: dict[str, str] = {}
     approved: set[str] = set()
     asked = True
     while asked:
         asked = False
         contexto = leer_contexto_de(callers.believed_tags(state), cwd)
         for accion in acciones:
-            if accion.id in state.blocked_actions:
+            if accion.id in refused:
                 continue
             decision = decidir_accion(herramientas, accion, contexto, cwd)
             if decision.accion is Accion.DENEGAR:
-                state.block_action(accion.id, decision.motivo)
+                refused[accion.id] = decision.motivo
             elif decision.accion is Accion.CONFIRMAR and accion.id not in approved:
+                if stopped is None:
+                    refused[accion.id] = MOTIVO_SUBAGENTE_SIN_CONFIRMACION
+                    continue
                 if _user_approves(state, accion, decision, cwd, stopped):
                     approved.add(accion.id)
                 else:
-                    state.block_action(accion.id, MOTIVO_SUBAGENTE_NO_APROBADO)
+                    refused[accion.id] = MOTIVO_SUBAGENTE_NO_APROBADO
                 asked = True
                 break
+    for accion in acciones:
+        if accion.id in refused:
+            state.block_action(accion.id, refused[accion.id])
+        else:
+            state.pop_blocked_action(accion.id)
 
 
 def _user_approves(
@@ -2212,14 +2257,20 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     if len(acciones) == 1 and acciones[0].tool_name in _SIN_CONFIRMAR:
         return False
-    cwd = _directorio_de_trabajo(state)
-    # El espacio de trabajo de la conversación es el proyecto: su capa de
-    # `.mag/` manda sobre la del estado en las claves que declara (P-120).
     tags = callers.believed_tags(state)
-    contexto = leer_contexto_de(tags, cwd)
     # A subagent's run accepts a pending action on its own, so its conversation
     # never parks: the user is asked from here, and without one it is refused.
     de_un_hijo = contexto_de_un_hijo(tags)
+    if de_un_hijo:
+        # The actions are already in the state, and a run that finds one there
+        # without a result runs it without coming here again: they are held as
+        # refused, so that nothing that ends this gate early lets them run.
+        for accion in acciones:
+            state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_VEREDICTO)
+    cwd = _directorio_de_trabajo(state)
+    # El espacio de trabajo de la conversación es el proyecto: su capa de
+    # `.mag/` manda sobre la del estado en las claves que declara (P-120).
+    contexto = leer_contexto_de(tags, cwd)
     paso = _contar_paso_de_la_conversacion(state, contexto.steps_maximo)
     if paso:
         for accion in acciones:
@@ -2227,18 +2278,15 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
         return False
     puede_pedir = not agente_sin_efectos(herramientas)
     sin_nadie = politica_de_corridas.es_espacio_de_corrida(cwd)
+    if de_un_hijo:
+        stopped = None if sin_nadie else callers.stop_signal(state)
+        _decide_for_a_child(herramientas, state, acciones, cwd, stopped)
+        return False
     hay_que_pedir = False
-    para_el_usuario = None
     for accion in acciones:
         decision = decidir_accion(herramientas, accion, contexto, cwd)
         if decision.accion is Accion.DENEGAR:
             state.block_action(accion.id, decision.motivo)
-        elif decision.accion is Accion.CONFIRMAR and de_un_hijo:
-            stopped = callers.stop_signal(state)
-            if stopped is None or sin_nadie:
-                state.block_action(accion.id, MOTIVO_SUBAGENTE_SIN_CONFIRMACION)
-            else:
-                para_el_usuario = stopped
         elif decision.accion is Accion.CONFIRMAR and puede_pedir:
             if sin_nadie:
                 # Corrida de automatización: no hay quien confirme. Lo que
@@ -2249,8 +2297,6 @@ def pasar_por_la_puerta(herramientas, state, acciones, espera) -> bool:
                 )
             else:
                 hay_que_pedir = True
-    if para_el_usuario is not None:
-        _ask_for_the_batch(herramientas, state, acciones, cwd, para_el_usuario)
     if hay_que_pedir:
         state.execution_status = espera
     return hay_que_pedir

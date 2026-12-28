@@ -15,7 +15,7 @@ from uuid import UUID
 
 from fastapi.testclient import TestClient
 
-from multiagentg.infrastructure.agent_server import agent_server
+from multiagentg.infrastructure.agent_server import agent_server, gate_ejecucion
 from multiagentg.infrastructure.automatizaciones import politica
 
 data = Path(sys.argv[1])
@@ -456,6 +456,47 @@ def user_task_tool():
     out.update(entry=entry, files=files())
 
 
+def user_gate_fails():
+    cid = conversation()
+    asked_to_user(cid, "WRITE made", background=False)
+    tray = gate_ejecucion.CONFIRMACIONES
+    real = tray.veredicto
+
+    def fail(key):
+        tray.veredicto = real
+        raise RuntimeError("the gate broke")
+
+    tray.veredicto = fail
+    until(lambda: observed(cid), "the child's end")
+    sid = observed(cid)[0]["sessionID"]
+    call(cid, agent="writer", prompt="go on", sessionID=sid, background=False)
+    until(lambda: len(observed(cid)) == 2, "the follow-up's end")
+    settle()
+    out.update(files=files(), pending=pending())
+
+
+def user_many():
+    # As many waiting as would take every thread of the loop's default pool.
+    waiting = min(32, (os.process_cpu_count() or 1) + 4) // 2 + 1
+    for number in range(waiting):
+        cid = conversation()
+        call(cid, agent="writer", prompt=f"WRITE m{number}", background=False)
+    until(lambda: len(pending()) == waiting, "every question")
+
+    def another():
+        say(conversation(), "hello")
+        out["another_was_taken"] = True
+
+    thread = threading.Thread(target=another, daemon=True)
+    thread.start()
+    thread.join(LIMIT)
+    out.setdefault("another_was_taken", False)
+    for entry in pending():
+        answer(entry, True)
+    until(lambda: len(files()) == waiting, "every child's file")
+    out.update(waiting=waiting, files=files())
+
+
 def user_unattended():
     politica.registrar_raiz_de_corridas(work)
     cid = conversation()
@@ -511,6 +552,8 @@ SCENARIOS = {
     "user-delete-foreground": lambda: user_stops("delete", False),
     "user-follow-up": user_follow_up,
     "user-task": user_task_tool,
+    "user-gate-fails": user_gate_fails,
+    "user-many": user_many,
     "user-unattended": user_unattended,
     "limit-asking": limit_of_an_asking_child,
     "follow-up-asking": follow_up_of_an_asking_child,

@@ -5,7 +5,7 @@
 
 [project]
 name = "multiagentg"
-version = "6.2.560"
+version = "6.2.561"
 description = "Local code-execution agent driven by a remote model brain"
 readme = "README.md"
 requires-python = ">=3.14.0"

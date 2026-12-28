@@ -206,11 +206,8 @@ class ParallelToolExecutor:
         locks are acquired on the worker thread, not the event-loop
         thread.
 
-        When *executor* is ``None`` the asyncio default pool is used
-        (suitable for one-off / single-action calls); batch callers
-        should pass a dedicated pool so concurrent tool calls don't
-        contend with other ``run_in_executor`` users on the shared
-        default pool.
+        When *executor* is ``None`` the call gets a thread of its own;
+        batch callers pass their pool, which bounds their concurrency.
 
         If the asyncio task is cancelled while the thread is running
         (e.g. via ``conversation.interrupt()``), we call
@@ -234,7 +231,16 @@ class ParallelToolExecutor:
                 span_owner,
             )
 
-        fut = loop.run_in_executor(executor, run_in_caller_context)
+        if executor is None:
+            # A thread of its own: a call may wait for minutes (a subagent for the
+            # user), and the default pool is what the whole server answers with.
+            executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="aexecute_action"
+            )
+            fut = loop.run_in_executor(executor, run_in_caller_context)
+            executor.shutdown(wait=False)
+        else:
+            fut = loop.run_in_executor(executor, run_in_caller_context)
         try:
             return await fut
         except asyncio.CancelledError:
