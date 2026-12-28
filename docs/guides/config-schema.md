@@ -102,6 +102,11 @@ not: it denies everything until the file is right. Reading never writes: the
 state file stays the only file that is written (P-120), and the merged result is
 what the gate, the caps and the canvas read.
 
+`general.auto_accept = true` turns the `preguntar` permission mode into `automatico`: dangerous
+commands, secrets, writes outside the project and project commands are still asked about. It never
+selects `bypass`, and a permission mode declared by the system, a project or an agent definition
+still holds.
+
 A key that is a limit is different: the schema publishes it with a `limite`, and
 there a project only tightens. A looser value is held back and the one below it
 stays, default included. They are `agent.mode`, `agent.permission`,

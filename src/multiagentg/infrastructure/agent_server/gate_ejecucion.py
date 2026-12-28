@@ -455,6 +455,24 @@ def _contextos_del_usuario(
         yield _contexto_en(None, elegido, invocation)
 
 
+def _permiso_de(prefs: dict) -> PermissionMode:
+    """The permission mode of the preferences, with auto-accept applied.
+
+    Auto-accept turns `preguntar` into `automatico`, which still asks about
+    what is risky; `bypass` is only ever chosen as such. It does not lift a
+    permission the system declares, and what a project or a definition declares
+    is applied over this and still holds.
+    """
+    permiso = PermissionMode(prefs["agent"]["permission"])
+    if (
+        permiso == PermissionMode.PREGUNTAR
+        and prefs["general"]["auto_accept"]
+        and not mag_api.permiso_del_sistema()
+    ):
+        return PermissionMode.AUTOMATICO
+    return permiso
+
+
 def _contexto_en(
     cwd: str | None,
     agent_id: str | None,
@@ -463,9 +481,10 @@ def _contexto_en(
     sin_agente: bool = False,
 ) -> ContextoDePuerta:
     """The context of one reading of the layers, with no ceiling over it."""
-    agente_y_permiso = mag_api.prefs_de_la_puerta(cwd)["agent"]
+    prefs = mag_api.prefs_de_la_puerta(cwd)
+    agente_y_permiso = prefs["agent"]
     agente = AgentMode(agente_y_permiso["mode"])
-    permiso = PermissionMode(agente_y_permiso["permission"])
+    permiso = _permiso_de(prefs)
     if sin_agente:
         definicion = ""
     elif agent_id is None:
@@ -2748,11 +2767,11 @@ def _herramientas_del_agente(request) -> list[str] | None:
     return [herramienta.name for herramienta in getattr(agente, "tools", None) or []]
 
 
-def _implicit_primary(agent_prefs: dict, cwd: str | None):
+def _implicit_primary(prefs: dict, cwd: str | None):
     """The shipped profile these preferences leave in charge, or None."""
     return mag_api.implicit_agent(
-        AgentMode(agent_prefs["mode"]),
-        PermissionMode(agent_prefs["permission"]),
+        AgentMode(prefs["agent"]["mode"]),
+        _permiso_de(prefs),
         cwd=cwd,
     )
 
@@ -2769,7 +2788,7 @@ def primary_in_force(cwd: str | None) -> AgentDefinition | None:
     selected = str(prefs["agent"].get("definition", "") or "")
     if selected:
         return mag_api.eligible_agent(selected, AgentInvocation.PRIMARY, cwd=cwd)
-    defn = _implicit_primary(prefs["agent"], cwd)
+    defn = _implicit_primary(prefs, cwd)
     if defn is not None:
         mag_api.check_invocation(defn, AgentInvocation.PRIMARY)
     return defn
@@ -2874,9 +2893,9 @@ def refuse_ineligible_primary(carpeta: str | None) -> None:
     which denies everything then.
     """
     try:
-        agent_prefs = mag_api.leer_prefs(carpeta)["agent"]
-        selected = str(agent_prefs.get("definition", "") or "")
-        implicit = None if selected else _implicit_primary(agent_prefs, carpeta)
+        prefs = mag_api.leer_prefs(carpeta)
+        selected = str(prefs["agent"].get("definition", "") or "")
+        implicit = None if selected else _implicit_primary(prefs, carpeta)
     except mag_api.MagApiError, KeyError, ValueError:
         return
     if not selected and implicit is None:
