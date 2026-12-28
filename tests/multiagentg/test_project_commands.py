@@ -303,3 +303,23 @@ def test_history_rewrites_and_pruning_are_dangerous(command: str) -> None:
     decision = decidir_comando(command, _context())
 
     assert decision.accion is Accion.CONFIRMAR, decision.motivo
+
+
+@pytest.mark.parametrize("remember", [False, True], ids=["once", "remembered"])
+def test_an_approval_of_one_definition_does_not_answer_another(
+    state: Path, repo: str, remember: bool
+) -> None:
+    tray = gate_ejecucion.Confirmaciones()
+
+    def launch(value: str) -> None:
+        server = _server(env={"TOKEN": value})
+        grant = user_commands.server_grant(server, repo)
+        gate_ejecucion.autorizar_comando(
+            "node server.js", repo, tray, project_grant=grant
+        )
+
+    detail = _refused(lambda: launch("one")).detalle
+    assert tray.aprobar(detail["confirmacion"], recordar=remember)
+
+    _refused(lambda: launch("other"))
+    launch("one")
