@@ -451,6 +451,7 @@ class _ClienteFinalizacion:
 
 def _montar_finalizacion(monkeypatch, cliente) -> None:
     from multiagentg.infrastructure.agent_server import agent_server
+    from multiagentg.infrastructure.mcp import configuracion
 
     tarea = SimpleNamespace(done=cliente.listo)
     event_service = SimpleNamespace(_run_task=tarea)
@@ -461,6 +462,8 @@ def _montar_finalizacion(monkeypatch, cliente) -> None:
         state=SimpleNamespace(conversation_service=servicio),
     )
     monkeypatch.setattr(agent_server, "create_app", lambda **kwargs: app)
+    # A faked server has no settings store to read the MCP servers from.
+    monkeypatch.setattr(configuracion, "para_una_conversacion", dict)
     monkeypatch.setattr(
         "fastapi.testclient.TestClient", lambda *args, **kwargs: cliente
     )

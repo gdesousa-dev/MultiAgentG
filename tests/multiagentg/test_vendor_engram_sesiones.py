@@ -148,7 +148,9 @@ print("RESULTADO " + json.dumps(salida))
 """
 
 
-def _correr(datos: Path, llamadas: list, comando_engram: list[str]) -> dict:
+def _correr(
+    datos: Path, llamadas: list, comando_engram: list[str], sonda: str = ""
+) -> dict:
     casa = datos / "home"
     casa.mkdir(parents=True, exist_ok=True)
     entorno = {k: v for k, v in os.environ.items() if not k.startswith("MAG_ENGRAM")}
@@ -161,7 +163,7 @@ def _correr(datos: Path, llamadas: list, comando_engram: list[str]) -> dict:
     entorno["MAG_ENGRAM_COMANDO"] = comando_engram[0]
     entorno["MAG_ENGRAM_ARGUMENTOS"] = json.dumps(comando_engram[1:])
     proceso = subprocess.run(
-        [sys.executable, "-c", SONDA, str(datos), json.dumps(llamadas)],
+        [sys.executable, "-c", sonda or SONDA, str(datos), json.dumps(llamadas)],
         cwd=datos,
         env=entorno,
         capture_output=True,
@@ -227,3 +229,50 @@ def test_an_engram_that_does_not_start_leaves_the_app_working(tmp_path):
     assert resultado["codigo"] == 201, resultado["detalle"]
     assert resultado["estado"] == "finished"
     assert resultado["vivo"] == 200
+
+
+#: `mag run` itself, with the same scripted model behind a brain profile.
+SONDA_RUN = (
+    SONDA.split("servidor = HTTPServer")[0]
+    + r"""
+from multiagentg.presentation import cli
+
+servidor = HTTPServer(("127.0.0.1", 0), Falso)
+threading.Thread(target=servidor.serve_forever, daemon=True).start()
+estado = datos / "estado"
+estado.mkdir(exist_ok=True)
+(estado / "brains.toml").write_text(
+    'default_profile = "falso"\n'
+    "[[profiles]]\n"
+    'name = "falso"\n'
+    'kind = "openai_compatible"\n'
+    f'base_url = "http://127.0.0.1:{servidor.server_address[1]}/v1"\n'
+    'model = "modelo-falso"\n'
+    'band = "A"\n'
+    'api_key_env = ""\n',
+    encoding="utf-8",
+)
+codigo = cli.main(
+    ["run", "--state-dir", str(estado), "--repo", str(trabajo), "--json", "recuerda"]
+)
+print("RESULTADO " + json.dumps({"rc": codigo}))
+"""
+)
+
+
+def test_mag_run_has_the_same_engram_as_the_other_entries(tmp_path):
+    falso = tmp_path / "engram_falso.py"
+    falso.write_text(ENGRAM_FALSO, encoding="utf-8")
+    almacen = tmp_path / "almacen.json"
+    llamadas = [
+        ["engram_mem_session_start", {"id": "s1", "directory": str(tmp_path)}],
+        ["engram_mem_save", {"title": "una decision", "content": DECISION}],
+    ]
+    resultado = _correr(
+        tmp_path / "datos",
+        llamadas,
+        [sys.executable, str(falso), str(almacen), str(tmp_path / "sesion.marca")],
+        sonda=SONDA_RUN,
+    )
+    assert almacen.exists(), resultado
+    assert DECISION in almacen.read_text(encoding="utf-8")
