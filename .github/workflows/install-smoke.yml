@@ -100,6 +100,8 @@ jobs:
           fetch-depth: 0
       - name: Fresh user, fake model, uv
         run: |
+          # The runner hands every login its own XDG folders.
+          sudo sed -i '/^XDG_/d' /etc/environment
           sudo useradd --create-home --shell /bin/bash magtest
           sudo install -d -o magtest /tmp/smoke
           cp scripts/install_smoke.py /tmp/install_smoke.py

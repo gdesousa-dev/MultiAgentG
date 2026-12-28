@@ -41,7 +41,7 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         message = {"role": "assistant", "content": REPLY}
-        answer = {"id": "smoke", "created": 0, "model": MODEL}
+        answer: dict[str, object] = {"id": "smoke", "created": 0, "model": MODEL}
         if not asked.get("stream"):
             choice = {"index": 0, "finish_reason": "stop", "message": message}
             usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}

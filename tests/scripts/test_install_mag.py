@@ -2172,3 +2172,30 @@ def test_f8_without_the_setup_window_ends_the_script_install(repo_root, tmp_path
     resultado = _ejecutar_fase(repo_root, perfil, "F8", {"MAG_APP_EXE": ""})
     assert resultado.returncode == 0, resultado.stdout + resultado.stderr
     assert not (perfil / ".multiagentg" / "app.json").exists()
+
+
+def test_f0_does_not_need_ping_to_reach_github(repo_root, tmp_path):
+    """Many networks drop ping and serve HTTPS (GitHub's own runners do): F0 asks
+    for what the install uses, a connection to port 443."""
+    perfil = tmp_path / "profile"
+    perfil.mkdir()
+    script = repo_root / "scripts" / "install-mag.ps1"
+    resultado = subprocess.run(
+        [
+            _powershell_del_instalador(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "function global:Test-Connection { $false }; "
+            f"& '{script}' -Phase F0 -PowerShellTelemetry 0",
+        ],
+        env=os.environ | {"USERPROFILE": str(perfil)},
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    assert resultado.returncode == 0, resultado.stdout + resultado.stderr

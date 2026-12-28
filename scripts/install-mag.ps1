@@ -607,7 +607,7 @@ function Test-F0Requirements {
     if ($DryRun) {
         Write-Host "+ check Windows x64"
         Write-Host "+ check ~12 GB libres en C:"
-        Write-Host "+ Test-Connection github.com -Count 1 -Quiet"
+        Write-Host "+ conexion TCP a github.com:443"
         return
     }
 
@@ -624,7 +624,12 @@ function Test-F0Requirements {
         throw "MultiAgentG requiere ~12 GB libres en C:; libera espacio y reintenta."
     }
 
-    $online = Test-Connection -ComputerName "github.com" -Count 1 -Quiet -ErrorAction SilentlyContinue
+    # A connection to the port git uses, not a ping: many networks drop ping.
+    $online = $false
+    $tcp = New-Object Net.Sockets.TcpClient
+    try { $online = $tcp.ConnectAsync("github.com", 443).Wait(10000) -and $tcp.Connected }
+    catch { $online = $false }
+    finally { $tcp.Close() }
     if (-not $online) {
         throw "MultiAgentG requiere red (no se pudo contactar github.com); revisa la conexion y reintenta."
     }
