@@ -1856,7 +1856,18 @@ def _recurso_de_pregunta(accion) -> tuple[str, str] | None:
 #: The tools that write a memory (Engran's `mem_save` and the one that stores a
 #: prompt). What they write leaves the product and cannot be cleaned afterwards,
 #: which is why their arguments are read before the call (P-121).
-_HERRAMIENTAS_DE_MEMORIA = ("mem_save", "mem_save_prompt")
+_HERRAMIENTAS_DE_MEMORIA = (
+    "mem_save",
+    "mem_save_prompt",
+    "mem_update",
+    "mem_session_summary",
+    "mem_session_end",
+    "mem_session_finalize",
+    "mem_capture_passive",
+    "mem_compare",
+    "mem_judge",
+    "mem_judge_many",
+)
 
 
 def _negativa_de_memoria(recurso: tuple[str, str] | None) -> Decision | None:

@@ -414,3 +414,23 @@ def test_a_credential_is_refused_when_engram_is_the_only_server():
     decision = decidir_accion(herramientas, accion, _contexto("bypass"))
     assert decision.accion is Accion.DENEGAR
     assert "memoria" in decision.motivo
+
+
+@pytest.mark.parametrize(
+    "herramienta",
+    [
+        "mem_update",
+        "mem_session_summary",
+        "mem_session_end",
+        "mem_session_finalize",
+        "mem_capture_passive",
+        "mem_compare",
+        "mem_judge",
+        "mem_judge_many",
+    ],
+)
+def test_every_engram_tool_that_stores_text_refuses_a_credential(herramienta):
+    herramientas, accion = _memoria(herramienta, "token=ghp_ABCDEFGHIJKLMNOP")
+    decision = decidir_accion(herramientas, accion, _contexto("bypass"))
+    assert decision.accion is Accion.DENEGAR
+    assert "memoria" in decision.motivo
