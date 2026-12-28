@@ -133,6 +133,23 @@ uv run mag run --repo path/to/your/project "List the files of this folder"
 
 A headless run has nobody to ask, so whatever would need a confirmation is refused.
 
+### Update and uninstall
+
+Close the server first. With the installer script, run it again to update. From source:
+
+```bash
+git checkout -- vendor/agent-canvas/public/locales   # the interface build rewrites them
+git pull --ff-only
+uv sync --locked
+```
+
+To uninstall, delete the state folder with `uv run mag uninstall --purge`, then delete the program
+folder (`MultiAgentG`). Your project folders stay, and so do the tools the install used (Git, uv,
+Node, Ollama).
+
+The `Install smoke` workflow runs this whole cycle on GitHub-hosted Windows and Linux runners, with a
+fake local model. It does not cover the setup program, the desktop window or Ollama itself.
+
 ### Desktop window from source
 
 You also need Node 24 or later and Rust. Build the interface once, then start the window:
@@ -177,9 +194,9 @@ that is not present; in CI none of them fires.
 
 In development. What to know before trying it:
 
-- **Windows is the platform in use.** CI runs only there, and the setup program is unsigned.
-- **A clean Windows is not yet proven.** The installer has run on a development machine. Install,
-  update and uninstall on a fresh system are still to be tested.
+- **Windows is the platform in use.** The seven gates run only there, and the setup program is unsigned.
+- **The setup program on a clean Windows is not yet proven.** The installer script and the install
+  from source are tested on fresh runners (see "Update and uninstall"); the setup program is not.
 - **Linux is not verified for the desktop window.** The code has a branch for it, but there is no
   package and no recorded run.
 - **A small local model is slow.** On a laptop with a 6 GB GPU, `qwen3:8b` took almost eight minutes

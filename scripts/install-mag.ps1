@@ -109,9 +109,6 @@ function Write-InstallProgress {
     $percentComplete = [math]::Round(($script:ProgressCurrent / $script:ProgressTotal) * 100)
     Write-Progress -Activity "Instalando MultiAgentG" -Status $Message -PercentComplete $percentComplete
 }
-# Modelo del perfil por defecto: lo fija F6 (Invoke-BrainWizard) y lo consume
-# F7 (Invoke-FinalSmoke) para el chat real; $null = el servidor usa su defecto.
-$script:DefaultChatModel = $null
 
 # Checkout del repo en la maquina destino (F1 lo clona; F3 y F4 trabajan en el).
 $checkoutBase = $env:USERPROFILE
@@ -607,7 +604,7 @@ function Test-F0Requirements {
     if ($DryRun) {
         Write-Host "+ check Windows x64"
         Write-Host "+ check ~12 GB libres en C:"
-        Write-Host "+ Test-Connection github.com -Count 1 -Quiet"
+        Write-Host "+ conexion TCP a github.com:443"
         return
     }
 
@@ -624,7 +621,12 @@ function Test-F0Requirements {
         throw "MultiAgentG requiere ~12 GB libres en C:; libera espacio y reintenta."
     }
 
-    $online = Test-Connection -ComputerName "github.com" -Count 1 -Quiet -ErrorAction SilentlyContinue
+    # A connection to the port git uses, not a ping: many networks drop ping.
+    $online = $false
+    $tcp = New-Object Net.Sockets.TcpClient
+    try { $online = $tcp.ConnectAsync("github.com", 443).Wait(10000) -and $tcp.Connected }
+    catch { $online = $false }
+    finally { $tcp.Close() }
     if (-not $online) {
         throw "MultiAgentG requiere red (no se pudo contactar github.com); revisa la conexion y reintenta."
     }
@@ -835,6 +837,12 @@ function Set-RepoRef {
     param([string] $GitPath)
 
     $repo = $script:RepoDir
+    # The canvas build rewrites tracked locale files, and git will not move a
+    # folder with changes. They are generated, and this folder is the installer's.
+    $locales = "vendor/agent-canvas/public/locales"
+    if (Test-Path -LiteralPath (Join-Path $repo $locales)) {
+        Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", "--", $locales)
+    }
     if (($MagReleaseRef -match '^[0-9a-f]{40}$') -or ($MagReleaseRef -match '^v\d')) {
         Invoke-NativeCommand -FilePath $GitPath -Arguments @("-C", $repo, "checkout", "--detach", $MagReleaseRef)
     }
@@ -1319,12 +1327,6 @@ function Invoke-BrainWizard {
         }
         $brainsPath = Join-Path $script:StateDir "brains.toml"
         Save-BrainsToml -Path $brainsPath -Lines (ConvertTo-BrainsToml -DefaultProfile $defaultProfile -ProfileLines $tomlLines)
-        if ($defaultProfile -eq "local") {
-            $script:DefaultChatModel = $localModel
-        }
-        else {
-            $script:DefaultChatModel = $remoteModel
-        }
         # P-030: la clave nueva ya esta en el almacen protegido y brains.toml
         # escrito. Los sitios en claro que dejaban las instalaciones anteriores
         # (el `.env` del estado y las variables MAG_BRAIN_* de usuario) ya no se
@@ -1350,6 +1352,24 @@ function Format-ChannelFrame {
     $tokenEscapado = $Token.Replace('\', '\\').Replace('"', '\"')
     $aprobacionEscapada = $Approval.Replace('\', '\\').Replace('"', '\"')
     return ('mag-canal-v1 {{"token":"{0}","approval":"{1}"}}' -f $tokenEscapado, $aprobacionEscapada)
+}
+
+function Start-ProcessWithPlainPipe {
+    # Windows PowerShell 5.1 gives the child's input pipe the console's encoding,
+    # and with a UTF-8 console it writes a byte order mark first: the server then
+    # takes the whole frame for another token and answers 401.
+    param([Diagnostics.ProcessStartInfo] $StartInfo)
+
+    $previous = $null
+    try {
+        $previous = [Console]::InputEncoding
+        [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+    }
+    catch { $previous = $null } # no console, no preamble
+    try { return [Diagnostics.Process]::Start($StartInfo) }
+    finally {
+        if ($null -ne $previous) { try { [Console]::InputEncoding = $previous } catch { } }
+    }
 }
 
 function Invoke-FinalSmoke {
@@ -1405,7 +1425,7 @@ function Invoke-FinalSmoke {
         # The state where the product looks for brains.toml and its .env, same as
         # it was handed to the job before.
         $psi.EnvironmentVariables["MULTIAGENTG_HOME"] = $script:StateDir
-        $servidor = [System.Diagnostics.Process]::Start($psi)
+        $servidor = Start-ProcessWithPlainPipe -StartInfo $psi
         try {
             # The frame is written as soon as the child exists and the channel is
             # closed: the ephemeral part is the close (the server reads it once).
@@ -1434,9 +1454,6 @@ function Invoke-FinalSmoke {
             }
             Write-Host "P3 ok: /v1/models responde 200 con auth."
             $chatBody = @{ messages = @(@{ role = "user"; content = "di HOLA" }); max_tokens = 32 }
-            if (-not [string]::IsNullOrWhiteSpace($script:DefaultChatModel)) {
-                $chatBody["model"] = $script:DefaultChatModel
-            }
             $chatJson = $chatBody | ConvertTo-Json -Depth 4
             try {
                 $chatAnswer = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $smokePort + "/v1/chat/completions") -Method Post -Headers $smokeHeaders -Body $chatJson -ContentType "application/json" -TimeoutSec 120
@@ -1486,8 +1503,12 @@ function Install-DesktopApp {
         Write-Host "+ comprobar la ventana de la aplicacion (MAG_APP_EXE) y el python del venv"
         Write-Host "+ escribir $(Format-Argument $appJson) (python y carpeta del motor, para la ventana)"
     }
+    elseif ([string]::IsNullOrWhiteSpace($appExe)) {
+        # Only the setup brings a window. The script run from a clone ends here.
+        Write-Host "Sin ventana de escritorio (solo la trae el setup): usa $(Format-Argument (Join-Path $script:RepoDir '.venv\Scripts\mag.exe'))."
+    }
     else {
-        if ([string]::IsNullOrWhiteSpace($appExe) -or -not (Test-Path -LiteralPath $appExe)) {
+        if (-not (Test-Path -LiteralPath $appExe)) {
             throw "No se encontro la ventana de la aplicacion en '$appExe': el setup debe traer MultiAgentG.exe y pasar su ruta en MAG_APP_EXE."
         }
         if (-not (Test-Path -LiteralPath $sidecarPython)) {

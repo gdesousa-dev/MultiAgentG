@@ -1,3 +1,5 @@
+# Copyright (c) All-Hands-AI. Licencia MIT.
+# Modificado respecto al original (MAG, install). Ver THIRD_PARTY_NOTICES.md.
 # Required: ``AgentProfileStore.list()`` shadows the builtin in the class body,
 # so annotations like ``list[dict[str, Any]]`` would fail without deferral.
 from __future__ import annotations
@@ -26,7 +28,6 @@ if TYPE_CHECKING:
         OpenHandsAgentProfile,
     )
 
-_DEFAULT_PROFILE_DIR: Final[Path] = get_user_persistence_dir() / "agent-profiles"
 _LOCK_TIMEOUT_SECONDS: Final[float] = 30.0
 
 # Profile names: 1-64 chars, must start with alphanumeric, then alphanumerics
@@ -63,7 +64,8 @@ class AgentProfileStore:
             base_dir: Directory where profiles are stored. ``None`` uses the
                 default ``~/.openhands/agent-profiles``.
         """
-        self.base_dir = Path(base_dir) if base_dir is not None else _DEFAULT_PROFILE_DIR
+        default = get_user_persistence_dir() / "agent-profiles"
+        self.base_dir = Path(base_dir) if base_dir is not None else default
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self._file_lock = FileLock(self.base_dir / ".agent-profiles.lock")
 
