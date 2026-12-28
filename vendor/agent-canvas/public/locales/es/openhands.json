@@ -2500,7 +2500,7 @@
   "MAG$WRAP_LINES": "Wrap lines",
   "MAG$WRAP_LINES_HELP": "Wrap long lines instead of scrolling horizontally",
   "MAG$NOTIFICATIONS": "Notifications",
-  "MAG$NOTIFICATIONS_HELP": "Surface server notices in the UI",
+  "MAG$NOTIFICATIONS_HELP": "Show a desktop notification when the agent needs you",
   "MAG$THEME": "Theme",
   "MAG$THEME_HELP": "Dark, light, or system",
   "MAG$THEME_DARK": "Dark",
