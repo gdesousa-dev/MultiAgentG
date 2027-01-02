@@ -120,8 +120,14 @@ def _anexar(eventos, aviso: str) -> None:
         return
     for evento in eventos if isinstance(eventos, (list, tuple)) else ():
         observacion = getattr(evento, "observation", None)
-        texto = getattr(observacion, "text", None)
-        if isinstance(texto, str):
+        if observacion is None:
+            continue
+        texto = (
+            observacion.text
+            if isinstance(getattr(observacion, "text", None), str)
+            else None
+        )
+        if texto is not None:
             try:
                 observacion.text = texto + "\n" + aviso
             except Exception:
