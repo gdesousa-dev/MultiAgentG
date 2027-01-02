@@ -356,6 +356,18 @@ def test_single_question_and_secret_hygiene(repo_root):
             )
 
 
+def test_el_modelo_local_se_puede_cambiar_por_entorno(repo_root):
+    """La CI del humo instala con un modelo pequeno de verdad; el por defecto
+    sigue siendo qwen3:8b (espejo de installer/third_party.toml)."""
+    text = (repo_root / "scripts" / "install-mag.ps1").read_text(encoding="utf-8")
+    wizard = _function_body(text, "Invoke-BrainWizard")
+    assert "MAG_INSTALL_LOCAL_MODEL" in wizard, (
+        "CI needs a pinned small model for the real-LLM smoke; "
+        "the default stays qwen3:8b"
+    )
+    assert '"qwen3:8b"' in wizard, "el modelo por defecto dejo de ser qwen3:8b"
+
+
 def test_el_token_del_humo_no_se_imprime_ni_llega_al_log(repo_root):
     """P-030: el token de usar y tirar del humo acababa en `install.log` (la
     transcripción lo recoge todo). La ventana genera el suyo en cada arranque.

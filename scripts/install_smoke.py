@@ -23,6 +23,23 @@ from pathlib import Path
 MODEL = "qwen3:8b"
 LLM_PORT = 11434
 REPLY = "SMOKE-REPLY"
+#: MAG_SMOKE_REAL_LLM=1 checks the answer of a REAL local model instead of the
+#: fake one: any non-empty reply counts, and no reply token is expected. The
+#: fake model keeps the default so the checks stay deterministic for everyone
+#: who has no Ollama.
+REAL = os.environ.get("MAG_SMOKE_REAL_LLM") == "1"
+
+
+def _assistant_text(body: str) -> str:
+    try:
+        data = json.loads(body)
+    except Exception:
+        return ""
+    elecciones = data.get("choices") or []
+    if not elecciones:
+        return ""
+    mensaje = (elecciones[0] or {}).get("message") or {}
+    return str(mensaje.get("content") or "")
 
 
 class Model(BaseHTTPRequestHandler):
@@ -140,7 +157,13 @@ def server(mag: str):
 
 def replied(port: int, token: str, conversation: str) -> bool:
     status, body = ask(port, f"/api/conversations/{conversation}/events/search", token)
-    return status == 200 and REPLY in body
+    if status != 200:
+        return False
+    if REAL:
+        # Any turn with a real model writes an agent MessageEvent; a fake
+        # reply token does not exist here.
+        return '"source": "agent"' in body and "llm_message" in body
+    return REPLY in body
 
 
 def chat(port: int, token: str) -> None:
@@ -152,6 +175,12 @@ def chat(port: int, token: str) -> None:
         {"messages": [{"role": "user", "content": "hello"}]},
     )
     expect("chat", status, 200, body)
+    if REAL:
+        if not _assistant_text(body).strip():
+            raise SystemExit(
+                f"the configured brain answered with no content: {body[:2000]}"
+            )
+        return
     if REPLY not in body:
         raise SystemExit(f"the configured brain did not answer: {body[:2000]}")
 

@@ -1,9 +1,14 @@
 # A clean install, as the README describes it, on Windows (both PowerShells) and Linux:
-# install an earlier commit of `main`, start the server, talk to a fake local model,
+# install an earlier commit of `main`, start the server, talk to a REAL local model,
 # update to the commit under test, find the conversation again, uninstall.
 #
-# No secrets. The model is scripts/install_smoke.py on Ollama's port; on Windows a
-# stand-in `ollama` command keeps the installer from downloading Ollama and a model.
+# The model is a real Ollama serving qwen2.5:0.5b (~400 MB): on Windows the smoke
+# installs Ollama itself (winget, falling back to the pinned setup exe with a
+# verified sha256) inside the fresh profile, and the installer pulls the small model
+# through MAG_INSTALL_LOCAL_MODEL (the default everywhere else stays qwen3:8b); on
+# Linux Ollama is installed with the upstream script and the model is pulled before
+# the source install connects the brain. MAG_SMOKE_REAL_LLM=1 makes the smoke accept
+# any non-empty reply and an agent MessageEvent instead of a fake reply token.
 
 name: Install smoke
 
@@ -34,7 +39,7 @@ jobs:
   windows:
     name: windows (${{ matrix.shell }})
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     strategy:
@@ -45,23 +50,56 @@ jobs:
     defaults:
       run:
         shell: ${{ matrix.shell }}
+    env:
+      MAG_INSTALL_LOCAL_MODEL: qwen2.5:0.5b
+      MAG_SMOKE_REAL_LLM: "1"
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Fresh user profile, fake model
+      - name: Fresh user profile, real model
         run: |
           $user = Join-Path $env:RUNNER_TEMP 'user'
-          $shim = Join-Path $env:RUNNER_TEMP 'shim'
           # The folders a Windows profile is born with.
-          New-Item -ItemType Directory -Path $shim, "$user\Desktop", "$user\AppData\Local", "$user\AppData\Roaming\Microsoft\Windows\Start Menu\Programs" | Out-Null
-          Set-Content -Path "$shim\ollama.cmd" -Value '@echo off' -Encoding Ascii
+          New-Item -ItemType Directory -Path "$user\Desktop", "$user\AppData\Local", "$user\AppData\Roaming\Microsoft\Windows\Start Menu\Programs" | Out-Null
           $old = git rev-parse 'origin/main^1'
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "USERPROFILE=$user`nHOME=$user`nLOCALAPPDATA=$user\AppData\Local`nAPPDATA=$user\AppData\Roaming`nOLD_REF=$old`n")
-          [IO.File]::AppendAllText($env:GITHUB_PATH, "$shim`n")
-          Start-Process python -ArgumentList 'scripts/install_smoke.py', 'llm' -WindowStyle Hidden
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "USERPROFILE=$user`nHOME=$user`nLOCALAPPDATA=$user\AppData\Local`nAPPDATA=$user\AppData\Roaming`nOLD_REF=$old`nMAG_INSTALL_LOCAL_MODEL=qwen2.5:0.5b`nMAG_SMOKE_REAL_LLM=1`n")
+          # Ollama in the fresh profile: winget first, then the pinned setup exe
+          # with a verified sha256 from installer/third_party.toml.
+          $ollamaDir = "$env:LOCALAPPDATA\Programs\Ollama"
+          $installed = $false
+          $winget = Get-Command winget -ErrorAction Ignore
+          if ($winget) {
+            try {
+              winget install Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements
+              $installed = Test-Path "$ollamaDir\ollama.exe"
+            } catch {
+              Write-Host "winget could not install Ollama; falling back to the pinned exe. ($($_.Exception.Message))"
+            }
+          }
+          if (-not $installed) {
+            $exe = Join-Path $env:RUNNER_TEMP 'mag-ollama-setup.exe'
+            Invoke-WebRequest -Uri 'https://github.com/ollama/ollama/releases/download/v0.34.4/OllamaSetup.exe' -OutFile $exe
+            $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne '4a6514323eb8c131f6c8bb651b4fe2edf5f1525f4fd8b84315ba20f1af3e210f') {
+              throw "OllamaSetup.exe sha256 mismatch: $hash"
+            }
+            Start-Process -FilePath $exe -ArgumentList '/SILENT' -Wait
+          }
+          [IO.File]::AppendAllText($env:GITHUB_PATH, "$ollamaDir`n")
+          if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 11434 -InformationLevel Quiet)) {
+            Start-Process -FilePath "$ollamaDir\ollama.exe" -ArgumentList 'serve' -WindowStyle Hidden
+          }
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline) {
+            if (Test-NetConnection -ComputerName 127.0.0.1 -Port 11434 -InformationLevel Quiet) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 11434 -InformationLevel Quiet)) {
+            throw 'Ollama did not open port 11434 within 90 s'
+          }
           python scripts/install_smoke.py snapshot --home $user --file "$env:RUNNER_TEMP\before.json"
       - name: Install an earlier version
         run: |
@@ -86,30 +124,40 @@ jobs:
           & "$env:USERPROFILE\MultiAgentG\.venv\Scripts\mag.exe" uninstall --purge --yes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath "$env:USERPROFILE\MultiAgentG" -Recurse -Force
-          # `work` and `Mi proyecto` (first start) are the user's project folders; the rest belongs to uv, npm and Windows.
-          python scripts/install_smoke.py left --home $env:USERPROFILE --file "$env:RUNNER_TEMP\before.json" --tool work --tool 'Mi proyecto' --tool .local/bin --tool AppData/Local/uv --tool AppData/Roaming/uv --tool AppData/Local/npm-cache --tool AppData/Roaming/npm --tool AppData/Local/Microsoft --tool AppData/Roaming/Microsoft --tool AppData/Local/Temp
+          # `work` and `Mi proyecto` (first start) are the user's project folders; the rest belongs to uv, npm, Ollama and Windows.
+          python scripts/install_smoke.py left --home $env:USERPROFILE --file "$env:RUNNER_TEMP\before.json" --tool work --tool 'Mi proyecto' --tool .local/bin --tool AppData/Local/uv --tool AppData/Roaming/uv --tool AppData/Local/npm-cache --tool AppData/Roaming/npm --tool AppData/Local/Microsoft --tool AppData/Roaming/Microsoft --tool AppData/Local/Temp --tool AppData/Local/Programs/Ollama --tool .ollama
 
   linux:
     name: linux
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
+    env:
+      MAG_SMOKE_REAL_LLM: "1"
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Fresh user, fake model, uv
+      - name: Fresh user, real model, uv
         run: |
           # The runner hands every login its own XDG folders.
           sudo sed -i '/^XDG_/d' /etc/environment
           sudo useradd --create-home --shell /bin/bash magtest
           sudo install -d -o magtest /tmp/smoke
           cp scripts/install_smoke.py /tmp/install_smoke.py
-          nohup python3 /tmp/install_smoke.py llm > /dev/null 2>&1 &
           echo "OLD_REF=$(git rev-parse 'origin/main^1')" >> "$GITHUB_ENV"
+          echo "MAG_SMOKE_REAL_LLM=1" >> "$GITHUB_ENV"
+          # Real Ollama, from the upstream install script (systemd service);
+          # falls back to a manual `ollama serve` if systemd does not run it.
+          curl -fsSL https://ollama.com/install.sh | sudo sh
+          (sudo systemctl start ollama 2>/dev/null || sudo nohup ollama serve > /tmp/ollama.log 2>&1 &)
+          deadline=$((SECONDS + 90))
+          until curl -sf http://127.0.0.1:11434/api/version > /dev/null 2>&1 || [ $SECONDS -ge $deadline ]; do sleep 2; done
+          curl -sf http://127.0.0.1:11434/api/version > /dev/null || { cat /tmp/ollama.log; exit 1; }
+          sudo -iu magtest ollama pull qwen2.5:0.5b
           sudo -iu magtest sh -c 'curl -LsSf https://astral.sh/uv/0.12.13/install.sh | sh'
           sudo -iu magtest python3 /tmp/install_smoke.py snapshot --home /home/magtest --file /tmp/smoke/before.json
       - name: Install an earlier version, as "From source" says
@@ -121,7 +169,7 @@ jobs:
           uv sync --locked
           uv run mag doctor
           uv run mag brain connect ollama --kind local --base-url http://127.0.0.1:11434/v1
-          uv run mag brain use ollama qwen3:8b
+          uv run mag brain use ollama qwen2.5:0.5b
           uv run mag health
           EOF
       - name: Server, authentication, conversation
