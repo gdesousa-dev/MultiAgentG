@@ -33,7 +33,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
 
-CASOS = ("finish", "blocked", "sin_prompt", "plan")
+CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream")
 
 SONDA = r"""
 import json
@@ -141,7 +141,32 @@ if caso == "stream":
 if caso != "sin_prompt":
     argv += ["lista", "src/"]
 eventos_stream = []
-if caso == "stream":
+primero = None
+segundo = {}
+if caso == "resume":
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()) as buffer:
+        codigo = cli.main(argv)
+    primero = json.loads(buffer.getvalue())
+    with contextlib.redirect_stdout(io.StringIO()) as buffer:
+        codigo = cli.main(
+            [
+                "run",
+                "--state-dir",
+                str(estado),
+                "--repo",
+                str(trabajo),
+                "--json",
+                "--resume",
+                primero["conversation_id"],
+                "otra",
+                "vez",
+            ]
+        )
+    segundo = json.loads(buffer.getvalue())
+elif caso == "stream":
     import contextlib
     import io
 
@@ -156,6 +181,7 @@ else:
 
 tool_text = ""
 system = ""
+llamadas = []
 if (datos / "llamadas.jsonl").exists():
     llamadas = [
         json.loads(line)
@@ -179,6 +205,18 @@ if (datos / "llamadas.jsonl").exists():
 plan = "Create or update a plan file under the " + (
     Path(os.path.realpath(estado)).as_posix() + "/plan directory"
 )
+
+
+def _ultimo_usuario(llamadas):
+    if not llamadas:
+        return []
+    return [
+        m.get("content")
+        for m in llamadas[-1].get("messages", [])
+        if m.get("role") == "user"
+    ]
+
+
 print(
     "RESULTADO "
     + json.dumps(
@@ -187,6 +225,9 @@ print(
             "tool_text": tool_text[:400],
             "plans": system.count(plan),
             "eventos_stream": len(eventos_stream),
+            "primero": primero,
+            "segundo": segundo,
+            "usuario_ultimo": _ultimo_usuario(llamadas),
         }
     )
 )
@@ -248,6 +289,11 @@ def salida_stream(tmp_path_factory):
     return _ejecutar_escenario("stream", tmp_path_factory)
 
 
+@pytest.fixture(scope="module")
+def salida_resume(tmp_path_factory):
+    return _ejecutar_escenario("resume", tmp_path_factory)
+
+
 def _json_de(proceso) -> dict:
     for linea in proceso.stdout.splitlines():
         if linea.startswith("{"):
@@ -260,6 +306,19 @@ def test_events_streams_the_turn_events(salida_stream):
     _, proceso, datos = salida_stream
     assert datos["rc"] == 0, proceso.stdout[-2000:] + proceso.stderr[-2000:]
     assert datos["eventos_stream"] >= 2
+
+
+def test_resume_continues_the_same_conversation(salida_resume):
+    """`mag run --resume <id>` follows the conversation its id names."""
+    _, proceso, datos = salida_resume
+    primero, segundo = datos["primero"], datos["segundo"]
+    assert datos["rc"] == 0, proceso.stdout[-2000:] + proceso.stderr[-2000:]
+    assert primero["ok"] is True and segundo["ok"] is True
+    assert primero["conversation_id"] == segundo["conversation_id"]
+    assert segundo["status"] == "finished"
+    historial = json.dumps(datos["usuario_ultimo"], ensure_ascii=False)
+    assert "lista src/" in historial
+    assert "otra vez" in historial
 
 
 @pytest.mark.parametrize("nombre_fixture", CASOS)
