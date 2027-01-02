@@ -710,6 +710,12 @@ def build_parser() -> argparse.ArgumentParser:
         "no está declarado ahí no corre.",
     )
     headless_parser.add_argument(
+        "--effort",
+        default="",
+        help="Esfuerzo de razonamiento de esta corrida (por ejemplo high): "
+        "sustituye al declarado en el perfil solo para esta corrida.",
+    )
+    headless_parser.add_argument(
         "--resume",
         default="",
         help="Continúa una conversación ya existente por su id en vez de crear "
@@ -2962,6 +2968,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             timeout_s=args.timeout,
             tools=args.tools,
             resume=args.resume,
+            effort=args.effort,
             on_events=_emitir_eventos if args.events else None,
         )
     except HeadlessNotReady as e:
