@@ -273,10 +273,7 @@ def test_the_settings_of_the_store_are_protected_where_the_store_writes_them(
 ):
     """The store expands `~` and anchors a relative value to the folder the
     process started in, not to the one it is in now."""
-    from multiagentg.infrastructure.agent_server.headless import _vendor_on_path
-
-    _vendor_on_path()
-    from openhands.sdk.utils import path as sdk_path
+    from multiagentg.infrastructure import persistence_dir
 
     (folders["state"] / "prefs.toml").write_text(
         '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
@@ -285,7 +282,7 @@ def test_the_settings_of_the_store_are_protected_where_the_store_writes_them(
     anchor = folders["state"].parent / "anchor"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(sdk_path, "_INITIAL_CWD", anchor)
+    monkeypatch.setattr(persistence_dir, "_ANCLA", anchor)
     monkeypatch.setenv("OH_PERSISTENCE_DIR", value)
     base = home if value.startswith("~") else anchor
     target = base / value.removeprefix("~/") / "settings.json"
