@@ -1,5 +1,7 @@
 """Tienda de comandos: carga .md, ejecuta shell e incrusta ficheros."""
 
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -85,24 +87,92 @@ def renderizar(plantilla: str, args: list, base) -> str:
     return incrustar(texto, base)
 
 
+def _scripts_del_repo(base: Path) -> list[str]:
+    """Comandos útiles declarados por el propio repo, sin ejecutar ninguno."""
+    comandos: list[str] = []
+    manifiesto = base / "package.json"
+    if manifiesto.is_file():
+        try:
+            scripts = json.loads(manifiesto.read_text(encoding="utf-8")).get(
+                "scripts", {}
+            )
+        except OSError, ValueError, AttributeError:
+            scripts = {}
+        if isinstance(scripts, dict):
+            comandos += [f"npm run {nombre}" for nombre in sorted(scripts)][:8]
+    makefile = base / "Makefile"
+    if makefile.is_file():
+        try:
+            texto = makefile.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            texto = ""
+        objetivos = re.findall(r"^([A-Za-z][\w.-]*)\s*:", texto, re.MULTILINE)
+        comandos += [f"make {objetivo}" for objetivo in objetivos[:8]]
+    return comandos
+
+
 def analizar_repo(base) -> dict[str, str]:
-    """Perfil mínimo del repo para /init (stack + verificación)."""
+    """Perfil del repo para /init: estudiado de sus propios ficheros.
+
+    Stack y verificación por los manifiesto conocidos; estructura por las
+    entradas de primer nivel; scripts por los que el repo declara
+    (`package.json`, `Makefile`). Nada se ejecuta: es lectura.
+    """
     base = Path(base)
     stack, verifica = "desconocido", ""
+    scripts_node: list[str] = []
+    if (base / "package.json").is_file():
+        try:
+            manifiesto = json.loads((base / "package.json").read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            manifiesto = {}
+        if isinstance(manifiesto, dict):
+            scripts_node = list(manifiesto.get("scripts", {}))
     if (base / "pyproject.toml").is_file():
         stack, verifica = "python", "pytest -q"
     elif (base / "package.json").is_file():
-        stack, verifica = "node", "npm test"
+        stack = "node"
+        verifica = "npm test" if "test" in scripts_node else "npm run build"
     elif (base / "Cargo.toml").is_file():
         stack, verifica = "rust", "cargo test"
     elif (base / "go.mod").is_file():
         stack, verifica = "go", "go test ./..."
     git = "sí" if (base / ".git").is_dir() else "no"
-    return {"stack": stack, "verifica": verifica, "git": git}
+    try:
+        entradas = sorted(
+            entry.name + "/" if entry.is_dir() else entry.name
+            for entry in base.iterdir()
+        )
+    except OSError:
+        entradas = []
+    estructura = ", ".join(entradas[:20]) or "(vacío)"
+    scripts = _scripts_del_repo(base)
+    return {
+        "stack": stack,
+        "verifica": verifica,
+        "git": git,
+        "nombre": base.name or str(base),
+        "estructura": estructura,
+        "scripts": ", ".join(scripts) if scripts else "(ninguno declarado)",
+    }
 
 
-PLANTILLA_INIT = """Eres el asistente de este repo ({stack}, git: {git}).
+PLANTILLA_INIT = """# {nombre}
+
+Eres el asistente de este repo ({stack}, git: {git}).
+
+Estructura: {estructura}.
+Comandos del repo: {scripts}.
 
 Verificación: `{verifica}`. Tras cada cambio, verifica y no rompas nada.
 Responde en español, corto y con evidencia (comando, fichero:línea o log).
 """
+
+
+def escribir_init(base, texto: str, force: bool = False) -> Path | None:
+    """Escribe el perfil en `AGENTS.md`; None si ya existe y no se fuerza."""
+    destino = Path(base) / "AGENTS.md"
+    if destino.exists() and not force:
+        return None
+    destino.write_text(texto, encoding="utf-8")
+    return destino

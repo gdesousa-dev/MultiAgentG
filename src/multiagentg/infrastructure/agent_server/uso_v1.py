@@ -61,15 +61,25 @@ esta clase guarda es lo que la puerta vio, por perfil.
 El tope se escribe por entorno (`MAG_V1_MAX_LLAMADAS`, llamadas contestadas por
 perfil mientras el servidor vive), como los demás topes del repo
 (`MAG_AUTOMATIZACIONES_*`). Sin la variable no hay tope. Como
-`LimiteFrecuencia`, la cuenta vive en memoria: reiniciar el servidor la
-reinicia, y eso se dice en vez de prometer una persistencia que no existe.
+`LimiteFrecuencia`, el tope y las cubetas del presupuesto son de este proceso:
+reiniciar el servidor los reinicia. El HISTORIAL, en cambio, se guarda cuando
+`UsoV1` recibe una ruta (fila 99 de la paridad): cada llamada se añade a un
+sqlite junto al estado y una instancia nueva reconstruye sus totales y sus
+últimas llamadas de él. Lo que no se restaura son las cubetas: un presupuesto
+ha sido siempre un freno de proceso en marcha, y el historial no promete
+otra cosa que contar lo que ya pasó.
 """
 
+import contextlib
+import json
+import logging
 import os
+import sqlite3
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -83,6 +93,8 @@ from multiagentg.domain.budget import (
     seconds_until_reset,
 )
 from multiagentg.infrastructure.agent_server.limite_frecuencia import cupo_agotado
+
+logger = logging.getLogger(__name__)
 
 #: Tope de llamadas contestadas por perfil, mientras el servidor vive.
 CAP_ENV = "MAG_V1_MAX_LLAMADAS"
@@ -231,10 +243,11 @@ class UsoV1:
     tope las dos.
     """
 
-    def __init__(self, maximo: int | None = None) -> None:
+    def __init__(self, maximo: int | None = None, ruta: Path | None = None) -> None:
         if maximo is not None and maximo < 1:
             raise TopeInvalido(f"tope fuera de rango: {maximo!r}")
         self.maximo = maximo
+        self._ruta = Path(ruta) if ruta is not None else None
         self._cerrojo = threading.Lock()
         self._llamadas: dict[str, int] = {}
         self._modelos: dict[str, str] = {}
@@ -248,6 +261,121 @@ class UsoV1:
         # declarados nadie mira estas cubetas y nada se frena.
         self._mes = ""
         self._gasto: dict[tuple[str, str], float] = {}
+        if self._ruta is not None:
+            self._cargar()
+
+    # -- Persistencia del historial (fila 99) ---------------------------------
+    # Un sqlite aparte (`uso.db` junto al estado): el `mag.db` del almacén de
+    # conversaciones tiene su contrato cerrado de tablas, y esta contabilidad
+    # no es suya. Solo se guarda lo que la lista de llamadas ya guarda: ni la
+    # consulta ni su respuesta, ni una clave. Las cubetas del presupuesto NO
+    # se restauran (ver el docstring del módulo).
+
+    def _conectar(self) -> sqlite3.Connection:
+        assert self._ruta is not None
+        self._ruta.parent.mkdir(parents=True, exist_ok=True)
+        conexion = sqlite3.connect(self._ruta)
+        try:
+            conexion.execute(
+                "CREATE TABLE IF NOT EXISTS llamadas ("
+                "perfil TEXT, modelo TEXT, uso TEXT, dinero REAL, "
+                "momento TEXT, ambitos TEXT)"
+            )
+        except BaseException:
+            # Closed before propagating: an open handle would keep a corrupt
+            # file locked on Windows and stop it being replaced.
+            conexion.close()
+            raise
+        return conexion
+
+    def _cargar(self) -> None:
+        assert self._ruta is not None
+        conexion = None
+        try:
+            conexion = self._conectar()
+            filas = conexion.execute(
+                "SELECT perfil, modelo, uso, dinero, momento, ambitos "
+                "FROM llamadas ORDER BY rowid"
+            ).fetchall()
+        except sqlite3.Error as exc:
+            # Un fichero que no es sqlite (o ilegible) no tumba el servidor:
+            # se empieza de cero, y el fichero se rehace en la primera subida.
+            logger.warning(
+                "el historial de uso %s no se pudo leer (%s)", self._ruta, exc
+            )
+            if conexion is not None:
+                conexion.close()
+                conexion = None
+            with contextlib.suppress(OSError):
+                self._ruta.unlink()
+            return
+        finally:
+            if conexion is not None:
+                conexion.close()
+        for perfil, modelo, uso_json, dinero, momento_iso, ambitos_json in filas:
+            uso = None
+            if uso_json:
+                datos = json.loads(uso_json)
+                uso = Usage(
+                    prompt_tokens=datos.get("prompt_tokens"),
+                    completion_tokens=datos.get("completion_tokens"),
+                    total_tokens=datos.get("total_tokens"),
+                    cache_read_tokens=datos.get("cache_read_tokens"),
+                    cache_write_tokens=datos.get("cache_write_tokens"),
+                    reasoning_tokens=datos.get("reasoning_tokens"),
+                )
+            ambitos = Scope(**json.loads(ambitos_json)) if ambitos_json else None
+            momento = datetime.fromisoformat(momento_iso)
+            self._llamadas[perfil] = self._llamadas.get(perfil, 0) + 1
+            self._modelos[perfil] = modelo
+            self._acumulado.setdefault(perfil, _Acumulado()).sumar(uso, dinero)
+            self._todos.sumar(uso, dinero)
+            self._registro.append(
+                Llamada(perfil, modelo, uso, dinero, momento, ambitos)
+            )
+        if len(self._registro) > REGISTRO_MAXIMO:
+            del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
+
+    def _guardar(self, llamada: Llamada) -> None:
+        """Se llama con el cerrojo puesto: una fila más en el historial."""
+        if self._ruta is None:
+            return
+        conexion = None
+        try:
+            conexion = self._conectar()
+            conexion.execute(
+                "INSERT INTO llamadas VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    llamada.perfil,
+                    llamada.modelo,
+                    json.dumps(llamada.uso.payload(), sort_keys=True)
+                    if llamada.uso is not None
+                    else None,
+                    llamada.dinero,
+                    llamada.momento.isoformat(),
+                    json.dumps(
+                        {
+                            "workspace": llamada.ambitos.workspace,
+                            "user": llamada.ambitos.user,
+                            "agent": llamada.ambitos.agent,
+                            "held_agent": llamada.ambitos.held_agent,
+                        },
+                        sort_keys=True,
+                    )
+                    if llamada.ambitos is not None
+                    else None,
+                ),
+            )
+            conexion.commit()
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning(
+                "la llamada de %s no se pudo guardar en el historial (%s)",
+                llamada.perfil,
+                exc,
+            )
+        finally:
+            if conexion is not None:
+                conexion.close()
 
     def exigir_cupo(self, perfil: str) -> None:
         """Deja pasar o lanza un 429 que nombra al perfil y su tope.
@@ -365,9 +493,9 @@ class UsoV1:
             momento = ahora or _ahora_utc()
             self._abrir_mes_si_toca(momento)
             self._sumar_al_presupuesto(ambitos, dinero, momento)
-            self._registro.append(
-                Llamada(perfil, modelo, uso, dinero, momento, ambitos)
-            )
+            llamada = Llamada(perfil, modelo, uso, dinero, momento, ambitos)
+            self._registro.append(llamada)
+            self._guardar(llamada)
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
@@ -399,9 +527,9 @@ class UsoV1:
             momento = ahora or _ahora_utc()
             self._abrir_mes_si_toca(momento)
             self._sumar_al_presupuesto(ambitos, dinero, momento)
-            self._registro.append(
-                Llamada(perfil, modelo, None, dinero, momento, ambitos)
-            )
+            llamada = Llamada(perfil, modelo, None, dinero, momento, ambitos)
+            self._registro.append(llamada)
+            self._guardar(llamada)
             if len(self._registro) > REGISTRO_MAXIMO:
                 del self._registro[: len(self._registro) - REGISTRO_MAXIMO]
 
