@@ -173,7 +173,7 @@ jobs:
           uv run mag health
           EOF
       - name: Server, authentication, conversation
-        run: sudo -iu magtest python3 /tmp/install_smoke.py create --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
+        run: sudo -iu magtest env MAG_SMOKE_REAL_LLM=1 python3 /tmp/install_smoke.py create --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
       - name: Update to the commit under test
         run: |
           sudo -iu magtest env REF="$NEW_REF" bash -euxo pipefail <<'EOF'
@@ -185,7 +185,7 @@ jobs:
           rm -rf "$HOME/.openhands"
           EOF
       - name: Restart and find the conversation
-        run: sudo -iu magtest python3 /tmp/install_smoke.py find --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
+        run: sudo -iu magtest env MAG_SMOKE_REAL_LLM=1 python3 /tmp/install_smoke.py find --mag /home/magtest/MultiAgentG/.venv/bin/mag --file /tmp/smoke/conversation
       - name: Uninstall, nothing left
         run: |
           sudo -iu magtest bash -euxo pipefail <<'EOF'

@@ -161,8 +161,16 @@ def replied(port: int, token: str, conversation: str) -> bool:
         return False
     if REAL:
         # Any turn with a real model writes an agent MessageEvent; a fake
-        # reply token does not exist here.
-        return '"source": "agent"' in body and "llm_message" in body
+        # reply token does not exist here. FastAPI emits compact JSON, so
+        # read it instead of guessing its spacing.
+        try:
+            data = json.loads(body)
+        except Exception:
+            return False
+        items = data.get("items") if isinstance(data, dict) else []
+        return any(
+            isinstance(item, dict) and item.get("source") == "agent" for item in items
+        )
     return REPLY in body
 
 
