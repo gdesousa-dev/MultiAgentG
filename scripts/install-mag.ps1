@@ -1204,7 +1204,9 @@ function Invoke-BrainWizard {
     Write-Step "Paso 6 de 8: eligiendo tu cerebro"
     # Espejo de installer/third_party.toml [brains] (revisado 2026-09-24):
     # solo mensajes y valores por defecto; el bump trimestral toca ambos.
-    $localModel = "qwen3:8b"
+    # MAG_INSTALL_LOCAL_MODEL solo lo usa la CI para el modelo pequeno de verdad;
+    # por defecto manda qwen3:8b.
+    $localModel = if ($env:MAG_INSTALL_LOCAL_MODEL) { $env:MAG_INSTALL_LOCAL_MODEL } else { "qwen3:8b" }
     $localBaseUrl = "http://127.0.0.1:11434/v1"
     $remoteOrder = @("openrouter", "gemini", "nvidia", "openai", "anthropic")
     $remoteBrains = @{
