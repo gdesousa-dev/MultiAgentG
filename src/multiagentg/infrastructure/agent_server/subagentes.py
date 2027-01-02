@@ -342,11 +342,13 @@ def check_parent_rules(parent, agent_id) -> None:
 # --- Follow-ups ---------------------------------------------------------------
 
 
+#: The file the vendored store writes each conversation's base state to.
+_BASE_STATE = "base_state.json"
+
+
 def persisted_tags(manager, conversation_id) -> object:
     """The tags stored with a child, or None when it has no record to read."""
-    from openhands.sdk.conversation.persistence_const import BASE_STATE
-
-    record = Path(manager._persistence_dir) / conversation_id.hex / BASE_STATE
+    record = Path(manager._persistence_dir) / conversation_id.hex / _BASE_STATE
     try:
         return json.loads(record.read_text(encoding="utf-8")).get("tags")
     except OSError, ValueError, AttributeError:
