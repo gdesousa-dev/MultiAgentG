@@ -33,7 +33,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
 
-CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream")
+CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream", "effort")
 
 SONDA = r"""
 import json
@@ -136,6 +136,8 @@ if caso == "blocked":
     argv += ["--permission", "preguntar", "--json"]
 else:
     argv += ["--json"]
+if caso == "effort":
+    argv += ["--effort", "high"]
 if caso == "stream":
     argv += ["--events"]
 if caso != "sin_prompt":
@@ -227,6 +229,11 @@ print(
             "eventos_stream": len(eventos_stream),
             "primero": primero,
             "segundo": segundo,
+            "esfuerzo": [
+                llamada.get("reasoning_effort")
+                for llamada in llamadas
+                if llamada.get("reasoning_effort")
+            ],
             "usuario_ultimo": _ultimo_usuario(llamadas),
         }
     )
@@ -294,6 +301,11 @@ def salida_resume(tmp_path_factory):
     return _ejecutar_escenario("resume", tmp_path_factory)
 
 
+@pytest.fixture(scope="module")
+def salida_effort(tmp_path_factory):
+    return _ejecutar_escenario("effort", tmp_path_factory)
+
+
 def _json_de(proceso) -> dict:
     for linea in proceso.stdout.splitlines():
         if linea.startswith("{"):
@@ -319,6 +331,24 @@ def test_resume_continues_the_same_conversation(salida_resume):
     historial = json.dumps(datos["usuario_ultimo"], ensure_ascii=False)
     assert "lista src/" in historial
     assert "otra vez" in historial
+
+
+def test_effort_reaches_the_provider_call(salida_effort):
+    """`mag run --effort <valor>` overrides the profile's reasoning effort."""
+    _, proceso, datos = salida_effort
+    assert datos["rc"] == 0, proceso.stdout[-2000:] + proceso.stderr[-2000:]
+    assert datos["esfuerzo"] == ["high", "high"]
+
+
+def test_effort_override_helper() -> None:
+    from multiagentg.infrastructure.agent_server.headless import _con_esfuerzo
+
+    base = {"model": "m", "reasoning_effort": "none"}
+    assert _con_esfuerzo(base, "")["reasoning_effort"] == "none"
+    assert _con_esfuerzo(base, "  ")["reasoning_effort"] == "none"
+    assert _con_esfuerzo(base, "high")["reasoning_effort"] == "high"
+    assert _con_esfuerzo({}, "low") == {"reasoning_effort": "low"}
+    assert base["reasoning_effort"] == "none", "the helper must not mutate its input"
 
 
 @pytest.mark.parametrize("nombre_fixture", CASOS)

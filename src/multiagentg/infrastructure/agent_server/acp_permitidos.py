@@ -158,12 +158,15 @@ def entradas_del_registro() -> tuple[EntradaACP, ...]:
     el vendor solo está importado cuando el servidor de agentes va montado, que
     es justo cuando esto podría lanzar algo. Se leen `ACP_PROVIDERS` (el comando
     por defecto, las variables de entorno y los secretos de fichero) y
-    `ACP_INSTALL_CATALOG` (el paquete, su binario y su versión fijada), que son
-    la fuente de verdad del vendor; esta lista no los duplica.
+    Se leen `ACP_PROVIDERS` (el comando por defecto, las variables de entorno y
+    los secretos de fichero) del vendor y `ACP_INSTALL_CATALOG` del catálogo
+    propio del producto (``infrastructure.acp_catalogo``): el paquete, su binario
+    y su versión fijada ya no vienen del vendor.
     """
     try:
-        from openhands.sdk.settings.acp_install_catalog import ACP_INSTALL_CATALOG
         from openhands.sdk.settings.acp_providers import ACP_PROVIDERS
+
+        from multiagentg.infrastructure.acp_catalogo import ACP_INSTALL_CATALOG
     except Exception:
         return ()
     entradas: list[EntradaACP] = []

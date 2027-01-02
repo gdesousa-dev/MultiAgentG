@@ -658,6 +658,16 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
     init_parser = comando_sub.add_parser("init", help="Perfil del repo.")
     init_parser.add_argument("--repo", default=".", help="Repo de trabajo.")
+    init_parser.add_argument(
+        "--write",
+        action="store_true",
+        help="Escribir el perfil en AGENTS.md del repo en vez de imprimirlo.",
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Con --write, sobrescribir un AGENTS.md existente.",
+    )
 
     headless_parser = subparsers.add_parser(
         "run",
@@ -698,6 +708,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Agente declarado en agents.toml con el que corre la corrida "
         "(P-125): su cerebro, su modo, sus reglas y sus herramientas. Uno que "
         "no está declarado ahí no corre.",
+    )
+    headless_parser.add_argument(
+        "--effort",
+        default="",
+        help="Esfuerzo de razonamiento de esta corrida (por ejemplo high): "
+        "sustituye al declarado en el perfil solo para esta corrida.",
     )
     headless_parser.add_argument(
         "--resume",
@@ -2952,6 +2968,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             timeout_s=args.timeout,
             tools=args.tools,
             resume=args.resume,
+            effort=args.effort,
             on_events=_emitir_eventos if args.events else None,
         )
     except HeadlessNotReady as e:
@@ -3088,7 +3105,21 @@ def _run_comando(args: argparse.Namespace, stream) -> int:
     if args.comando_cmd == "init":
         repo = _Ruta(args.repo)
         perfil = tienda.analizar_repo(repo)
-        stream.write(tienda.PLANTILLA_INIT.format(**perfil))
+        texto = tienda.PLANTILLA_INIT.format(**perfil)
+        if not args.write:
+            stream.write(texto)
+            return 0
+        if not repo.is_dir():
+            stream.write(f"Error: el repo {repo} no es un directorio.\n")
+            return 1
+        destino = tienda.escribir_init(repo, texto, force=args.force)
+        if destino is None:
+            stream.write(
+                f"Error: {repo / 'AGENTS.md'} ya existe; usa --force para "
+                "sobrescribirlo.\n"
+            )
+            return 1
+        stream.write(f"escrito: {destino}\n")
         return 0
     # run
     texto = tienda.cargar(args.nombre, [str(d) for d in dirs])

@@ -65,3 +65,31 @@ def test_init_plantilla_rellena(tmp_path):
     perfil = tienda.analizar_repo(tmp_path)
     texto = tienda.PLANTILLA_INIT.format(**perfil)
     assert "Verificación" in texto
+
+
+def test_analizar_repo_estudia_el_repo(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"build": "tsc", "test": "vitest"}}', encoding="utf-8"
+    )
+    (tmp_path / "Makefile").write_text("lint:\n\truff check\n\ntest:\n\tpytest\n")
+    perfil = tienda.analizar_repo(tmp_path)
+    assert perfil["nombre"] == tmp_path.name
+    assert "src/" in perfil["estructura"]
+    assert "tests/" in perfil["estructura"]
+    assert "npm run build" in perfil["scripts"]
+    assert "make lint" in perfil["scripts"]
+    assert perfil["verifica"] == "npm test"
+
+
+def test_escribir_init_crea_y_no_pisa(tmp_path):
+    texto = "# perfil\n"
+    destino = tienda.escribir_init(tmp_path, texto)
+    assert destino is not None
+    assert destino == tmp_path / "AGENTS.md"
+    assert destino.read_text(encoding="utf-8") == texto
+    assert tienda.escribir_init(tmp_path, "otro\n") is None
+    assert destino.read_text(encoding="utf-8") == texto
+    tienda.escribir_init(tmp_path, "otro\n", force=True)
+    assert destino.read_text(encoding="utf-8") == "otro\n"
