@@ -118,7 +118,14 @@ class BrainGateway:
         self.token = token
         self.db_path = db_path
         self.workspace_path = workspace_path
-        self.uso = UsoV1(tope_del_entorno())
+        # The usage history lives beside mag.db when there is one (parity
+        # row 99): totals survive a restart, the per-process caps do not.
+        ruta_uso = None
+        if db_path is not None:
+            from pathlib import Path
+
+            ruta_uso = Path(db_path).parent / "uso.db"
+        self.uso = UsoV1(tope_del_entorno(), ruta=ruta_uso)
         app.state.uso_v1 = self.uso
         # The key resolver /v1 uses is published for whoever cannot import this
         # component: the warming (B-16) lives in `automatizaciones`, and R5 of
