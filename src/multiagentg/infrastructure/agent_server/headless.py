@@ -555,6 +555,7 @@ def run(
     agent: str = "",
     timeout_s: float = TIMEOUT_S,
     tools: str = "",
+    resume: str = "",
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
@@ -665,6 +666,8 @@ def run(
             return _run_conversation(
                 llm=llm,
                 prompt=prompt_completo,
+                user_prompt=texto,
+                resume=resume.strip(),
                 trabajo=trabajo,
                 estado=estado,
                 timeout_s=timeout_s,
@@ -718,8 +721,16 @@ def _run_conversation(
     retenido: tuple[str, ...] = (),
     herramientas: tuple[str, ...] = TOOLS,
     agente: str = "",
+    user_prompt: str = "",
+    resume: str = "",
 ) -> RunResult:
-    """Mount the app, run the conversation to the end and read what it left."""
+    """Mount the app, run the conversation to the end and read what it left.
+
+    With `resume`, the prompt is added to that existing conversation instead of
+    creating a new one, so it keeps its history, its agent settings and its id.
+    `user_prompt` is the bare prompt then: the project's instructions are not
+    repeated to a conversation that already has them.
+    """
     from fastapi.testclient import TestClient
 
     from multiagentg.infrastructure.agent_server import agent_server
@@ -756,13 +767,38 @@ def _run_conversation(
     with TestClient(
         app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)
     ) as cliente:
-        creada = cliente.post("/api/conversations", headers=sesion, json=cuerpo)
-        if creada.status_code != 201:
-            raise HeadlessNotReady(
-                "la conversación no se pudo crear: "
-                f"{creada.status_code} {creada.text[:200]}"
+        antes = 0
+        if resume:
+            existente = cliente.get(f"/api/conversations/{resume}", headers=sesion)
+            if existente.status_code != 200:
+                raise HeadlessNotReady(
+                    f"la conversación {resume} no existe: "
+                    f"{existente.status_code} {existente.text[:200]}"
+                )
+            conversacion = resume
+            antes = len(_event_items(cliente, conversacion, sesion))
+            enviado = cliente.post(
+                f"/api/conversations/{conversacion}/events",
+                headers=sesion,
+                json={
+                    "role": "user",
+                    "content": [{"type": "text", "text": user_prompt or prompt}],
+                    "run": True,
+                },
             )
-        conversacion = str(creada.json()["id"])
+            if enviado.status_code not in (200, 201, 202):
+                raise HeadlessNotReady(
+                    "el mensaje no se pudo enviar a la conversación: "
+                    f"{enviado.status_code} {enviado.text[:200]}"
+                )
+        else:
+            creada = cliente.post("/api/conversations", headers=sesion, json=cuerpo)
+            if creada.status_code != 201:
+                raise HeadlessNotReady(
+                    "la conversación no se pudo crear: "
+                    f"{creada.status_code} {creada.text[:200]}"
+                )
+            conversacion = str(creada.json()["id"])
         agotado = False
         estado_actual = ""
         items: list[dict] = []
@@ -776,8 +812,12 @@ def _run_conversation(
                 # A terminal status is advisory until the run task has flushed
                 # its final events. Read on every poll: this is a bounded
                 # condition, not a second read or an arbitrary settling sleep.
+                # On a resumed turn the status may still be the previous turn's
+                # final one until the new turn starts, hence the event count.
                 items = _event_items(cliente, conversacion, sesion)
-                if _run_has_settled(app, conversacion):
+                if (not resume or len(items) > antes) and _run_has_settled(
+                    app, conversacion
+                ):
                     break
             if time.monotonic() - inicio > timeout_s:
                 agotado = True

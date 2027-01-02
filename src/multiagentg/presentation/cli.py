@@ -700,6 +700,13 @@ def build_parser() -> argparse.ArgumentParser:
         "no está declarado ahí no corre.",
     )
     headless_parser.add_argument(
+        "--resume",
+        default="",
+        help="Continúa una conversación ya existente por su id en vez de crear "
+        "una nueva; el prompt se añade a esa conversación, con sus ajustes y su "
+        "historial.",
+    )
+    headless_parser.add_argument(
         "--timeout",
         type=float,
         default=600.0,
@@ -2933,6 +2940,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             agent=args.agent,
             timeout_s=args.timeout,
             tools=args.tools,
+            resume=args.resume,
         )
     except HeadlessNotReady as e:
         stream.write(f"Error: {e}\n")
