@@ -28,7 +28,6 @@ from openhands.sdk.tool import (
     ToolDefinition,
     ToolExecutor,
 )
-from openhands.sdk.utils.async_executor import DEFAULT_CLOSE_TIMEOUT
 from openhands.tools.task.manager import Task, TaskManager
 from pydantic import Field, field_validator
 
@@ -44,6 +43,9 @@ from multiagentg.infrastructure.agent_server.subagent_body import (
     SubagentRounds,
     check_session_id,
 )
+
+#: Seconds a subagent round waits for its executor to close.
+_TIMEOUT_CIERRE_S = 10.0
 
 if TYPE_CHECKING:
     from typing import Self
@@ -119,7 +121,7 @@ class SubagentTaskManager(TaskManager):
 
     def __init__(self) -> None:
         super().__init__()
-        self.rounds = SubagentRounds(self, DEFAULT_CLOSE_TIMEOUT)
+        self.rounds = SubagentRounds(self, _TIMEOUT_CIERRE_S)
         self._attaching = threading.Lock()
         #: What the closed children spent that the parent has not been told yet.
         self._unpaid: dict[str, object] = {}
