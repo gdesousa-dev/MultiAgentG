@@ -84,6 +84,12 @@ DANGEROUS = (
     "aws s3 rm s3://bucket --recursive",
     "aws ec2 terminate-instances --instance-ids i-1",
     "az group delete --name rg",
+    "mag pair",
+    "mag claves crear --name laptop",
+    "mag server",
+    "mag server --port 9000",
+    "mag service start",
+    "mag service restart",
 )
 
 HARMLESS = (
@@ -121,6 +127,10 @@ HARMLESS = (
     "kubectl get pods",
     "aws s3 ls",
     "az group list",
+    "mag doctor",
+    "mag version",
+    "mag claves list",
+    "mag service status",
 )
 
 

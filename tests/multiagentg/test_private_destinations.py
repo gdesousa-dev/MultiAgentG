@@ -361,3 +361,48 @@ def test_the_other_service_commands_are_not_refused(folders, command):
         '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
     )
     gate_ejecucion.autorizar_comando(command, str(folders["project"]))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mag pair",
+        "mag.exe pair --ttl 5",
+        "uv run mag pair",
+        "bash -c 'mag pair'",
+        "python -m multiagentg.presentation.cli pair",
+        "mag claves crear --name laptop",
+        "mag.exe claves crear --name laptop",
+        "bash -c 'mag claves crear'",
+        "mag server",
+        "mag server --port 9000",
+        "uv run mag server set env X 1",
+        "py -3.14 -m multiagentg.presentation.cli server",
+    ],
+)
+def test_the_model_cannot_obtain_credentials_from_the_product(folders, command):
+    """P-132: `pair`, `claves crear` and `server` hand out credentials."""
+    (folders["state"] / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    with pytest.raises(gate_ejecucion.EjecucionNoAutorizada) as error:
+        gate_ejecucion.autorizar_comando(command, str(folders["project"]))
+    assert "credentials" in error.value.detalle["motivo"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mag claves list",
+        "mag claves revocar otra",
+        "mag doctor",
+        'mag run "the server is down"',
+        "mag run pair",
+        "npm run server",
+    ],
+)
+def test_other_product_commands_are_not_refused(folders, command):
+    (folders["state"] / "prefs.toml").write_text(
+        '[agent]\nmode = "build"\npermission = "bypass"\n', encoding="utf-8"
+    )
+    gate_ejecucion.autorizar_comando(command, str(folders["project"]))
