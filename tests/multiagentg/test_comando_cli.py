@@ -19,6 +19,18 @@ def test_list_e_init(capsys, tmp_path):
     assert "Verificación" in capsys.readouterr().out
 
 
+def test_init_write_crea_agents_md_y_no_pisa(capsys, tmp_path):
+    args = ["comando", "--state-dir", str(tmp_path), "init", "--repo", str(tmp_path)]
+    assert cli.main([*args, "--write"]) == 0
+    salida = capsys.readouterr().out
+    assert "AGENTS.md" in salida
+    creado = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Verificación" in creado
+    assert cli.main([*args, "--write"]) == 1
+    assert "ya existe" in capsys.readouterr().out
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == creado
+
+
 def test_run_desconocido_es_1(capsys, tmp_path):
     assert cli.main(["comando", "--state-dir", str(tmp_path), "run", "nope"]) == 1
     assert "no existe" in capsys.readouterr().out
