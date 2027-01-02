@@ -48,6 +48,19 @@ governs with its whole list). The family is one more tool name next to `read`,
 `edit` and `bash`; `mag_api` has no closed list of tool names, so a row with
 this one is stored and read like any other.
 
+The fastest way to add one is the command:
+
+```bash
+mag carpeta añadir ~/docs
+```
+
+It expands the path the way the gate expands it (`forma_canonica`), writes an
+`allow` rule for the folder (`<ruta>/*`) into the user's `permisos.toml` —creating
+the file if it does not exist, and keeping the rules already there— and says
+what it wrote. Adding the same folder twice stores one rule. A system
+`permisos.toml` is not edited: nothing the state holds would take effect then,
+and the command says so instead of pretending.
+
 ```toml
 # A named directory: allowed, and then the mode decides as inside the project.
 [[reglas]]
