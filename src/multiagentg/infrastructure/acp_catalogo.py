@@ -7,8 +7,6 @@ source of truth and the gate reads it through this module instead of the
 vendored SDK.
 """
 
-from __future__ import annotations
-
 import argparse
 import sys
 from collections.abc import Iterable, Mapping
