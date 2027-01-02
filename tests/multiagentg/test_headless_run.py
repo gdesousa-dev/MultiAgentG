@@ -33,7 +33,11 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
 
+<<<<<<< HEAD
 CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "effort")
+=======
+CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream")
+>>>>>>> origin/main
 
 SONDA = r"""
 import json
@@ -136,11 +140,18 @@ if caso == "blocked":
     argv += ["--permission", "preguntar", "--json"]
 else:
     argv += ["--json"]
+<<<<<<< HEAD
 if caso == "effort":
     argv += ["--effort", "high"]
+=======
+if caso == "stream":
+    argv += ["--events"]
+>>>>>>> origin/main
 if caso != "sin_prompt":
     argv += ["lista", "src/"]
+eventos_stream = []
 primero = None
+segundo = {}
 if caso == "resume":
     import contextlib
     import io
@@ -164,9 +175,18 @@ if caso == "resume":
             ]
         )
     segundo = json.loads(buffer.getvalue())
+elif caso == "stream":
+    import contextlib
+    import io
+
+    captura_err = io.StringIO()
+    with contextlib.redirect_stderr(captura_err):
+        codigo = cli.main(argv)
+    eventos_stream = [
+        linea for linea in captura_err.getvalue().splitlines() if '"kind"' in linea
+    ]
 else:
     codigo = cli.main(argv)
-    segundo = {}
 
 tool_text = ""
 system = ""
@@ -213,6 +233,7 @@ print(
             "rc": codigo,
             "tool_text": tool_text[:400],
             "plans": system.count(plan),
+            "eventos_stream": len(eventos_stream),
             "primero": primero,
             "segundo": segundo,
             "esfuerzo": [
@@ -278,6 +299,11 @@ def salida_plan(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def salida_stream(tmp_path_factory):
+    return _ejecutar_escenario("stream", tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
 def salida_resume(tmp_path_factory):
     return _ejecutar_escenario("resume", tmp_path_factory)
 
@@ -292,6 +318,13 @@ def _json_de(proceso) -> dict:
         if linea.startswith("{"):
             return json.loads(linea)
     return {}
+
+
+def test_events_streams_the_turn_events(salida_stream):
+    """`mag run --events` writes each new event as a JSON line on stderr."""
+    _, proceso, datos = salida_stream
+    assert datos["rc"] == 0, proceso.stdout[-2000:] + proceso.stderr[-2000:]
+    assert datos["eventos_stream"] >= 2
 
 
 def test_resume_continues_the_same_conversation(salida_resume):

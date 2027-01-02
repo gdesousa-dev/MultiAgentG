@@ -570,7 +570,11 @@ def run(
     timeout_s: float = TIMEOUT_S,
     tools: str = "",
     resume: str = "",
+<<<<<<< HEAD
     effort: str = "",
+=======
+    on_events=None,
+>>>>>>> origin/main
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
@@ -694,6 +698,7 @@ def run(
                 retenido=_held_back(trabajo),
                 herramientas=herramientas,
                 agente=definicion,
+                on_events=on_events,
             )
     finally:
         politica.retirar_raiz_de_corridas(trabajo)
@@ -740,13 +745,16 @@ def _run_conversation(
     agente: str = "",
     user_prompt: str = "",
     resume: str = "",
+    on_events=None,
 ) -> RunResult:
     """Mount the app, run the conversation to the end and read what it left.
 
     With `resume`, the prompt is added to that existing conversation instead of
     creating a new one, so it keeps its history, its agent settings and its id.
     `user_prompt` is the bare prompt then: the project's instructions are not
-    repeated to a conversation that already has them.
+    repeated to a conversation that already has them. `on_events`, when given,
+    is called with each batch of events the turn produces as they appear
+    (`--events`): the caller sees progress live instead of only the final text.
     """
     from fastapi.testclient import TestClient
 
@@ -816,6 +824,18 @@ def _run_conversation(
                     f"{creada.status_code} {creada.text[:200]}"
                 )
             conversacion = str(creada.json()["id"])
+        # Streaming starts after whatever the conversation already had, so a
+        # resumed turn only emits its own events.
+        vistos = antes
+
+        def leer() -> list[dict]:
+            nonlocal vistos
+            actuales = _event_items(cliente, conversacion, sesion)
+            if on_events is not None and len(actuales) > vistos:
+                on_events(tuple(actuales[vistos:]))
+                vistos = len(actuales)
+            return actuales
+
         agotado = False
         estado_actual = ""
         items: list[dict] = []
@@ -831,11 +851,13 @@ def _run_conversation(
                 # condition, not a second read or an arbitrary settling sleep.
                 # On a resumed turn the status may still be the previous turn's
                 # final one until the new turn starts, hence the event count.
-                items = _event_items(cliente, conversacion, sesion)
+                items = leer()
                 if (not resume or len(items) > antes) and _run_has_settled(
                     app, conversacion
                 ):
                     break
+            elif on_events is not None:
+                leer()
             if time.monotonic() - inicio > timeout_s:
                 agotado = True
                 # The run is over: the agent is told to stop, and its last
@@ -851,7 +873,7 @@ def _run_conversation(
                     ).json()
                     estado_actual = str(actual.get("execution_status", ""))
                     if estado_actual in FINAL_STATUSES:
-                        items = _event_items(cliente, conversacion, sesion)
+                        items = leer()
                         if _run_has_settled(app, conversacion):
                             break
                     time.sleep(POLL_S)
