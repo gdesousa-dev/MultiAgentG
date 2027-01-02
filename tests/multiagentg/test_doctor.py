@@ -134,7 +134,19 @@ def test_render_includes_the_hint_only_when_present() -> None:
 def test_run_all_returns_every_check_in_order(free_port: int, tmp_path) -> None:
     checks = doctor.run_all(port=free_port, state_dir=tmp_path)
     names = [c.name for c in checks]
-    assert names == ["python", "puerto", "estado", "instancia", "agentes", "ollama"]
+    assert names == [
+        "python",
+        "puerto",
+        "estado",
+        "instancia",
+        "agentes",
+        "ollama",
+        "cerebros",
+        "prefs",
+        "hooks",
+        "mcp",
+        "skills",
+    ]
     # El entorno está limpio; lo único que puede tumbar el código de salida es que
     # el intérprete no llegue al mínimo, y eso se afirma en su caso y en el otro.
     soportado = sys.version_info[:2] >= doctor.MIN_PYTHON
