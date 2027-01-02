@@ -42,6 +42,7 @@ _SYSTEM = "registry, service or scheduled task change"
 _OWNER = "recursive permission or owner change"
 _PUBLISH = "publishing or deleting something remote"
 _DESTROY = "bulk infrastructure destroy"
+_CREDENTIALS = "credential-issuing product command"
 
 #: PowerShell programs: their flags take any prefix and no letter case.
 _POWERSHELL = frozenset({"remove-item", "ri", "start-process", "saps"})
@@ -142,6 +143,11 @@ DANGERS: tuple[Danger, ...] = (
     Danger(_DESTROY, ("aws",), ("s3 rb",)),
     Danger(_DESTROY, ("aws",), ("s3 rm",), (("--recursive",),)),
     Danger(_DESTROY, ("aws", "gcloud", "az"), flags=(("=delete", "=terminate-"),)),
+    # Product commands that hand out or register credentials (P-132).
+    Danger(_CREDENTIALS, ("mag",), ("pair",)),
+    Danger(_CREDENTIALS, ("mag",), ("claves crear",)),
+    Danger(_CREDENTIALS, ("mag",), ("server",)),
+    Danger(_CREDENTIALS, ("mag",), ("service start", "service restart")),
 )
 
 #: A download fed to something that runs what it reads.

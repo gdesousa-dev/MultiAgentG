@@ -754,6 +754,13 @@ _MCP_CHANGES = frozenset({"add", "remove", "auth", "logout"})
 #: What of `mag service` prints the credentials of the server it starts.
 _SERVICE_STARTS = frozenset({"start", "restart"})
 
+#: Product verbs that hand out credentials or take them from the caller (P-132).
+_CREDENTIAL_VERBS: tuple[tuple[str, ...], ...] = (
+    ("pair",),
+    ("claves", "crear"),
+    ("server",),
+)
+
 
 def _is_this_product(word: str) -> bool:
     """Whether `word` names the CLI: the program, or its module after `-m`."""
@@ -778,6 +785,20 @@ def _runs_of_this_product(
             ):
                 return True
     return False
+
+
+def _runs_credential_verb(guion: Analisis) -> tuple[str, ...] | None:
+    """Whether a command runs a root verb of `mag` that hands out credentials."""
+    for invocation in guion.invocaciones:
+        words = [invocation.programa or "", *(w.texto for w in invocation.palabras)]
+        for index, word in enumerate(words):
+            if not _is_this_product(word):
+                continue
+            rest = [w.lower() for w in words[index + 1 :] if not w.startswith("-")]
+            for verb in _CREDENTIAL_VERBS:
+                if tuple(rest[: len(verb)]) == verb:
+                    return verb
+    return None
 
 
 def _negativa_de_agente(
@@ -971,6 +992,14 @@ def decidir_comando(
             riesgo,
             "the service is started by the user only (`mag service`): it prints "
             "the user's credentials",
+        )
+    credencial = _runs_credential_verb(guion)
+    if credencial is not None:
+        return Decision(
+            Accion.DENEGAR,
+            riesgo,
+            f"`mag {' '.join(credencial)}` hands out credentials: "
+            "only the user runs it",
         )
 
     if _diff_opaco(guion, contexto):
