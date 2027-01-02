@@ -717,6 +717,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Salida legible por máquina: un objeto JSON con el resultado.",
     )
+    headless_parser.add_argument(
+        "--events",
+        action="store_true",
+        help="Emitir cada evento del turno como una línea JSON en la salida "
+        "de error a medida que ocurre, además del resultado final.",
+    )
 
     acp_parser = subparsers.add_parser(
         "acp",
@@ -2931,6 +2937,11 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
     if not prompt:
         stream.write("Error: el prompt está vacío.\n")
         return 1
+
+    def _emitir_eventos(items) -> None:
+        for item in items:
+            sys.stderr.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
+
     try:
         resultado = run(
             prompt,
@@ -2941,6 +2952,7 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             timeout_s=args.timeout,
             tools=args.tools,
             resume=args.resume,
+            on_events=_emitir_eventos if args.events else None,
         )
     except HeadlessNotReady as e:
         stream.write(f"Error: {e}\n")
