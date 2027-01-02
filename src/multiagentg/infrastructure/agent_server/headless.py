@@ -555,6 +555,7 @@ def run(
     agent: str = "",
     timeout_s: float = TIMEOUT_S,
     tools: str = "",
+    on_events=None,
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
@@ -674,6 +675,7 @@ def run(
                 retenido=_held_back(trabajo),
                 herramientas=herramientas,
                 agente=definicion,
+                on_events=on_events,
             )
     finally:
         politica.retirar_raiz_de_corridas(trabajo)
@@ -718,8 +720,14 @@ def _run_conversation(
     retenido: tuple[str, ...] = (),
     herramientas: tuple[str, ...] = TOOLS,
     agente: str = "",
+    on_events=None,
 ) -> RunResult:
-    """Mount the app, run the conversation to the end and read what it left."""
+    """Mount the app, run the conversation to the end and read what it left.
+
+    `on_events`, when given, is called with each batch of events the turn
+    produces as they appear (`--events`): the caller sees progress live
+    instead of only the final text.
+    """
     from fastapi.testclient import TestClient
 
     from multiagentg.infrastructure.agent_server import agent_server
@@ -763,6 +771,16 @@ def _run_conversation(
                 f"{creada.status_code} {creada.text[:200]}"
             )
         conversacion = str(creada.json()["id"])
+        vistos = 0
+
+        def leer() -> list[dict]:
+            nonlocal vistos
+            actuales = _event_items(cliente, conversacion, sesion)
+            if on_events is not None and len(actuales) > vistos:
+                on_events(tuple(actuales[vistos:]))
+                vistos = len(actuales)
+            return actuales
+
         agotado = False
         estado_actual = ""
         items: list[dict] = []
@@ -776,9 +794,11 @@ def _run_conversation(
                 # A terminal status is advisory until the run task has flushed
                 # its final events. Read on every poll: this is a bounded
                 # condition, not a second read or an arbitrary settling sleep.
-                items = _event_items(cliente, conversacion, sesion)
+                items = leer()
                 if _run_has_settled(app, conversacion):
                     break
+            elif on_events is not None:
+                leer()
             if time.monotonic() - inicio > timeout_s:
                 agotado = True
                 # The run is over: the agent is told to stop, and its last
@@ -794,7 +814,7 @@ def _run_conversation(
                     ).json()
                     estado_actual = str(actual.get("execution_status", ""))
                     if estado_actual in FINAL_STATUSES:
-                        items = _event_items(cliente, conversacion, sesion)
+                        items = leer()
                         if _run_has_settled(app, conversacion):
                             break
                     time.sleep(POLL_S)
