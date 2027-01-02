@@ -641,6 +641,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     claves_revocar.add_argument("nombre", help="Nombre de la clave a revocar.")
 
+    carpeta_parser = subparsers.add_parser(
+        "carpeta",
+        help="Añadir otra carpeta de trabajo al agente.",
+    )
+    carpeta_parser.add_argument(
+        "--state-dir",
+        default="",
+        help="Carpeta de estado (por defecto la del doctor).",
+    )
+    carpeta_sub = carpeta_parser.add_subparsers(dest="carpeta_cmd")
+    anadir_parser = carpeta_sub.add_parser(
+        "añadir",
+        help="Escribir una regla external_directory para una carpeta.",
+    )
+    anadir_parser.add_argument("ruta", help="La carpeta que quieres añadir.")
+
     comando_parser = subparsers.add_parser(
         "comando", help="Comandos custom (/test...) y /init del repo."
     )
@@ -3070,6 +3086,83 @@ def _run_tui(args: argparse.Namespace, stream) -> int:
     return tui.run(args.url, token, args.repo, tools)
 
 
+def _run_carpeta(args: argparse.Namespace, stream) -> int:
+    """`mag carpeta añadir <ruta>`: add another folder the agent may reach (row 20).
+
+    Writes the `external_directory` allow rule for the folder into the user's
+    permisos.toml, expanding the path the way the gate expands it, so the rule
+    names what the gate will decide on. Idempotent: adding the same folder
+    twice stores one rule. A system permisos.toml is not edited — nothing the
+    state holds would take effect then — and the command says so.
+    """
+    if getattr(args, "carpeta_cmd", None) != "añadir":
+        stream.write("Uso: mag carpeta añadir <ruta>\n")
+        return 2
+
+    import os
+
+    from multiagentg.application.gate_rutas import forma_canonica
+    from multiagentg.infrastructure.agent_server import mag_api
+
+    hogar = str(Path.home())
+    variables = (("HOME", hogar), ("USERPROFILE", hogar)) if hogar else ()
+    expandida = forma_canonica(args.ruta, variables, os.getcwd())
+    if not expandida:
+        stream.write(f"Error: no se pudo resolver la carpeta {args.ruta!r}.\n")
+        return 1
+    canonica = Path(expandida)
+    if not canonica.is_dir():
+        stream.write(f"Error: {canonica} no es una carpeta.\n")
+        return 1
+    canonica = canonica.resolve()
+    patron = str(canonica).replace(os.sep, "/") + "/*"
+
+    if mag_api.reglas_de_sistema() is not None:
+        stream.write(
+            "Error: las reglas en vigor son las del permisos.toml del sistema; "
+            "nada se escribió (las reglas del estado no surtirían efecto).\n"
+        )
+        return 1
+
+    estado = Path(args.state_dir) if args.state_dir else doctor.default_state_dir()
+    archivo = estado / "permisos.toml"
+
+    import tomlkit
+
+    doc = tomlkit.document()
+    if archivo.exists():
+        try:
+            doc = tomlkit.parse(archivo.read_text(encoding="utf-8"))
+        except Exception as exc:
+            stream.write(f"Error: no se pudo leer {archivo}: {exc}\n")
+            return 1
+    reglas = doc.get("reglas")
+    if reglas is None:
+        reglas = tomlkit.aot()
+        doc["reglas"] = reglas
+    for item in reglas:
+        if (
+            str(item.get("herramienta", "")) == "external_directory"
+            and str(item.get("patron", "")) == patron
+            and str(item.get("veredicto", "")) == "allow"
+        ):
+            stream.write(f"ya estaba: external_directory {patron} allow\n")
+            return 0
+    fila = tomlkit.table()
+    fila["herramienta"] = "external_directory"
+    fila["patron"] = patron
+    fila["veredicto"] = "allow"
+    reglas.append(fila)
+    try:
+        estado.mkdir(parents=True, exist_ok=True)
+        archivo.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    except OSError as exc:
+        stream.write(f"Error: no se pudo escribir {archivo}: {exc}\n")
+        return 1
+    stream.write(f"escrita la regla: external_directory {patron} allow\n")
+    return 0
+
+
 def _run_comando(args: argparse.Namespace, stream) -> int:
     from pathlib import Path as _Ruta
 
@@ -5328,6 +5421,8 @@ def _ejecutar(argv: Sequence[str] | None) -> int:
         return _run_claves(args, sys.stdout)
     if args.command == "comando":
         return _run_comando(args, sys.stdout)
+    if args.command == "carpeta":
+        return _run_carpeta(args, sys.stdout)
     if args.command == "run":
         return _run_headless(args, sys.stdout)
     if args.command == "acp":
