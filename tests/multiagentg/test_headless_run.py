@@ -33,11 +33,7 @@ import pytest
 
 RAIZ = Path(__file__).resolve().parents[2]
 
-<<<<<<< HEAD
-CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "effort")
-=======
-CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream")
->>>>>>> origin/main
+CASOS = ("finish", "blocked", "sin_prompt", "plan", "resume", "stream", "effort")
 
 SONDA = r"""
 import json
@@ -140,13 +136,10 @@ if caso == "blocked":
     argv += ["--permission", "preguntar", "--json"]
 else:
     argv += ["--json"]
-<<<<<<< HEAD
 if caso == "effort":
     argv += ["--effort", "high"]
-=======
 if caso == "stream":
     argv += ["--events"]
->>>>>>> origin/main
 if caso != "sin_prompt":
     argv += ["lista", "src/"]
 eventos_stream = []

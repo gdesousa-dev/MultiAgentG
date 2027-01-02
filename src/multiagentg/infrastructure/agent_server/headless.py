@@ -570,11 +570,8 @@ def run(
     timeout_s: float = TIMEOUT_S,
     tools: str = "",
     resume: str = "",
-<<<<<<< HEAD
     effort: str = "",
-=======
     on_events=None,
->>>>>>> origin/main
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 

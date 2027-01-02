@@ -2958,11 +2958,8 @@ def _run_headless(args: argparse.Namespace, stream) -> int:
             timeout_s=args.timeout,
             tools=args.tools,
             resume=args.resume,
-<<<<<<< HEAD
             effort=args.effort,
-=======
             on_events=_emitir_eventos if args.events else None,
->>>>>>> origin/main
         )
     except HeadlessNotReady as e:
         stream.write(f"Error: {e}\n")
