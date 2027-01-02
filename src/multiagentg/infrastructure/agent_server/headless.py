@@ -378,6 +378,20 @@ def _llm_de_la_corrida(
     )
 
 
+def _con_esfuerzo(llm: dict, effort: str) -> dict:
+    """The run's LLM dict with the reasoning effort overridden, or unchanged.
+
+    `--effort` is the quick selector (parity row 97): the profile still
+    declares the default, and one run can ask for more or less thinking
+    without editing `brains.toml`. The value is free text because each
+    provider spells its levels its own way; an empty one changes nothing.
+    """
+    valor = effort.strip()
+    if not valor:
+        return llm
+    return {**llm, "reasoning_effort": valor}
+
+
 def _permission_of_run(
     requested: str, declarado: AgentDefinition | None = None, *, propio: bool = True
 ) -> tuple[str, str]:
@@ -556,6 +570,7 @@ def run(
     timeout_s: float = TIMEOUT_S,
     tools: str = "",
     resume: str = "",
+    effort: str = "",
 ) -> RunResult:
     """Run the agent's loop over `prompt` in `repo`, and return what it left.
 
@@ -657,6 +672,8 @@ def run(
             herramientas = _herramientas_de_la_corrida(
                 integrado, offered_here(str(trabajo), attended=False)
             )
+
+        llm = _con_esfuerzo(llm, effort)
 
         if chosen:
             herramientas = _narrowed(herramientas, chosen)
