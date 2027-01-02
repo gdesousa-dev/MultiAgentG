@@ -27,10 +27,11 @@ def _load_vendor() -> None:
 
 
 def _user_folders() -> Iterator[Path]:
-    _load_vendor()
-    from openhands.sdk.utils.path import get_user_persistence_dir
+    from multiagentg.infrastructure.persistence_dir import (
+        directorio_de_persistencia,
+    )
 
-    yield get_user_persistence_dir()
+    yield directorio_de_persistencia()
     try:
         home = Path.home()
     except RuntimeError:
